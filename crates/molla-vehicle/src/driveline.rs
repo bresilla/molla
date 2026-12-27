@@ -627,8 +627,9 @@ impl Driveline {
         state.clutch_torque = loads.taken;
         state.pressure = loads.pressure;
         state.pto_torque = pto.map_or(0.0, |(p, _)| p.ratio * p.efficiency * loads.pto);
-        state.engine_speed =
-            (crank.speed + dt * (crank.torque - loads.taken - loads.pto) / crank.inertia).max(0.0);
+        state.engine_speed = (crank.speed
+            + dt * (crank.torque - loads.taken - loads.pto) / crank.inertia)
+            .max(self.engine.lowest());
         self.move_change(state, ratio * carrier.speed, dt);
         state.since_shift += dt;
         if state.automatic {

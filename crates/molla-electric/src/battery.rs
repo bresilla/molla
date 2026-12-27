@@ -229,13 +229,28 @@ impl Battery {
 
     /// Terminal voltage without current, V.
     pub fn voltage_at_rest(&self, state: &BatteryState) -> Real {
-        self.circuit(state, 1e-6, None).whole.open
+        self.circuit(state, 1e-6, None, None).whole.open
     }
 
     /// A cell of a different size is the common cell with charge and current divided by the size.
-    fn circuit(&self, state: &BatteryState, dt: Real, guess: Option<&[Real]>) -> Circuit {
+    /// Resistances already `known` for this state are taken over.
+    fn circuit(
+        &self,
+        state: &BatteryState,
+        dt: Real,
+        guess: Option<&[Real]>,
+        known: Option<Vec<[Real; 3]>>,
+    ) -> Circuit {
         let decay = self.cell.decay(dt);
-        let mut resistances = Vec::with_capacity(self.count());
+        let resistances = known.unwrap_or_else(|| {
+            let own = |(i, cell): (usize, &CellState)| {
+                let mark = self.mark(i);
+                let mut cell = *cell;
+                cell.charge /= mark.capacity;
+                self.cell.resistances(&cell).map(|r| r * mark.resistance)
+            };
+            state.cells.iter().enumerate().map(own).collect()
+        });
         let mut cells = Vec::with_capacity(self.count());
         let mut groups = Vec::with_capacity(self.series);
         let mut whole = Source {
@@ -248,7 +263,7 @@ impl Battery {
                 let mark = self.mark(i);
                 let mut cell = state.cells[i];
                 cell.charge /= mark.capacity;
-                let r = self.cell.resistances(&cell).map(|r| r * mark.resistance);
+                let r = resistances[i];
                 let current = guess.map_or(0.0, |g| g[i]);
                 // The charge moves by the current over the size of the cell.
                 let scaled = current / mark.capacity;
@@ -257,7 +272,6 @@ impl Battery {
                 source.resistance = lags + (source.resistance - lags) / mark.capacity;
                 conductance += 1.0 / source.resistance;
                 flow += source.open / source.resistance;
-                resistances.push(r);
                 cells.push(source);
             }
             let source = Source {
@@ -310,9 +324,15 @@ impl Battery {
         [range[0].min(0.0), range[1].max(0.0)]
     }
 
+    /// Mean open voltage and resistance that the terminals show over the next `dt` seconds.
+    pub(crate) fn terminals(&self, state: &BatteryState, dt: Real) -> [Real; 2] {
+        let whole = self.circuit(state, dt, None, None).whole;
+        [whole.open, whole.resistance]
+    }
+
     /// What the pack can give and take over the next `dt` seconds.
     pub fn limits(&self, state: &BatteryState, dt: Real) -> Limits {
-        let circuit = self.circuit(state, dt, None);
+        let circuit = self.circuit(state, dt, None, None);
         let current = self.range(state, &circuit, dt);
         let Source { open, resistance } = circuit.whole;
         // Beyond half the short-circuit current the power falls again.
@@ -325,14 +345,15 @@ impl Battery {
 
     /// Moves the pack on by `dt` seconds with a steady demand, cut to the limits.
     pub fn step(&self, state: &mut BatteryState, demand: Demand, dt: Real) -> BatteryStep {
-        let mut circuit = self.circuit(state, dt, None);
+        let mut circuit = self.circuit(state, dt, None, None);
         let range = self.range(state, &circuit, dt);
         let mut current = 0.0;
         let mut limited = false;
         // The second pass knows how far the charge moves.
         for pass in 0..3 {
             if pass > 0 {
-                circuit = self.circuit(state, dt, Some(&state.currents));
+                let known = Some(circuit.resistances);
+                circuit = self.circuit(state, dt, Some(&state.currents), known);
             }
             let Source { open, resistance } = circuit.whole;
             let wanted = match demand {
