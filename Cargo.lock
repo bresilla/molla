@@ -1637,6 +1637,7 @@ dependencies = [
  "molla-solvers",
  "molla-storage",
  "molla-vehicle",
+ "molla-wind",
  "pollster",
  "wgpu 30.0.0",
 ]

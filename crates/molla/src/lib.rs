@@ -90,6 +90,7 @@ pub use molla_sim as sim;
 pub use molla_solvers as solvers;
 pub use molla_storage as storage;
 pub use molla_vehicle as vehicle;
+pub use molla_wind as wind;
 
 /// Types for building, stepping and reading a scene.
 ///
