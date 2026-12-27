@@ -15,6 +15,9 @@ use std::sync::Arc;
 
 #[path = "rigid_activation_gpu.rs"]
 mod activation;
+#[cfg(test)]
+#[path = "rigid_break_stop_tests.rs"]
+mod break_stop_tests;
 #[path = "rigid_contacts_gpu.rs"]
 mod contacts;
 #[path = "rigid_damping_gpu.rs"]
@@ -47,6 +50,9 @@ pub(super) struct RuntimeGpu {
     native_prediction: Option<(Real, u64)>,
     #[cfg(test)]
     fail_after_substep: Option<usize>,
+    /// Finishes each substep on the device before the next one is dispatched.
+    #[cfg(test)]
+    wait_after_substep: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -485,6 +491,8 @@ impl RigidWorld {
             native_prediction,
             #[cfg(test)]
             fail_after_substep: None,
+            #[cfg(test)]
+            wait_after_substep: false,
         };
         gpu.compile(&mut world.scene, &mut world.solver, false, false, &[], &[])?;
         gpu.render_stamp = Some(world.scene.dynamics_stamp());
@@ -1052,6 +1060,9 @@ impl RuntimeGpu {
             )));
         }
         let mut created = created?;
+        // The world reads the stop status itself, break stops included.
+        let status = created.gpu_status_buffer().unwrap().clone();
+        created.set_gpu_status_buffer(&status)?;
         trace("featherstone validated");
         created.substeps = solver.substeps;
         created.rigorous_distance = solver.rigorous_distance;
@@ -2023,6 +2034,12 @@ impl RuntimeGpu {
                     if self.fail_after_substep == Some(i) {
                         self.fail_after_substep = None;
                         return Err(Error::Solver("injected post-substep failure".into()));
+                    }
+                    #[cfg(test)]
+                    if self.wait_after_substep {
+                        device
+                            .poll(wgpu::PollType::wait_indefinitely())
+                            .map_err(|e| Error::Gpu(e.to_string()))?;
                     }
                 }
                 Ok(())
