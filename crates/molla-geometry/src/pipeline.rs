@@ -63,6 +63,19 @@ impl CollisionPipeline {
         Self::default()
     }
 
+    /// Axis the broad phase sweeps along, chosen from the poses of the first query of a scene. It
+    /// decides the order of the contacts, so a resumed run takes it over with
+    /// [`Self::resume_sweep_axis`].
+    #[must_use]
+    pub fn sweep_axis(&self) -> Option<usize> {
+        self.broad.sweep_axis()
+    }
+
+    /// Sweep along `axis` (0 to 2) from the next query on; `None` chooses one again.
+    pub fn resume_sweep_axis(&mut self, axis: Option<usize>) {
+        self.broad.resume_sweep_axis(axis.filter(|&a| a < 3));
+    }
+
     /// Number of triangle-mesh BVHs built by this pipeline since construction.
     pub fn mesh_bvh_build_count(&self) -> usize {
         self.shapes.builds()
