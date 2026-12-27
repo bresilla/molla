@@ -53,6 +53,8 @@ const DRIVE_GAINS: [f64; 2] = [3.0, 20.0];
 const STEER_RATE: f64 = 2.5;
 /// Time over which the added-up part of a drive torque fades (s).
 const FADE: f64 = 0.4;
+/// Turning rate below which fixed wheels leave a straight line uncorrected (rad/s).
+const LEAST_SKID: f64 = 0.25;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -356,9 +358,15 @@ impl Cart {
         let [steer, go] = self.pilot.step(&self.plan, [at.x, at.z], yaw, h);
         let (steer, mut go) = (self.kind.possible(steer), self.kind.possible(go));
         if self.kind == Kind::Skid {
+            // On a straight line the wheels roll alike until a correction is worth a skid.
+            let straight = self.plan.at(self.pilot.clock).speed[2].abs() < 0.02;
+            if straight && go.turn.abs() < LEAST_SKID {
+                go.turn = 0.0;
+            }
             go.turn *= 1.0 + (REACH / SIDE).powi(2);
         }
         let (mut power, mut net) = (0.0, 0.0);
+        let mut bending = 0.0;
         if let [front, rear] = self.parts[..] {
             // Both halves point along the circle at their axles.
             let curve = if steer.ahead.abs() > 0.05 {
@@ -376,6 +384,7 @@ impl Cart {
             let bend = turned(pose(world, front), pose(world, rear));
             let rate = b? - a?;
             let torque = (400.0 * (self.bend - bend) - 14.0 * rate).clamp(-60.0, 60.0);
+            bending = change / h;
             power += (torque * rate).max(0.0);
         }
         for wheel in &mut self.wheels {
@@ -392,7 +401,12 @@ impl Cart {
                 power += (now.steer_torque * now.steer_rate).max(0.0);
             }
             let roll = match self.hinge {
-                Some(_) => go.ahead * (self.bend * 0.5).cos() + go.turn * wheel.castor.pivot[1],
+                // While the vehicle bends, its halves turn at different rates.
+                Some(_) => {
+                    let [along, aside] = wheel.castor.pivot;
+                    let turn = go.turn - 0.5 * along.signum() * bending;
+                    go.ahead * (self.bend * 0.5).cos() + turn * aside
+                }
                 None => wheel.castor.roll(go, now.steer, change / h),
             };
             let error = roll / RADIUS - now.spin;

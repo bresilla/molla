@@ -17,7 +17,7 @@ const BED: [[f64; 2]; 2] = [[0.9, 3.7], [-1.0, 4.9]];
 const BUMPS: f64 = 0.06;
 const CELL: f64 = 0.10;
 const ROCK: Color32 = Color32::from_rgb(134, 142, 154);
-const LOOSE_ROCKS: usize = 7;
+const LOOSE_ROCKS: usize = 3;
 const LOOSE: Color32 = Color32::from_rgb(178, 186, 196);
 const BED_PAINT: [Color32; 2] = [
     Color32::from_rgb(176, 138, 86),
