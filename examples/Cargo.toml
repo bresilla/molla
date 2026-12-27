@@ -30,5 +30,6 @@ molla-sim = { path = "../crates/molla-sim", features = ["gpu"] }
 molla-solvers = { path = "../crates/molla-solvers", features = ["gpu"] }
 molla-sensors = { path = "../crates/molla-sensors", features = ["gpu"] }
 molla-combustion = { path = "../crates/molla-combustion" }
+molla-fuelcell = { path = "../crates/molla-fuelcell" }
 molla-vehicle = { path = "../crates/molla-vehicle", features = ["combustion"] }
 molla-granular = { path = "../crates/molla-granular", features = ["gpu"] }
