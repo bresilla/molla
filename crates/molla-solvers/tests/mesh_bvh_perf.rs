@@ -4,7 +4,7 @@
 //! only a few triangles. Without BVH (legacy meshes have no nodes)
 //! it would visit all 1024.
 //!
-//! Asserts that wall-time of contact generation is well under what
+//! Asserts that the processor time of contact generation is well under what
 //! the old O(N) iteration would cost — modest budget, just enough
 //! to catch regressions.
 
@@ -12,6 +12,17 @@ use molla_core::BodyId;
 use molla_geometry::CollisionPipeline;
 use molla_math::{Mat3, SpatialInertia, Transform, Vec3 as V3};
 use molla_sim::{BodyParams, Contacts, ModelBuilder, TriMesh};
+
+/// Processor time of this process over all its threads (s).
+fn cpu_seconds() -> f64 {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: clock_gettime only writes the timespec behind this valid pointer.
+    unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut t) };
+    t.tv_sec as f64 + 1e-9 * t.tv_nsec as f64
+}
 
 fn sphere_inertia(mass: f64, r: f64) -> Mat3 {
     let i = (2.0 / 5.0) * mass * r * r;
@@ -77,16 +88,16 @@ fn bvh_accelerates_sphere_on_grid_mesh() {
     let mut pipeline = CollisionPipeline::new();
 
     // Time 1000 collide() calls.
-    let t0 = std::time::Instant::now();
+    let t0 = cpu_seconds();
     let iters = 1000;
     for _ in 0..iters {
         contacts.clear();
         pipeline.collide(&model, &state, &mut contacts).unwrap();
     }
-    let dt_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+    let dt_us = (cpu_seconds() - t0) * 1e6 / iters as f64;
     assert_eq!(pipeline.mesh_bvh_build_count(), 1);
     eprintln!(
-        "32x32 mesh + 1 sphere narrow-phase: {dt_us:.1} µs / call ({} contacts)",
+        "32x32 mesh + 1 sphere narrow-phase: {dt_us:.1} µs of processor time / call ({} contacts)",
         contacts.count
     );
     // Sanity: each call should produce at most a small handful of
@@ -96,16 +107,8 @@ fn bvh_accelerates_sphere_on_grid_mesh() {
         "expected ≤4 contacts, got {}",
         contacts.count
     );
-    // Performance gate: with BVH wired in, collide should be well
-    // under 200 µs per call in release. Debug builds are much noisier
-    // on this path (disabled inlining + bounds checks + unoptimised
-    // BVH traversal), so keep a wide debug budget and leave the tight
-    // regression signal to release/bench runs rather than making the
-    // default `make test` lane fail on machine-dependent wall time.
-    // The debug budget only needs to catch "BVH not wired at all"
-    // (a ~100× regression, tens of ms) — 6 ms proved too tight for
-    // shared CI runners (measured 7.5 ms on a hosted GitHub runner
-    // that passes comfortably on dev machines).
+    // Processor time per call with the tree in use; unoptimised builds get a wide budget that
+    // still catches a search of every triangle.
     let budget_us = if cfg!(debug_assertions) {
         20_000.0
     } else {
@@ -113,6 +116,6 @@ fn bvh_accelerates_sphere_on_grid_mesh() {
     };
     assert!(
         dt_us < budget_us,
-        "narrow phase too slow ({dt_us:.1} µs > {budget_us} µs); BVH may not be wired in"
+        "narrow phase too slow ({dt_us:.1} µs of processor time > {budget_us} µs); BVH may not be wired in"
     );
 }
