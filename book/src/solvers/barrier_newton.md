@@ -282,6 +282,13 @@ A pull runs through these threads at 52 m/s and the fastest node moves at
 not shown to be real: it sits in single sharp folds, 4 of 3280 threads are
 over 3%, and it grew with the finer mesh. A third mesh has not been run.
 
+**A box swinging in slack canvas.** A 3 kg box thrown at 1.6 m/s into a
+61 by 36 canvas between two bars, 4 s at 240 steps a second, swings 0.27 m to
+one side and 0.22 m to the other with a worst edge stretch of 6.3%. Its
+energy change over the start is at most −0.0028 J. That counts motion and
+height only, not what the stretched canvas stores, so it can show a gain but
+does not prove that none occurs.
+
 **ZOZO's `ppf-contact-solver`** handles the same questions differently.
 It projects every element Hessian (`eiganalysis-eps` 1e-2 guards the
 eigen-analysis when singular values are close), and has no residual
