@@ -631,7 +631,9 @@ The limits follow from the shape of the teeth and the springs of `k = 5e5 N/m` b
   torque times turn; both are read once a world step of 1/480 s, in which the swing's speed changes
   by up to 0.8 %. The swing starts at 11 deg, where a separate model of two bodies with a hard
   contact nearly settles: the wheel gives 35.0 to 36.2 mJ a swing for teeth from no rebound to
-  0.73 of their speed, at most 1.8 % off the friction. Finer steps do not bring that energy
+  0.73 of their speed, at most 1.8 % off the friction. With the 0.8 % of
+  reading that makes the limit of 2.6 %; the scene at its 16 substeps also stays within the
+  2.3 % of an earlier limit. Finer steps do not bring that energy
   closer to one value. A tooth pushes in a few separate knocks, and how much the last one gives
   depends on where it lands before the edge of the pallet; a small change of step or contact
   moves it. The teeth here do not rebound from a hard knock. Real steel does: it keeps 0.95 of
