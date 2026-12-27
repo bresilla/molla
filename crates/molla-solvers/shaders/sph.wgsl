@@ -773,6 +773,7 @@ struct Body {
 
 @group(3) @binding(5) var<storage, read_write> b_body:  array<Body>;
 @group(3) @binding(6) var<storage, read_write> b_local: array<vec4<f32>>;
+@group(3) @binding(8) var<storage, read_write> b_share: array<atomic<u32>>;
 
 const BODY_SIZE: u32 = 64u;
 
@@ -889,6 +890,125 @@ fn body_respond(@builtin(workgroup_id) w: vec3<u32>) {
     if (!(fast <= u.body_limit)) {
         b_body[k].free.z = 1.0;
     }
+}
+
+
+// Bodies one particle reaches beyond BODY_SLOTS are bounded together;
+// SHARE_SCALE is the fixed point of the bodies' shares in b_share, whose
+// last entry holds the share of bodies past the slots.
+const BODY_SLOTS: u32 = 4u;
+const SHARE_SCALE: f32 = 4096.0;
+
+// The coupled bodies in reach of a fluid particle: per body, the sum g of
+// its samples' V grad W and the sum h of their moments about its centre of
+// mass; past BODY_SLOTS bodies, the sum of every further sample's own norm.
+struct Reach {
+    ids: array<u32, BODY_SLOTS>,
+    g: array<vec3<f32>, BODY_SLOTS>,
+    h: array<vec3<f32>, BODY_SLOTS>,
+    count: u32,
+    over: f32,
+};
+
+// The impulse pair (g, h) on body k dotted with its free response to it.
+fn body_norm(k: u32, g: vec3<f32>, h: vec3<f32>) -> f32 {
+    return b_body[k].free.x * dot(g, g) + dot(h, b_body[k].inverse_inertia * h);
+}
+
+fn body_reach(i: u32) -> Reach {
+    var reach: Reach;
+    let xi = p_pos[i].xyz;
+    let c = cell_coord(xi);
+    for (var dz = -1; dz <= 1; dz = dz + 1) {
+        for (var dy = -1; dy <= 1; dy = dy + 1) {
+            for (var dx = -1; dx <= 1; dx = dx + 1) {
+                let cc = c + vec3<i32>(dx, dy, dz);
+                if (!in_grid(cc)) { continue; }
+                let cell = u32(cell_index(cc));
+                let cnt = min(atomicLoad(&g_count[cell]), u.max_per_cell);
+                for (var s = 0u; s < cnt; s = s + 1u) {
+                    let j = g_cell[cell * u.max_per_cell + s];
+                    if (j < u.body_first || j >= u.particle_count) { continue; }
+                    let rvec = xi - p_pos[j].xyz;
+                    let r = length(rvec);
+                    if (r >= 2.0 * u.h || r < 1e-7) { continue; }
+                    let k = bitcast<u32>(b_local[j].w);
+                    let g = (p_density[j] / u.rest_density) * kernel_grad_w(rvec, r);
+                    let h = cross(p_pos[j].xyz - b_body[k].com.xyz, g);
+                    var slot = reach.count;
+                    for (var q = 0u; q < reach.count; q = q + 1u) {
+                        if (reach.ids[q] == k) { slot = q; }
+                    }
+                    if (slot == reach.count && reach.count < BODY_SLOTS) {
+                        reach.ids[slot] = k;
+                        reach.count = reach.count + 1u;
+                    }
+                    if (slot < BODY_SLOTS) {
+                        reach.g[slot] = reach.g[slot] + g;
+                        reach.h[slot] = reach.h[slot] + h;
+                    } else {
+                        reach.over = reach.over + sqrt(max(body_norm(k, g, h), 0.0));
+                    }
+                }
+            }
+        }
+    }
+    return reach;
+}
+
+// The fluid-only diagonal dfsph_factor left, 0 where it found none.
+fn fluid_diagonal(i: u32) -> f32 {
+    return select(0.0, 1.0 / d_factor[i], d_factor[i] > 0.0);
+}
+
+@compute @workgroup_size(WORKGROUP_SIZE, 1, 1)
+fn body_share_clear(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x < arrayLength(&b_share)) { atomicStore(&b_share[gid.x], 0u); }
+}
+
+// Each coupled body's share of the diagonals in its reach: per particle,
+// the body's own term over the particle's diagonal with every own term,
+// summed in fixed point and rounded up.
+@compute @workgroup_size(WORKGROUP_SIZE, 1, 1)
+fn dfsph_body_share(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= u.n_fluid) { return; }
+    let reach = body_reach(i);
+    if (reach.count == 0u) { return; }
+    let over = u.mass * reach.over * reach.over;
+    var terms: array<f32, BODY_SLOTS>;
+    var own = over;
+    for (var q = 0u; q < reach.count; q = q + 1u) {
+        terms[q] = u.mass * body_norm(reach.ids[q], reach.g[q], reach.h[q]);
+        own = own + terms[q];
+    }
+    let whole = fluid_diagonal(i) + own;
+    if (!(whole > DFSPH_EPS)) { return; }
+    for (var q = 0u; q < reach.count; q = q + 1u) {
+        atomicAdd(&b_share[reach.ids[q]], u32(ceil(SHARE_SCALE * terms[q] / whole)));
+    }
+    if (over > 0.0) {
+        atomicAdd(&b_share[arrayLength(&b_share) - 1u], u32(ceil(SHARE_SCALE * over / whole)));
+    }
+}
+
+// The diagonal with the coupled bodies' response: the particle's own body
+// terms added, the whole scaled by one plus the shares of the bodies in its
+// reach and of the bodies past the slots.
+@compute @workgroup_size(WORKGROUP_SIZE, 1, 1)
+fn dfsph_body_factor(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= u.n_fluid) { return; }
+    let reach = body_reach(i);
+    if (reach.count == 0u) { return; }
+    var own = u.mass * reach.over * reach.over;
+    var shares = f32(atomicLoad(&b_share[arrayLength(&b_share) - 1u]));
+    for (var q = 0u; q < reach.count; q = q + 1u) {
+        own = own + u.mass * body_norm(reach.ids[q], reach.g[q], reach.h[q]);
+        shares = shares + f32(atomicLoad(&b_share[reach.ids[q]]));
+    }
+    let whole = (fluid_diagonal(i) + own) * (1.0 + shares / SHARE_SCALE);
+    d_factor[i] = select(0.0, 1.0 / whole, whole > DFSPH_EPS);
 }
 
 @compute @workgroup_size(1, 1, 1)
