@@ -2,12 +2,13 @@
 //! the uniform block [`View`].
 
 use super::*;
+use crate::render::exposure::EXPOSURE;
 use crate::render::video_capture::DOWNSAMPLE;
 use std::mem::offset_of;
 use wgpu::naga;
 
 /// File, text and bytes of the uniform buffer bound to the `Camera` of each shader.
-const SHADERS: [(&str, &str, Option<usize>); 6] = [
+const SHADERS: [(&str, &str, Option<usize>); 7] = [
     ("studio.wgsl", SHADER, Some(size_of::<View>())),
     (
         "studio_occlusion.wgsl",
@@ -18,6 +19,7 @@ const SHADERS: [(&str, &str, Option<usize>); 6] = [
     ("studio_spray.wgsl", spray::SHADER, Some(80)),
     ("studio_vapor.wgsl", vapor::SHADER, Some(80)),
     ("downsample.wgsl", DOWNSAMPLE, None),
+    ("exposure.wgsl", EXPOSURE, None),
 ];
 
 /// Name, byte offset and size of a member.

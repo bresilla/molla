@@ -68,6 +68,53 @@ The Makefile has one target per parity test family
 (`make test-gpu`, `make test-gpu P=molla-solvers T=featherstone_gpu_parity`, etc.) — each is just
 a `cargo test --features gpu --test <name> -- --ignored` invocation.
 
+### Every ignored test
+
+`make test-ignored` runs every ignored test of the workspace, the library
+tests included, without a hand-kept list. It builds each member's test
+targets once per feature set, reduced to the features the member defines,
+asks every test binary for `--ignored --list`, and adds the result to
+`target/ignored/plan.tsv` with the feature set of the binary. The sets, in
+order of preference (`FEATURE_ORDER`), are `gpu`, `gpu,resource-counters`,
+`gpu,lazy-paired-drift`, `gpu,native-lazy-geometry-drift`,
+`gpu,resource-counters,native-geometry-drift` and `gpu,russell`.
+`FEATURE_SETS` picks the sets one build adds; a rebuilt set replaces its own
+lines and keeps the others, so the sets can be built one at a time and the
+first runs can start on the plain `gpu` set.
+
+A test that compiles in several sets runs once, from the earliest set in
+that order. The drift backends change what the Featherstone kernels do, so a
+test that compiles in every set runs on the default drift backend only. That
+is a known gap of the full run, not coverage of the other backends: only the
+tests that exist in a drift set alone run on that backend.
+
+Each test then runs in its own process with its own time limit, and
+`target/ignored/results.tsv` gets one line per test: id, seconds, result
+and cause. The result is `pass`, `skipped`, `fail` or `timeout`. A test
+that returns early because an input, a feature or an adapter is missing
+must print `skipping: <reason>`; it is then counted as skipped instead of
+passed. A run skips the ids already in the results file, so it resumes
+after an interruption.
+
+```sh
+make test-ignored                                      # build, plan and run everything
+make test-ignored MODE=build                           # only the builds and the plan
+make test-ignored MODE=run BUDGET=840                  # the next tests that fit in 840 s
+make test-ignored MODE=run MATCH=molla-solvers/lib::   # one crate's library tests
+make test-ignored MODE=run TIMEOUTS='molla-solvers/lib::contact_response_gpu::position_tests=900'
+```
+
+`TIMEOUT` sets the default limit per test (600 s). `TIMEOUTS` raises it for
+ids with a given prefix: the cold pipeline of the
+`contact_response_gpu::position_tests` fault-path test takes about 400 s.
+`FIRST` names a file of ids to run before the others. No ignored test may
+need an environment variable that no recipe sets; capture directories are
+written only when their variable names one.
+
+`Engine::new_gpu` refuses a software adapter while a hardware one is
+listed, and prints the first software adapter a process uses. A run whose
+output says `molla: running on software adapter` was not a hardware run.
+
 ## Fixed seeds, deterministic inputs
 
 Parity tests use **fixed-seed inputs** to make failures

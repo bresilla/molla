@@ -1,7 +1,9 @@
+use crate::harness::outdoor::prism;
 use crate::harness::prelude::*;
-use crate::harness::sand::{GrainView, Sand, UMBER, about_z, seeds, surface_height};
+use crate::harness::sand::{GrainView, LAYERS, Sand, about_z, seeds, surface_height};
 use crate::harness::water::point;
 use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, SdfGrid};
+use std::collections::HashMap;
 
 pub const SPEC: Spec = Spec {
     name: "sand_excavator",
@@ -26,14 +28,23 @@ const LIFTED: f64 = BED + 0.2;
 /// Far end of the bed, out of the bucket's reach (m).
 const FAR: f64 = 1.23;
 const HALF_BUCKET: f64 = 0.25;
+/// Thickness of the plates at the cutting edges and away from them (m).
 const WALL: f64 = 0.036;
+const STOUT: f64 = 0.066;
+/// Distance from the mouth over which a side plate grows to `STOUT` (m).
+const TAPER: f64 = 0.1;
+/// Depth from the outer face of a plate counts this many times when it decides which way to push.
+const LEAN: f64 = 4.0;
+/// Sand that crosses the outline this close to an edge of the mouth went over it (m).
+const RIM: f64 = 0.03;
 /// Bucket profile from the top of its back plate to the lip, about the hinge pin.
-const PROFILE: [[f64; 2]; 6] = [
+const PROFILE: [[f64; 2]; 7] = [
     [-0.08, 0.02],
     [-0.19, -0.1],
     [-0.19, -0.24],
     [-0.1, -0.35],
     [0.05, -0.39],
+    [0.15, -0.3945],
     [0.27, -0.4],
 ];
 const LIP: Vec3 = Vec3::new(0.27, -0.4, 0.0);
@@ -52,6 +63,8 @@ const PATH: [[f64; 4]; 10] = [
 ];
 /// Time span over which the lifted load is weighed (s).
 const WEIGH: (f64, f64) = (7.0, 8.0);
+/// Time span over which the lifted bucket is watched for sand coming through its plates (s).
+const CARRY: (f64, f64) = (6.0, 9.4);
 const BOOM_FOOT: Vec3 = Vec3::new(2.35, 0.55, -0.12);
 const BOOM: f64 = 1.35;
 const STICK: f64 = 0.95;
@@ -73,6 +86,10 @@ struct Excavator {
     weighed: Vec<(f64, f64)>,
     /// Mass in the bucket and mass missing from the bed at the end of the weighing (kg).
     carried: Option<(f64, f64)>,
+    /// Last place inside the bucket of every grain not yet seen outside it, bucket frame.
+    held: HashMap<u32, Vec3>,
+    /// Mass that came through the plates of the lifted bucket (kg, half bucket).
+    leaked: f64,
 }
 
 /// Lip position and pitch at `t`: a monotone cubic through [`PATH`] with zero slope kept
@@ -128,19 +145,107 @@ fn inside(p: [f64; 2]) -> bool {
     odd
 }
 
-/// Signed distance to the bucket: the bent plate and two side plates.
+/// Nearest point of the bent plate in the side view: distance, signed height above its
+/// middle towards the outside, thickness there, and whether it is one of the plate's ends.
+fn plate(p: [f64; 2]) -> (f64, f64, f64, bool) {
+    let last = PROFILE.len() - 2;
+    let mut best = (f64::INFINITY, 0.0, WALL, false);
+    for i in 0..=last {
+        let (a, b) = (PROFILE[i], PROFILE[i + 1]);
+        let (ex, ey) = (b[0] - a[0], b[1] - a[1]);
+        let (px, py) = (p[0] - a[0], p[1] - a[1]);
+        let long = ex.hypot(ey);
+        let t = (px * ex + py * ey) / (long * long);
+        let end = (i == 0 && t < 0.0) || (i == last && t > 1.0);
+        let t = t.clamp(0.0, 1.0);
+        let d = (px - t * ex).hypot(py - t * ey);
+        if d < best.0 {
+            let out = (px * ey - py * ex).signum() * d;
+            best = (d, out, thick(i) + t * (thick(i + 1) - thick(i)), end);
+        }
+    }
+    best
+}
+
+/// Thickness of the bent plate at profile point `i`: `WALL` at both ends, `STOUT` between.
+fn thick(i: usize) -> f64 {
+    if i == 0 || i + 1 == PROFILE.len() {
+        WALL
+    } else {
+        STOUT
+    }
+}
+
+/// Thickness of a side plate at `p`, thin along the mouth.
+fn side_thick(p: [f64; 2]) -> f64 {
+    let mouth = segment(p, PROFILE[PROFILE.len() - 1], PROFILE[0]);
+    WALL + (STOUT - WALL) * (mouth / TAPER).min(1.0)
+}
+
+/// Signed distance to the bucket: the bent plate and two side plates, thickened to the
+/// outside. All but the outer fifth of a plate pushes back into the bucket.
 fn bucket(p: Vec3) -> f64 {
+    let lean = |out: f64| if out < 0.0 { LEAN * out } else { out };
     let q = [p.x, p.y];
-    let n = PROFILE.len();
-    let plate = (1..n)
-        .map(|i| segment(q, PROFILE[i - 1], PROFILE[i]))
-        .fold(f64::INFINITY, f64::min);
-    let shell = (plate - 0.5 * WALL).max(p.z.abs() - HALF_BUCKET);
-    let mouth = segment(q, PROFILE[n - 1], PROFILE[0]).min(plate);
+    let z = p.z.abs();
+    let (d, out, thickness, end) = plate(q);
+    let shell = if end {
+        d - 0.5 * WALL
+    } else {
+        (-out - 0.5 * WALL).max(lean(out + 0.5 * WALL - thickness))
+    };
+    let shell = shell.max(z - HALF_BUCKET);
+    let mouth = segment(q, PROFILE[PROFILE.len() - 1], PROFILE[0]).min(d);
     let outline = if inside(q) { -mouth } else { mouth };
-    let side =
-        (outline - 0.5 * WALL).max((p.z.abs() - HALF_BUCKET + 0.5 * WALL).abs() - 0.5 * WALL);
+    let inner = HALF_BUCKET - WALL;
+    let side = (outline - 0.5 * WALL)
+        .max(inner - z)
+        .max(lean(z - inner - side_thick(q)));
     shell.min(side)
+}
+
+/// Inner and outer corner of the bent plate at every profile point.
+fn plate_faces() -> Vec<[[f64; 2]; 2]> {
+    let n = PROFILE.len();
+    let normal = |i: usize| {
+        let (a, b) = (PROFILE[i], PROFILE[i + 1]);
+        let (ex, ey) = (b[0] - a[0], b[1] - a[1]);
+        let l = ex.hypot(ey);
+        [ey / l, -ex / l]
+    };
+    (0..n)
+        .map(|i| {
+            let (u, v) = (normal(i.max(1) - 1), normal(i.min(n - 2)));
+            let s = 1.0 + u[0] * v[0] + u[1] * v[1];
+            let m = [(u[0] + v[0]) / s, (u[1] + v[1]) / s];
+            [-0.5 * WALL, thick(i) - 0.5 * WALL]
+                .map(|h| [PROFILE[i][0] + h * m[0], PROFILE[i][1] + h * m[1]])
+        })
+        .collect()
+}
+
+/// Whether a grain that went from `a` inside the bucket to `b` outside it (bucket frame)
+/// passed through a plate and not over the edges of the mouth.
+fn through(a: Vec3, b: Vec3) -> bool {
+    let n = PROFILE.len();
+    let far = |p: [f64; 2]| {
+        let to = |q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
+        to(PROFILE[0]).min(to(PROFILE[n - 1])) > RIM
+    };
+    let at = |t: f64| [a.x + t * (b.x - a.x), a.y + t * (b.y - a.y)];
+    let t = (HALF_BUCKET - a.z.abs()) / (b.z.abs() - a.z.abs());
+    if b.z.abs() > HALF_BUCKET && inside(at(t)) {
+        return segment(at(t), PROFILE[n - 1], PROFILE[0]) > RIM;
+    }
+    let cross = |u: [f64; 2], v: [f64; 2], w: [f64; 2]| {
+        (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
+    };
+    let (p, q) = (at(0.0), at(1.0));
+    PROFILE.windows(2).any(|e| {
+        let (s, r) = (cross(e[0], e[1], p), cross(e[0], e[1], q));
+        let hit = s / (s - r);
+        s * r < 0.0 && cross(p, q, e[0]) * cross(p, q, e[1]) < 0.0 && far(at(hit))
+    })
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -153,7 +258,7 @@ fn build() -> Result<Box<dyn Scene>> {
     let spacing = cfg.particle_spacing();
     let mut sand = Sand::new(cfg, GranularMaterial::dry_sand())?;
     let sdf = sand.world.add_sdf(SdfGrid::from_fn(
-        [-0.3, -0.5, -0.34],
+        [-0.33, -0.51, -0.36],
         [0.38, 0.12, 0.1],
         0.01,
         |p| bucket(point(p.to_array())) as f32,
@@ -187,6 +292,8 @@ fn build() -> Result<Box<dyn Scene>> {
         draught: 0.0,
         weighed: Vec::new(),
         carried: None,
+        held: HashMap::new(),
+        leaked: 0.0,
     };
     scene.surface = scene.level(X);
     scene.far = scene.level((FAR, X.1));
@@ -222,41 +329,68 @@ impl Excavator {
         n as f64 * self.sand.grain_mass()
     }
 
+    /// Follow the grains that leave the bucket, and count those that came through a plate
+    /// while it is carried.
+    fn watch(&mut self) {
+        let (pin, pitch) = self.pose(self.time);
+        let back = Quat::from_rotation_z(-pitch);
+        let carried = (CARRY.0..CARRY.1).contains(&self.time);
+        let mass = self.sand.grain_mass();
+        for g in &self.sand.grains {
+            let p = back * (point(g.position) - pin);
+            let last = self.held.get(&g.id).copied();
+            let near = p.length() < 0.6;
+            if (!near && last.is_none()) || (near && bucket(p) <= 0.0) {
+                continue;
+            }
+            if near && inside([p.x, p.y]) && p.z.abs() < HALF_BUCKET - WALL {
+                self.held.insert(g.id, p);
+            } else if let Some(from) = last {
+                self.held.remove(&g.id);
+                if carried && through(from, p) {
+                    self.leaked += mass;
+                }
+            }
+        }
+    }
+
     fn draw_machine(&self, canvas: &mut Canvas) {
         let (pin, pitch) = self.pose(self.time);
         let turn = Quat::from_rotation_z(pitch);
         let shell = palette::CORAL;
         let at = |q: [f64; 2], z: f64| pin + turn * Vec3::new(q[0], q[1], z);
-        for pair in PROFILE.windows(2) {
-            let (a, b) = (
-                Vec3::new(pair[0][0], pair[0][1], 0.0),
-                Vec3::new(pair[1][0], pair[1][1], 0.0),
-            );
-            let along = b - a;
-            let pose = Transform::new(
-                pin + turn * ((a + b) * 0.5 - Vec3::Z * (0.5 * HALF_BUCKET)),
-                turn * Quat::from_rotation_z(along.y.atan2(along.x)),
-            );
-            canvas.cuboid(
-                pose,
-                Vec3::new(
-                    0.5 * along.length() + 0.4 * WALL,
-                    0.5 * WALL,
-                    0.5 * HALF_BUCKET,
-                ),
+        let faces = plate_faces();
+        let middle = Transform::new(pin - turn * Vec3::Z * (0.5 * HALF_BUCKET), turn);
+        for pair in faces.windows(2) {
+            prism(
+                canvas,
+                middle,
+                &[pair[0][0], pair[1][0], pair[1][1], pair[0][1]],
+                0.5 * HALF_BUCKET,
                 shell,
             );
         }
-        let centre = at([0.02, -0.2], -HALF_BUCKET + 0.5 * WALL);
-        for z in [-HALF_BUCKET, -HALF_BUCKET + WALL] {
-            for i in 0..PROFILE.len() {
-                let (a, b) = (PROFILE[i], PROFILE[(i + 1) % PROFILE.len()]);
-                canvas.quad(
-                    [at(a, z), at(b, z), at([0.02, -0.2], z), at(a, z)],
-                    centre,
-                    shell,
-                );
-            }
+        let n = PROFILE.len();
+        let heart = [0.02, -0.2];
+        let inner = HALF_BUCKET - WALL;
+        let outer = |q: [f64; 2]| -inner - side_thick(q);
+        let centre = at(heart, -HALF_BUCKET + 0.5 * WALL);
+        for i in 0..n {
+            let (a, b) = (PROFILE[i], PROFILE[(i + 1) % n]);
+            let fan = [at(a, -inner), at(b, -inner), at(heart, -inner)];
+            canvas.quad([fan[0], fan[1], fan[2], fan[2]], centre, shell);
+            let fan = [at(a, outer(a)), at(b, outer(b)), at(heart, outer(heart))];
+            canvas.quad([fan[0], fan[1], fan[2], fan[2]], centre, shell);
+            canvas.quad(
+                [
+                    at(a, -inner),
+                    at(b, -inner),
+                    at(b, outer(b)),
+                    at(a, outer(a)),
+                ],
+                centre,
+                shell,
+            );
         }
         let shoulder = Vec3::new(pin.x, pin.y, BOOM_FOOT.z);
         let reach = BOOM_FOOT - shoulder;
@@ -313,6 +447,9 @@ impl Scene for Excavator {
         self.time += dt;
         let wrench = self.sand.world.read_wrenches()?[0];
         self.draught = -2.0 * f64::from(wrench.force[0]);
+        if self.time >= CARRY.0 - 0.5 {
+            self.watch();
+        }
         let load = self.load();
         if (WEIGH.0..WEIGH.1).contains(&self.time) {
             self.weighed
@@ -347,7 +484,7 @@ impl Scene for Excavator {
         self.sand.draw_grains(
             canvas,
             GrainView {
-                colors: &[palette::SAND, UMBER],
+                colors: &LAYERS,
                 hidden: &[[0, 0], [0, 1], [1, 0], [2, 0]],
                 ..Default::default()
             },
@@ -387,6 +524,12 @@ impl Scene for Excavator {
             ),
             Check::at_least("sand lifted", 2.0 * load, 40.0, "kg"),
             Check::at_most(
+                "sand through the plates while carried of the lifted",
+                100.0 * self.leaked / load,
+                0.5,
+                "%",
+            ),
+            Check::at_most(
                 "grains lost",
                 self.grains.abs_diff(self.sand.grains.len()) as f64,
                 0.0,
@@ -419,5 +562,39 @@ mod tests {
         assert!(bucket(Vec3::new(-0.19, -0.17, 0.0)) < 0.0);
         assert!(bucket(Vec3::new(0.0, -0.2, HALF_BUCKET - 0.5 * WALL)) < 0.0);
         assert!(bucket(Vec3::new(0.3, 0.1, 0.0)) > 0.1);
+    }
+
+    #[test]
+    fn a_plate_pushes_inward_until_its_outer_fifth() {
+        let floor = |depth: f64| bucket(Vec3::new(0.0, -0.3767 + 0.5 * WALL - depth, 0.0));
+        assert!(
+            floor(0.3 * STOUT) < floor(0.15 * STOUT) && floor(0.7 * STOUT) < floor(0.3 * STOUT)
+        );
+        assert!(floor(0.95 * STOUT) > floor(0.8 * STOUT) && floor(1.2 * STOUT) > 0.0);
+        let lip = |y: f64| bucket(Vec3::new(LIP.x, LIP.y + y, 0.0));
+        assert!(lip(0.6 * WALL) > 0.0 && lip(-0.6 * WALL) > 0.0 && lip(0.0) < 0.0);
+        let side = |z: f64| bucket(Vec3::new(-0.05, -0.2, -z));
+        assert!(side(HALF_BUCKET - WALL + 0.7 * STOUT) < side(HALF_BUCKET - WALL + 0.3 * STOUT));
+        assert!(side(HALF_BUCKET - WALL + 1.1 * STOUT) > 0.0);
+    }
+
+    #[test]
+    fn only_sand_that_went_through_a_plate_counts_as_leaked() {
+        let heart = Vec3::new(0.0, -0.3, 0.0);
+        assert!(through(heart, Vec3::new(0.0, -0.45, 0.0)));
+        assert!(through(heart, Vec3::new(-0.27, -0.2, 0.0)));
+        assert!(through(
+            Vec3::new(0.0, -0.3, -0.2),
+            Vec3::new(0.0, -0.3, -0.3)
+        ));
+        assert!(!through(
+            Vec3::new(0.2, -0.3, 0.0),
+            Vec3::new(0.32, -0.36, 0.0)
+        ));
+        assert!(!through(heart, Vec3::new(0.3, 0.0, 0.0)));
+        assert!(!through(
+            Vec3::new(0.25, -0.37, 0.0),
+            Vec3::new(0.262, -0.43, 0.0)
+        ));
     }
 }

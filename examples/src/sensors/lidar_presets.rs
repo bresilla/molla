@@ -13,7 +13,7 @@ use std::collections::{HashSet, VecDeque};
 pub const SPEC: Spec = Spec {
     name: "lidar_presets",
     about: "Six laser scanners measure the same hall from one mast, each with its own scan pattern.",
-    look_for: "the 3D cloud goes through the sensors one by one, coloured by the light that returns, so walls that reflect more stand out; the pictures show the scan of the sensor on the mast, whose rows lie as its datasheet says: evenly spread, or dense near the horizon; the last sensor draws a flower that fills in over ten scans.",
+    look_for: "the 3D cloud goes through the sensors one by one, coloured by the light that returns, so walls that reflect more stand out; the pictures show the scan of the sensor on the mast, whose rows lie as its data sheet says: evenly spread, or dense near the horizon; the last sensor draws a flower that fills in over ten scans.",
     view: View::Orbit {
         start: camera([0.0, 1.2, 0.0], 21.0, 0.5, 0.65),
         rate: 0.03,
@@ -46,9 +46,8 @@ const COLOUR_RANGE: f64 = 10.0;
 const CYCLE: f64 = 2.0;
 const POINTS_DRAWN: usize = 5000;
 
-/// Name, channels, columns per turn and top and bottom beam elevation (deg) of a datasheet.
+/// Channels, columns per turn and top and bottom beam elevation (deg) of a datasheet.
 struct Sheet {
-    name: &'static str,
     channels: u32,
     columns: u32,
     elevation: (f64, f64),
@@ -56,31 +55,26 @@ struct Sheet {
 
 const SPINNING: [Sheet; 5] = [
     Sheet {
-        name: "Ouster OS0-32, 1024 x 10 Hz",
         channels: 32,
         columns: 1024,
         elevation: (45.0, -45.0),
     },
     Sheet {
-        name: "Ouster OS1-64, 1024 x 10 Hz",
         channels: 64,
         columns: 1024,
         elevation: (22.5, -22.5),
     },
     Sheet {
-        name: "Ouster OS2-32, 2048 x 10 Hz",
         channels: 32,
         columns: 2048,
         elevation: (11.25, -11.25),
     },
     Sheet {
-        name: "Velodyne HDL-64E S2, 10 Hz",
         channels: 64,
         columns: 2083,
         elevation: (2.0, -24.8),
     },
     Sheet {
-        name: "Velodyne VLS-128, 10 Hz",
         channels: 128,
         columns: 1876,
         elevation: (15.0, -25.0),
@@ -346,13 +340,13 @@ impl Presets {
                 };
                 let (az, el) = bearing(out.pulse_direction(pulse));
                 let far = out.hits[i as usize].t / COLOUR_RANGE;
-                distance.push((az, el, panel::turbo(far)));
+                distance.push((az, el, panel::nearness(far)));
                 brightness.push((az, el, panel::turbo(out.intensity[i as usize])));
             }
             let (hi, lo) = sheet.elevation;
             let radius = (PANEL.1 / sheet.channels as usize / 3).clamp(1, 3);
             for (title, dots) in [
-                ("distance all around the mast, blue near, red far", distance),
+                ("distance all around the mast, red = near", distance),
                 ("light that returns, blue little, red much", brightness),
             ] {
                 self.panels.push(Panel::scatter(
@@ -473,17 +467,14 @@ impl Scene for Presets {
         for p in &self.panels {
             canvas.panel(p.clone());
         }
+        let place = format!("scanner {} of {}", shown + 1, self.clouds.len());
         canvas.text(match SPINNING.get(shown) {
-            Some(s) => format!("{}: {} rows", s.name, s.channels),
-            None => "Livox Mid-40, 10 Hz".to_string(),
+            Some(s) => format!("{place}: {} rows, {RATE:.0} turns a second", s.channels),
+            None => format!("{place}: one beam that draws a flower"),
         });
         canvas.text(format!(
             "{} points in one scan",
             grouped(self.returns[shown])
-        ));
-        canvas.text(format!(
-            "calculation within {:.3} mm of exact",
-            1e3 * self.stats.wall_error
         ));
     }
 
@@ -524,13 +515,13 @@ impl Scene for Presets {
                 "",
             ),
             Check::at_most(
-                "Mid-40 largest pulse angle off its axis",
+                "last scanner: largest pulse angle off its axis",
                 s.cone_angle,
                 0.5 * ROSETTE_FOV + CONE_TOLERANCE,
                 "deg",
             ),
             Check::at_least(
-                "Mid-40 cells covered by 10 frames over one frame",
+                "last scanner: cells covered by 10 frames over one frame",
                 s.coverage.unwrap_or(0.0),
                 3.0,
                 "",

@@ -68,6 +68,7 @@ pub const TOPICS: &[(&str, &[Entry])] = &[
     ("joints", crate::joints::EXAMPLES),
     ("contact", crate::contact::EXAMPLES),
     ("vehicles", crate::vehicles::EXAMPLES),
+    ("engines", crate::engines::EXAMPLES),
     ("rods", crate::rods::EXAMPLES),
     ("cloth", crate::cloth::EXAMPLES),
     ("soft", crate::soft::EXAMPLES),

@@ -1,4 +1,4 @@
-//! Driveline of a wheeled machine: engine torque curve, automatic clutch,
+//! Driveline of a wheeled machine: engine, automatic clutch,
 //! torque converter or hydrostatic transmission, gearbox, a tree of open,
 //! locked or limited-slip differentials, a power take-off, threshold ABS and
 //! Ackermann steering geometry.
@@ -6,6 +6,7 @@
 //! Speeds are in rad/s, torques in N·m and inertias in kg·m². Wheel speeds and
 //! torques are signed positive in the forward rolling direction.
 
+use crate::engine_model::{EngineModel, EngineRun};
 use molla_math::Real;
 
 /// Piecewise-linear curve over a nonnegative increasing abscissa: engine
@@ -72,7 +73,7 @@ impl Engine {
         throttle * fuel - (1.0 - throttle) * self.drag * speed.max(0.0)
     }
 
-    fn validate(&self) -> Result<(), &'static str> {
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
         let finite = [self.inertia, self.idle, self.redline, self.drag];
         if finite.iter().any(|v| !v.is_finite()) || self.inertia <= 0.0 || self.drag < 0.0 {
             return Err("engine inertia must be positive and drag nonnegative");
@@ -448,7 +449,7 @@ impl DiffNode {
 /// optional PTO.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Driveline {
-    pub engine: Engine,
+    pub engine: EngineModel,
     pub coupling: Coupling,
     pub gearbox: Gearbox,
     pub diff: DiffNode,
@@ -456,9 +457,13 @@ pub struct Driveline {
 }
 
 /// Driveline state carried between steps.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DrivelineState {
     pub engine_speed: Real,
+    /// Mean crank torque of the engine over the last step, before its loads.
+    pub engine_torque: Real,
+    /// State of the engine beside its speed.
+    pub engine: EngineRun,
     pub gear: Gear,
     pub automatic: bool,
     pub since_shift: Real,
@@ -473,9 +478,11 @@ pub struct DrivelineState {
 }
 
 impl DrivelineState {
-    pub fn idling(engine: &Engine, gear: Gear, automatic: bool) -> Self {
+    pub fn idling(engine: &EngineModel, gear: Gear, automatic: bool) -> Self {
         Self {
-            engine_speed: engine.idle,
+            engine_speed: engine.idle(),
+            engine_torque: 0.0,
+            engine: engine.start(),
             gear,
             automatic,
             since_shift: 0.0,
@@ -533,11 +540,13 @@ impl Driveline {
         let ratio = self.gearbox.ratio(state.gear);
         let eta = self.gearbox.efficiency;
         let carrier = self.diff.branch(wheels);
-        let engine = &self.engine;
+        let speed = state.engine_speed;
+        let drive = self.engine.advance(&mut state.engine, speed, throttle, dt);
+        state.engine_torque = drive.torque;
         let crank = Crank {
-            speed: state.engine_speed,
-            inertia: engine.inertia,
-            torque: engine.torque(state.engine_speed, throttle),
+            speed,
+            inertia: drive.inertia,
+            torque: drive.torque,
         };
         let pto = self.pto.zip(pto);
         let loads = self.crank_loads(state, crank, pto, ratio, carrier, dt);

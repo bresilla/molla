@@ -1,4 +1,6 @@
 use crate::harness::prelude::*;
+use crate::harness::sheet::{Area, Sheet};
+use crate::harness::tone;
 use molla_geometry::hydroelastic::{
     HydroelasticConfig, HydroelasticContact, SurfaceSample, compute_hydroelastic_contact,
     sample_sphere_surface,
@@ -11,10 +13,10 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "soft_press",
-    about: "Three rigid dies press into elastic pads. The charts show the pressure under each one.",
+    about: "Three rigid dies press into elastic pads. The maps show the pressure under each one.",
     look_for: "the patch grows from a dot, a line and a ring as the load steps up; bright means high pressure.",
     view: View::Orbit {
-        start: camera([0.0, 0.92, 0.25], 3.7, -0.25, 0.55),
+        start: camera([0.0, 0.85, 0.0], 5.0, -0.25, 0.5),
         rate: 0.045,
     },
     seconds: 13.0,
@@ -36,8 +38,11 @@ const HOLD: f64 = 3.0;
 const RAMP: f64 = 1.0;
 const START_GAP: f64 = 0.05;
 const TILES: usize = 48;
-/// Half width of the pressure chart in front of each pad.
-const CHART: f64 = 0.28;
+/// Size of a tile (m), and the tiles across the middle of a pad that its map shows.
+const TILE: f64 = 2.0 * PAD.x / TILES as f64;
+const SHOWN: usize = 36;
+/// Pressure at the bright end of the colours (Pa).
+const TOP: f64 = 0.075 * MODULUS;
 const SUBSTEPS: usize = 16;
 /// Least depth at which the force is compared with the closed form (m).
 const MEASURED: f64 = 0.01;
@@ -314,72 +319,44 @@ impl SoftPress {
         Ok(())
     }
 
-    /// Pad surface with its dent and a chart of it in front, coloured by the pressure samples that fall in each tile.
-    fn draw_pad(&self, canvas: &mut Canvas, s: &Station) {
-        let cell = 2.0 * PAD.x / TILES as f64;
-        let tile = |v: f64| (((v + PAD.x) / cell) as usize).min(TILES - 1);
+    /// Mean pressure of the samples in each tile of the pad surface, none where it is free (Pa).
+    fn pressures(s: &Station) -> Vec<Option<f64>> {
+        let tile = |v: f64| (((v + PAD.x) / TILE) as usize).min(TILES - 1);
         let mut sums = vec![(0.0, 0usize); TILES * TILES];
         for c in &s.patch {
             let p = c.point - s.pad.position;
             let slot = &mut sums[tile(p.z) * TILES + tile(p.x)];
             *slot = (slot.0 + c.pressure, slot.1 + 1);
         }
+        sums.into_iter()
+            .map(|(sum, n)| (n > 0).then(|| sum / n as f64))
+            .collect()
+    }
+
+    /// Pad surface with its dent, coloured by the pressure in each tile.
+    fn draw_pad(&self, canvas: &mut Canvas, s: &Station) {
         let depth = self.depth(s).max(0.0);
-        let top = 0.075 * MODULUS;
-        let ramp = [
-            palette::mix(palette::SKY, palette::GRAPHITE, 0.45),
-            palette::VIOLET,
-            palette::CORAL,
-            palette::AMBER,
-            palette::IVORY,
-        ];
         let corner = |i: usize, j: usize| {
-            let (x, z) = (i as f64 * cell - PAD.x, j as f64 * cell - PAD.z);
+            let (x, z) = (i as f64 * TILE - PAD.x, j as f64 * TILE - PAD.z);
             let y = PAD_TOP - s.die.dent(x, z, depth);
             Vec3::new(s.pad.position.x + x, y, z)
         };
-        let chart = s.pad.position + Vec3::new(0.0, 0.5 * CHART - PAD.y + 0.02, 0.74);
-        let down = Vec3::new(0.0, -0.5, 0.75f64.sqrt());
-        let normal = Vec3::X.cross(-down);
-        let across = |i: usize, j: usize| {
-            let (u, v) = (i as f64 * cell - PAD.x, j as f64 * cell - PAD.z);
-            chart + (Vec3::X * u + down * v) * (CHART / PAD.z) + normal * 0.012
-        };
-        canvas.cuboid(
-            Transform::new(chart, Quat::from_rotation_arc(Vec3::Y, normal)),
-            Vec3::new(CHART + 0.02, 0.01, CHART + 0.02),
-            palette::IVORY,
-        );
-        for j in 0..TILES {
-            for i in 0..TILES {
-                let (sum, n) = sums[j * TILES + i];
-                let color = if n == 0 {
-                    ramp[0]
-                } else {
-                    let t = 1.0 + (sum / n as f64 / top).clamp(0.0, 1.0) * 2.999;
-                    palette::mix(ramp[t as usize], ramp[t as usize + 1], t.fract())
-                };
-                let q = [
-                    corner(i, j),
-                    corner(i + 1, j),
-                    corner(i + 1, j + 1),
-                    corner(i, j + 1),
-                ];
-                canvas.quad(q, s.pad.position - Vec3::Y, color);
-                let q = [
-                    across(i, j),
-                    across(i + 1, j),
-                    across(i + 1, j + 1),
-                    across(i, j + 1),
-                ];
-                canvas.quad(q, chart - normal, color);
-            }
+        for (k, pressure) in Self::pressures(s).into_iter().enumerate() {
+            let (i, j) = (k % TILES, k / TILES);
+            let q = [
+                corner(i, j),
+                corner(i + 1, j),
+                corner(i + 1, j + 1),
+                corner(i, j + 1),
+            ];
+            canvas.quad(q, s.pad.position - Vec3::Y, tint(pressure));
         }
+        let side = tint(None);
         let lower = PAD.y - 0.0375;
         canvas.cuboid(
             Transform::from_translation(s.pad.position - Vec3::Y * (PAD.y - lower)),
             Vec3::new(PAD.x, lower, PAD.z),
-            ramp[0],
+            side,
         );
         for (x, z) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
             let half = Vec3::new(
@@ -388,9 +365,75 @@ impl SoftPress {
                 if z == 0.0 { PAD.z } else { 0.002 },
             );
             let at = s.pad.position + Vec3::new(x * PAD.x, 0.0, z * PAD.z);
-            canvas.cuboid(Transform::from_translation(at), half, ramp[0]);
+            canvas.cuboid(Transform::from_translation(at), half, side);
         }
     }
+
+    /// The pressure on each pad seen from above, and the colour scale.
+    fn maps(&self) -> Panel {
+        let mut sheet = Sheet::default();
+        let edge = SHOWN * 11;
+        let skip = (TILES - SHOWN) / 2;
+        let cell = |k: usize| (40 + (k % 2) * (edge + 44), 44 + (k / 2) * (edge + 78));
+        for (k, (s, name)) in self
+            .stations
+            .iter()
+            .zip(["ball", "bar", "ring"])
+            .enumerate()
+        {
+            let (x, y) = cell(k);
+            let tiles = Self::pressures(s);
+            let shown: Vec<_> = (0..SHOWN * SHOWN)
+                .map(|n| tint(tiles[(n / SHOWN + skip) * TILES + n % SHOWN + skip]))
+                .collect();
+            let area = Area(x, y, edge, edge);
+            sheet.image(area, (SHOWN, SHOWN), &shown);
+            sheet.outline(area, tone::FRAME);
+            let peak = s.patch.iter().map(|c| c.pressure).fold(0.0, f64::max);
+            let title = format!("{name}: highest {:4.1} kPa", peak * 1e-3);
+            sheet.text(x, y - 28, title, tone::INK);
+            let patch: f64 = s.patch.iter().map(|c| c.area).sum();
+            let size = format!(
+                "{:4.1} mm deep, {:3.0} cm2 touching",
+                self.depth(s).max(0.0) * 1e3,
+                patch * 1e4
+            );
+            sheet.text(x, y + edge + 8, size, tone::INK);
+        }
+        let (x, y) = cell(3);
+        let (wide, tall) = (56, edge - 60);
+        let colours: Vec<_> = (0..tall)
+            .map(|k| tint(Some(TOP * (1.0 - (k as f64 + 0.5) / tall as f64))))
+            .collect();
+        let bar = Area(x + 90, y, wide, tall);
+        sheet.image(bar, (1, tall), &colours);
+        sheet.outline(bar, tone::FRAME);
+        for step in 0..=3 {
+            let part = f64::from(step) / 3.0;
+            let at = y as f64 + tall as f64 * (1.0 - part);
+            let text = format!("{:2.0} kPa", part * TOP * 1e-3);
+            sheet.text(x + 90 + wide + 14, at as usize - 10, text, tone::INK);
+        }
+        sheet.fill(Area(x + 90, y + tall + 24, wide, 24), tint(None));
+        let free = (x + 90 + wide + 14, y + tall + 26);
+        sheet.text(free.0, free.1, "not touching", tone::INK);
+        sheet.into_panel("Pressure on each pad, from above")
+    }
+}
+
+/// Colour of a pressure on a pad, or of a spot nothing touches.
+fn tint(pressure: Option<f64>) -> Color32 {
+    let ramp = [
+        palette::VIOLET,
+        palette::CORAL,
+        palette::AMBER,
+        palette::IVORY,
+    ];
+    let Some(p) = pressure else {
+        return palette::mix(palette::SKY, palette::GRAPHITE, 0.45);
+    };
+    let t = (p / TOP).clamp(0.0, 1.0) * 2.999;
+    palette::mix(ramp[t as usize], ramp[t as usize + 1], t.fract())
 }
 
 impl Scene for SoftPress {
@@ -404,8 +447,8 @@ impl Scene for SoftPress {
     fn draw(&self, canvas: &mut Canvas) {
         let table = PAD_TOP - 2.0 * PAD.y;
         canvas.cuboid(
-            Transform::from_translation(Vec3::new(0.0, 0.5 * table, 0.28)),
-            Vec3::new(1.5, 0.5 * table, 0.74),
+            Transform::from_translation(Vec3::new(0.0, 0.5 * table, 0.0)),
+            Vec3::new(1.5, 0.5 * table, 0.44),
             palette::IVORY,
         );
         let beam = 1.62;
@@ -469,21 +512,19 @@ impl Scene for SoftPress {
             );
             canvas.cylinder(shoulder, bracket, 0.03, palette::IVORY);
         }
+        let row = |name: &str, force: &dyn Fn(&Station) -> f64| {
+            let n: Vec<_> = self.stations.iter().map(force).collect();
+            format!("{name}  {:7.1}  {:7.1}  {:7.1} N", n[0], n[1], n[2])
+        };
         canvas.text(format!(
-            "{:6.1} N load   force N   closed form   depth mm   patch cm2",
+            "load {:6.1} N    ball      bar     ring",
             load(self.time)
         ));
-        for (s, name) in self.stations.iter().zip(["ball", "bar ", "ring"]) {
-            let depth = self.depth(s).max(0.0);
-            let area: f64 = s.patch.iter().map(|c| c.area).sum();
-            canvas.text(format!(
-                "{name}           {:7.1}   {:11.1}   {:8.2}   {:9.0}",
-                s.force,
-                s.die.force(depth),
-                depth * 1e3,
-                area * 1e4
-            ));
-        }
+        canvas.text(row("pads push back", &|s| s.force));
+        canvas.text(row("formula       ", &|s| {
+            s.die.force(self.depth(s).max(0.0))
+        }));
+        canvas.panel(self.maps());
     }
 
     fn sample(&self) -> Result<Sample> {

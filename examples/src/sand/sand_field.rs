@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand, draw_tray};
+use crate::harness::sand::{GrainView, LAYERS, Sand, draw_tray};
 use molla_granular::{BodyId, DrivenWheel, GranularConfig, GranularMaterial, MaterialId};
 
 pub const SPEC: Spec = Spec {
@@ -174,7 +174,15 @@ impl Scene for Field {
                 false,
                 palette::VIOLET,
             );
-            self.sand.draw(canvas, f64::from(CELL), &LAYERS);
+            self.sand.draw_grains(
+                canvas,
+                GrainView {
+                    colors: &LAYERS,
+                    hidden: &[[1, 0]],
+                    detail: 2,
+                    ..Default::default()
+                },
+            );
         });
         let mut centre = Vec3::ZERO;
         for &id in &self.wheels {

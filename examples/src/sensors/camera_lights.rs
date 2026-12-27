@@ -1,4 +1,4 @@
-use super::{compared, grid_start};
+use super::grid_start;
 use crate::harness::follow::passing;
 use crate::harness::prelude::*;
 use molla_compute::Engine;
@@ -28,7 +28,7 @@ const IMAGE: (u32, u32) = (912, 452);
 /// Picture size the least number of shadowed pixels is counted for.
 const COUNTED: f64 = 224.0 * 140.0;
 const RANGE: f32 = 40.0;
-const AMBIENT: Vec3 = Vec3::new(0.12, 0.12, 0.14);
+const AMBIENT: Vec3 = Vec3::new(0.36, 0.36, 0.38);
 const GROUND: Vec3 = Vec3::new(0.78, 0.76, 0.72);
 const LAMP_ORBIT: (f64, f64, f64) = (2.1, 1.4, 8.0);
 const SPOT_HEIGHT: f64 = 4.5;
@@ -71,13 +71,13 @@ fn lights(t: f64, shadows: bool) -> CameraLights {
     let spot_at = Vec3::new(0.0, SPOT_HEIGHT, 0.0);
     let mut list = [
         CameraLight::directional(Vec3::new(-0.5, -0.8, -0.3), Vec3::new(0.3, 0.3, 0.27)),
-        CameraLight::point(lamp, Vec3::new(1.0, 0.72, 0.42) * 4.0),
+        CameraLight::point(lamp, Vec3::new(1.0, 0.72, 0.42) * 1.6),
         CameraLight::spot(
             spot_at,
             target - spot_at,
             SPOT_CONE.0,
             SPOT_CONE.1,
-            Vec3::new(0.45, 0.7, 1.0) * 26.0,
+            Vec3::new(0.45, 0.7, 1.0) * 18.0,
         ),
     ];
     for light in &mut list {
@@ -376,8 +376,8 @@ impl Scene for Lights {
         for p in &self.panels {
             canvas.panel(p.clone());
         }
-        canvas.text("sun from above, circling lamp (amber), sweeping spot (blue)");
-        canvas.text(compared(self.reference_pixels, self.reference_misses));
+        canvas.text("amber: circling lamp");
+        canvas.text("blue:  sweeping spot");
     }
 
     fn sample(&self) -> Result<Sample> {

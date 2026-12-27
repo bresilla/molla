@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand, slope};
+use crate::harness::sand::{GrainView, LAYERS, Sand, slope};
 use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId};
 
 pub const SPEC: Spec = Spec {
@@ -7,7 +7,7 @@ pub const SPEC: Spec = Spec {
     about: "Layered sand drains through a slot in the floor of a silo.",
     look_for: "funnel flow above the slot and a steady discharge rate near the Beverloo law W = C rho sqrt(g) D^(3/2).",
     view: View::Orbit {
-        start: camera([0.0, 0.2, 0.015], 0.95, 0.25, 0.12),
+        start: camera([-0.04, 0.185, 0.015], 0.68, 0.25, 0.12),
         rate: 0.03,
     },
     seconds: 6.0,
@@ -139,14 +139,15 @@ impl Scene for Silo {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        let mut solid = Vec::new();
         for c in self.sand.world.colliders() {
             if let ColliderShape::Box { half_extents: h } = c.shape {
                 let p = c.position.map(f64::from);
-                canvas.cuboid(
-                    Transform::from_translation(Vec3::new(p[0], p[1], 0.5 * f64::from(DEPTH))),
-                    Vec3::new(f64::from(h[0]), f64::from(h[1]), 0.5 * f64::from(DEPTH)),
-                    palette::AMBER,
-                );
+                let pose =
+                    Transform::from_translation(Vec3::new(p[0], p[1], 0.5 * f64::from(DEPTH)));
+                let half = Vec3::new(f64::from(h[0]), f64::from(h[1]), 0.5 * f64::from(DEPTH));
+                canvas.cuboid(pose, half, palette::AMBER);
+                solid.push((pose, half));
             }
         }
         let h = 0.5 * f64::from(PLATE + PLATE_THICKNESS + FILL + 0.02);
@@ -166,7 +167,15 @@ impl Scene for Silo {
             Vec3::new(f64::from(HALF_WIDTH) + 0.008, h, 0.004),
             palette::mix(palette::STEEL, palette::SKY, 0.35),
         );
-        self.sand.draw(canvas, f64::from(CELL), &LAYERS);
+        self.sand.draw_grains(
+            canvas,
+            GrainView {
+                colors: &LAYERS,
+                hidden: &[[1, 0]],
+                solid: &solid,
+                ..Default::default()
+            },
+        );
         canvas.text(format!("sand drained {:6.2} kg", self.below()));
     }
 
