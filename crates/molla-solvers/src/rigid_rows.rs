@@ -68,6 +68,9 @@ pub struct RowSolveStats {
     /// Steps of angularly limited Ball and D6 joints whose end rate turns
     /// more than half a turn over the step.
     pub aliased: usize,
+    /// Contact groups whose last round of friction caps still moved a binding cap by more than
+    /// 0.1 % of the largest.
+    pub unsettled_caps: usize,
     /// Substeps whose impact response did not converge and whose impacting
     /// articulations were corrected by the resting rows instead.
     pub stalled_impacts: usize,
@@ -90,6 +93,7 @@ impl Default for RowSolveStats {
             converged: true,
             stalled: 0,
             aliased: 0,
+            unsettled_caps: 0,
             stalled_impacts: 0,
             scaled_stops: 0,
             drastic_stop_scalings: 0,
@@ -107,6 +111,7 @@ impl RowSolveStats {
         self.converged &= other.converged;
         self.stalled += other.stalled;
         self.aliased += other.aliased;
+        self.unsettled_caps += other.unsettled_caps;
         self.stalled_impacts += other.stalled_impacts;
         self.scaled_stops += other.scaled_stops;
         self.drastic_stop_scalings += other.drastic_stop_scalings;
