@@ -294,6 +294,49 @@ fn bundle_breaks_near_the_bending_strength_of_green_beech() {
 }
 
 #[test]
+fn branch_thrown_at_the_ground_shatters_without_gaining_energy() {
+    let grain = Grain {
+        scatter: 0.16,
+        ..beech()
+    };
+    let weave = bundle(2, 0.013, Vec3::new(0.7, 0.9, 0.2), 0.2, grain, false);
+    let mut model = weave.model.clone();
+    for i in 0..model.fibers().len() as u64 {
+        let mut motion = model.fiber(i).unwrap().motion;
+        motion.pose.position += Vec3::Y * 0.12;
+        motion.linear_velocity = Vec3::new(4.0, -14.0, 0.0);
+        model.set_motion(i, motion).unwrap();
+    }
+    let mut solver = ExplicitStrands::new(&model, ExplicitConfig::default()).unwrap();
+    let energy = |solver: &ExplicitStrands| -> [f64; 2] {
+        let motions = solver.motions();
+        let cells = model.fibers().iter().zip(&motions);
+        let each = cells.map(|(f, m)| {
+            let turn = m.pose.rotation.conjugate() * m.angular_velocity;
+            let spin = 0.5 * turn.dot(f.mass.inertia * turn);
+            let slide = 0.5 * f.mass.mass * m.linear_velocity.length_squared();
+            slide + spin + f.mass.mass * 9.81 * m.pose.position.y
+        });
+        let speeds = motions.iter().map(|m| m.linear_velocity.length());
+        [each.sum(), speeds.fold(0.0, f64::max)]
+    };
+    let [start, _] = energy(&solver);
+    let mut last = start;
+    let mut fastest: f64 = 0.0;
+    while solver.time() < 0.25 {
+        solver.advance(100).unwrap();
+        let [now, speed] = energy(&solver);
+        fastest = fastest.max(speed);
+        assert!(now < start * 1.01, "{now} J from {start} J");
+        last = now;
+    }
+    let torn = solver.damage().iter().filter(|&&d| d >= 1.0).count();
+    eprintln!("{torn} bonds torn, fastest cell {fastest:.1} m/s, energy {start:.1} to {last:.1} J");
+    assert!(torn > 50);
+    assert!(fastest < 30.0, "{fastest}");
+}
+
+#[test]
 fn dropped_bundle_comes_to_rest_on_the_ground() {
     let weave = bundle(1, 0.02, Vec3::new(0.7, 0.35, 0.0), 0.1, beech(), false);
     let mut model = weave.model.clone();
@@ -382,20 +425,26 @@ mod gpu {
             ..beech()
         };
         let weave = bundle(2, 0.012, Vec3::X * 0.9, 0.06, grain, true);
-        let mut cpu = ExplicitStrands::new(&weave.model, ExplicitConfig::default()).unwrap();
-        let mut gpu =
-            GpuExplicitStrands::new(&engine, &weave.model, ExplicitConfig::default()).unwrap();
+        let config = ExplicitConfig {
+            ground_height: Some(-0.12),
+            ..Default::default()
+        };
+        let mut cpu = ExplicitStrands::new(&weave.model, config).unwrap();
+        let mut gpu = GpuExplicitStrands::new(&engine, &weave.model, config).unwrap();
         let cells = tip(&weave, 0.9, 0.2);
         let mut loads = vec![CellLoad::default(); weave.model.fibers().len()];
-        for &i in &cells {
-            loads[i].force = -Vec3::Y * (1500.0 / cells.len() as f64);
-            loads[i].air = Vec3::Z * 20.0;
-            loads[i].drag = 0.01;
-        }
-        cpu.set_loads(&loads).unwrap();
-        gpu.set_loads(&engine, &loads).unwrap();
         let mut torn = [0, 0];
-        for round in 0..60 {
+        for round in 0..100 {
+            if round == 0 || round == 40 {
+                let push = if round == 0 { 400.0 } else { 12000.0 };
+                for &i in &cells {
+                    loads[i].force = -Vec3::Y * (push / cells.len() as f64);
+                    loads[i].air = Vec3::Z * 20.0;
+                    loads[i].drag = 0.01;
+                }
+                cpu.set_loads(&loads).unwrap();
+                gpu.set_loads(&engine, &loads).unwrap();
+            }
             cpu.advance(50).unwrap();
             gpu.advance(&engine, 50).unwrap();
             let state = gpu.read(&engine).unwrap();
@@ -409,6 +458,9 @@ mod gpu {
             torn = [count(&cpu.damage()), count(&state.damage)];
             if round % 10 == 9 {
                 eprintln!("step {}: gap {gap:.2e} m, torn {torn:?}", 50 * (round + 1));
+            }
+            if round < 40 {
+                assert_eq!(torn, [0, 0]);
             }
             if torn == [0, 0] {
                 assert!(gap < 2e-6, "gap {gap} in round {round}");

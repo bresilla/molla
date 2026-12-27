@@ -127,7 +127,7 @@ impl GpuExplicitStrands {
             .collect();
         let count = cells.len();
         let table = (2 * count).next_power_of_two().max(64) as u32;
-        let program = engine.cached_gpu_program("strands-explicit-v2", ExplicitProgram::new)?;
+        let program = engine.cached_gpu_program("strands-explicit-v3", ExplicitProgram::new)?;
         engine.checked_gpu_setup(|device| {
             let storage = wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_SRC

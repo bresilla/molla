@@ -42,7 +42,7 @@ struct LinkLoad { force: vec4<f32>, torque0: vec4<f32>, torque1: vec4<f32> }
 @group(0) @binding(7) var<storage, read_write> link_states: array<LinkState>;
 @group(0) @binding(8) var<storage, read_write> link_loads: array<LinkLoad>;
 @group(0) @binding(9) var<storage, read_write> grid: array<atomic<u32>>; // heads, then chain
-@group(0) @binding(10) var<storage, read_write> pairs: array<u32>; // count and cells, per cell
+@group(0) @binding(10) var<storage, read_write> pairs: array<u32>; // count + 256 * crowd, then cells
 @group(0) @binding(11) var<storage, read_write> status: array<atomic<u32>>; // faults, fullest list
 
 const END: u32 = 0xffffffffu;
@@ -94,6 +94,9 @@ fn closest(gap: vec3<f32>, u: vec3<f32>, v: vec3<f32>) -> vec2<f32> {
 
 struct Touch { force: vec3<f32>, arm0: vec3<f32>, arm1: vec3<f32>, slip: vec3<f32>, on: bool }
 
+// Cells near enough to press on cell i at the last search.
+fn crowd(i: u32) -> u32 { return pairs[i * (params.counts.w + 1u)] >> 8u; }
+
 // Penalty contact of two capsules, with a sliding spring when `spring` is set.
 fn touch(a: u32, b: u32, reach: f32, slip: vec3<f32>, spring: bool) -> Touch {
     var result: Touch;
@@ -107,7 +110,8 @@ fn touch(a: u32, b: u32, reach: f32, slip: vec3<f32>, spring: bool) -> Touch {
     result.arm0 = u * st.x + 0.5 * apart; result.arm1 = v * st.y - 0.5 * apart;
     let slide = states[b].velocity.xyz + cross(states[b].omega.xyz, result.arm1)
         - states[a].velocity.xyz - cross(states[a].omega.xyz, result.arm0);
-    let stiffness = params.contact.x / weight; let damping = params.contact.y / weight;
+    let spread = weight * max(0.5 * f32(max(crowd(a), crowd(b))), 1.0);
+    let stiffness = params.contact.x / spread; let damping = params.contact.y / spread;
     let normal = dot(slide, n);
     let push = max(stiffness * (reach - distance) - damping * normal, 0.0);
     let across = slide - n * normal; let limit = params.ground.z * push;
@@ -202,7 +206,7 @@ fn integrate(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if params.relax.w > 0.0 {
         let slot = i * (params.counts.w + 1u);
-        for (var k = 1u; k <= pairs[slot]; k++) {
+        for (var k = 1u; k <= (pairs[slot] & 255u); k++) {
             let j = pairs[slot + k];
             let t = touch(min(i, j), max(i, j), cells[i].more.x + cells[j].more.x, vec3<f32>(0.0), false);
             if !t.on { continue; }
@@ -286,13 +290,22 @@ fn joined(a: u32, b: u32) -> bool {
     return false;
 }
 
+// Whether two cells may come to touch before the next search.
+fn near(i: u32, other: u32, touching: f32, u: vec3<f32>) -> bool {
+    let speed = distance(states[i].velocity.xyz, states[other].velocity.xyz);
+    let reach = touching + 1.5 * speed * params.contact.w
+        + 0.15 * min(cells[i].inverse1.w, cells[other].inverse1.w);
+    let gap = between(i, other); let v = half_axis(other); let st = closest(gap, u, v);
+    return length(gap + v * st.y - u * st.x) < reach;
+}
+
 @compute @workgroup_size(64)
 fn find_pairs(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= params.counts.x { return; }
     let most = params.counts.w; let slot = i * (most + 1u);
     let home = box_of(states[i].center.xyz); let u = half_axis(i);
-    var found: array<u32, 32>; var count = 0u; var seen = 0u;
+    var found: array<u32, 48>; var count = 0u; var seen = 0u;
     for (var n = 0; n < 27; n++) {
         let place = home + vec3<i32>(n % 3 - 1, (n / 3) % 3 - 1, n / 9 - 1);
         var j = atomicLoad(&grid[bucket(place)]);
@@ -300,12 +313,7 @@ fn find_pairs(@builtin(global_invocation_id) id: vec3<u32>) {
             let other = j; j = atomicLoad(&grid[params.counts.z + 1u + j]);
             if other == i || inverse_mass(i) + inverse_mass(other) == 0.0
                 || any(box_of(states[other].center.xyz) != place) { continue; }
-            let speed = distance(states[i].velocity.xyz, states[other].velocity.xyz);
-            let reach = cells[i].more.x + cells[other].more.x + 1.5 * speed * params.contact.w
-                + 0.15 * min(cells[i].inverse1.w, cells[other].inverse1.w);
-            let gap = between(i, other); let v = half_axis(other);
-            let st = closest(gap, u, v);
-            if length(gap + v * st.y - u * st.x) >= reach || joined(i, other) { continue; }
+            if !near(i, other, cells[i].more.x + cells[other].more.x, u) || joined(i, other) { continue; }
             seen++;
             var at = min(count, most - 1u);
             if count == most && found[at] < other { continue; }
@@ -314,6 +322,11 @@ fn find_pairs(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     atomicMax(&status[1], seen);
-    pairs[slot] = count;
+    for (var k = edges[i]; k < edges[i + 1u]; k++) {
+        let edge = edges[params.counts.x + 1u + k]; let link = links[edge / 2u];
+        let other = select(link.cells.x, link.cells.y, edge % 2u == 0u);
+        if link_states[edge / 2u].slip.w >= 1.0 && near(i, other, link.anchor1.w, u) { seen++; }
+    }
+    pairs[slot] = count + (seen << 8u);
     for (var k = 0u; k < count; k++) { pairs[slot + 1u + k] = found[k]; }
 }

@@ -144,8 +144,10 @@ pub(super) const BOND_DAMPING: Real = 0.2;
 /// Squared step times contact frequency, and the contact damping per step.
 pub(super) const CONTACT_STIFFNESS: Real = 0.03;
 pub(super) const CONTACT_DAMPING: Real = 0.12;
+/// Contacts on one cell from which on they share the stiffness of this many.
+const CROWD: Real = 2.0;
 /// Most neighbours without a bond that one cell keeps contact with.
-pub(super) const NEIGHBORS: usize = 24;
+pub(super) const NEIGHBORS: usize = 48;
 
 /// Cell quantities the step reads; lengths are measured from the centre of mass.
 #[derive(Clone, Debug)]
@@ -506,6 +508,8 @@ pub struct ExplicitStrands {
     states: Vec<CellState>,
     links: Vec<LinkState>,
     loads: Vec<CellLoad>,
+    /// Cells near enough to press on each cell at the last search.
+    crowd: Vec<usize>,
     time: Real,
 }
 
@@ -516,6 +520,7 @@ impl ExplicitStrands {
             states: start_states(model, &lattice),
             links: start_links(model),
             loads: vec![CellLoad::default(); lattice.cells.len()],
+            crowd: vec![0; lattice.cells.len()],
             lattice,
             config,
             time: 0.0,
@@ -569,7 +574,10 @@ impl ExplicitStrands {
     /// Take `steps` steps. Pairs of cells that may touch are searched once, at the start.
     pub fn advance(&mut self, steps: usize) -> Result<()> {
         let pairs = if self.config.contacts {
-            self.neighbors(steps as Real * self.lattice.step)
+            let horizon = steps as Real * self.lattice.step;
+            let (pairs, crowd) = self.neighbors(horizon).into_iter().unzip();
+            self.crowd = crowd;
+            pairs
         } else {
             vec![Vec::new(); self.states.len()]
         };
@@ -587,7 +595,16 @@ impl ExplicitStrands {
         Ok(())
     }
 
-    fn neighbors(&self, horizon: Real) -> Vec<Vec<usize>> {
+    /// Whether two cells may come to touch within `horizon`.
+    fn near(&self, i: usize, j: usize, touching: Real, horizon: Real) -> bool {
+        let (a, b) = (&self.lattice.cells[i], &self.lattice.cells[j]);
+        let speed = self.states[i].velocity.distance(self.states[j].velocity);
+        let reach = touching + 1.5 * speed * horizon + 0.15 * a.radius.min(b.radius);
+        self.lattice.axis_gap(&self.states, i, j).length() < reach
+    }
+
+    /// Cells without a bond near each cell, and how many cells may press on it in all.
+    fn neighbors(&self, horizon: Real) -> Vec<(Vec<usize>, usize)> {
         let grid = Grid::new(&self.states, self.lattice.span * 1.25);
         (0..self.states.len())
             .into_par_iter()
@@ -599,18 +616,23 @@ impl ExplicitStrands {
                     if i == j || cell.inverse_mass + other.inverse_mass == 0.0 {
                         return;
                     }
-                    let speed = self.states[i].velocity.distance(self.states[j].velocity);
-                    let margin = 1.5 * speed * horizon + 0.15 * cell.radius.min(other.radius);
-                    let reach = cell.reach + other.reach + margin;
-                    if self.lattice.axis_gap(&self.states, i, j).length() < reach
+                    if self.near(i, j, cell.reach + other.reach, horizon)
                         && !self.lattice.joined(i, j)
                     {
                         found.push(j);
                     }
                 });
                 found.sort_unstable();
+                let edges = self.lattice.starts[i] as usize..self.lattice.starts[i + 1] as usize;
+                let torn = self.lattice.edges[edges].iter().filter(|&&edge| {
+                    let k = edge as usize / 2;
+                    let link = &self.lattice.links[k];
+                    let other = link.cells[1 - edge as usize % 2];
+                    self.links[k].damage >= 1.0 && self.near(i, other, link.touch, horizon)
+                });
+                let crowd = found.len() + torn.count();
                 found.truncate(NEIGHBORS);
-                found
+                (found, crowd)
             })
             .collect()
     }
@@ -640,8 +662,10 @@ impl ExplicitStrands {
         let arms = [u * s + half, v * t - half];
         let slide = sb.velocity + sb.omega.cross(arms[1]) - sa.velocity - sa.omega.cross(arms[0]);
         let dt = self.lattice.step;
-        let stiffness = CONTACT_STIFFNESS / (weight * dt * dt);
-        let damping = CONTACT_DAMPING / (weight * dt);
+        let crowd = self.crowd[a].max(self.crowd[b]) as Real;
+        let spread = weight * (crowd / CROWD).max(1.0);
+        let stiffness = CONTACT_STIFFNESS / (spread * dt * dt);
+        let damping = CONTACT_DAMPING / (spread * dt);
         let normal = slide.dot(n);
         let push = (stiffness * (touch - distance) - damping * normal).max(0.0);
         let across = slide - n * normal;
