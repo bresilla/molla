@@ -140,6 +140,39 @@ impl GranularCoupling {
         sand: &mut GranularWorld,
         dt: f64,
     ) -> Result<()> {
+        self.step_with(rigid, sand, dt, |world, h| world.step(h))
+    }
+
+    /// Like [`GranularCoupling::step`], but `advance` moves the rigid world over each exchange,
+    /// so that a driveline, a hydraulic motor or any other drive can act within it. The world
+    /// already carries the load of the medium then. `advance` may split the given time into
+    /// smaller steps, and must move the world by all of it.
+    ///
+    /// ```rust,ignore
+    /// ground.wake()?;
+    /// coupling.step_with(&mut world, ground.world_mut(), dt, |world, h| {
+    ///     vehicle.apply(world, input, h)?;
+    ///     world.step_with_forces(
+    ///         h,
+    ///         |_, _| false,
+    ///         |_, state, h, wrenches| vehicle.drive(state, h, wrenches),
+    ///     )
+    /// })?;
+    /// ground.rest()?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails if `advance` fails or moves the world by another time. The medium has finished the
+    /// exchange by then and the rigid world has not, so the two no longer belong together:
+    /// restore both before going on.
+    pub fn step_with(
+        &mut self,
+        rigid: &mut RigidWorld,
+        sand: &mut GranularWorld,
+        dt: f64,
+        mut advance: impl FnMut(&mut RigidWorld, f64) -> Result<()>,
+    ) -> Result<()> {
         if !(dt.is_finite() && dt > 0.0) {
             return Err(Error::Solver(format!(
                 "invalid granular coupling step {dt}"
@@ -177,11 +210,18 @@ impl GranularCoupling {
                 sum.force += force / f64::from(self.exchanges);
                 sum.torque += torque / f64::from(self.exchanges);
             }
-            let stepped = rigid.step(h);
+            let begun = rigid.time();
+            let stepped = advance(rigid, h);
             for (body, undo) in applied {
                 rigid.scene.add_body_wrench_with_wake(body, undo, false)?;
             }
             stepped?;
+            let moved = rigid.time() - begun;
+            if (moved - h).abs() > 1e-9 * (h + rigid.time()) {
+                return Err(Error::Solver(format!(
+                    "the rigid world moved by {moved} s in an exchange of {h} s"
+                )));
+            }
             for (i, (link, &id)) in self.links.iter().zip(&self.proxies).enumerate() {
                 self.carried[i] = carried_load(rigid, sand, link, id, before[i], gravity, h)?;
             }

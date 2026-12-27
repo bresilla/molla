@@ -161,7 +161,7 @@ impl CoupledStep<'_> {
         world.distance_stamp = None;
         world.reaction_stamp = None;
         world.publish_step(run, true)?;
-        world.finish_step(next);
+        world.finish_step(next, self.dt);
         Ok(())
     }
 }

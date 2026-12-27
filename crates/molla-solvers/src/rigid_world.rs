@@ -88,6 +88,8 @@ pub struct RigidWorld {
     row_totals: crate::rigid_rows::RowTotals,
     break_events: Vec<JointBreakEvent>,
     completed_steps: u64,
+    /// Sum of the completed steps, s.
+    time: Real,
     /// Counts the steps whose contacts became current.
     contact_epoch: u64,
     islands: Mutex<Option<CachedIslands>>,
@@ -154,6 +156,7 @@ impl RigidWorld {
             row_totals: crate::rigid_rows::RowTotals::default(),
             break_events: Vec::new(),
             completed_steps: 0,
+            time: 0.0,
             contact_epoch: 0,
             islands: Mutex::new(None),
             joint_islands: None,
@@ -434,13 +437,14 @@ impl RigidWorld {
             .checked_add(1)
             .ok_or_else(|| Error::Solver("runtime step counter overflow".into()))?;
         self.step_filtered_inner(dt, excluded)?;
-        self.finish_step(next);
+        self.finish_step(next, dt);
         Ok(())
     }
 
     /// Count a step that has reached `next`; the row totals take CPU steps only.
-    pub(crate) fn finish_step(&mut self, next: u64) {
+    pub(crate) fn finish_step(&mut self, next: u64, dt: Real) {
         self.completed_steps = next;
+        self.time += dt;
         #[cfg(feature = "gpu")]
         if self.gpu.is_some() {
             return;
@@ -450,6 +454,11 @@ impl RigidWorld {
 
     pub fn completed_steps(&self) -> u64 {
         self.completed_steps
+    }
+
+    /// Time the world has moved since it was made, s.
+    pub fn time(&self) -> Real {
+        self.time
     }
 
     fn step_filtered_inner(
@@ -519,7 +528,7 @@ impl RigidWorld {
             .checked_add(1)
             .ok_or_else(|| Error::Solver("runtime step counter overflow".into()))?;
         self.step_with_forces_entry(dt, excluded, forces)?;
-        self.finish_step(next);
+        self.finish_step(next, dt);
         Ok(())
     }
 

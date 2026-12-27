@@ -546,3 +546,96 @@ fn spinning_wheel_and_sand_keep_their_momentum() {
         "{lost} lost, {grains} gained"
     );
 }
+
+/// A wheel that spins about its axle over a block of damp sand without gravity.
+fn spinning_rig(engine: &molla_compute::Engine) -> (GranularWorld, RigidWorld, BodyHandle) {
+    let mut cfg = GranularConfig::new([0.0; 3], [0.6, 0.5, 0.3]);
+    cfg.cell_size = CELL as f32;
+    cfg.gravity = [0.0; 3];
+    let mut sand = GranularWorld::new(engine, cfg, GranularMaterial::damp_sand()).unwrap();
+    let (low, high) = ([0.15, 0.1, 0.05], [0.45, 0.2, 0.25]);
+    sand.spawn_box(low, high, MaterialId(0), 0, [0.0; 3])
+        .unwrap();
+    let mut rigid = RigidWorld::new().unwrap();
+    rigid.scene.set_gravity(Vec3::ZERO).unwrap();
+    let hub = loaded_wheel(&mut rigid, Vec3::new(0.3, 0.252, 0.15), 0.3, 0.0);
+    let turn = molla_math::SpatialVector::new(Vec3::Y * -0.5, Vec3::Z * -30.0);
+    rigid.scene.set_body_velocity(hub, turn).unwrap();
+    (sand, rigid, hub)
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn a_drive_that_answers_the_grains_keeps_the_wheel_turning() {
+    let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
+    let (mut sand, mut rigid, hub) = spinning_rig(&engine);
+    let links = vec![wheel_link(hub)];
+    let mut coupling = GranularCoupling::new(&rigid, &mut sand, links, EXCHANGES).unwrap();
+    let axle = rigid.scene.body_index(hub).unwrap().index();
+    let (mut answered, mut asked) = (0.0, 0.0);
+    for _ in 0..8 {
+        coupling
+            .step_with(&mut rigid, &mut sand, FRAME, |world, h| {
+                for _ in 0..3 {
+                    world.step_with_forces(
+                        h / 3.0,
+                        |_, _| false,
+                        |_, _, h, wrenches| {
+                            answered += h * wrenches[axle].angular.z;
+                            wrenches[axle].angular.z = 0.0;
+                            Ok(())
+                        },
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        asked += FRAME * coupling.load(0).unwrap().torque.z;
+    }
+    let spin = rigid.scene.body_velocity(hub).unwrap().angular.z;
+    println!(
+        "the grains put {asked:.6} N m s on the axle, the drive felt {answered:.6}; spin {spin:.4}"
+    );
+    assert!(asked.abs() > 1e-3, "the wheel never touched the sand");
+    assert!((answered / asked - 1.0).abs() < 1e-6);
+    assert!((spin + 30.0).abs() < 1e-3);
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn stepping_the_world_oneself_changes_nothing() {
+    let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
+    let run = |own: bool| {
+        let (mut sand, mut rigid, hub) = spinning_rig(&engine);
+        let links = vec![wheel_link(hub)];
+        let mut coupling = GranularCoupling::new(&rigid, &mut sand, links, EXCHANGES).unwrap();
+        for _ in 0..4 {
+            if own {
+                coupling.step_with(&mut rigid, &mut sand, FRAME, |world, h| world.step(h))
+            } else {
+                coupling.step(&mut rigid, &mut sand, FRAME)
+            }
+            .unwrap();
+        }
+        let twist = rigid.scene.body_velocity(hub).unwrap();
+        (twist.linear.to_array(), twist.angular.to_array())
+    };
+    let plain = run(false);
+    assert_eq!(plain, run(false), "the same run differs from itself");
+    assert_eq!(plain, run(true));
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn a_drive_that_loses_time_is_refused() {
+    let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
+    let (mut sand, mut rigid, hub) = spinning_rig(&engine);
+    let links = vec![wheel_link(hub)];
+    let mut coupling = GranularCoupling::new(&rigid, &mut sand, links, 1).unwrap();
+    let short = coupling.step_with(&mut rigid, &mut sand, 1e-3, |world, h| world.step(0.5 * h));
+    let reason = short.unwrap_err().to_string();
+    assert!(
+        reason.contains("0.0005") && reason.contains("0.001"),
+        "{reason}"
+    );
+}
