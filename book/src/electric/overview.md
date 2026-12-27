@@ -62,6 +62,21 @@ gear.
 
 ## How well it fits
 
+## Several machines on one battery
+
+A `Machine` is an inverter and a motor without a battery. Turned by its shaft with a negative pedal it
+is a generator. A `Line` is one battery that any number of machines and sources share:
+
+```rust
+let mut drawn = -stack_power;                       // a source counts as negative
+let supply = line.supply(&line_state, drawn, dt);   // voltage, and the power left for this machine
+let step = machine.advance(&mut state, supply, pedal, speed, dt);
+let step = line.step(&mut line_state, &[stack_power], &[step.power], dt);
+```
+
+In every step sources + battery + missing - refused = loads. An empty battery leaves power `missing`,
+a full one leaves power `refused`; whoever steers the machines has to act on both.
+
 The constants come from published measurements. The tests `measured_cell`, `measured_motor` and
 `predicted` print every number.
 
