@@ -988,3 +988,146 @@ fn hydrostatic_is_validated_clamps_its_stroke_and_idles_in_neutral() {
 #[cfg(feature = "combustion")]
 #[path = "combustion_tests.rs"]
 mod combustion;
+
+/// A heavy vehicle at full engine torque changes down against a load that would stop it at once.
+/// Returns the lowest and the last road speed over the speed before, and the energy lost since
+/// the change over the work of the engine.
+fn change_down(coupling: Coupling, open: Real) -> [Real; 3] {
+    let mut line = driveline(DiffNode::axle(Differential::Locked, 0, 1));
+    line.engine = Engine {
+        curve: TorqueCurve::new(vec![[0.0, 290.0], [400.0, 290.0]]).unwrap(),
+        inertia: 1.0,
+        idle: 80.0,
+        redline: 400.0,
+        drag: 0.0,
+    }
+    .into();
+    line.coupling = coupling;
+    line.gearbox.forward = vec![6.0, 5.0];
+    line.gearbox.final_drive = 18.0;
+    line.gearbox.efficiency = 1.0;
+    let mut state = DrivelineState::idling(&line.engine, Gear::Forward(2), false);
+    state.engine_speed = 180.0;
+    let (inertia, load) = (1800.0, -0.5 * 270.0 * 90.0);
+    let mut wheels = [shaft(2.0, inertia, load); 2];
+    let dt = 1.0 / 960.0;
+    let run = |state: &mut DrivelineState, wheels: &mut [WheelShaft; 2]| {
+        let mut torques = [0.0; 2];
+        line.step(state, 1.0, wheels, None, dt, &mut torques);
+        let speeds = advance(&wheels[..], &torques, dt);
+        for (w, speed) in wheels.iter_mut().zip(speeds) {
+            w.speed = speed;
+        }
+    };
+    for _ in 0..200 {
+        run(&mut state, &mut wheels);
+    }
+    let before = wheels[0].speed;
+    let stored = |s: &DrivelineState, w: &[WheelShaft; 2]| {
+        0.5 * s.engine_speed.powi(2) + inertia * w[0].speed.powi(2)
+    };
+    let (mut lowest, mut lost, mut work) = (before, stored(&state, &wheels), 0.0);
+    for i in 0..1920 {
+        let away = (i as Real) * dt < open;
+        state.gear = if away {
+            Gear::Neutral
+        } else {
+            Gear::Forward(1)
+        };
+        let was = state.engine_speed;
+        run(&mut state, &mut wheels);
+        let turned = 0.5 * (was + state.engine_speed) * dt;
+        work += state.engine_torque * turned;
+        lost += state.engine_torque * turned + 2.0 * load * wheels[0].speed * dt;
+        lowest = lowest.min(wheels[0].speed);
+    }
+    lost -= stored(&state, &wheels);
+    [lowest / before, wheels[0].speed / before, lost / work]
+}
+
+#[test]
+fn powershift_keeps_a_loaded_vehicle_moving_through_a_change_down() {
+    let clutch = Clutch {
+        stiffness: 400.0,
+        capacity: 900.0,
+        engage: [90.0, 130.0],
+    };
+    let shifted = change_down(
+        Coupling::Powershift(Powershift {
+            clutch,
+            hold: 0.7,
+            swap: 0.1,
+            patience: 1.0,
+        }),
+        0.0,
+    );
+    let dry = change_down(Coupling::Clutch(clutch), 0.5);
+    println!("powershift {shifted:?}, clutch open for half a second {dry:?}");
+    assert!(shifted[0] > 0.6, "{shifted:?}");
+    assert!(dry[0] < 0.0, "{dry:?}");
+    assert!((0.0..0.2).contains(&shifted[2]), "{shifted:?}");
+}
+
+#[test]
+fn powershift_drives_like_a_clutch_between_changes() {
+    let clutch = Clutch {
+        stiffness: 400.0,
+        capacity: 900.0,
+        engage: [90.0, 130.0],
+    };
+    let mut line = driveline(DiffNode::axle(Differential::Open, 0, 1));
+    let run = |line: &Driveline| {
+        let mut state = DrivelineState::idling(&line.engine, Gear::Forward(1), false);
+        let mut wheels = [shaft(0.0, 60.0, -200.0); 2];
+        for _ in 0..500 {
+            let mut torques = [0.0; 2];
+            line.step(&mut state, 0.8, &wheels, None, 2e-3, &mut torques);
+            let speeds = advance(&wheels, &torques, 2e-3);
+            wheels[0].speed = speeds[0];
+            wheels[1].speed = speeds[1];
+        }
+        (state.engine_speed, wheels[0].speed)
+    };
+    line.coupling = Coupling::Clutch(clutch);
+    let plain = run(&line);
+    line.coupling = Coupling::Powershift(Powershift {
+        clutch,
+        hold: 0.7,
+        swap: 0.1,
+        patience: 1.0,
+    });
+    assert_eq!(plain, run(&line));
+}
+
+#[test]
+fn geared_axle_turns_faster_and_passes_the_power_on() {
+    const FASTER: Real = 1.3;
+    let axle = |l, r| Box::new(DiffNode::axle(Differential::Locked, l, r));
+    let diff = DiffNode::new(
+        Differential::Locked,
+        Output::Geared(FASTER, axle(0, 1)),
+        Output::Diff(axle(2, 3)),
+    );
+    let mut wheels = [
+        shaft(6.5, 3.0, -40.0),
+        shaft(6.5, 3.0, -40.0),
+        shaft(5.0, 5.0, -90.0),
+        shaft(5.0, 5.0, -90.0),
+    ];
+    let dt = 1e-3;
+    for _ in 0..200 {
+        let carrier = diff.branch(&wheels);
+        let mut torques = [0.0; 4];
+        diff.distribute(500.0, &wheels, dt, &mut torques);
+        let given: Real = wheels.iter().zip(torques).map(|(w, t)| w.speed * t).sum();
+        assert!((given / (500.0 * carrier.speed) - 1.0).abs() < 1e-9);
+        let speeds = advance(&wheels, &torques, dt);
+        for (w, speed) in wheels.iter_mut().zip(speeds) {
+            w.speed = speed;
+        }
+        assert!((wheels[0].speed / wheels[2].speed / FASTER - 1.0).abs() < 1e-9);
+    }
+    // Torque less loads, over the inertia seen by the carrier.
+    let rate = (500.0 - 80.0 * FASTER - 180.0) / (6.0 * FASTER * FASTER + 10.0);
+    assert!((wheels[2].speed - 5.0 - 0.2 * rate).abs() < 1e-9);
+}
