@@ -398,6 +398,10 @@ impl Scene for DebrisNet {
         canvas.text(format!("stage pushed on    {:6.1} mm/s", push(self.stage)));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.world) && self.net.points().iter().all(|p| p.is_finite()),

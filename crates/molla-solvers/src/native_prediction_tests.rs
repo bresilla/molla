@@ -311,7 +311,8 @@ fn native_prediction_drift_gpu_contract() {
         let after = device.get_internal_counters().hal;
         assert_eq!(allocations.finish().observations, 0);
         let transfers = transfers.finish();
-        assert_eq!(transfers.upload_bytes, 48);
+        // The Featherstone uniform block has eleven words.
+        assert_eq!(transfers.upload_bytes, 11 * 4);
         assert_eq!(transfers.readback_bytes, 0);
         assert!(!transfers.overflowed);
         let dispatches = dispatches.finish();

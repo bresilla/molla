@@ -559,6 +559,10 @@ impl Scene for Annotated {
         canvas.text("lower picture: moving things stand out from the yard");
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.world),

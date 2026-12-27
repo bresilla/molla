@@ -204,7 +204,7 @@ fn pushed_stack_residual(crates: usize, sink: f64, factor: f64) -> f64 {
             .unwrap_or_else(|e| panic!("crates={crates} sink={sink} step={step}: {e}"));
         let stats = world.row_stats();
         assert!(
-            stats.converged,
+            stats.converged(),
             "crates={crates} sink={sink} factor={factor} step={step}: {stats:?}"
         );
         solves += stats.solves;

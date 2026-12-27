@@ -183,7 +183,8 @@ fn build() -> Result<Box<dyn Scene>> {
     Ok(Box::new(scene))
 }
 
-fn smooth(u: f64) -> f64 {
+pub fn smooth(u: f64) -> f64 {
+    let u = u.clamp(0.0, 1.0);
     u * u * (3.0 - 2.0 * u)
 }
 
@@ -199,14 +200,14 @@ impl DieselPto {
     fn gas(&self) -> Result<&EngineState> {
         match &self.state.engine {
             EngineRun::Cylinders(state) => Ok(state),
-            EngineRun::Curve => Err("the engine has no cylinders".into()),
+            _ => Err("the engine has no cylinders".into()),
         }
     }
 
     fn gas_mut(&mut self) -> Result<&mut EngineState> {
         match &mut self.state.engine {
             EngineRun::Cylinders(state) => Ok(state),
-            EngineRun::Curve => Err("the engine has no cylinders".into()),
+            _ => Err("the engine has no cylinders".into()),
         }
     }
 
@@ -635,6 +636,10 @@ impl Scene for DieselPto {
                 1e-3 * self.load * PTO.ratio * PTO.efficiency * self.shaft
             )
         });
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

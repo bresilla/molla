@@ -455,6 +455,10 @@ impl Scene for Boat {
         canvas.text(format!("hull heaves every  {heave} s"));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: self.fluid.water.finite() && rigid::finite(&self.world),

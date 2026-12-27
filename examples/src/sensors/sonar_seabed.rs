@@ -555,6 +555,9 @@ impl Scene for Survey {
         canvas.panel(self.sheet());
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: self.sand.iter().all(|l| l.is_finite()),

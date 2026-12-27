@@ -37,6 +37,7 @@ pub mod water;
 use crate::render::draw::Camera;
 pub use checks::{Check, Sample};
 pub use look::Canvas;
+use molla_solvers::RowTotals;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -63,9 +64,9 @@ pub struct Limits {
     /// Budget of stepping one run (s), process CPU time or wall time for GPU scenes, counted
     /// after the build returns.
     pub budget: f64,
-    /// Wall-time budget of the build (s).
+    /// Budget of the build (s), process CPU time or wall time for GPU scenes.
     pub build_budget: f64,
-    /// Wall time a CPU-budgeted run may take, as a multiple of `budget`, before it halts with
+    /// Wall time a CPU-budgeted run or build may take, as a multiple of its budget, before it halts with
     /// CPU time to spare. GPU scenes ignore it.
     pub backstop: f64,
 }
@@ -134,6 +135,10 @@ pub trait Scene {
     fn draw(&self, canvas: &mut Canvas);
     /// Generic per-frame sample.
     fn sample(&self) -> Result<Sample>;
+    /// Constraint solves of the scene's rigid world so far.
+    fn rows(&self) -> Option<RowTotals> {
+        None
+    }
     /// Scene-specific invariants over everything stepped so far.
     fn checks(&self) -> Vec<Check>;
 }
@@ -150,11 +155,13 @@ pub mod prelude {
     pub use molla_math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};
     pub use molla_sim::JointType;
     pub use molla_sim::runtime::{BodyHandle, ColliderGeometry, JointHandle};
+    pub use molla_solvers::RowTotals;
     pub use molla_solvers::rigid_world::RigidWorld;
 }
 
 #[cfg(test)]
 mod tests {
+    use super::run::cpu_seconds;
     use super::*;
 
     #[test]
@@ -184,8 +191,10 @@ mod tests {
     /// Frames stepped per scene, and their length (s).
     const SMOKE_FRAMES: usize = 2;
     const SMOKE_DT: f64 = 1.0 / 240.0;
-    /// Wall time all CPU scenes, run in parallel, get before an unfinished one fails (s).
-    const SMOKE_DEADLINE: f64 = 90.0;
+    /// CPU time all CPU scenes, run in parallel, get before an unfinished one fails (s), and the
+    /// wall time after which they fail without having used it.
+    const SMOKE_BUDGET: f64 = 830.0;
+    const SMOKE_BACKSTOP: f64 = 900.0;
     /// Wall time all GPU scenes, run one at a time, get before an unfinished one fails (s).
     const SMOKE_GPU_DEADLINE: f64 = 300.0;
 
@@ -258,17 +267,35 @@ mod tests {
         smoke_scenes(true);
     }
 
-    /// Smoke every scene whose `gpu` flag is `gpu` under one wall deadline: CPU scenes in
+    /// The limit that scenes smoked for `cpu` seconds of CPU time and `wall` seconds have reached.
+    fn smoke_limit(gpu: bool, cpu: f64, wall: f64) -> Option<String> {
+        if gpu {
+            (wall >= SMOKE_GPU_DEADLINE).then(|| format!("{SMOKE_GPU_DEADLINE} s"))
+        } else if cpu >= SMOKE_BUDGET {
+            Some(format!("{SMOKE_BUDGET} s of CPU time"))
+        } else {
+            (wall >= SMOKE_BACKSTOP).then(|| format!("{SMOKE_BACKSTOP} s of wall time"))
+        }
+    }
+
+    #[test]
+    fn cpu_smoke_counts_cpu_time_and_gpu_smoke_wall_time() {
+        let past = 2.0 * SMOKE_GPU_DEADLINE;
+        assert_eq!(smoke_limit(false, 0.0, past), None);
+        assert_eq!(smoke_limit(true, 2.0 * SMOKE_BUDGET, 0.0), None);
+        let over = |gpu, cpu, wall| smoke_limit(gpu, cpu, wall).unwrap();
+        assert!(over(false, SMOKE_BUDGET, 0.0).contains("CPU"));
+        assert!(over(false, 0.0, SMOKE_BACKSTOP).contains("wall"));
+        assert_eq!(over(true, 0.0, past), format!("{SMOKE_GPU_DEADLINE} s"));
+    }
+
+    /// Smoke every scene whose `gpu` flag is `gpu` under one limit: CPU scenes in
     /// parallel, GPU scenes one at a time so their device memory never adds up.
     fn smoke_scenes(gpu: bool) {
         use std::time::{Duration, Instant};
-        let (limit, seconds) = if gpu {
-            (1, SMOKE_GPU_DEADLINE)
-        } else {
-            (usize::MAX, SMOKE_DEADLINE)
-        };
+        let limit = if gpu { 1 } else { usize::MAX };
         let start = Instant::now();
-        let deadline = start + Duration::from_secs_f64(seconds);
+        let cpu0 = cpu_seconds();
         let (tx, rx) = std::sync::mpsc::channel();
         let mut queue = Vec::new();
         for spec in crate::catalog::scenes().filter(|spec| spec.gpu == gpu) {
@@ -282,6 +309,7 @@ mod tests {
         queue.reverse();
         let mut running = Vec::new();
         let mut failures = Vec::new();
+        let mut spent = None;
         loop {
             while running.len() < limit
                 && let Some(spec) = queue.pop()
@@ -297,10 +325,13 @@ mod tests {
             if running.is_empty() {
                 break;
             }
-            let Ok((name, result, at)) =
-                rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            else {
+            let used = cpu_seconds() - cpu0;
+            spent = smoke_limit(gpu, used, start.elapsed().as_secs_f64());
+            if spent.is_some() {
                 break;
+            }
+            let Ok((name, result, at)) = rx.recv_timeout(Duration::from_millis(200)) else {
+                continue;
             };
             running.retain(|n| *n != name);
             match result {
@@ -312,8 +343,12 @@ mod tests {
             running
                 .iter()
                 .chain(queue.iter().map(|spec| &spec.name))
-                .map(|n| format!("{n}: unfinished after {seconds} s")),
+                .map(|n| {
+                    let limit = spent.as_deref().unwrap_or("no limit");
+                    format!("{n}: unfinished after {limit}")
+                }),
         );
+        eprintln!("smoke used {:.0} s of CPU time", cpu_seconds() - cpu0);
         assert!(
             failures.is_empty(),
             "example smoke failures:\n{}",

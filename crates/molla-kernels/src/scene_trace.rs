@@ -89,7 +89,8 @@ impl SceneTraceKernel {
         })
     }
 
-    /// Parameters are immutable: ray count, range bits, root, plane offset/count, view mask and
+    /// Parameters are immutable: ray count, range bits, root, plane offset/count, view mask,
+    /// whether to count the work in place of hits, and
     /// padding. Buffers end with the per-shape sensor masks.
     /// Topology records are [left, right, shape, escape]; leaf children and terminal escapes are u32::MAX.
     /// Mesh node word seven contains its mesh-local escape index.

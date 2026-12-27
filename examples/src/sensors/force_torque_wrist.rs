@@ -640,6 +640,10 @@ impl Scene for Wiper {
         canvas.panel(self.sheet());
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.world) && self.load.force.is_finite(),

@@ -14,7 +14,7 @@ use molla_sim::runtime::{BodyHandle, JointHandle};
 use molla_vehicle::{Abs, Driveline, DrivelineState, Gear, PtoDrive, WheelShaft, ackermann};
 
 /// Wheel spin speed at which a brake reaches its full torque (rad/s).
-const BRAKE_SLIP_SPEED: Real = 0.02;
+pub const BRAKE_SLIP_SPEED: Real = 0.02;
 
 /// Ground speed below which the slip ratio is not formed (m/s).
 const SLIP_SPEED_FLOOR: Real = 0.5;

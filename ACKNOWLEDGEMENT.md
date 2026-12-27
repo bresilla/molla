@@ -870,12 +870,96 @@ Wheel for Exploration on Loose Soil_. Proc. IEEE/RSJ IROS, 3995–4000.**
 The side force of a wheel is the shear under it plus the resistance of the
 soil its side pushes away; the `sand_drift` example is checked in that form.
 
-**Wismer, R. D. and Luth, H. J. (1973). _Off-road traction prediction for
-wheeled vehicles_. Journal of Terramechanics 10, 49–61.** Read in Schreiber, M.
-and Kutzbach, H. D. (2008), Research in Agricultural Engineering 54(2), 43–49,
-[PDF](https://rae.agriculturejournals.cz/pdfs/rae/2008/02/02.pdf).
-Pull of a wheel from soil strength, size and load, compared with the
-`mud_stuck` example.
+**ASTM D2573. _Standard Test Method for Field Vane Shear Test in Saturated
+Fine-Grained Soils_.** Read in the notes
+[_Vane Shear Test_](https://insitusoil.com/wp-content/uploads/2021/12/Vane-Shear-Test.pdf).
+The torque on a drum of clay is the undrained strength over its side and its
+two ends. The `mud_stuck` example compares the torque on a churning wheel with
+that, over the buried part of the wheel.
+
+**Vardanega, P. J. and Gan, J. S. (2023). _Comparison of data from fall-cone and
+laboratory vane tests to investigate undrained shear strength for some
+fine-grained materials_. Proc. 17th Danube-European Conference on Geotechnical
+Engineering 1, 35-42.**
+[Record](https://research-information.bris.ac.uk/en/publications/ebeb1e37-caae-4034-8b9f-548fee611d7e).
+Clay at its liquid limit holds about 1 to 3 kPa. The clay of `mud_stuck` has
+5 kPa, stiffer than that and well inside what is called very soft; the value is
+chosen, not measured.
+
+### [48] Drawing water from particles
+
+**Yongning Zhu and Robert Bridson (2005). _Animating Sand as a Fluid_. ACM
+Transactions on Graphics 24(3), 965–972.**
+**Jihun Yu and Greg Turk (2010). _Reconstructing Surfaces of Particle-Based
+Fluids Using Anisotropic Kernels_. ACM SIGGRAPH/Eurographics Symposium on
+Computer Animation, 217–225.**
+
+`examples/src/harness/water.rs` draws dense water as the averaged spheres of the
+first paper. For thin sheets and streams it follows the second: kernels stretched
+along the spread of the neighbours and centres moved towards their mean. The
+stretch along the motion, the blend of the two fields, the limits on the axes and
+the fit to the simulated volume are Molla's own. It is an independent Rust
+implementation; no source code or figures were copied.
+
+### [49] Electric motors, inverters and batteries
+
+**Burress, T. A., Campbell, S. L., Coomer, C. L., Ayers, C. W., Wereszczak, A. A.,
+Cunningham, J. P., Marlino, L. D., Seiber, L. E. and Lin, H. T. (2011). _Evaluation of the
+2010 Toyota Prius Hybrid Synergy Drive System_. ORNL/TM-2010/253, Oak Ridge National
+Laboratory.** [Report](https://info.ornl.gov/sites/publications/files/Pub26762.pdf).
+Sizes, winding, resistance, back-emf, torque at standstill, peak torque and efficiency maps of a
+60 kW motor and its inverter, and the times in which it gets hot. The curves were read from the
+drawings of the report. Source of the constants of `Motor::traction_60kw` and
+`Inverter::traction_60kw` and of the values their tests compare with.
+
+**Zhu, S., Dong, J., Li, Y. and Hua, W. (2020). _Fast calculation of carrier harmonic iron
+losses caused by pulse width modulation in interior permanent magnet synchronous motors_. IET
+Electric Power Applications 14(7), 1163–1176.**
+[doi:10.1049/iet-epa.2019.0837](https://doi.org/10.1049/iet-epa.2019.0837).
+Torque from finite elements at given currents for the same motor (table 2), used as a check,
+and loss coefficients of electrical steel (table 3).
+
+**Lelli, F., Hinkkanen, M. and Giulii Capponi, F. (2024). _A saturation model based on a
+simplified equivalent magnetic circuit for permanent magnet machines_. ICEM 2024.**
+[doi:10.1109/ICEM60801.2024.10700403](https://doi.org/10.1109/ICEM60801.2024.10700403).
+Currents as powers of the flux linkages with a shared term for both axes that keeps the field
+free of gains and losses. Molla uses a shorter form with fewer terms.
+
+**Awan, H. A. A., Saarakkala, S. E. and Hinkkanen, M. (2018). _Current control of saturated
+synchronous motors_. ECCE 2018.**
+[doi:10.1109/ECCE.2018.8558120](https://doi.org/10.1109/ECCE.2018.8558120).
+Consulted for control with the flux linkage as the state.
+
+**Chen, C.-H., Brosa Planella, F., O'Regan, K., Gastol, D., Widanage, W. D. and Kendrick, E.
+(2020). Experimental data for _Development of Experimental Techniques for Parameterization of
+Multi-scale Lithium-ion Battery Models_. Zenodo 4032561, CC BY 4.0.**
+[Data](https://zenodo.org/records/4032561).
+Discharges of three LG M50 cells at four currents, with their temperature. Molla's cell is fitted
+to three of these runs; tests hold thinned copies of eight. The paper itself
+([doi:10.1149/1945-7111/ab9050](https://doi.org/10.1149/1945-7111/ab9050)) was not read.
+
+Reviewed 2026-12-27. The report and the papers were read in part, in the sections named here.
+The equations of the synchronous motor in the frame of its rotor, space-vector modulation, the
+equivalent circuit of a cell, the ring that breathes and the point source of sound are common
+textbook knowledge, written without a particular source. No source code is copied.
+
+### [51] Ground that is grains only where something disturbs it
+
+**Huzaifa Unjhawala, Luning Bakke, Harry Zhang, Michael Taylor, Ganesh
+Arivoli, Radu Serban and Dan Negrut (2025). _A Physics-Based Continuum Model for
+Versatile, Scalable, and Fast Terramechanics Simulation_. arXiv:2507.05643.**
+**Daniel Holz, Thomas Beer and Torsten Kuhlen (2009). _Soil Deformation Models
+for Real-Time Simulation: A Hybrid Approach_. VRIPHYS, 21–30.**
+**Martin Servin, Tomas Berglund and Samuel Nystedt (2021). _A multiscale model
+of terrain dynamics for real-time earthmoving simulation_. Advanced Modeling and
+Simulation in Engineering Sciences 8, 11.**
+
+`crates/molla-granular/src/ground` computes grains only in tiles near a tool, as
+the active boxes of the first paper do, and treats soil at rest as a boundary, as
+the other two do. The reach of a load uses the classical point and line loads on
+an elastic half-space (Boussinesq 1885, Flamant 1892). The packed grains, their
+stress on waking, the held border and the rules for rest are Molla's own. It is
+an independent Rust implementation; no source code or figures were copied.
 
 ## Citation and attribution notes
 

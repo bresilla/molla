@@ -10,12 +10,10 @@ fn shell(positions: Vec<Vec3>) -> BarrierShell {
         vec![1.0; n],
         vec![],
         vec![],
-        BarrierParams {
-            gravity: Vec3::ZERO,
-            ..Default::default()
-        },
+        BarrierParams::default(),
     )
     .unwrap()
+    .with_gravity(Vec3::ZERO)
 }
 
 fn rejected_unchanged(shell: &mut BarrierShell, h: Real, message: &str) {
@@ -160,7 +158,7 @@ fn tet_inversion_is_not_published_with_or_without_affine_bodies() {
                 kv: 0.0,
             }]);
         s.pin_vertices(&[0, 1, 2]);
-        s.params.gravity = Vec3::new(0.0, -9.81, 0.0);
+        s.gravity = Vec3::new(0.0, -9.81, 0.0);
         if affine {
             s.add_affine_body(
                 vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z]
@@ -176,7 +174,7 @@ fn tet_inversion_is_not_published_with_or_without_affine_bodies() {
             0.5,
             "accepted geometry rejected: degenerate or inverted tet",
         );
-        s.params.gravity = Vec3::ZERO;
+        s.gravity = Vec3::ZERO;
         let before = s.positions.clone();
         s.step(1.0 / 240.0).unwrap();
         assert_eq!(s.positions, before);

@@ -3,11 +3,12 @@
 // one (0 sees all) and direction w the excluded body plus one (0 excludes none). A shape is
 // seen only when its sensor mask shares a bit with the query view mask. Hit point w and hit
 // normal w hold the texture coordinates of the hit: the fixed map of a primitive, or the
-// barycentric blend of the vertex UVs a mesh keeps in the atlas from record word 21.
+// barycentric blend of the vertex UVs a mesh keeps in the atlas from record word 21. A counting
+// query writes the boxes and shapes each ray was tested against in place of its hit point.
 
 struct Params {
     count: u32, max_distance: f32, root: u32, plane_offset: u32,
-    plane_count: u32, view_mask: u32, _pad1: u32, _pad2: u32,
+    plane_count: u32, view_mask: u32, counting: u32, _pad: u32,
 }
 struct Node { left: u32, right: u32, shape: u32, escape: u32 }
 struct Hit { t: f32, shape: i32, mesh: u32, point: vec3<f32>, normal: vec3<f32>, uv: vec2<f32> }
@@ -245,10 +246,13 @@ fn trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let exclude = i32(directions[i].w) - 1;
     let rd = ray_scaled_direction(directions[i].xyz);
     let len = length(rd);
+    var boxes_met = 0u;
+    var shapes_met = 0u;
     var best = miss();
     if (len >= 1e-12) {
         var index = params.root;
         while (index != 0xffffffffu) {
+            boxes_met++;
             let node = nodes[index];
             var next = node.escape;
             let margin = min(abs(best.t)*1e-5 + 1e-5, (3.4028234e38 - best.t)*0.5);
@@ -256,6 +260,7 @@ fn trace(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (intersects_box(ro, rd, lower[index].xyz, upper[index].xyz, limit)) {
                 if (node.left == 0xffffffffu) {
                     if (visible(node.shape, ray_world, exclude)) {
+                        shapes_met++;
                         let candidate = shape_hit(node.shape, ro, rd, len);
                         if (wins(candidate, best)) { best = candidate; }
                     }
@@ -268,9 +273,17 @@ fn trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var p = 0u; p < params.plane_count; p++) {
             let plane = shapes[params.plane_offset+p];
             if (!visible(plane, ray_world, exclude)) { continue; }
+            shapes_met++;
             let candidate = shape_hit(plane, ro, rd, len);
             if (wins(candidate, best)) { best = candidate; }
         }
+    }
+    if (params.counting != 0u) {
+        hit_t[i] = 1.0;
+        hit_shape[i] = 0;
+        hit_point[i] = vec4<f32>(f32(boxes_met), f32(shapes_met), 0.0, 0.0);
+        hit_normal[i] = vec4<f32>(0.0);
+        return;
     }
     hit_t[i] = select(NO_HIT_T, best.t, best.shape >= 0);
     hit_shape[i] = best.shape;
