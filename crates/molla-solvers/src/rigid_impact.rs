@@ -302,6 +302,8 @@ impl ImpactCache {
         {
             return Err(Error::Solver("invalid impact contact arrays".into()));
         }
+        contacts.impacting.clear();
+        contacts.impacting.resize(count, false);
         let shape_flags = model.shape_flags.host()?;
         let body_flags = model.body_flags.host()?;
         let mut groups = BTreeMap::<[ColliderHandle; 2], Vec<Sample>>::new();
@@ -478,6 +480,7 @@ impl ImpactCache {
                 sample.new = fresh;
                 let own = if fresh { sample.depth } else { 0. };
                 contacts.depth.host_mut()?[sample.row] = (sample.depth - offset.max(own)).max(0.);
+                contacts.impacting[sample.row] = fresh;
             }
             self.samples.extend(samples);
         }
