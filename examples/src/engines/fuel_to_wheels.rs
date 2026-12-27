@@ -1,0 +1,519 @@
+use super::cutaway::{self, Stand};
+use crate::harness::car::{self, Machine};
+use crate::harness::prelude::*;
+use crate::harness::sheet::{Area, Axes, Sheet};
+use crate::harness::tone;
+use crate::vehicles::car_slalom::{car_driveline, car_spec, gear_name};
+use molla_combustion::{
+    CombustionEngine, Crankshaft, EngineState, MovingMasses, Slider, Tally, layouts,
+};
+use molla_solvers::vehicle::VehicleInput;
+use molla_vehicle::{Driveline, EngineRun, Gear, MagicFormula, MfCoefficients, TireModel};
+use std::f64::consts::{FRAC_PI_2, TAU};
+use std::sync::Arc;
+
+pub const SPEC: Spec = Spec {
+    name: "fuel_to_wheels",
+    about: "A car drives off and changes up through its gears; its four-cylinder petrol engine is simulated from the burning gas.",
+    look_for: "the car has no body, so its parts are seen turning: beside it the power is shown at every station from the fuel to the road, each bar shorter than the one before; below, where all the fuel energy went: about a quarter moves the car, most leaves through the exhaust and the cylinder walls.",
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 5.7, YAW, PITCH)),
+    seconds: 14.0,
+    limits: Limits::DEFAULT,
+    gpu: false,
+    build,
+};
+
+const YAW: f64 = 2.25;
+const PITCH: f64 = 0.52;
+/// Longest step of the bodies, s.
+const STEP: f64 = 1.0 / 240.0;
+const STATIONS: [(&str, Color32); 5] = [
+    ("in the fuel", palette::CORAL),
+    ("on the pistons", palette::AMBER),
+    ("at the crankshaft", palette::LIME),
+    ("at the wheels", palette::TEAL),
+    ("pushing the car", palette::SKY),
+];
+const SHARES: [(&str, Color32); 7] = [
+    ("exhaust", palette::STEEL),
+    ("cylinder walls", palette::ROSE),
+    ("engine friction", palette::BRICK),
+    ("clutch and gears", palette::VIOLET),
+    ("tyres", palette::GRAPHITE),
+    ("spinning parts", palette::TEAL),
+    ("motion of the car", palette::SKY),
+];
+
+/// Energy that passed each shaft since the start, J.
+#[derive(Clone, Copy, Default)]
+struct Passed {
+    crank: f64,
+    clutch: f64,
+    gears: f64,
+    wheels: f64,
+    road: f64,
+}
+
+struct FuelToWheels {
+    world: RigidWorld,
+    car: Machine,
+    time: f64,
+    begun: Tally,
+    stored: f64,
+    /// Kinetic energy of wheels and crankshaft, and of the moving car, at the start.
+    spinning: f64,
+    passed: Passed,
+    /// Power at the stations averaged over a fifth of a second, W.
+    power: [f64; 5],
+    top_gear: usize,
+    lowest_up: f64,
+    /// Angle of the shaft to the rear axle.
+    turned: f64,
+}
+
+fn mf_tyre(radius: f64, _load: f64) -> Arc<dyn TireModel> {
+    let tyre = MfCoefficients::car_205_60r15().scaled(radius, 4000.0);
+    Arc::new(MagicFormula::new(tyre))
+}
+
+fn build() -> Result<Box<dyn Scene>> {
+    let slider = Slider {
+        bore: 0.086,
+        stroke: 0.086,
+        rod: 0.143,
+    };
+    let cylinders = layouts::inline_four(0.096);
+    let crank = Crankshaft::new(slider, MovingMasses::light(&slider), cylinders)?;
+    let line = Driveline {
+        engine: CombustionEngine::petrol(crank).into(),
+        ..car_driveline()
+    };
+    let mut world = RigidWorld::new()?;
+    car::wheel_ground(&mut world, Vec3::new(500.0, 0.0, 500.0), 1.0, None)?;
+    let mut car = car::build(&mut world, car_spec(mf_tyre), Vec3::new(-150.0, 0.0, 0.0))?;
+    car.vehicle = car
+        .vehicle
+        .clone()
+        .with_driveline(line, Gear::Forward(1), true)?;
+    car.settle(&mut world, 1.0)?;
+    let mut scene = FuelToWheels {
+        world,
+        car,
+        time: 0.0,
+        begun: Tally::default(),
+        stored: 0.0,
+        spinning: 0.0,
+        passed: Passed::default(),
+        power: [0.0; 5],
+        top_gear: 1,
+        lowest_up: 1.0,
+        turned: 0.0,
+    };
+    let gas = scene.gas()?;
+    (scene.begun, scene.stored) = (gas.tally, gas.stored());
+    scene.spinning = scene.spin_energy();
+    Ok(Box::new(scene))
+}
+
+impl FuelToWheels {
+    fn gas(&self) -> Result<&EngineState> {
+        let power = self.car.vehicle.powertrain.as_ref();
+        match power.map(|p| &p.state.engine) {
+            Some(EngineRun::Cylinders(state)) => Ok(state),
+            _ => Err("the engine has no cylinders".into()),
+        }
+    }
+
+    fn engine_speed(&self) -> f64 {
+        let power = self.car.vehicle.powertrain.as_ref();
+        power.map_or(0.0, |p| p.state.engine_speed)
+    }
+
+    fn crank_inertia(&self) -> f64 {
+        let power = self.car.vehicle.powertrain.as_ref();
+        power.map_or(0.0, |p| match &p.driveline.engine {
+            molla_vehicle::EngineModel::Cylinders(e) => {
+                e.inertia(self.gas().map_or(0.0, |g| g.angle))
+            }
+            molla_vehicle::EngineModel::Curve(e) => e.inertia,
+        })
+    }
+
+    /// Kinetic energy of the crankshaft and of the wheels about their axles.
+    fn spin_energy(&self) -> f64 {
+        let wheels = self.car.vehicle.readout();
+        let spins = wheels.iter().map(|w| w.spin * w.spin).sum::<f64>();
+        let crank = self.crank_inertia() * self.engine_speed().powi(2);
+        0.5 * (self.car.spec.wheel_inertia * spins + crank)
+    }
+
+    fn motion(&self) -> f64 {
+        let v = self.car.velocity(&self.world).linear.length();
+        0.5 * self.car.spec.total_mass() * v * v
+    }
+
+    /// Fuel energy, work on the pistons, friction, exhaust and walls since the start.
+    fn gas_shares(&self) -> [f64; 5] {
+        let Ok(gas) = self.gas() else {
+            return [f64::NAN; 5];
+        };
+        let t = gas.tally - self.begun;
+        [
+            t.fuel,
+            t.work,
+            t.friction,
+            t.exhaust - t.intake + t.leak,
+            t.wall,
+        ]
+    }
+
+    /// Where the fuel energy went, in the order of [`SHARES`].
+    fn shares(&self) -> [f64; 7] {
+        let [_, _, friction, exhaust, wall] = self.gas_shares();
+        let p = self.passed;
+        [
+            exhaust,
+            wall,
+            friction,
+            (p.clutch - p.gears) + (p.gears - p.wheels),
+            p.wheels - p.road - (self.spin_energy() - self.spinning - self.crank_change()),
+            self.spin_energy() - self.spinning,
+            self.motion(),
+        ]
+    }
+
+    /// Energy the crankshaft took up: what reached it less what the clutch took.
+    fn crank_change(&self) -> f64 {
+        self.passed.crank - self.passed.clutch
+    }
+
+    fn plots(&self) -> Panel {
+        let mut sheet = Sheet::default();
+        let area = Area(240, 54, 640, 330);
+        let axes = Axes {
+            x: (0.0, 320.0),
+            y: (0.0, 1.0),
+            x_ticks: &[0.0, 100.0, 200.0, 300.0],
+            y_ticks: &[],
+        };
+        let map = sheet.axes(area, &axes);
+        for (i, ((name, colour), power)) in STATIONS.into_iter().zip(self.power).enumerate() {
+            let y = area.1 + 14 + 62 * i;
+            let end = map((1e-3 * power).clamp(0.0, 320.0), 0.0).0;
+            sheet.fill(
+                Area(area.0, y, (end as usize).saturating_sub(area.0), 42),
+                colour,
+            );
+            sheet.text(24, y + 10, name, tone::INK);
+            let at = (end as usize + 12).min(area.0 + area.2 - 80);
+            sheet.text(at, y + 10, format!("{:.0} kW", 1e-3 * power), tone::INK);
+        }
+        sheet.text(24, 18, "power now, kW", tone::INK);
+        let shares = self.shares();
+        let fuel = self.gas_shares()[0].max(1.0);
+        let top = 454;
+        sheet.text(
+            24,
+            top - 28,
+            format!("{:.2} MJ of fuel burnt so far went into", 1e-6 * fuel),
+            tone::INK,
+        );
+        let area = Area(240, top, 640, 440);
+        let axes = Axes {
+            x: (0.0, 60.0),
+            y: (0.0, 1.0),
+            x_ticks: &[0.0, 20.0, 40.0, 60.0],
+            y_ticks: &[],
+        };
+        let map = sheet.axes(area, &axes);
+        for (i, ((name, colour), energy)) in SHARES.into_iter().zip(shares).enumerate() {
+            let share = 100.0 * energy / fuel;
+            let y = area.1 + 12 + 60 * i;
+            let end = map(share.clamp(0.0, 60.0), 0.0).0;
+            sheet.fill(
+                Area(area.0, y, (end as usize).saturating_sub(area.0), 40),
+                colour,
+            );
+            sheet.text(24, y + 9, name, tone::INK);
+            let at = (end as usize + 12).min(area.0 + area.2 - 60);
+            sheet.text(at, y + 9, format!("{share:.0} %"), tone::INK);
+        }
+        sheet.into_panel("From the fuel to the road")
+    }
+}
+
+impl FuelToWheels {
+    /// Open frame of the car, in the colour of the power that pushes it.
+    fn draw_frame(&self, canvas: &mut Canvas, pose: &Transform) {
+        let at = |x: f64, y: f64, z: f64| pose.position + pose.rotation * Vec3::new(x, y - 0.5, z);
+        let bar = |canvas: &mut Canvas, a: [f64; 3], b: [f64; 3]| {
+            let [a, b] = [a, b].map(|[x, y, z]| at(x, y, z));
+            canvas.cylinder(a, b, 0.025, palette::SKY);
+            canvas.ball(b, 0.025, palette::SKY);
+        };
+        for side in [-1.0, 1.0] {
+            let post = |x: f64, y: f64, z: f64| [x, y, side * z];
+            let line = [
+                post(1.70, 0.36, 0.56),
+                post(-1.95, 0.36, 0.56),
+                post(-1.95, 0.80, 0.56),
+                post(-1.35, 0.84, 0.56),
+                post(-0.95, 1.36, 0.50),
+                post(0.05, 1.36, 0.50),
+                post(0.60, 0.88, 0.56),
+                post(1.70, 0.74, 0.56),
+                post(1.70, 0.36, 0.56),
+            ];
+            for w in line.windows(2) {
+                bar(canvas, w[0], w[1]);
+            }
+            bar(canvas, post(0.60, 0.88, 0.56), post(0.60, 0.36, 0.56));
+        }
+        for [x, y, z] in [
+            [1.70, 0.36, 0.56],
+            [1.70, 0.74, 0.56],
+            [0.60, 0.88, 0.56],
+            [0.05, 1.36, 0.50],
+            [-0.95, 1.36, 0.50],
+            [-1.95, 0.80, 0.56],
+            [-1.95, 0.36, 0.56],
+        ] {
+            bar(canvas, [x, y, -z], [x, y, z]);
+        }
+    }
+
+    /// Everything the power passes, each part in the colour of its bar in the chart.
+    fn draw_power(&self, canvas: &mut Canvas, pose: &Transform) {
+        const HIGH: f64 = 0.42;
+        const AXLE: f64 = 0.31;
+        const REAR: f64 = -1.5;
+        let at = |x: f64, y: f64, z: f64| pose.position + pose.rotation * Vec3::new(x, y - 0.5, z);
+        let block = |canvas: &mut Canvas, middle: [f64; 3], half: [f64; 3], colour| {
+            let [x, y, z] = middle;
+            let half = Vec3::new(half[0], half[1], half[2]);
+            canvas.cuboid(Transform::new(at(x, y, z), pose.rotation), half, colour);
+        };
+        let Some(power) = &self.car.vehicle.powertrain else {
+            return;
+        };
+        if let (molla_vehicle::EngineModel::Cylinders(engine), Ok(gas)) =
+            (&power.driveline.engine, self.gas())
+        {
+            let stand = Stand {
+                at: at(1.12, HIGH, 0.0),
+                turn: pose.rotation * Quat::from_rotation_y(FRAC_PI_2),
+                legs: 0.0,
+                scale: 1.5,
+                eye: Vec3::new(
+                    YAW.sin() * PITCH.cos(),
+                    PITCH.sin(),
+                    YAW.cos() * PITCH.cos(),
+                ),
+                colour: palette::STEEL,
+                pistons: palette::AMBER,
+                shaft: palette::LIME,
+                wheel: 0.13,
+            };
+            cutaway::whole(canvas, engine, gas, &stand);
+        }
+        canvas.rod(
+            at(0.73, HIGH, 0.0),
+            at(0.66, HIGH, 0.0),
+            0.17,
+            40,
+            palette::VIOLET,
+        );
+        canvas.rod(
+            at(0.66, HIGH, 0.0),
+            at(0.50, HIGH, 0.0),
+            0.05,
+            24,
+            palette::VIOLET,
+        );
+        block(
+            canvas,
+            [0.30, HIGH, 0.0],
+            [0.22, 0.12, 0.12],
+            palette::VIOLET,
+        );
+        let (front, rear) = (at(0.10, HIGH, 0.0), at(REAR + 0.12, AXLE, 0.0));
+        canvas.rod(front, rear, 0.035, 24, palette::TEAL);
+        let along = (rear - front).normalize();
+        for share in [0.06, 0.94] {
+            let middle = front.lerp(rear, share);
+            for k in 0..2 {
+                let a = self.turned + 0.5 * TAU * k as f64;
+                let turn = Quat::from_axis_angle(along, a) * pose.rotation;
+                let mark = Transform::new(middle + turn * Vec3::Y * 0.045, turn);
+                canvas.cuboid(mark, Vec3::new(0.04, 0.025, 0.03), palette::GRAPHITE);
+            }
+        }
+        canvas.ball(at(REAR, AXLE, 0.0), 0.14, palette::TEAL);
+        for side in [-1.0, 1.0] {
+            canvas.rod(
+                at(REAR, AXLE, 0.0),
+                at(REAR, AXLE, 0.66 * side),
+                0.035,
+                24,
+                palette::TEAL,
+            );
+            canvas.rod(
+                at(1.1, AXLE, 0.45 * side),
+                at(1.1, AXLE, 0.66 * side),
+                0.03,
+                24,
+                palette::SKY,
+            );
+        }
+        block(
+            canvas,
+            [-1.78, 0.52, 0.0],
+            [0.12, 0.13, 0.40],
+            palette::CORAL,
+        );
+        canvas.rod(
+            at(-1.66, 0.42, -0.36),
+            at(0.95, 0.42, -0.36),
+            0.014,
+            16,
+            palette::CORAL,
+        );
+    }
+}
+
+impl Scene for FuelToWheels {
+    fn step(&mut self, dt: f64) -> Result<()> {
+        let steps = (dt / STEP).ceil().max(1.0);
+        let h = dt / steps;
+        let before = (self.gas_shares(), self.passed);
+        for _ in 0..steps as usize {
+            let u = (self.time / 2.5).clamp(0.0, 1.0);
+            let input = VehicleInput {
+                throttle: 0.35 + 0.65 * u * u * (3.0 - 2.0 * u),
+                ..Default::default()
+            };
+            self.car.vehicle.apply(&mut self.world, input, h)?;
+            let (vehicle, passed) = (&mut self.car.vehicle, &mut self.passed);
+            let spins: Vec<f64> = vehicle.readout().iter().map(|w| w.spin).collect();
+            self.world.step_with_forces(
+                h,
+                |_, _| false,
+                |_, state, h, wrenches| {
+                    let speed = |v: &molla_solvers::vehicle::Vehicle| {
+                        v.powertrain.as_ref().map_or(0.0, |p| p.state.engine_speed)
+                    };
+                    let was = speed(vehicle);
+                    vehicle.drive(state, h, wrenches)?;
+                    let middle = 0.5 * (was + speed(vehicle));
+                    if let Some(p) = &vehicle.powertrain {
+                        let ratio = p.driveline.gearbox.ratio(p.state.gear);
+                        let taken = p.state.clutch_torque;
+                        let axle = 0.5 * (spins[2] + spins[3]);
+                        self.turned += h * axle * p.driveline.gearbox.final_drive;
+                        let turned = ratio * axle;
+                        passed.crank += h * p.state.engine_torque * middle;
+                        passed.clutch += h * taken * middle;
+                        passed.gears += h * taken * turned;
+                        passed.wheels += h * taken * turned * p.driveline.gearbox.efficiency;
+                    }
+                    Ok(())
+                },
+            )?;
+            let heading = self.car.heading(&self.world);
+            let v = self.car.velocity(&self.world).linear.dot(heading);
+            for s in self.world.wheels.samples(&self.world.scene) {
+                self.passed.road += s.dt * s.output.force.dot(heading) * v;
+            }
+            self.time += h;
+        }
+        let (gas, p) = (self.gas_shares(), self.passed);
+        let now = [
+            gas[0] - before.0[0],
+            gas[1] - before.0[1],
+            p.crank - before.1.crank,
+            p.wheels - before.1.wheels,
+            p.road - before.1.road,
+        ];
+        let blend = 1.0 - (-dt / 0.1).exp();
+        for (mean, energy) in self.power.iter_mut().zip(now) {
+            *mean += blend * (energy / dt - *mean);
+        }
+        if let Some(p) = &self.car.vehicle.powertrain
+            && let Gear::Forward(n) = p.state.gear
+        {
+            self.top_gear = self.top_gear.max(n);
+        }
+        let up = (self.car.pose(&self.world).rotation * Vec3::Y).y;
+        self.lowest_up = self.lowest_up.min(up);
+        Ok(())
+    }
+
+    fn moments(&self) -> usize {
+        ((self.engine_speed() / (30.0 * 0.35)).ceil() as usize).clamp(1, 48)
+    }
+
+    fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::VEHICLE);
+        let pose = self.car.pose(&self.world);
+        canvas.focus = Some((pose.position + pose.rotation * Vec3::X * 0.1).with_y(0.55));
+        canvas.hero(|canvas| {
+            self.car.draw_wheels(&self.world, canvas);
+            self.draw_frame(canvas, &pose);
+            self.draw_power(canvas, &pose);
+        });
+        canvas.panel(self.plots());
+        canvas.text("real speed");
+        let v = self.car.velocity(&self.world).linear.with_y(0.0).length();
+        let gear = self.car.vehicle.powertrain.as_ref().map(|p| p.state.gear);
+        canvas.text(format!(
+            "{:5.1} km/h, gear {}",
+            3.6 * v,
+            gear.map_or_else(String::new, gear_name)
+        ));
+        canvas.text(format!(
+            "engine {:4.0} rpm",
+            self.engine_speed() * 60.0 / TAU
+        ));
+    }
+
+    fn sample(&self) -> Result<Sample> {
+        Ok(Sample {
+            finite: rigid::finite(&self.world) && self.gas()?.stored().is_finite(),
+            energy: None,
+            clearance: None,
+        })
+    }
+
+    fn checks(&self) -> Vec<Check> {
+        let [fuel, work, friction, exhaust, wall] = self.gas_shares();
+        let kept = self.gas().map_or(f64::NAN, |g| g.stored() - self.stored);
+        let p = self.passed;
+        let percent = |a: f64, b: f64| 100.0 * (a / b - 1.0).abs();
+        let sum: f64 = self.shares().iter().sum::<f64>() + kept;
+        vec![
+            Check::at_most(
+                "gas: work + exhaust + walls + kept / fuel",
+                percent(work + exhaust + wall + kept, fuel),
+                0.1,
+                "%",
+            ),
+            Check::at_most(
+                "crankshaft energy / work - friction",
+                percent(p.crank, work - friction),
+                1.0,
+                "%",
+            ),
+            Check::at_most(
+                "motion of the car / work of the road force",
+                percent(self.motion(), p.road),
+                1.5,
+                "%",
+            ),
+            Check::at_most("all shares / fuel energy", percent(sum, fuel), 1.0, "%"),
+            Check::at_least("share that moves the car", self.motion() / fuel, 0.15, ""),
+            Check::at_most("share that moves the car", self.motion() / fuel, 0.35, ""),
+            Check::at_least("highest gear", self.top_gear as f64, 3.0, ""),
+            Check::at_least("lowest chassis up.y", self.lowest_up, 0.95, ""),
+        ]
+    }
+}

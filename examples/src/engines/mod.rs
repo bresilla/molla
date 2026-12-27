@@ -5,6 +5,7 @@ pub mod diesel_pto;
 pub mod engine_cycle;
 pub mod engine_layouts;
 pub mod engine_rotary;
+pub mod fuel_to_wheels;
 pub mod pace;
 
 use crate::catalog::Entry;
@@ -14,4 +15,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&engine_rotary::SPEC),
     Entry::Scene(&engine_layouts::SPEC),
     Entry::Scene(&diesel_pto::SPEC),
+    Entry::Scene(&fuel_to_wheels::SPEC),
 ];
