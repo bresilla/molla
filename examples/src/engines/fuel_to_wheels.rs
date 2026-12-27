@@ -1,5 +1,5 @@
 use super::cutaway::{self, Stand};
-use crate::harness::car::{self, Machine};
+use crate::harness::car::{self, Machine, MachineSpec};
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
 use crate::harness::tone;
@@ -15,7 +15,7 @@ use std::sync::Arc;
 pub const SPEC: Spec = Spec {
     name: "fuel_to_wheels",
     about: "A car drives off and changes up through its gears; its four-cylinder petrol engine is simulated from the burning gas.",
-    look_for: "the car has no body, so its parts are seen turning: beside it the power is shown at every station from the fuel to the road, each bar shorter than the one before; below, where all the fuel energy went: about a quarter moves the car, most leaves through the exhaust and the cylinder walls.",
+    look_for: "the car has no body, so its parts are seen turning: beside it the power is shown at every station from the fuel to the road, each bar shorter than the one before; below, where all the fuel energy went: about a quarter ends up in the motion of the car, at higher speed ever more goes into the air, and most leaves through the exhaust and the cylinder walls.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 5.7, YAW, PITCH)),
     seconds: 14.0,
     limits: Limits::DEFAULT,
@@ -34,15 +34,20 @@ const STATIONS: [(&str, Color32); 5] = [
     ("at the wheels", palette::TEAL),
     ("pushing the car", palette::SKY),
 ];
-const SHARES: [(&str, Color32); 7] = [
+const SHARES: [(&str, Color32); 8] = [
     ("exhaust", palette::STEEL),
     ("cylinder walls", palette::ROSE),
     ("engine friction", palette::BRICK),
     ("clutch and gears", palette::VIOLET),
     ("tyres", palette::GRAPHITE),
+    ("air drag", palette::LIME),
     ("spinning parts", palette::TEAL),
     ("motion of the car", palette::SKY),
 ];
+
+/// Drag coefficient times front area, the average of compact cars, m2.
+const DRAG_AREA: f64 = 0.70;
+const AIR_DENSITY: f64 = 1.2;
 
 /// Energy that passed each shaft since the start, J.
 #[derive(Clone, Copy, Default)]
@@ -52,6 +57,65 @@ struct Passed {
     gears: f64,
     wheels: f64,
     road: f64,
+    air: f64,
+}
+
+/// Force of the air on a car at this velocity.
+fn drag(velocity: Vec3) -> Vec3 {
+    velocity * (-0.5 * AIR_DENSITY * DRAG_AREA * velocity.length())
+}
+
+fn index(world: &RigidWorld, car: &Machine) -> Result<usize> {
+    let index = world.scene.body_index(car.chassis);
+    Ok(index.ok_or("the car is missing")?.index())
+}
+
+/// Force that slows a coasting car at `speed`: the air and the rolling resistance of the tyres.
+fn resistance(spec: &MachineSpec, speed: f64) -> f64 {
+    let tyre = tyre_data(spec.radius);
+    let v = speed / tyre.longvl;
+    let part = tyre.qsy1 + tyre.qsy3 * v + tyre.qsy4 * v.powi(4);
+    let load = |front| (spec.wheel_load(front) / tyre.fnomin).powf(tyre.qsy7);
+    let rolling = 2.0 * tyre.fnomin * part * (load(true) + load(false));
+    rolling + 0.5 * AIR_DENSITY * DRAG_AREA * speed * speed
+}
+
+/// Seconds in which a car in neutral slows from 90 to 75 km/h, over the integral of mass by
+/// resistance, where the wheels add their turning inertia to the mass.
+fn coast_down() -> Result<f64> {
+    let mut world = RigidWorld::new()?;
+    car::wheel_ground(&mut world, Vec3::new(900.0, 0.0, 50.0), 1.0, None)?;
+    let mut car = car::build(&mut world, car_spec(mf_tyre), Vec3::new(-600.0, 0.0, 0.0))?;
+    car.settle(&mut world, 1.0)?;
+    let [from, to] = [25.0, 75.0 / 3.6];
+    car.launch(&mut world, from + 0.5)?;
+    let chassis = index(&world, &car)?;
+    let (h, mut time, mut begun) = (1.0 / 240.0, 0.0, None);
+    while time < 60.0 {
+        car.vehicle.apply(&mut world, VehicleInput::default(), h)?;
+        world.step_with_forces(
+            h,
+            |_, _| false,
+            |_, state, _, wrenches| {
+                wrenches[chassis].linear += drag(state.body_qd.host()?[chassis].linear);
+                Ok(())
+            },
+        )?;
+        time += h;
+        let speed = car.velocity(&world).linear.length();
+        if begun.is_none() && speed <= from {
+            begun = Some(time);
+        }
+        if let (Some(begun), true) = (begun, speed <= to) {
+            let spec = &car.spec;
+            let mass = spec.total_mass() + 4.0 * spec.wheel_inertia / spec.radius.powi(2);
+            let dv = (from - to) / 1000.0;
+            let at = |i: usize| mass / resistance(spec, to + dv * (i as f64 + 0.5));
+            let formula: f64 = (0..1000).map(|i| at(i) * dv).sum();
+            return Ok((time - begun) / formula);
+        }
+    }
+    Err("the car does not slow down".into())
 }
 
 struct FuelToWheels {
@@ -71,9 +135,12 @@ struct FuelToWheels {
     turned: f64,
 }
 
+fn tyre_data(radius: f64) -> MfCoefficients {
+    MfCoefficients::car_205_60r15().scaled(radius, 4000.0)
+}
+
 fn mf_tyre(radius: f64, _load: f64) -> Arc<dyn TireModel> {
-    let tyre = MfCoefficients::car_205_60r15().scaled(radius, 4000.0);
-    Arc::new(MagicFormula::new(tyre))
+    Arc::new(MagicFormula::new(tyre_data(radius)))
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -168,7 +235,7 @@ impl FuelToWheels {
     }
 
     /// Where the fuel energy went, in the order of [`SHARES`].
-    fn shares(&self) -> [f64; 7] {
+    fn shares(&self) -> [f64; 8] {
         let [_, _, friction, exhaust, wall] = self.gas_shares();
         let p = self.passed;
         [
@@ -177,6 +244,7 @@ impl FuelToWheels {
             friction,
             (p.clutch - p.gears) + (p.gears - p.wheels),
             p.wheels - p.road - (self.spin_energy() - self.spinning - self.crank_change()),
+            p.air,
             self.spin_energy() - self.spinning,
             self.motion(),
         ]
@@ -228,15 +296,15 @@ impl FuelToWheels {
         let map = sheet.axes(area, &axes);
         for (i, ((name, colour), energy)) in SHARES.into_iter().zip(shares).enumerate() {
             let share = 100.0 * energy / fuel;
-            let y = area.1 + 12 + 60 * i;
+            let y = area.1 + 10 + 53 * i;
             let end = map(share.clamp(0.0, 60.0), 0.0).0;
             sheet.fill(
-                Area(area.0, y, (end as usize).saturating_sub(area.0), 40),
+                Area(area.0, y, (end as usize).saturating_sub(area.0), 36),
                 colour,
             );
-            sheet.text(24, y + 9, name, tone::INK);
-            let at = (end as usize + 12).min(area.0 + area.2 - 60);
-            sheet.text(at, y + 9, format!("{share:.0} %"), tone::INK);
+            sheet.text(24, y + 7, name, tone::INK);
+            let at = (end as usize + 12).min(area.0 + area.2 - 80);
+            sheet.text(at, y + 7, format!("{share:.1} %"), tone::INK);
         }
         sheet.into_panel("From the fuel to the road")
     }
@@ -279,6 +347,29 @@ impl FuelToWheels {
             [-1.95, 0.36, 0.56],
         ] {
             bar(canvas, [x, y, -z], [x, y, z]);
+        }
+    }
+
+    /// Spokes in the rims and a white mark on each tyre, which show how fast the wheels turn.
+    fn draw_spokes(&self, canvas: &mut Canvas) {
+        let spec = &self.car.spec;
+        for wheel in &self.car.vehicle.wheels {
+            let Ok(w) = self.world.scene.body_pose(wheel.body) else {
+                continue;
+            };
+            for side in [-1.0, 1.0] {
+                let at = |r: f64, a: f64| {
+                    let out = Vec3::new(r * a.cos(), r * a.sin(), 0.52 * spec.width * side);
+                    w.position + w.rotation * out
+                };
+                for k in 0..5 {
+                    let a = TAU * k as f64 / 5.0;
+                    let ends = [at(0.0, a), at(0.52 * spec.radius, a)];
+                    canvas.cylinder(ends[0], ends[1], 0.022, palette::TEAL);
+                }
+                let ends = [at(0.62 * spec.radius, 0.0), at(0.94 * spec.radius, 0.0)];
+                canvas.cylinder(ends[0], ends[1], 0.022, palette::IVORY);
+            }
         }
     }
 
@@ -386,6 +477,7 @@ impl Scene for FuelToWheels {
         let steps = (dt / STEP).ceil().max(1.0);
         let h = dt / steps;
         let before = (self.gas_shares(), self.passed);
+        let chassis = index(&self.world, &self.car)?;
         for _ in 0..steps as usize {
             let u = (self.time / 2.5).clamp(0.0, 1.0);
             let input = VehicleInput {
@@ -404,6 +496,10 @@ impl Scene for FuelToWheels {
                     };
                     let was = speed(vehicle);
                     vehicle.drive(state, h, wrenches)?;
+                    let velocity = state.body_qd.host()?[chassis].linear;
+                    let push = drag(velocity);
+                    wrenches[chassis].linear += push;
+                    passed.air -= h * push.dot(velocity);
                     let middle = 0.5 * (was + speed(vehicle));
                     if let Some(p) = &vehicle.powertrain {
                         let ratio = p.driveline.gearbox.ratio(p.state.gear);
@@ -460,6 +556,7 @@ impl Scene for FuelToWheels {
             self.car.draw_wheels(&self.world, canvas);
             self.draw_frame(canvas, &pose);
             self.draw_power(canvas, &pose);
+            self.draw_spokes(canvas);
         });
         canvas.panel(self.plots());
         canvas.text("real speed");
@@ -504,9 +601,15 @@ impl Scene for FuelToWheels {
                 "%",
             ),
             Check::at_most(
-                "motion of the car / work of the road force",
-                percent(self.motion(), p.road),
+                "motion of the car / work of road force and air",
+                percent(self.motion(), p.road - p.air),
                 1.5,
+                "%",
+            ),
+            Check::at_most(
+                "coasting from 90 to 75 km/h / drag formulas",
+                100.0 * (coast_down().unwrap_or(f64::NAN) - 1.0).abs(),
+                2.0,
                 "%",
             ),
             Check::at_most("all shares / fuel energy", percent(sum, fuel), 1.0, "%"),

@@ -831,6 +831,10 @@ polynomials of eleven gas molecules are taken from it as numerical data.
 Published geometry, port timing, seal leakage and fuel use of a research rotary engine,
 used for comparison.
 
+**Kühlwein, J. (2016). _Driving resistances of light-duty vehicles in Europe: Present
+situation, trends, and scenarios for 2025_. International Council on Clean
+Transportation.** Average drag area of compact cars.
+
 **Bonatesta, F. (2013). _Premixed Combustion in Spark Ignition Engines and the Influence of
 Operating Variables_. In Advances in Internal Combustion Engines and Fuel Technologies,
 InTech.** [doi:10.5772/55495](https://doi.org/10.5772/55495). Engine data, one cylinder
