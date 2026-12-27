@@ -603,7 +603,7 @@ fn a_drive_that_answers_the_grains_keeps_the_wheel_turning() {
 
 #[test]
 #[ignore = "needs a GPU adapter"]
-fn stepping_the_world_oneself_changes_nothing() {
+fn stepping_the_world_oneself_gives_the_same_motion() {
     let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
     let run = |own: bool| {
         let (mut sand, mut rigid, hub) = spinning_rig(&engine);
@@ -617,12 +617,19 @@ fn stepping_the_world_oneself_changes_nothing() {
             }
             .unwrap();
         }
-        let twist = rigid.scene.body_velocity(hub).unwrap();
-        (twist.linear.to_array(), twist.angular.to_array())
+        rigid.scene.body_velocity(hub).unwrap()
     };
-    let plain = run(false);
-    assert_eq!(plain, run(false), "the same run differs from itself");
-    assert_eq!(plain, run(true));
+    // The card adds in changing order, so even two equal runs differ in their last digits.
+    let (plain, again, own) = (run(false), run(false), run(true));
+    let from = |b: molla_math::SpatialVector| {
+        [plain.linear - b.linear, plain.angular - b.angular].map(|v| v.length())
+    };
+    let (repeat, apart) = (from(again), from(own));
+    println!("the same run again: {repeat:?} m/s and rad/s apart, the other one: {apart:?}");
+    assert!(
+        apart[0] < 1e-5 && apart[1] < 1e-4,
+        "{plain:?} against {own:?}"
+    );
 }
 
 #[test]

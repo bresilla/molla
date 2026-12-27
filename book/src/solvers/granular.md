@@ -39,7 +39,7 @@ material that keeps its volume while it flows fails in plane strain at
 failure of soil masses), and the pyramid's heaps stand near that lower
 angle. Pick it where shear should follow a non-dilatant Mohr-Coulomb material,
 as in comparisons with zero-dilatancy plasticity solutions; keep the cone
-where heaps, runouts and cuts should stand at `phi` and `c`. Poured heaps at
+where heaps, runouts and standing cuts should stand at `phi` and `c`. Poured heaps at
 5 mm cells, in degrees:
 
 | friction angle | cone heap | pyramid heap | `atan(sin(phi))` |
@@ -47,6 +47,34 @@ where heaps, runouts and cuts should stand at `phi` and `c`. Poured heaps at
 | 22 | 24.7 | 21.1 | 20.5 |
 | 33 | 31.3 | 28.8 | 28.6 |
 | 40 | 36.1 | 32.3 | 32.7 |
+
+Which surface to pick ahead of a blade, a wheel or a wall: the cone is the default, and it is fitted to
+triaxial compression. Soil in front of a wide blade or under a wide tyre moves in one plane, and there the
+cone holds more than the values it was given: for 33 degrees and 12 kPa it acts along the slip surface like
+37.5 degrees and 14.2 kPa. A flat blade 0.35 m wide at 45 degrees, 0.25 m deep and at 1.4 m/s in cells of
+30 mm needed, over the wedge of McKyes and Ali with the speed term and the weight of the pile:
+
+| soil | cone | pyramid |
+|---|---|---|
+| dry, 33 degrees | 1.38 | 0.97 |
+| 12 kPa that never breaks | 1.75 | 1.17 |
+| 12 kPa that crumbles after 2 cm of slip | 0.87 | 0.71 |
+
+So take the pyramid for cutting, digging and driving on cohesive soil, and the cone for heaps and runouts.
+A third way is a cone fitted to plane strain; it costs less than the pyramid and is too weak in triaxial
+compression. It is not built in. The condition set before these runs was a draught within 30 % of the
+hand value and nearer to it than with the cone. For the crumbling soil the first part held and the second
+did not: the cone came nearer. That condition compared a soil that loses its cohesion with a formula for soil that
+keeps it, so the choice rests on the first two rows, where both are the same soil.
+
+Known limits of cutting and driving at 30 mm cells:
+
+- The draught still grows on a finer grid: by 12 % from 30 to 24 mm for the crumbling soil on the pyramid.
+- `tear_strain` takes away all cohesion under any pressure. A smooth tyre of 0.85 m radius under 16 kN then
+  pulls 0.11 of its load at 30 % slip, against 0.39 when the soil does not crumble. The friction of the
+  tyre does not limit it: 2.0 instead of 0.6 gives 0.12.
+- The density counted in layers of 2 cm ahead of the blade scatters by more than 3 % from the soil at rest,
+  layer by layer; the mean over the layers does not change.
 
 Each face of the domain box is a frictional wall or, with
 `GranularConfig::with_mirror`, a mirror plane: zero normal velocity both ways
