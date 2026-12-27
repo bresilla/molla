@@ -23,6 +23,7 @@ on `molla-math` and is re-exported through the facade as `molla::vehicle`.
 |--------|--------------|
 | `wheel_forces` | `WheelDesc` / `WheelForces`: tyre force elements on stable body handles, with relaxed transient slip |
 | `vehicle` | A wheeled machine: the driveline is solved on every world substep against that substep's tyre torque |
+| `suspension` | Wheel suspensions from bodies and joints: see [Suspension](./suspension.md) |
 | `track_forces` | `TrackDesc` / `TrackForces`: belt contacts (normal support from the machine load, damped while closing, and the friction ellipse) and sprocket servos solved together by backward Euler; the generic contact solve skips the contacts the law owns |
 | `tracked` | `TrackedVehicle`: skid steer through a steering drive and a differential |
 | `soil` | `SoilForces`: a soil contact model on a heightfield. Ball, cuboid and cylinder footprints press grid columns by Bekker pressure, shear them by Janosi-Hanamoto and leave plastic ruts; belt footprints react on their sprocket |
