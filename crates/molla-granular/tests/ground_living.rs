@@ -3,6 +3,7 @@
 //!
 //! Run with `make test-granular-ground`.
 
+use glam::Vec3;
 use molla_granular::cpu::CpuGranular;
 use molla_granular::ground::{
     Disturber, GivenGround, GivenSurface, GrainHost, GroundLayer, Living, LivingConfig, TileKey,
@@ -249,4 +250,36 @@ fn one_awake_tile_stays_the_only_one_for_ten_seconds() {
         living.counts()
     );
     assert_eq!((most, living.counts().woken), (1, 1));
+}
+
+#[test]
+fn grains_that_move_at_a_side_or_spill_over_it_wake_the_neighbour() {
+    let own = TileKey { z: 0, x: 0 };
+    let next = TileKey { z: 0, x: 1 };
+    let start = || {
+        let mut living = Living::new(ground(), &[GranularMaterial::dry_sand()]).unwrap();
+        let mut sim = solver();
+        living.wake(&mut sim, &[tool(0.06, 0.06, 0.0)]).unwrap();
+        assert_eq!(living.awake().collect::<Vec<_>>(), [own]);
+        (living, sim)
+    };
+    let after = |(mut living, mut sim): (Living, CpuGranular)| {
+        living.rest(&mut sim, &[], DT).unwrap();
+        living.wake(&mut sim, &[]).unwrap();
+        living.awake().collect::<Vec<_>>()
+    };
+    let shove = |place: f32, speed: f32| {
+        let (living, mut sim) = start();
+        let hit = |x: Vec3| (x.x - place).abs() < 0.01 && (x.z - 0.06).abs() < 0.01;
+        for p in sim.particles.iter_mut().filter(|p| hit(p.x)) {
+            p.v.x = speed;
+        }
+        (living, sim)
+    };
+    assert_eq!(after(shove(0.11, 0.1)), [own, next]);
+    assert_eq!(after(shove(0.11, 0.02)), [own]);
+    assert_eq!(after(shove(0.06, 0.1)), [own]);
+    let (living, mut sim) = start();
+    sim.particles[0].x.x = 0.12 + CELL;
+    assert_eq!(after((living, sim)), [own, next]);
 }
