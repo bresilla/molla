@@ -124,6 +124,28 @@ The cloth examples take their fabric from areal density with the ratios
 of the ZOZO PPF solver: a membrane of 5.5 kN/m per kg/m² (825 N/m for
 cotton at 150 g/m²) and bending near 1e-5 N m, both set through
 `ClothMaterial::neo_hookean(..).with_bending(..)`.
+The `flags` example runs on [`BarrierSolver`](./barrier_newton.md) and
+takes 22 kN/m per kg/m². Clothing fabrics without elastane, pulled to
+490 N/m, give about 19 to 150 (Petrak et al., Materials 14, 2021, 6259).
+
+**Stretch at a held corner.** Where a held edge meets a free one, elastic
+theory gives a stretch that grows without end towards the corner, like
+`r^-0.26` at Poisson 0.35. The first edge of a mesh therefore stretches
+more with every finer mesh. A 0.8 by 0.5 m flag of 60 g/m² and 1320 N/m,
+held along its short edge and hanging still, solved with `BarrierSolver`:
+
+| cell | first edge at the corner | mean over the first 9 cm |
+|---:|---:|---:|
+| 47 mm | 0.198 % | 0.172 % |
+| 23 mm | 0.244 % | 0.181 % |
+| 15 mm | 0.272 % | 0.183 % |
+| 10 mm | 0.300 % | 0.184 % |
+
+The mean over a fixed length settles, so it says something about the cloth
+and the single edge does not. The `flags` example checks both that mean,
+along the cloth and across the cells, and the worst edge elsewhere against
+the same limit. Its flags carry a canvas patch on both corners, as real
+ones do.
 
 **Stretch caps.** `with_max_stretch(c)` caps every cloth edge at
 `rest (1 + c)`. On both backends the cap holds inside the vertex solve
