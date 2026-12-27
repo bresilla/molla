@@ -467,6 +467,15 @@ impl Description {
                 "joint equality needs a distinct driver and finite coefficients".into(),
             ));
         }
+        let mut source = equality.driver;
+        while let Some(next) = self.joint_equalities.get(&source) {
+            if next.driver == driven {
+                return Err(Error::Build(
+                    "joint equality would close a cycle of couplings".into(),
+                ));
+            }
+            source = next.driver;
+        }
         self.joint_equalities.insert(driven, equality);
         Ok(())
     }
@@ -608,6 +617,9 @@ impl DriveState {
     }
 }
 
+/// Couplings by driven joint, with coordinate and rate of the driven and the driver joint.
+type CouplingValues = BTreeMap<JointHandle, (JointEquality, (Real, Real), (Real, Real))>;
+
 /// CPU-owned rigid scene. Successful edits invalidate dense indices, not handles.
 /// Implicit free roots use world COM translation and velocity; authored joints retain their frames.
 pub struct RigidScene {
@@ -719,7 +731,7 @@ impl RigidScene {
             &empty,
             &description,
         );
-        Ok(Self {
+        let mut scene = Self {
             description,
             snapshot,
             gravity,
@@ -735,7 +747,15 @@ impl RigidScene {
             body_state_stamps: BTreeMap::new(),
             dynamics_stamp: DynamicsStamp(SceneStamp(Arc::new(())), 0),
             solver_input_stamp: DynamicsStamp(SceneStamp(Arc::new(())), 0),
-        })
+        };
+        let mut next = scene.state().clone_host()?;
+        if !scene
+            .place_couplings(&mut next, &CouplingValues::new())?
+            .is_empty()
+        {
+            scene.commit_state(next)?;
+        }
+        Ok(scene)
     }
 
     pub fn model(&self) -> &Model {
@@ -1153,18 +1173,116 @@ impl RigidScene {
         )
     }
 
-    fn commit_body_state(&mut self, next: State, changed: &[BodyHandle], wake: bool) -> Result<()> {
+    fn commit_body_state(
+        &mut self,
+        mut next: State,
+        changed: &[BodyHandle],
+        wake: bool,
+    ) -> Result<()> {
+        let mut changed = changed.to_vec();
+        let held = self.coupling_values(self.state())?;
+        changed.extend(self.place_couplings(&mut next, &held)?);
         self.commit_state(next)?;
         if wake {
-            for &id in changed {
+            for &id in &changed {
                 self.activate_body(id);
             }
         }
         self.snapshot.stamp = SceneStamp(Arc::new(()));
         self.state_edit_stamp = self.snapshot.stamp.clone();
-        self.mark_body_state_edits(changed);
+        self.mark_body_state_edits(&changed);
         self.revision += 1;
         Ok(())
+    }
+
+    /// Every active coupling by its driven joint, with coordinate and rate of the driven and
+    /// the driver joint in `state`.
+    fn coupling_values(&self, state: &State) -> Result<CouplingValues> {
+        let mut values = CouplingValues::new();
+        if self.description.joint_equalities.is_empty() {
+            return Ok(values);
+        }
+        let model = self.model();
+        let enabled = model.joint_enabled.host()?;
+        let coordinates = model.joint_coord_offset.host()?;
+        let offsets = model.joint_dof_offset.host()?;
+        let (q, qd) = (state.joint_q.host()?, state.joint_qd.host()?);
+        for (&driven, &equality) in &self.description.joint_equalities {
+            let pair = [driven, equality.driver].map(|id| {
+                self.joint_index(id)
+                    .map(|joint| joint.index())
+                    .filter(|&joint| enabled[joint] != 0)
+            });
+            let [Some(target), Some(source)] = pair else {
+                continue;
+            };
+            let at = |joint: usize| (q[coordinates[joint] as usize], qd[offsets[joint] as usize]);
+            values.insert(driven, (equality, at(target), at(source)));
+        }
+        Ok(values)
+    }
+
+    /// Places the driven joint of every coupling that `held` lacks or holds with other values
+    /// at the polynomial of its driver's coordinate, its rate at the slope times the driver's
+    /// rate, drivers before the joints they drive, and updates the poses and body velocities;
+    /// returns the child bodies of the joints that moved.
+    fn place_couplings(&self, next: &mut State, held: &CouplingValues) -> Result<Vec<BodyHandle>> {
+        let mut rows = self.coupling_values(next)?;
+        let mut due: BTreeSet<_> = rows
+            .iter()
+            .filter(|(driven, row)| held.get(driven) != Some(row))
+            .map(|(&driven, _)| driven)
+            .collect();
+        if due.is_empty() {
+            return Ok(Vec::new());
+        }
+        let model = self.model();
+        let mut moved = BTreeSet::new();
+        // A pass over every row settles chains one link deeper; couplings form no cycle.
+        for _ in 0..rows.len() {
+            let placed: Vec<_> = rows.keys().copied().collect();
+            for driven in placed {
+                let (equality, old, _) = rows[&driven];
+                if !due.contains(&driven) && !moved.contains(&equality.driver) {
+                    continue;
+                }
+                due.insert(driven);
+                let (x, v) = rows
+                    .get(&equality.driver)
+                    .map_or(rows[&driven].2, |driver| driver.1);
+                let c = &equality.polycoef;
+                let value = (((c[4] * x + c[3]) * x + c[2]) * x + c[1]) * x + c[0];
+                let slope = ((4.0 * c[4] * x + 3.0 * c[3]) * x + 2.0 * c[2]) * x + c[1];
+                let new = (value, slope * v);
+                if new != old {
+                    rows.insert(driven, (equality, new, (x, v)));
+                    moved.insert(driven);
+                }
+            }
+        }
+        if moved.is_empty() {
+            return Ok(Vec::new());
+        }
+        let coordinates = model.joint_coord_offset.host()?;
+        let offsets = model.joint_dof_offset.host()?;
+        let children = model.joint_child.host()?;
+        let mut bodies = Vec::new();
+        for driven in moved {
+            let joint = self
+                .joint_index(driven)
+                .ok_or_else(|| missing("coupled joint"))?
+                .index();
+            let (_, (value, rate), _) = rows[&driven];
+            next.joint_q.host_mut()?[coordinates[joint] as usize] = value;
+            next.joint_qd.host_mut()?[offsets[joint] as usize] = rate;
+            bodies.push(
+                self.body_handle(BodyId(children[joint] as u32))
+                    .ok_or_else(|| missing("coupled joint body"))?,
+            );
+        }
+        crate::eval_fk(model, next)?;
+        crate::eval_body_velocities(model, next)?;
+        Ok(bodies)
     }
 
     /// Commit finite rigid state while retaining the scene identity and last valid poses.
@@ -2419,6 +2537,9 @@ impl RigidScene {
 
     /// Couple `driven` to a driver tree joint, or remove its coupling with `None`.
     /// Both must be 1-DoF tree joints of one world; broken or disabled joints suspend it.
+    /// A coupling that closes a cycle is refused. When a coupling is set, or a write moves either
+    /// of its joints, the driven one is placed at the polynomial of its driver, rate included,
+    /// so stepping starts without a gap; the solver then holds it with reactions both ways.
     pub fn set_joint_equality(
         &mut self,
         driven: JointHandle,
@@ -2484,8 +2605,14 @@ impl RigidScene {
     }
 
     fn edit<T>(&mut self, change: impl FnOnce(&mut Description) -> Result<T>) -> Result<T> {
+        let held = self.coupling_values(self.state())?;
         let result = self.rebuild(change)?;
         self.activate_all();
+        let mut next = self.state().clone_host()?;
+        let moved = self.place_couplings(&mut next, &held)?;
+        if !moved.is_empty() {
+            self.commit_body_state(next, &moved, true)?;
+        }
         Ok(result)
     }
 

@@ -536,6 +536,8 @@ impl RigidScene {
                     }
                 }
             }
+            let held = self.coupling_values(self.state())?;
+            self.place_couplings(&mut next, &held)?;
             eval_fk(&self.snapshot.model, &mut next)?;
             eval_body_velocities(&self.snapshot.model, &mut next)?;
             self.commit_state(next)?;
