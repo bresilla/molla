@@ -66,8 +66,9 @@ out over the grains that act together: over a 10 cm cube of 125 grains it
 leaves 9 % of its scatter, the field of `Variation::natural` most of it.
 
 `Variation::natural` lies within the ranges Phoon and Kulhawy collect. Its
-length of 20 cm is chosen for pits of a few metres: they find 0.1 to 2 m with
-depth in cone soundings, and tens of metres along the ground.
+length of 20 cm is not theirs: it is a choice for pits of a few metres, so that
+soil differs within them. Published are 0.1 to 2 m downwards in cone soundings,
+and tens of metres along the ground.
 
 The code of a grain takes no memory of its own. It fills the upper 16 of the
 24 whole bits of the `f32` that names the material. Code 0 is a grain without

@@ -909,6 +909,24 @@ stretch along the motion, the blend of the two fields, the limits on the axes an
 the fit to the simulated volume are Molla's own. It is an independent Rust
 implementation; no source code or figures were copied.
 
+### [51] Ground that is grains only where something disturbs it
+
+**Huzaifa Unjhawala, Luning Bakke, Harry Zhang, Michael Taylor, Ganesh
+Arivoli, Radu Serban and Dan Negrut (2025). _A Physics-Based Continuum Model for
+Versatile, Scalable, and Fast Terramechanics Simulation_. arXiv:2507.05643.**
+**Daniel Holz, Thomas Beer and Torsten Kuhlen (2009). _Soil Deformation Models
+for Real-Time Simulation: A Hybrid Approach_. VRIPHYS, 21–30.**
+**Martin Servin, Tomas Berglund and Samuel Nystedt (2021). _A multiscale model
+of terrain dynamics for real-time earthmoving simulation_. Advanced Modeling and
+Simulation in Engineering Sciences 8, 11.**
+
+`crates/molla-granular/src/ground` computes grains only in tiles near a tool, as
+the active boxes of the first paper do, and treats soil at rest as a boundary, as
+the other two do. The reach of a load uses the classical point and line loads on
+an elastic half-space (Boussinesq 1885, Flamant 1892). The packed grains, their
+stress on waking, the held border and the rules for rest are Molla's own. It is
+an independent Rust implementation; no source code or figures were copied.
+
 ## Citation and attribution notes
 
 Suggested short attribution:
