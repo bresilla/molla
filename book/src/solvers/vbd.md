@@ -10,6 +10,8 @@ References:
 - Chen, Liu, Yang, Yuksel (2024). *Vertex Block Descent.* SIGGRAPH.
 - Giles, Diaz, Yuksel (2025). *Augmented Vertex Block Descent.*
   ACM Trans. Graph. 44(4).
+- Chen, Hsu, Ayman, Macklin (2026). *Divide and Truncate.*
+  arXiv:2604.15513.
 
 ```rust,ignore
 use molla::solvers::{VbdSolver, VbdMode, Solver};
@@ -153,6 +155,70 @@ reaches the rest distance between them, which is half a cell diagonal
 on a grid. Under that distance only incident primitives are dropped. A
 fold tighter than two cells then cannot pass through itself.
 `ModelBuilder::set_soft_self_contact_rings` fixes the rings instead.
+
+**Division planes.** On the CPU, every soft-contact pair found at a
+detection gets a plane between its closest points [Chen 2026]. Each
+displacement stops at 85% of its distance to its planes, so the two
+sides of a pair cannot meet before the next detection. The plane leaves
+each side a share of the gap in proportion to how far its predicted
+step closes toward the other, at least 5% each, and half when neither
+side closes. Neither side may come within 1 µm of the plane. A node
+trailing a primitive of its own sheet in free flight thus keeps 95% of
+the gap ahead of it, not half. A displacement cut by the travel bound,
+or by the plane of a pair that was outside the contact margin, detects
+the pairs again, from where the particles stopped toward where the solve
+put them, and carries on, up to `MAX_DETECTIONS` (16) detections per
+substep. A cut by a pair inside the margin, where the contact force
+acts, stands until the next detection. At the cap the rest of the motion
+is lost, and `read_stats()` says so: it counts `detections`,
+displacements cut by a plane (`plane_cuts`), those of pairs inside the
+margin (`contact_cuts`), cuts by the travel bound (`bound_cuts`),
+substeps that reached the cap (`detection_caps`), and particles left
+short of their solved position (`short_particles`), with the largest and
+the mean share of their step they lost (`max_lost`, `mean_lost`).
+
+The paper's Eq. 11 measures the plane from the vertex as
+`δ_t / (δ_t + δ_v)` of the gap. Read literally, that gives the larger
+share to the side that closes less. Newton's `place_dat_division_plane`
+gives it to the side that closes more, and molla follows Newton's code.
+
+With planes at the middle of the gap, as before, a patch flying at a
+pinned sheet at 30 to 90 m/s lost 54 to 56% of its speed in the last
+step before the contact margin. Two patches of mass ratio 10 flying at
+each other changed their total momentum by up to 76% of the lighter
+one's before they met. With the planes placed by how far each side
+closes, both keep their flight to round-off until the margin.
+
+Self-collision makes a sheet's own primitives within four margins count
+for its travel bound and its pairs. A sheet dropped onto a pinned one at
+a contact stiffness of 1e5 N/m therefore lands up to 1.05 mm from where
+it lands with self-collision off on both sheets. Two self-rings of
+exclusion still leave 0.42 mm, and at 1e3 N/m the two runs agree. One
+mesh holding both sheets lands exactly as two self-colliding meshes do.
+
+The halves of a free fold thrown together at 1 m/s gain momentum as
+the iterations stop short of the solution. A step changes the momentum
+by minus the impulse of the net forces left at its end positions,
+inertia included, and a unit test holds the two together to round-off.
+Cuts inside the iterations slow the
+solve at contact, and after contact runs with different iteration
+counts take different paths, so the drift does not shrink steadily with
+more iterations:
+
+| largest momentum, share of a half's | 10 iterations | 20 | 40 |
+| --- | --- | --- | --- |
+| planes at the middle | 9.15% | 7.94% | 5.51% |
+| planes by approach | 6.89% | 2.11% | 3.71% |
+
+Repeated detections cost time where motion is cut outside the contact
+margin. On one thread, a ribbon piling up at 10 iterations and 1/240 s
+takes 40 ms a step against 28 ms with planes at the middle. A free fold
+at 20 iterations takes 26 ms against 24, and a sheet spinning in its
+own plane 22 ms against 27. At 36 substeps of 2 iterations the ribbon
+costs the same per substep and the fold 3% more; at 6 substeps of 12
+the ribbon costs 11% less and the fold 2% more. A free
+sheet flying along its own plane at 10 and 20 m/s costs 3.6 and 6.7
+times as much as before, because it no longer loses its speed.
 
 **Stiff fabrics under impact.** A Gauss-Seidel sweep moves a correction
 about one vertex per iteration. A 1 kg box dropped 0.45 m into a
