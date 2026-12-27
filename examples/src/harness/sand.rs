@@ -636,7 +636,10 @@ impl Split<'_> {
                 let jitter = f64::from(place >> (8 * a) & 0xff) / 255.0 - 0.5;
                 (f64::from(piece >> a & 1) - 0.5 + 0.8 * jitter) * half
             }));
-            let mut offset = tight * loose;
+            // Thrown apart, each small one flies out by its own amount.
+            let apart = ((loose - 1.0) / 1.2).clamp(0.0, 1.0);
+            let own = f64::from(hash(look) >> 24) / 255.0;
+            let mut offset = tight * loose * (1.0 + 1.4 * apart * own);
             for a in 0..3 {
                 let gap = (home[a] - min[a]).min(max[a] - home[a]);
                 let most = gap.max(tight[a].abs());
