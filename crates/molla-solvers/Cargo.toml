@@ -36,6 +36,7 @@ glam = "0.30"
 molla-actuators = { path = "../molla-actuators", default-features = false }
 molla-core = { path = "../molla-core", default-features = false }
 molla-math = { path = "../molla-math" }
+molla-wind = { path = "../molla-wind" }
 molla-sim = { path = "../molla-sim", default-features = false }
 molla-sensors = { path = "../molla-sensors", default-features = false }
 molla-compute = { path = "../molla-compute", default-features = false, optional = true }
