@@ -522,7 +522,7 @@ const ACRONYMS: [(&str, &str); 20] = [
 ];
 
 /// Titles in plain words of scenes whose names do not say what is shown.
-const TITLES: [(&str, &str); 106] = [
+const TITLES: [(&str, &str); 107] = [
     ("ag_spray", "Orchard spraying"),
     ("arm_fleet", "Ten thousand robot arms"),
     ("arm_ik", "Arm tracing a figure eight"),
@@ -551,6 +551,7 @@ const TITLES: [(&str, &str); 106] = [
     ("convex_pile", "Pile of odd shapes"),
     ("cord_fringe", "A fringe of 90 cords"),
     ("dam_break_boxes", "Dam break with crates"),
+    ("debris_net", "Net for space junk"),
     ("depth_to_mesh", "From depth images to a 3D surface"),
     ("diff_split_mu", "One side on ice"),
     ("domino_run", "Domino spiral"),

@@ -778,6 +778,18 @@ Manipulators with Generalized Jacobian Matrix_. IEEE Transactions on Robotics an
 Automation 5(3), 303–314, 1989.** The idea behind the arm control in `satellite_catch`,
 which counts the motion of the floating station in with that of the hand.
 
+**Achira Boonrath and Eleonora M. Botta. _Validation of Models for Net Deployment and
+Capture Simulation with Experimental Data_. Journal of Spacecraft and Rockets 61(1),
+181–199, 2024.**
+[doi:10.2514/1.A35798](https://doi.org/10.2514/1.A35798).
+Lumped-parameter model of `molla_solvers::cord_net` and the shot speed and angle in
+`debris_net`.
+
+**_Designing Active Tether-Net Systems for Space Debris Capture with Graph-Learning-Aided
+Mixed-Combinatorial Optimization_. arXiv:2605.29021, 2026.**
+[Preprint](https://arxiv.org/abs/2605.29021).
+Axial damping ratio of 0.106 of the net threads in `debris_net`.
+
 **Frank Scholten et al. _The descent and bouncing path of the Hayabusa2 lander MASCOT at
 asteroid (162173) Ryugu_. Astronomy & Astrophysics 632, L3, 2019.**
 [Abstract](https://ui.adsabs.harvard.edu/abs/2019A&A...632L...3S/abstract).
