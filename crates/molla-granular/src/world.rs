@@ -17,6 +17,8 @@ use crate::material::{GranularMaterial, YieldSurface};
 use crate::sdf::{GpuSdfHead, SdfGrid, SdfId};
 use crate::{MAX_TAG, MaterialId, Particle};
 
+mod saved;
+
 const WG: u32 = 128;
 const MAX_MATERIALS: usize = 16;
 const MAX_COLLIDERS: usize = 64;
@@ -1058,7 +1060,7 @@ impl GranularWorld {
             if self.try_substeps(substep, n, &saved, stamps.as_deref_mut())? {
                 return Ok(());
             }
-            self.restore(saved);
+            self.rewind(saved);
         }
     }
 
@@ -1095,14 +1097,18 @@ impl GranularWorld {
         if n == 0 {
             return;
         }
-        let strides = [16, 16, 48, 48, 32, 4];
-        for ((a, b), stride) in from.buffers().into_iter().zip(to.buffers()).zip(strides) {
+        for ((a, b), stride) in from
+            .buffers()
+            .into_iter()
+            .zip(to.buffers())
+            .zip(saved::STRIDES)
+        {
             encoder.copy_buffer_to_buffer(a, 0, b, 0, n * stride);
         }
     }
 
     /// Return the particles and the host state to `saved`.
-    fn restore(&mut self, saved: Checkpoint) {
+    fn rewind(&mut self, saved: Checkpoint) {
         if let Some((backup, _)) = &self.backup {
             let mut encoder = self
                 .device

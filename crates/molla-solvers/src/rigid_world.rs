@@ -35,6 +35,9 @@ use breakage::BreakableForceStep;
 mod model_solver;
 pub use breakage::JointBreakEvent;
 
+#[path = "rigid_saved.rs"]
+pub(crate) mod saved;
+
 #[path = "rigid_coupled.rs"]
 mod coupled;
 pub use coupled::CoupledStep;

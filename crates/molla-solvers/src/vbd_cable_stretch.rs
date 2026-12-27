@@ -28,6 +28,20 @@ pub(crate) struct CableStretch {
 }
 
 impl CableStretch {
+    /// Tensions and penalties the next substep starts from.
+    pub(crate) fn duals(&self) -> [&[Real]; 2] {
+        [&self.tension, &self.penalty]
+    }
+
+    /// Take `duals` as those of [`Self::duals`]; false when they do not fit.
+    pub(crate) fn set_duals(&mut self, [tension, penalty]: [Vec<Real>; 2]) -> bool {
+        let fits = tension.len() == self.tension.len() && penalty.len() == self.penalty.len();
+        if fits {
+            (self.tension, self.penalty) = (tension, penalty);
+        }
+        fits
+    }
+
     /// Slots for the springs joining consecutive particles of a cable of `model`.
     pub(crate) fn new(model: &Model) -> Result<Self> {
         let offsets = model.cable_particle_offsets.host()?;

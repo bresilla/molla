@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use molla_core::{Error, Result};
+use molla_core::{Error, Pack, Result, Unpack};
 use molla_math::{Mat3, Real, SpatialVector};
 use molla_sim::runtime::{
     BodyActivationStamp, BodyHandle, BodyKind, ColliderHandle, RigidScene, SceneStamp,
@@ -8,7 +8,8 @@ use molla_sim::runtime::{
 use molla_sim::{Contacts, ShapeFlags, State};
 
 use super::RigidWorld;
-use super::settling::{Loads, Settling, by_body, gather};
+use super::saved::Order;
+use super::settling::{Loads, Settling, by_body, gather, watched};
 use crate::rigid_islands::RigidIslands;
 use crate::wheel_forces::{WheelForces, WheelSample};
 
@@ -713,4 +714,62 @@ fn damping(
 
 fn invalid(message: &str) -> Error {
     Error::Solver(message.into())
+}
+
+impl SleepingGroups {
+    /// The groups that sleep now, and what they rest on.
+    pub(super) fn save(
+        &self,
+        scene: &RigidScene,
+        wheels: &WheelForces,
+        order: &Order,
+        pack: &mut Pack,
+    ) {
+        let groups: Vec<_> = self
+            .groups
+            .values()
+            .filter(|group| group.valid(scene, wheels))
+            .collect();
+        pack.whole(groups.len() as u64);
+        for group in groups {
+            order.put_bodies(pack, group.bodies.iter());
+            order.put_bodies(pack, group.watched.keys());
+            order.put_pairs(pack, &group.contacts);
+            order.put_loads(pack, &group.rest);
+        }
+    }
+
+    /// Let the groups of [`Self::save`] sleep in `scene`.
+    pub(super) fn restore(
+        &mut self,
+        scene: &RigidScene,
+        wheels: &WheelForces,
+        order: &Order,
+        unpack: &mut Unpack<'_>,
+    ) -> Result<()> {
+        self.clear();
+        for _ in 0..unpack.whole()? {
+            let bodies = order.bodies(unpack)?;
+            let owner = *bodies
+                .first()
+                .ok_or_else(|| invalid("saved sleeping group without bodies"))?;
+            for &body in &bodies {
+                self.owners.insert(body, owner);
+            }
+            self.groups.insert(
+                owner,
+                SleepingGroup {
+                    watched: watched(scene, order.bodies(unpack)?),
+                    wheels: wheels.activation_stamp(),
+                    wheel_samples: Vec::new(),
+                    wheel_geometry: std::sync::Arc::new(wheels.sleep_geometry(scene, &bodies)?),
+                    geometry_stamp: scene.stamp(),
+                    contacts: order.pairs(unpack)?,
+                    rest: order.loads(unpack)?,
+                    bodies,
+                },
+            );
+        }
+        Ok(())
+    }
 }
