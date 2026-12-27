@@ -394,6 +394,7 @@ impl GrainHost for CpuGranular {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::material::Hardening;
 
     #[test]
     fn mirror_face_holds_normal_velocity_both_ways() {
@@ -423,6 +424,33 @@ mod tests {
         }
         for p in &sim.particles {
             assert!((p.v.y + 9.81 * 0.1).abs() < 1e-3, "{}", p.v.y);
+        }
+    }
+
+    #[test]
+    fn opened_sand_at_rest_does_not_harden() {
+        let mut cfg = GranularConfig::new([0.0; 3], [0.2; 3]);
+        cfg.gravity = [0.0; 3];
+        let hardening = Hardening::klar();
+        let sand = GranularMaterial {
+            hardening: Some(hardening),
+            ..GranularMaterial::dry_sand()
+        };
+        let mut sim = CpuGranular::new(cfg, sand);
+        sim.spawn_box([0.08; 3], [0.12; 3], [0.0; 3]);
+        for p in &mut sim.particles {
+            p.volume_correction = 0.01;
+        }
+        for _ in 0..1000 {
+            sim.substep(2e-4, 0.0);
+        }
+        for p in &sim.particles {
+            assert!((p.volume_correction - 0.01).abs() < 1e-4);
+            let gained = hardening.friction_angle(p.plastic) - hardening.friction_angle(0.0);
+            assert!(
+                gained.abs() < 0.01,
+                "standing still changed the friction angle by {gained} degrees"
+            );
         }
     }
 

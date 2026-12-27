@@ -6,7 +6,7 @@ use molla_compute::Engine;
 use molla_granular::cpu::CpuGranular;
 use molla_granular::{
     Body, Collider, ColliderShape, Emitter, GranularConfig, GranularMaterial, GranularWorld,
-    MaterialId, Particle, SdfGrid, Variation,
+    Hardening, MaterialId, Particle, SdfGrid, Variation,
 };
 
 fn engine() -> Engine {
@@ -232,6 +232,16 @@ fn soil_that_packs_under_pressure_matches_cpu() {
     let far = far.fold(0.0, f32::max);
     println!("pressure moves a grain by up to {far:.4} m");
     assert!(far > 1e-3, "pressure changed nothing: {far} m");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn hardening_gpu_matches_cpu_through_impact() {
+    let sand = GranularMaterial {
+        hardening: Some(Hardening::klar()),
+        ..GranularMaterial::dry_sand()
+    };
+    impact_parity(&engine(), sand);
 }
 
 #[test]
