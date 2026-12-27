@@ -27,6 +27,7 @@ enum Side {
     AtMost,
     AtLeast,
     Within,
+    Free,
 }
 
 #[derive(Clone, Debug)]
@@ -70,11 +71,23 @@ impl Check {
         }
     }
 
+    /// A value that is reported without a limit.
+    pub fn note(name: impl Into<String>, value: f64, unit: &'static str) -> Self {
+        Self {
+            name: name.into(),
+            value,
+            limit: f64::INFINITY,
+            unit,
+            side: Side::Free,
+        }
+    }
+
     pub fn pass(&self) -> bool {
         match self.side {
             Side::AtMost => self.value <= self.limit,
             Side::AtLeast => self.value >= self.limit,
             Side::Within => self.value.abs() <= self.limit,
+            Side::Free => true,
         }
     }
 
@@ -83,6 +96,7 @@ impl Check {
             Side::AtMost => "<=",
             Side::AtLeast => ">=",
             Side::Within => "within +-",
+            Side::Free => "without limit",
         }
     }
 
@@ -93,6 +107,9 @@ impl Check {
     }
 
     pub fn line(&self) -> String {
+        if self.side == Side::Free {
+            return format!("NOTE {:<38} {:>12} {}", self.name, self.shown(), self.unit);
+        }
         format!(
             "{} {:<38} {:>12} {:<3} {} {} {}",
             if self.pass() { "PASS" } else { "FAIL" },
@@ -106,6 +123,9 @@ impl Check {
     }
 
     pub fn short(&self) -> String {
+        if self.side == Side::Free {
+            return format!("{} {} {}", self.name, self.shown(), self.unit);
+        }
         format!(
             "{} {} {} ({} {} {}, {})",
             self.name,

@@ -30,7 +30,7 @@ pub(crate) use leaves::LeafInstance;
 
 #[path = "studio_grains.rs"]
 pub(crate) mod grains;
-pub(crate) use grains::Grain;
+pub(crate) use grains::{Grain, WET};
 
 #[path = "studio_occlusion.rs"]
 mod occlusion;
