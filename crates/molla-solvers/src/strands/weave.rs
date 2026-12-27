@@ -45,7 +45,8 @@ pub struct StrandPoint {
 #[derive(Clone, Debug)]
 pub struct WeaveDesc {
     pub paths: Vec<Vec<StrandPoint>>,
-    /// Longest cell (m). Joints are shifted from strand to strand.
+    /// Longest cell (m), at most some five strand widths. Joints are shifted from strand to strand,
+    /// and the rigid cells beside a joint bridge it; the joint gives way more by as much.
     pub cell_length: Real,
     pub grain: Grain,
     /// Pin the first cell of every strand whose path starts at or below this height.
@@ -62,6 +63,31 @@ pub struct Weave {
     /// Number of end-to-end bonds; they come first in the model.
     pub end_bonds: usize,
 }
+
+/// Common stretch of two cells side by side.
+struct Touch {
+    cells: [usize; 2],
+    /// Middle of the stretch along each cell, from its centre (m).
+    at: [Real; 2],
+    /// Direction from the first to the second, square to the first, and the distance between them.
+    normal: Vec3,
+    distance: Real,
+    overlap: Real,
+    radii: [Real; 2],
+    /// Distance of the centres along the grain (m).
+    offset: Real,
+}
+
+impl Touch {
+    /// Stiffness against sliding along the grain (N/m).
+    fn slide(&self, shear: Real) -> Real {
+        let width = 0.5 * (self.radii[0] + self.radii[1]);
+        shear * self.overlap * width / (0.75_f64.sqrt() * (self.radii[0] + self.radii[1]))
+    }
+}
+
+/// Smallest share of its own stiffness that the bridging cells may leave to a joint.
+const LEFT: Real = 0.3;
 
 /// Uniform number in 0..1 for `index` of the series `seed`.
 fn uniform(seed: u64, index: u64) -> Real {
@@ -127,6 +153,7 @@ impl WeaveDesc {
         ];
         if self.paths.is_empty()
             || positive.iter().any(|v| !v.is_finite() || *v <= 0.0)
+            || g.shear > 0.5 * g.young
             || !(0.0..0.5).contains(&g.scatter)
             || !g.damage_rate.is_finite()
             || g.damage_rate < 0.0
@@ -193,20 +220,13 @@ impl WeaveDesc {
             }
             strands.push(ids);
         }
-        let mut bonds = Vec::new();
-        for ids in &strands {
-            for pair in ids.windows(2) {
-                let [a, b] = [pair[0], pair[1]].map(|id| id as usize);
-                bonds.push(self.end_bond(bonds.len(), &fibers, spans[a].2, [a, b])?);
-            }
-        }
-        let end_bonds = bonds.len();
         let half = |i: usize| fibers[i].shape.vertices()[6].z;
         let span = 2.1
             * (0..fibers.len())
                 .map(|i| half(i) + spans[i].1.max(spans[i].2))
                 .fold(0.0, Real::max);
         let key = |p: Vec3| (p / span).to_array().map(|v| v.floor() as i64);
+        let mut touches = Vec::new();
         let mut boxes: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
         for (i, fiber) in fibers.iter().enumerate() {
             boxes.entry(key(fiber.rest.position)).or_default().push(i);
@@ -222,10 +242,52 @@ impl WeaveDesc {
                 .collect();
             near.sort_unstable();
             for b in near {
-                if let Some(bond) = self.side_bond(bonds.len(), &fibers, &spans, [a, b])? {
-                    bonds.push(bond);
-                }
+                touches.extend(self.touch(&fibers, &spans, [a, b]));
             }
+        }
+        // The joints resist shear as strongly as a pull, or the strands would shear twice in a row:
+        // sliding along each other and at the joints. What that leaves over is taken off here.
+        let shear = g.shear / (1.0 - g.shear / g.young);
+        // Strands at the rim have open sides. The bonds along the rim stand for the shear of that wood
+        // as well.
+        let mut covered = vec![0.0; fibers.len()];
+        for touch in &touches {
+            for i in touch.cells {
+                covered[i] += touch.overlap / (2.0 * half(i));
+            }
+        }
+        let share = |i: usize| (6.0 / covered[i].max(1e-9)).clamp(1.0, 3.0);
+        let weights: Vec<Real> = touches
+            .iter()
+            .map(|t| share(t.cells[0]).min(share(t.cells[1])))
+            .collect();
+        // Tension stiffness (N) that sliding against shifted neighbours adds to every cell.
+        let mut bridged = vec![0.0; fibers.len()];
+        for (touch, weight) in touches.iter().zip(&weights) {
+            for i in touch.cells {
+                let slide = weight * touch.slide(shear);
+                bridged[i] += 0.5 * slide * touch.offset.powi(2) / (2.0 * half(i));
+            }
+        }
+        let mut bonds = Vec::new();
+        let mut sum = 0.0;
+        for ids in &strands {
+            for pair in ids.windows(2) {
+                let [a, b] = [pair[0], pair[1]].map(|id| id as usize);
+                let radius = spans[a].2;
+                let whole = g.young * 1.5 * 3.0_f64.sqrt() * radius * radius;
+                let left = 1.0 - 0.5 * (bridged[a] + bridged[b]) / whole;
+                sum += left;
+                let left = left.max(LEFT);
+                bonds.push(self.end_bond(bonds.len(), &fibers, radius, left, [a, b])?);
+            }
+        }
+        let end_bonds = bonds.len();
+        if sum < LEFT * end_bonds as Real {
+            return Err(invalid("cells too long for the width of their strands"));
+        }
+        for (touch, weight) in touches.iter().zip(weights) {
+            bonds.push(self.side_bond(bonds.len(), &fibers, touch, [weight, shear])?);
         }
         Ok(Weave {
             model: StrandModel::new(fibers, bonds)?,
@@ -247,6 +309,7 @@ impl WeaveDesc {
         index: usize,
         fibers: &[Fiber],
         radius: Real,
+        left: Real,
         [a, b]: [usize; 2],
     ) -> Result<Bond> {
         let g = self.grain;
@@ -254,7 +317,7 @@ impl WeaveDesc {
         let length = half[0] + half[1];
         let area = 1.5 * 3.0_f64.sqrt() * radius * radius;
         let moment = 5.0 * 3.0_f64.sqrt() / 16.0 * radius.powi(4);
-        let (across, along) = (length / (g.shear * area), length / (g.young * area));
+        let (across, along) = (length / (g.young * area), length / (left * g.young * area));
         let (bend, twist) = (
             length / (g.young * moment),
             length / (g.shear * 2.0 * moment),
@@ -262,8 +325,8 @@ impl WeaveDesc {
         let factor = self.factor(index);
         let strength = Strength {
             normal: Vec3::Z,
-            tension: factor * g.tension * area,
-            compression: factor * g.compression * area,
+            tension: left * factor * g.tension * area,
+            compression: left * factor * g.compression * area,
             shear: factor * g.shear_strength * area,
             bending: factor * g.rupture * moment / radius,
             twist: factor * g.shear_strength * 2.0 * moment / radius,
@@ -285,21 +348,19 @@ impl WeaveDesc {
         .with_strength(strength)
     }
 
-    /// Bond along the common stretch of two strands lying side by side, if they do.
-    fn side_bond(
+    /// Common stretch of two strands lying side by side, if they do.
+    fn touch(
         &self,
-        index: usize,
         fibers: &[Fiber],
         spans: &[(usize, Real, Real)],
         [a, b]: [usize; 2],
-    ) -> Result<Option<Bond>> {
-        let g = self.grain;
+    ) -> Option<Touch> {
         let half = [a, b].map(|i| fibers[i].shape.vertices()[6].z);
         let axes = [a, b].map(|i| fibers[i].rest.rotation * Vec3::Z);
         let slope = axes[0].dot(axes[1]);
         let gap = fibers[b].rest.position - fibers[a].rest.position;
         if slope.abs() < 0.8 || gap.length() > half[0] + half[1] + 0.1 {
-            return Ok(None);
+            return None;
         }
         let (centre, reach) = (gap.dot(axes[0]), half[1] * slope.abs());
         let (low, high) = (
@@ -308,7 +369,7 @@ impl WeaveDesc {
         );
         let overlap = high - low;
         if overlap < 0.12 * self.cell_length {
-            return Ok(None);
+            return None;
         }
         let at = 0.5 * (low + high);
         let on_b = ((at - centre) / slope).clamp(-half[1], half[1]);
@@ -322,9 +383,39 @@ impl WeaveDesc {
         });
         let pitch = inner * (radii[0] + radii[1]);
         if distance > 1.3 * pitch || distance < 1e-9 {
-            return Ok(None);
+            return None;
         }
-        let n = across / distance;
+        Some(Touch {
+            cells: [a, b],
+            at: [at, on_b],
+            normal: across / distance,
+            distance,
+            overlap,
+            radii,
+            offset: centre,
+        })
+    }
+
+    /// Bond along the common stretch of two strands. It stands for `weight` times its own shear.
+    fn side_bond(
+        &self,
+        index: usize,
+        fibers: &[Fiber],
+        touch: &Touch,
+        [weight, shear]: [Real; 2],
+    ) -> Result<Bond> {
+        let g = self.grain;
+        let &Touch {
+            cells: [a, b],
+            at: [at, on_b],
+            normal: n,
+            distance,
+            overlap,
+            radii,
+            ..
+        } = touch;
+        let inner = 0.75_f64.sqrt();
+        let pitch = inner * (radii[0] + radii[1]);
         let width = 0.5 * (radii[0] + radii[1]);
         let area = overlap * width;
         let anchor = |i: usize, along: Real, side: Real, radius: Real| {
@@ -337,13 +428,12 @@ impl WeaveDesc {
             anchor(b, on_b, -1.0, radii[1]),
         ];
         let per_length = pitch / area;
-        let opening = overlap * overlap * area / 12.0;
         let factor = self.factor(index);
         let strength = Strength {
             normal: (fibers[a].rest.rotation.conjugate() * n).normalize(),
             tension: factor * g.splitting * area,
             compression: 1e30,
-            shear: factor * g.shear_strength * area,
+            shear: weight * factor * g.shear_strength * area,
             bending: factor * g.splitting * area * overlap / 6.0,
             twist: factor * g.shear_strength * area * overlap / 4.0,
         };
@@ -351,21 +441,17 @@ impl WeaveDesc {
             translation: Vec3::new(
                 per_length / g.young_across,
                 per_length / g.young_across,
-                per_length / g.shear,
+                1.0 / (weight * touch.slide(shear)),
             ),
-            rotation: Vec3::new(
-                pitch / (g.young_across * opening),
-                pitch / (g.young_across * opening),
-                pitch / (g.young_across * area * width * width / 12.0),
-            ),
+            // Real strands twist and bend within the length of a cell and so stay flat against each
+            // other. Between rigid cells only the width of the strip holds them parallel.
+            rotation: Vec3::splat(pitch / (g.young_across * area * width * width / 12.0)),
             force_limit: Vec3::splat(strength.tension),
             torque_limit: Vec3::splat(strength.bending),
             damage_rate: g.damage_rate,
             damping: 0.0,
         };
-        Ok(Some(
-            Bond::new(index as u64, [&fibers[a], &fibers[b]], anchors, material)?
-                .with_strength(strength)?,
-        ))
+        Bond::new(index as u64, [&fibers[a], &fibers[b]], anchors, material)?
+            .with_strength(strength)
     }
 }

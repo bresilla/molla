@@ -27,10 +27,11 @@ struct Load { air: vec4<f32>, force: vec4<f32> }
 struct State {
     center: vec4<f32>, center_low: vec4<f32>,
     rotation: vec4<f32>, rotation_low: vec4<f32>,
-    velocity: vec4<f32>, momentum: vec4<f32>, omega: vec4<f32>, slip: vec4<f32>,
+    velocity: vec4<f32>, // w: strain of the wood along the cell
+    momentum: vec4<f32>, omega: vec4<f32>, slip: vec4<f32>,
 }
 struct LinkState { slip: vec4<f32>, turn: vec4<f32> } // w: damage, plastic shortening
-struct LinkLoad { force: vec4<f32>, torque0: vec4<f32>, torque1: vec4<f32> }
+struct LinkLoad { force: vec4<f32>, torque0: vec4<f32>, torque1: vec4<f32> } // w: strain, on for joints
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> cells: array<Cell>;
@@ -132,6 +133,7 @@ fn load_links(@builtin(global_invocation_id) id: vec3<u32>) {
     if i >= params.counts.y { return; }
     let link = links[i]; var state = link_states[i]; let a = link.cells.x; let b = link.cells.y;
     var load: LinkLoad;
+    let joint = abs(link.normal.z) > 0.7; load.torque0.w = select(0.0, 1.0, joint);
     if state.slip.w >= 1.0 {
         // The parts start without overlap and regain their full width as they come apart.
         let across = between(a, b); let u = half_axis(a); let v = half_axis(b);
@@ -140,7 +142,7 @@ fn load_links(@builtin(global_invocation_id) id: vec3<u32>) {
         let t = touch(a, b, width, state.slip.xyz, true);
         if t.on {
             load.force = vec4<f32>(t.force, 0.0);
-            load.torque0 = vec4<f32>(cross(t.arm0, t.force), 0.0);
+            load.torque0 = vec4<f32>(cross(t.arm0, t.force), load.torque0.w);
             load.torque1 = vec4<f32>(-cross(t.arm1, t.force), 0.0);
         }
         link_loads[i] = load;
@@ -153,6 +155,7 @@ fn load_links(@builtin(global_invocation_id) id: vec3<u32>) {
     let gap = between(a, b) + (rb - ra); let n = link.normal.xyz;
     var shift = rot(back, gap) - link.rest_offset.xyz - n * state.turn.w;
     let turn = logarithm(mul(mul(back, qb), conj(link.rest_rotation)));
+    let strain = select(0.0, dot(rot(back, gap) - link.rest_offset.xyz, n) / (link.anchor0.z - link.anchor1.z), joint);
     let excess = dot(link.translation.xyz * shift, n) + link.translation.w;
     if excess < 0.0 {
         let squash = excess / dot(link.translation.xyz * n, n);
@@ -161,7 +164,10 @@ fn load_links(@builtin(global_invocation_id) id: vec3<u32>) {
     let force = link.translation.xyz * shift; let moment = link.rotation.xyz * turn;
     let pull = dot(force, n); let spin = dot(moment, n);
     let open = max(pull, 0.0) / link.rest_offset.w + length(moment - n * spin) / link.normal.w;
-    let slide = length(force - n * pull) / link.rotation.w + abs(spin) / link.more.x;
+    // Stretched strands lie still against each other, though the rigid cells slide.
+    let false_slide = select(states[a].velocity.w * link.anchor0.z - states[b].velocity.w * link.anchor1.z, 0.0, joint);
+    let sheared = force - n * pull - vec3<f32>(0.0, 0.0, link.translation.z * false_slide);
+    let slide = length(sheared) / link.rotation.w + abs(spin) / link.more.x;
     let damage = min(state.slip.w
         + dt * link.anchor0.w * max(length(vec2<f32>(open, slide)) - 1.0, 0.0), 1.0);
     if damage >= 1.0 {
@@ -177,8 +183,8 @@ fn load_links(@builtin(global_invocation_id) id: vec3<u32>) {
     let turning = rot(back, states[b].omega.xyz - states[a].omega.xyz);
     let f = rot(qa, (force + link.translation.xyz * (held0 * params.relax.x + rate * params.relax.z)) * (1.0 - damage));
     let m = rot(qa, (moment + link.rotation.xyz * (held1 * params.relax.x + turning * params.relax.z)) * (1.0 - damage));
-    load.force = vec4<f32>(f, 0.0);
-    load.torque0 = vec4<f32>(cross(ra + gap, f) + m, 0.0);
+    load.force = vec4<f32>(f, strain);
+    load.torque0 = vec4<f32>(cross(ra + gap, f) + m, load.torque0.w);
     load.torque1 = vec4<f32>(-cross(rb, f) - m, 0.0);
     link_loads[i] = load;
 }
@@ -198,12 +204,18 @@ fn integrate(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if i >= params.counts.x { return; }
     var s = states[i]; let w = inverse_mass(i);
+    let first = edges[i]; let last = edges[i + 1u]; let base = params.counts.x + 1u;
+    var strain = 0.0; var joints = 0.0;
+    for (var k = first; k < last; k++) {
+        let l = link_loads[edges[base + k] / 2u];
+        strain += l.force.w; joints += l.torque0.w;
+    }
+    s.velocity.w = select(strain / max(joints, 1.0), 0.0, w == 0.0);
     if w == 0.0 { next[i] = s; return; }
     let dt = params.gravity.w; let load = loads[i];
     let wind = load.air.xyz - s.velocity.xyz;
     var force = params.gravity.xyz / w + load.force.xyz + wind * (load.air.w * length(wind));
     var torque = vec3<f32>(0.0);
-    let first = edges[i]; let last = edges[i + 1u]; let base = params.counts.x + 1u;
     for (var k = first; k < last; k++) {
         let edge = edges[base + k]; let l = link_loads[edge / 2u];
         if edge % 2u == 0u { force += l.force.xyz; torque += l.torque0.xyz; }
@@ -244,7 +256,7 @@ fn integrate(@builtin(global_invocation_id) id: vec3<u32>) {
             else { s.slip = vec4<f32>(s.slip.xy, moved); }
         }
     }
-    s.velocity = vec4<f32>(s.velocity.xyz + force * (w * dt), 0.0);
+    s.velocity = vec4<f32>(s.velocity.xyz + force * (w * dt), s.velocity.w);
     let center = grow(s.center, s.center_low, vec4<f32>(s.velocity.xyz * dt, 0.0));
     s.center = center.high; s.center_low = center.low;
     s.momentum = vec4<f32>(s.momentum.xyz + torque * dt, 0.0);
@@ -263,7 +275,7 @@ fn integrate(@builtin(global_invocation_id) id: vec3<u32>) {
 fn halt(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= params.counts.x { return; }
     var s = states[id.x];
-    s.velocity = vec4<f32>(0.0); s.momentum = vec4<f32>(0.0); s.omega = vec4<f32>(0.0);
+    s.velocity = vec4<f32>(0.0, 0.0, 0.0, s.velocity.w); s.momentum = vec4<f32>(0.0); s.omega = vec4<f32>(0.0);
     next[id.x] = s;
 }
 

@@ -177,6 +177,13 @@ pub(super) struct Link {
     pub touch: Real,
 }
 
+impl Link {
+    /// Whether the bond joins two cells of one strand end to end.
+    fn is_joint(&self) -> bool {
+        self.strength.normal.z.abs() > 0.7
+    }
+}
+
 /// Arrays of one model for explicit stepping, on the CPU or the GPU.
 #[derive(Clone, Debug)]
 pub(super) struct Lattice {
@@ -512,6 +519,8 @@ pub struct ExplicitStrands {
     loads: Vec<CellLoad>,
     /// Cells near enough to press on each cell at the last search.
     crowd: Vec<usize>,
+    /// Strain of the wood along every cell.
+    stretch: Vec<Real>,
     time: Real,
 }
 
@@ -523,6 +532,7 @@ impl ExplicitStrands {
             links: start_links(model),
             loads: vec![CellLoad::default(); lattice.cells.len()],
             crowd: vec![0; lattice.cells.len()],
+            stretch: vec![0.0; lattice.cells.len()],
             lattice,
             config,
             time: 0.0,
@@ -557,6 +567,13 @@ impl ExplicitStrands {
             self.links[i].slip = Vec3::ZERO;
         }
         Ok(())
+    }
+
+    /// Stop every cell where it is.
+    pub fn halt(&mut self) {
+        for state in &mut self.states {
+            (state.velocity, state.omega) = (Vec3::ZERO, Vec3::ZERO);
+        }
     }
 
     /// Pose and velocity of every cell, in the order of the model.
@@ -693,6 +710,34 @@ impl ExplicitStrands {
         })
     }
 
+    /// Strain of the wood along every cell, from the joints at its ends; none in fixed cells.
+    fn stretches(&self) -> Vec<Real> {
+        let mut sums = vec![(0.0, 0.0); self.states.len()];
+        for (link, state) in self.lattice.links.iter().zip(&self.links) {
+            if !link.is_joint() {
+                continue;
+            }
+            let [a, b] = link.cells;
+            let (sa, sb) = (&self.states[a], &self.states[b]);
+            let (ra, rb) = (sa.rotation * link.anchors[0], sb.rotation * link.anchors[1]);
+            let gap = sa.rotation.conjugate() * (sb.center - sa.center + rb - ra);
+            let length = link.anchors[0].z - link.anchors[1].z;
+            let strain = if state.damage < 1.0 {
+                (gap - link.rest_offset).dot(link.strength.normal) / length
+            } else {
+                0.0
+            };
+            for i in [a, b] {
+                sums[i].0 += strain;
+                sums[i].1 += 1.0;
+            }
+        }
+        let held = |i: usize| self.lattice.cells[i].inverse_mass == 0.0;
+        let share =
+            |(i, (s, n)): (usize, &(Real, Real))| if held(i) { 0.0 } else { s / n.max(1.0) };
+        sums.iter().enumerate().map(share).collect()
+    }
+
     /// Force on the second cell with its sign turned, and the torques on both cells.
     fn link_load(&self, link: &Link, state: &mut LinkState) -> [Vec3; 3] {
         let [a, b] = link.cells;
@@ -721,11 +766,19 @@ impl ExplicitStrands {
         }
         let force = link.translation * shift;
         let moment = link.rotation * turn;
+        // Stretched strands lie still against each other, though the rigid cells slide.
+        let stretch = |i: usize, anchor: Vec3| self.stretch[i] * anchor.z;
+        let false_slide = if link.is_joint() {
+            0.0
+        } else {
+            stretch(a, link.anchors[0]) - stretch(b, link.anchors[1])
+        };
+        let sheared = force - Vec3::Z * (link.translation.z * false_slide);
         let (pull, spin) = (force.dot(n), moment.dot(n));
         let open = pull.max(0.0) / link.strength.tension
             + (moment - n * spin).length() / link.strength.bending;
         let slide =
-            (force - n * pull).length() / link.strength.shear + spin.abs() / link.strength.twist;
+            (sheared - n * pull).length() / link.strength.shear + spin.abs() / link.strength.twist;
         let used = open.hypot(slide);
         state.damage = (state.damage + dt * link.damage_rate * (used - 1.0).max(0.0)).min(1.0);
         if state.damage >= 1.0 {
@@ -764,6 +817,7 @@ impl ExplicitStrands {
             .map(|(state, link)| self.link_load(link, state))
             .collect();
         self.links = links;
+        self.stretch = self.stretches();
         let next: Vec<_> = (0..self.states.len())
             .into_par_iter()
             .with_min_len(128)
