@@ -109,6 +109,7 @@ pub mod sph_diff;
 pub mod sph_oracle;
 pub mod sph_scene;
 pub mod strands;
+pub mod suspension;
 #[cfg(feature = "gpu")]
 pub mod tire_gpu;
 pub mod track_forces;
