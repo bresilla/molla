@@ -378,23 +378,13 @@ impl Cells {
     /// Share of the reachable room in the eight cells around each cell's lower corner that grains
     /// fill at the density of a settled bed; a cell packed tighter counts as full.
     fn fill(&self, count: &[u8], per_axis: u32, view: &GrainView) -> Vec<f32> {
-        let full = per_axis.pow(3) as f32;
-        let mut fill: Vec<f32> = count
-            .iter()
-            .map(|&n| (f32::from(n) / full).min(1.0) / 8.0)
-            .collect();
-        for stride in self.strides() {
-            for i in (stride..fill.len()).rev() {
-                fill[i] += fill[i - stride];
-            }
-        }
-        let mut open = vec![1.0f32; fill.len()];
+        let mut open = vec![1.0f32; count.len()];
         let share = |from: f64, to: f64| {
-            let h = self.cell;
-            ((to.min(h) - from.max(-h)) / (2.0 * h)).clamp(0.0, 1.0)
+            let h = 0.5 * self.cell;
+            ((to.min(h) - from.max(-h)) / self.cell).clamp(0.0, 1.0)
         };
         for (pose, half) in view.solid {
-            self.around(pose, *half, self.cell, 0.0, |i, p| {
+            self.around(pose, *half, self.cell, 0.5, |i, p| {
                 let q = pose.inverse_transform_point(p);
                 let taken = (0..3).map(|a| share(-half[a] - q[a], half[a] - q[a]));
                 open[i] *= 1.0 - taken.product::<f64>() as f32;
@@ -407,13 +397,25 @@ impl Cells {
             half[axis] = self.cell;
             let mut slab = middle;
             slab.position[axis] = [self.min[axis] - self.cell, self.max[axis] + self.cell][side];
-            self.around(&slab, half, self.cell, 0.0, |i, p| {
+            self.around(&slab, half, self.cell, 0.5, |i, p| {
                 let at = p[axis] - slab.position[axis];
                 open[i] *= 1.0 - share(-self.cell - at, self.cell - at) as f32;
             });
         }
+        let full = per_axis.pow(3) as f32;
+        let mut fill: Vec<f32> = count
+            .iter()
+            .zip(&open)
+            .map(|(&n, open)| (f32::from(n) / full).min(*open))
+            .collect();
+        for stride in self.strides() {
+            for i in (stride..fill.len()).rev() {
+                fill[i] += fill[i - stride];
+                open[i] += open[i - stride];
+            }
+        }
         for (fill, open) in fill.iter_mut().zip(open) {
-            *fill = if open < 0.05 { 1.0 } else { *fill / open };
+            *fill = if open < 0.4 { 1.0 } else { *fill / open };
         }
         fill
     }
@@ -559,7 +561,7 @@ impl Split<'_> {
                 behind(p, 0.8 * self.spacing);
             }
         }
-        if filled > DEEP.1 + 0.15 {
+        if filled > DEEP.1 + 0.14 {
             return;
         }
         let half = if self.detail > 1 { 0.65 } else { 0.0 } * self.spacing;
@@ -796,6 +798,27 @@ mod tests {
         drawn.retain(|g| g.radius < 0.005);
         let front = holes(&drawn, [0, 1], [-0.28, 0.1], [0.28, 0.2]);
         assert!(front < 0.02, "open {front} in front");
+    }
+
+    /// A thin layer pressed onto a floor between two cell corners is all small grains.
+    #[test]
+    fn a_thin_packed_layer_on_a_floor_keeps_its_small_grains() {
+        let (cfg, _, mut walls) = bed();
+        walls[0].0.position.y += 0.008;
+        let mut grains = Vec::new();
+        for turn in [1.0, -1.0] {
+            grains.extend(
+                seeds([-0.2, 0.108, -0.18], [0.2, 0.12, 0.18], 0.01, |_| Some(0))
+                    .into_iter()
+                    .map(|g| Particle {
+                        position: [turn * g.position[0], g.position[1], turn * g.position[2]],
+                        ..g
+                    }),
+            );
+        }
+        let drawn = small(&cfg, &grains, &walls, 8);
+        let whole = drawn.iter().filter(|g| g.radius > 0.005).count();
+        assert!(whole * 100 < grains.len(), "{whole} of {}", grains.len());
     }
 
     #[test]

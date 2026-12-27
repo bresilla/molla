@@ -10,13 +10,13 @@ use molla_granular::{
 
 pub const SPEC: Spec = Spec {
     name: "grain_trailer",
-    about: "Both trailers get the same grain. One spout stays put, the other goes to the lowest spot.",
-    look_for: "under the fixed spout a cone runs over the side walls while both ends stay empty; the moving spout goes back and forth, fills the same trailer level and spills nothing.",
+    about: "The box is long and narrow. A fixed spout spills over the side, a moving one fills it.",
+    look_for: "under the fixed spout the cone reaches the long sides and grain runs over them onto the floor while both ends stay empty; the moving spout goes back and forth, fills the same box level and loses hardly any.",
     view: View::Orbit {
-        start: camera([-0.35, 0.75, 0.25], 8.6, -0.09, 0.52),
+        start: camera([-0.35, 0.75, 0.25], 8.0, -0.09, 0.52),
         rate: 0.0075,
     },
-    seconds: 25.0,
+    seconds: 27.0,
     limits: Limits {
         budget: 400.0,
         ..Limits::DEFAULT
@@ -73,13 +73,17 @@ const START: f64 = 0.5;
 /// Time over which the grain keeps one tone (s).
 const BAND: f64 = 2.0;
 const TONES: [Color32; 2] = [
-    Color32::from_rgb(240, 196, 104),
-    Color32::from_rgb(196, 134, 54),
+    Color32::from_rgb(250, 212, 126),
+    Color32::from_rgb(208, 146, 66),
 ];
 
 /// Camera on the spot under the fixed spout, and the time in which it moves back (s).
-const CLOSE: Camera = camera([TRAILERS[0], FLOOR + 0.1, 0.05], 1.25, -0.09, 0.95);
+const CLOSE: Camera = camera([TRAILERS[0] - 0.2, FLOOR + 0.1, 0.05], 1.25, -0.09, 0.95);
 const PULL: (f64, f64) = (3.5, 7.5);
+/// Camera on the long side the grain runs over, and the times in which it gets there and leaves (s).
+const SIDE_ON: Camera = camera([TRAILERS[0], 0.8, 0.5], 3.7, -0.09, 0.38);
+const NEAR: (f64, f64) = (11.5, 14.0);
+const LEAVE: (f64, f64) = (19.0, 21.5);
 
 /// Heap angle of the solver's cone for a friction angle of 27 deg, and the band allowed (deg).
 const HEAP: f64 = 27.7;
@@ -132,18 +136,27 @@ struct Loading {
     time: f64,
 }
 
-/// Camera at `time`: close to where the first grain lands, then straight back to the view of both
-/// trailers.
+/// Camera at `time`: close to where the first grain lands, back to the view of both trailers, to the
+/// side the grain runs over, and back to both.
 fn film(time: f64) -> Camera {
     let wide = SPEC.view.at(time);
-    let s = passing((time - PULL.0) / (PULL.1 - PULL.0));
-    let distance = CLOSE.distance.powf(1.0 - s) * wide.distance.powf(s);
-    let back = (distance - CLOSE.distance) / (wide.distance - CLOSE.distance);
+    let part = |span: (f64, f64)| passing((time - span.0) / (span.1 - span.0));
+    if time < NEAR.0 {
+        between(&CLOSE, &wide, part(PULL))
+    } else {
+        between(&wide, &SIDE_ON, part(NEAR) - part(LEAVE))
+    }
+}
+
+/// Camera at share `s` of the straight way from `a` to `b`, its distance changing by equal factors.
+fn between(a: &Camera, b: &Camera, s: f64) -> Camera {
+    let distance = a.distance.powf(1.0 - s) * b.distance.powf(s);
+    let along = (distance - a.distance) / (b.distance - a.distance);
     Camera {
-        yaw: CLOSE.yaw + (wide.yaw - CLOSE.yaw) * s,
-        pitch: CLOSE.pitch + (wide.pitch - CLOSE.pitch) * s,
+        yaw: a.yaw + (b.yaw - a.yaw) * s,
+        pitch: a.pitch + (b.pitch - a.pitch) * s,
         distance,
-        target: CLOSE.target.lerp(wide.target, back),
+        target: a.target.lerp(b.target, along),
     }
 }
 
@@ -270,6 +283,7 @@ fn build() -> Result<Box<dyn Scene>> {
             RADIUS as f32,
             EXIT as f32,
         );
+        nozzle.jitter = 1.0;
         nozzle.enabled = false;
         trailers.push(Trailer {
             x,
@@ -440,8 +454,9 @@ impl Trailer {
         axles
     }
 
-    /// Pose and half extents of the floor plate, the end walls and the far wall as drawn.
-    fn panels(&self, sand: &Sand) -> [(Transform, Vec3); 4] {
+    /// Pose and half extents of the floor plate, the end walls, the far wall and, left out of the
+    /// picture, the near wall.
+    fn panels(&self, sand: &Sand) -> [(Transform, Vec3); 5] {
         let pose = self.pose(sand);
         let (long, high, wide) = (0.5 * LENGTH, 0.5 * SIDE, 0.5 * WIDTH);
         let (thick, plate) = (0.5 * WALL, 0.5 * PLATE);
@@ -451,6 +466,7 @@ impl Trailer {
             ([-long - thick, high, 0.0], end),
             ([long + thick, high, 0.0], end),
             ([0.0, high, -wide - thick], [long, high, thick]),
+            ([0.0, high, wide + thick], [long, high, thick]),
         ]
         .map(|(at, half)| {
             let at = Transform::from_translation(at.into());
@@ -459,7 +475,7 @@ impl Trailer {
     }
 
     fn draw(&self, canvas: &mut Canvas, sand: &Sand) {
-        for (pose, half) in self.panels(sand) {
+        for &(pose, half) in &self.panels(sand)[..4] {
             canvas.cuboid(pose, half, self.color);
         }
         let pose = self.pose(sand);
@@ -588,11 +604,9 @@ impl Scene for Loading {
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::ROBOT);
         canvas.camera = Some(film(self.time));
-        let solid: Vec<_> = self
-            .trailers
-            .iter()
-            .flat_map(|t| t.panels(&self.sand))
-            .collect();
+        let panels = [&self.trailers[0], &self.trailers[1]].map(|t| t.panels(&self.sand));
+        let solid = [&panels[0][..4], &panels[1][..4]].concat();
+        let clear = [panels[0][4], panels[1][4]];
         canvas.hero(|canvas| {
             for t in &self.trailers {
                 t.draw(canvas, &self.sand);
@@ -603,23 +617,23 @@ impl Scene for Loading {
                     colors: &[TONES[0], TONES[1], TONES[0], TONES[1]],
                     hidden: &[[1, 0]],
                     solid: &solid,
+                    clear: &clear,
                     ..Default::default()
                 },
             );
         });
         let [a, b] = [&self.trailers[0], &self.trailers[1]];
         canvas.text(format!("{:<15}{:>13}{:>13}", "spout", "stays put", "moves"));
+        let kg = |mass: f64| match mass {
+            m if m <= 0.0 => "0 kg".to_owned(),
+            m if m < 1.0 => "under 1 kg".to_owned(),
+            m => format!("{m:.0} kg"),
+        };
         let mut row = |name: &str, of: &dyn Fn(&Trailer) -> f64| {
-            canvas.text(format!(
-                "{name:<15}{:>10.0} kg{:>10.0} kg",
-                of(a).max(0.0),
-                of(b).max(0.0)
-            ));
+            canvas.text(format!("{name:<15}{:>13}{:>13}", kg(of(a)), kg(of(b))));
         };
         row("in the trailer", &|t| t.masses.held + t.masses.rim);
-        row("on the floor", &|t| t.masses.ground);
-        row("front axle", &|t| t.axles[0] / G);
-        row("rear axle", &|t| t.axles[1] / G);
+        row("spilled", &|t| t.masses.ground);
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -786,11 +800,13 @@ mod tests {
     fn the_camera_starts_close_and_moves_back_calmly() {
         let dt = 1.0 / 30.0;
         let mut path = CameraPath::new(dt);
-        for i in 0..750 {
+        for i in 0..810 {
             path.add(&film(f64::from(i) * dt));
         }
         assert!(!path.report().contains("WARNING"), "{}", path.report());
         assert!((film(3.0).distance - CLOSE.distance).abs() < 1e-9);
         assert!((film(8.0).distance - SPEC.view.at(8.0).distance).abs() < 1e-9);
+        assert!((film(16.0).distance - SIDE_ON.distance).abs() < 1e-9);
+        assert!((film(23.0).distance - SPEC.view.at(23.0).distance).abs() < 1e-9);
     }
 }
