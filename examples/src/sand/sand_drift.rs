@@ -75,6 +75,8 @@ struct Drift {
     camera: Camera,
     /// Load of the sand over the last frame, as a share of the weight.
     carried: f64,
+    /// Times and heights of the lowest points of the wheels after each frame (s, m).
+    stand: Vec<(f64, [f64; 4])>,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -110,6 +112,7 @@ fn build() -> Result<Box<dyn Scene>> {
         film: Film::default(),
         camera: SPEC.view.at(0.0),
         carried: 0.0,
+        stand: Vec::new(),
     }))
 }
 
@@ -167,6 +170,17 @@ impl Slide {
 }
 
 impl Drift {
+    /// How fast the wheel that sinks most went down over the last second (m/s).
+    fn sinking(&self) -> f64 {
+        let Some((end, last)) = self.stand.last() else {
+            return f64::NAN;
+        };
+        let before = self.stand.iter().find(|(t, _)| *t > end - 1.0);
+        let (start, first) = before.unwrap_or(&self.stand[0]);
+        let down = first.iter().zip(last).map(|(a, b)| (a - b) / (end - start));
+        down.fold(f64::MIN, f64::max)
+    }
+
     /// Camera the film goes to: low before the wave, beside the track, above it.
     fn view(&self) -> (u32, Camera) {
         let p = self.ride.cars[0].pose(&self.ride.world).position;
@@ -220,6 +234,8 @@ impl Scene for Drift {
                 *carried += up / weight * h / dt;
             },
         )?;
+        let feet = self.ride.cars[0].feet(&self.ride.world);
+        self.stand.push((self.ride.time, feet));
         let (number, wanted) = self.view();
         self.camera = self.film.step(number, wanted, video);
         Ok(())
@@ -308,6 +324,7 @@ impl Scene for Drift {
                 0.02,
                 "m/s",
             ),
+            Check::at_most("sinking at the end", self.sinking(), 1e-3, "m/s"),
             Check::at_least("bank above bed", bank, 0.05, "m"),
             Check::at_least("furrow below bed", furrow, 0.05, "m"),
         ]
