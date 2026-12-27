@@ -51,6 +51,8 @@ pub use crate::sph_scene::{
 };
 use bytemuck::{Pod, Zeroable};
 
+mod saved;
+
 const WORKGROUP_SIZE: u32 = 64;
 /// Most substeps encoded in one GPU submission; longer runs are split.
 const SUBMIT_SUBSTEPS: u32 = 64;

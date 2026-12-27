@@ -12,7 +12,8 @@
 //! then moves as its body does, however much weight rests on it.
 
 use crate::rigid_world::RigidWorld;
-use molla_core::{Error, Result};
+use crate::rigid_world::saved::{put_vec, vec};
+use molla_core::{Error, Pack, Result, Unpack};
 use molla_granular::{Body, BodyId, Collider, ColliderShape, GranularWorld};
 use molla_math::{Mat3, Quat, SpatialVector, Transform, Vec3};
 use molla_sim::runtime::BodyHandle;
@@ -131,6 +132,38 @@ impl GranularCoupling {
     /// Medium load on a link averaged over the last step.
     pub fn load(&self, link: usize) -> Option<GranularLoad> {
         self.loads.get(link).copied()
+    }
+
+    /// The loads the next step starts from, for [`Self::restore`]; both worlds save their own state.
+    pub fn save(&self) -> Vec<u8> {
+        let mut pack = Pack::new();
+        pack.whole(self.links.len() as u64);
+        for load in self.carried.iter().chain(&self.loads) {
+            put_vec(&mut pack, load.force);
+            put_vec(&mut pack, load.torque);
+        }
+        pack.finish()
+    }
+
+    /// Go on from the loads of [`Self::save`].
+    pub fn restore(&mut self, saved: &[u8]) -> Result<()> {
+        let mut unpack = Unpack::new(saved);
+        if unpack.whole()? != self.links.len() as u64 {
+            return Err(Error::Solver(
+                "saved granular coupling belongs to another scene".into(),
+            ));
+        }
+        let mut read = Vec::with_capacity(2 * self.links.len());
+        for _ in 0..2 * self.links.len() {
+            read.push(GranularLoad {
+                force: vec(&mut unpack)?,
+                torque: vec(&mut unpack)?,
+            });
+        }
+        unpack.end()?;
+        self.loads = read.split_off(self.links.len());
+        self.carried = read;
+        Ok(())
     }
 
     /// Advance the medium and the rigid world together by `dt`.
