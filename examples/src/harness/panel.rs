@@ -14,6 +14,8 @@ pub struct Label {
     pub y: f32,
     pub text: String,
     pub colour: Color32,
+    /// Letter size (px).
+    pub size: f32,
 }
 
 /// One titled RGBA image, row-major, row 0 at the top.
@@ -165,6 +167,11 @@ pub fn turbo(t: f64) -> Color32 {
     )
 }
 
+/// Colour of a distance `t` in 0..1: red near, blue far.
+pub fn nearness(t: f64) -> Color32 {
+    turbo(0.92 - 0.8 * t.clamp(0.0, 1.0))
+}
+
 /// Grey ramp, `t` in 0..1.
 pub fn grey(t: f64) -> Color32 {
     let v = (t.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -236,7 +243,7 @@ pub fn paint(ui: &egui::Ui, painter: &egui::Painter, panels: &[Panel], area: Rec
                 top + egui::vec2(label.x, label.y) * scale,
                 Align2::LEFT_TOP,
                 &label.text,
-                FontId::monospace(16.0),
+                FontId::monospace(label.size),
                 label.colour,
             );
         }
