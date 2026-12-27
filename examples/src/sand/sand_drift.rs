@@ -52,6 +52,8 @@ const BUGGY: Build = Build {
         ratio: 11.2,
     },
     lugs: None,
+    ride: 0.16,
+    travel: [-0.12, 0.1],
     paint: Color32::from_rgb(255, 112, 102),
 };
 

@@ -41,10 +41,10 @@ const MASS: f64 = 11.3;
 const LENGTH: f64 = 0.6;
 /// Friction of each pendulum (N m s/rad), and the swing it starts with (rad). There the pushes
 /// and friction balance in a model of two rigid bodies with a hard contact, within `SPREAD`
-/// from a dead to a full rebound of the teeth.
+/// for teeth that keep none to 0.73 of their speed.
 const FRICTION: f64 = 0.15;
 const START: f64 = 11.0 * PI / 180.0;
-const SPREAD: f64 = 0.015;
+const SPREAD: f64 = 0.018;
 /// Escape wheel (kg m^2), the drum its rope winds on (m) and the weight that drives it (kg).
 const WHEEL_INERTIA: f64 = 0.003;
 const DRUM: f64 = 0.02;

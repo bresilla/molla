@@ -73,6 +73,22 @@ fn the_length_of_a_step_does_not_matter() {
 }
 
 #[test]
+fn a_long_step_books_the_heat_of_lags_that_still_grow() {
+    // 20 s after rest the quick lag has settled and the slow one has hardly begun.
+    let battery = Battery::new(Cell::energy_21700(), 1, 1);
+    let heat = |dt: f64| {
+        let mut state = battery.resting(0.8, WARM);
+        for _ in 0..(20.0 / dt) as usize {
+            battery.step(&mut state, Demand::Current(5.0), dt);
+        }
+        state.tally.heat
+    };
+    let (fine, coarse) = (heat(0.05), heat(10.0));
+    println!("heat in steps of 0.05 s {fine:.4} J, of 10 s {coarse:.4} J");
+    assert!((coarse / fine - 1.0).abs() < 5e-3);
+}
+
+#[test]
 fn no_cell_leaves_its_limits() {
     let battery = pack(5, 3);
     let [low, high] = battery.cell.window;

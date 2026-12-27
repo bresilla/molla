@@ -1,3 +1,4 @@
+use super::broad_phase::PairSearch;
 use super::{BarrierObstacle, BarrierShell, Error, Real, Result, Vec3};
 use glam::DVec2 as Vec2;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +19,34 @@ pub(super) fn finite_vectors(values: &[Vec3], stage: &str) -> Result<()> {
         return Err(invalid(stage));
     }
     Ok(())
+}
+
+/// The last surface found free of crossings and touching pairs.
+#[derive(Clone, Default)]
+pub(super) struct ClearMesh {
+    positions: Vec<Vec3>,
+    triangles: Vec<[u32; 3]>,
+    edges: Vec<[u32; 2]>,
+    owners: Vec<Option<u32>>,
+}
+
+impl ClearMesh {
+    pub(super) fn of(x: &[Vec3], shell: &BarrierShell) -> Self {
+        Self {
+            positions: x.to_vec(),
+            triangles: shell.triangles.clone(),
+            edges: shell.collision_edges.clone(),
+            owners: shell.proxy_of.clone(),
+        }
+    }
+
+    /// Whether this is the surface of `shell` at `x`.
+    fn holds(&self, x: &[Vec3], shell: &BarrierShell) -> bool {
+        self.positions == x
+            && self.triangles == shell.triangles
+            && self.edges == shell.collision_edges
+            && self.owners == shell.proxy_of
+    }
 }
 
 impl BarrierShell {
@@ -240,12 +269,16 @@ impl BarrierShell {
                     }
                 }
             }
+            if self.clear_mesh.holds(x, self) {
+                return Ok(());
+            }
             if let Some((e, t)) = self.crossing_at(x) {
                 return Err(fail(&format!(
                     "mesh INTERSECTS, edge {e:?} and triangle {t:?}"
                 )));
             }
-            if self.min_self_gap(x) <= 0.0 {
+            let (_, gap) = self.near_pairs(x, &mut PairSearch::default());
+            if gap <= 0.0 {
                 return Err(fail("self-contact INTERSECTS"));
             }
         }
@@ -380,6 +413,7 @@ pub(super) fn segment_triangle(
 
 #[cfg(test)]
 mod tests {
+    use super::super::BarrierParams;
     use super::*;
 
     /// An edge that leaves a triangle's corner beside the triangle, almost in its plane.
@@ -428,5 +462,79 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Two triangles 1 cm apart and a lone vertex below them.
+    fn layers() -> BarrierShell {
+        let corners = [(0.0, 0.0), (0.1, 0.0), (0.0, 0.1)];
+        let mut positions = Vec::new();
+        for y in [0.0, 0.01] {
+            positions.extend(corners.map(|(x, z)| Vec3::new(x, y, z)));
+        }
+        positions.push(Vec3::new(0.03, -0.05, 0.3));
+        let masses = vec![1.0e-3; positions.len()];
+        BarrierShell::new(
+            positions,
+            masses,
+            Vec::new(),
+            Vec::new(),
+            BarrierParams::default(),
+        )
+        .unwrap()
+        .with_triangles(vec![[0, 1, 2], [3, 4, 5]])
+    }
+
+    fn checked(shell: &BarrierShell) -> Result<()> {
+        shell.validate_geometry(&shell.positions, "initial", true)
+    }
+
+    /// A surface marked clear is not searched again; one that differs from it in positions,
+    /// triangles, edges or bodies is.
+    #[test]
+    fn only_the_same_surface_skips_the_crossing_check() {
+        let changes: [fn(&mut BarrierShell); 4] = [
+            |shell| shell.positions[3] = Vec3::new(0.03, -0.02, 0.03),
+            |shell| shell.triangles[1] = [3, 4, 6],
+            |shell| shell.collision_edges.push([3, 6]),
+            |shell| shell.proxy_of = vec![None; shell.positions.len()],
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            let mut shell = layers();
+            if i == 3 {
+                shell.positions[3] = Vec3::new(0.03, -0.02, 0.03);
+                shell.proxy_of = vec![Some(0); shell.positions.len()];
+            }
+            checked(&shell).unwrap();
+            shell.clear_mesh = ClearMesh::of(&shell.positions, &shell);
+            checked(&shell).unwrap();
+            change(&mut shell);
+            let error = checked(&shell).unwrap_err().to_string();
+            assert!(error.contains("INTERSECTS"), "change {i}: {error}");
+            shell.clear_mesh = ClearMesh::of(&shell.positions, &shell);
+            checked(&shell).unwrap();
+        }
+    }
+
+    /// Two yarns that meet in one point, without a triangle, are rejected.
+    #[test]
+    fn touching_edges_are_rejected() {
+        let ends = [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z];
+        let shell = |lift: Real| {
+            let mut positions = ends.to_vec();
+            positions[2].y += lift;
+            positions[3].y += lift;
+            BarrierShell::new(
+                positions,
+                vec![1.0; 4],
+                Vec::new(),
+                Vec::new(),
+                BarrierParams::default(),
+            )
+            .unwrap()
+            .with_collision_edges(vec![[0, 1], [2, 3]])
+        };
+        checked(&shell(1.0e-4)).unwrap();
+        let error = checked(&shell(0.0)).unwrap_err().to_string();
+        assert!(error.contains("self-contact INTERSECTS"), "{error}");
     }
 }

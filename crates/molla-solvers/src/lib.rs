@@ -4,6 +4,9 @@
 //! facade. The first extracted slice contains rigid-body dynamics helpers that
 //! depend only on the core/math/sim data crates.
 
+#[cfg(test)]
+extern crate self as molla_solvers;
+
 pub use molla_actuators as actuators;
 #[cfg(feature = "gpu")]
 pub use molla_compute as compute;
@@ -117,6 +120,7 @@ pub mod vbd_air;
 mod vbd_cable_stretch;
 mod vbd_projection;
 pub mod vbd_soft_contact;
+mod vbd_soft_flight;
 mod vbd_soft_pairs;
 mod vbd_stretch_cap;
 pub mod vehicle;
@@ -152,7 +156,7 @@ pub use semi_implicit::SemiImplicitSolver;
 #[cfg(feature = "gpu")]
 pub use sph::{SphConfig, SphRigidBody, SphSimulation, box_tank_walls};
 pub use sph_oracle::{SphFsiOracle, SphOracle, SphOracleBody};
-pub use vbd::{CAP_SLACK, VbdMode, VbdSolver, VbdStats};
+pub use vbd::{CAP_SLACK, MAX_DETECTIONS, VbdMode, VbdSolver, VbdStats};
 pub use vbd_soft_contact::{
     EeContact, SoftContact, VtContact, gather_ee_contacts, gather_soft_contacts,
     gather_vt_contacts, project_soft_contacts,
