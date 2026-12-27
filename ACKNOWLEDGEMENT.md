@@ -898,6 +898,10 @@ Pull of a wheel from soil strength, size and load, compared with the
   frequencies in trees*, Journal of the Royal Society Interface 16, 2019:
   measured sway of free-standing broadleaf trees and their leaf mass.
   DOI: <https://doi.org/10.1098/rsif.2019.0116>
+- A. Gavranović, S. Bogdan, M. Lanšćak, I. Čehulić and M. Ivanković, *Seed Yield
+  and Morphological Variations of Beechnuts in Four European Beech Populations in
+  Croatia*, South-east European Forestry 9(1), 2018: height, stem diameter and
+  crown size of dominant beech trees. DOI: <https://doi.org/10.15177/seefor.18-06>
 - E. Virot, A. Ponomarenko, É. Dehandschoewercker, D. Quéré and C. Clanet,
   *Critical wind speed at which trees break*, Physical Review E 93, 023001,
   2016: breakage near 42 m/s, whatever the size of the tree.

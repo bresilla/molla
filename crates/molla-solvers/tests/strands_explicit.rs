@@ -779,6 +779,46 @@ mod gpu {
         assert!(torn[0].abs_diff(torn[1]) * 10 < torn[0]);
     }
 
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn restored_strands_go_on_as_if_never_stopped() {
+        let engine = Engine::new_gpu().unwrap();
+        let weave = bundle(2, 0.012, Vec3::X * 0.9, 0.06, beech(), true);
+        let config = ExplicitConfig {
+            ground_height: Some(-0.12),
+            ..Default::default()
+        };
+        let mut loads = vec![CellLoad::default(); weave.model.fibers().len()];
+        let cells = tip(&weave, 0.9, 0.2);
+        for &i in &cells {
+            loads[i].force = -Vec3::Y * (12000.0 / cells.len() as f64);
+        }
+        let start = || {
+            let mut strands = GpuExplicitStrands::new(&engine, &weave.model, config).unwrap();
+            strands.set_loads(&engine, &loads).unwrap();
+            strands
+        };
+        let mut first = start();
+        let mut torn = 0;
+        while torn == 0 {
+            first.advance(&engine, 51).unwrap();
+            let damage = first.read(&engine).unwrap().damage;
+            torn = damage.iter().filter(|&&d| d >= 1.0).count();
+            assert!(first.time() < 1.0);
+        }
+        let saved = first.save(&engine).unwrap();
+        let mut second = start();
+        second.advance(&engine, 7).unwrap();
+        second.restore(&engine, &saved).unwrap();
+        assert_eq!(first.time(), second.time());
+        for strands in [&mut first, &mut second] {
+            strands.advance(&engine, 501).unwrap();
+        }
+        assert!(first.save(&engine).unwrap() == second.save(&engine).unwrap());
+        assert!(first.save(&engine).unwrap() != saved);
+        assert!(second.restore(&engine, &saved[1..]).is_err());
+    }
+
     /// Step cost of straight bundles of growing size: `cargo test ... measure -- --ignored`.
     #[test]
     #[ignore = "requires a GPU; prints timings"]

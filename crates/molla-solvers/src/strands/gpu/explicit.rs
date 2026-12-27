@@ -314,13 +314,37 @@ impl GpuExplicitStrands {
         Ok(())
     }
 
-    /// Wait for the queued steps and read the state back.
-    pub fn read(&mut self, engine: &Engine) -> Result<ExplicitState> {
+    /// Everything the steps have changed, for [`Self::restore`].
+    pub fn save(&mut self, engine: &Engine) -> Result<Vec<u8>> {
+        let mut saved = self.fetch(engine)?;
+        saved.extend(self.steps.to_le_bytes());
+        Ok(saved)
+    }
+
+    /// Go on from a state that [`Self::save`] took of the same model with the same configuration.
+    /// The loads are not part of it.
+    pub fn restore(&mut self, engine: &Engine, saved: &[u8]) -> Result<()> {
+        let queue = self.queue(engine)?;
+        let cells = self.states[0].size() as usize;
+        let links = cells + self.links.size() as usize;
+        let status = links + self.status.size() as usize;
+        if saved.len() != status + 8 {
+            return Err(invalid("saved strands belong to another model"));
+        }
+        molla_core::gpu_write_buffer!(queue, &self.states[0], 0, &saved[..cells]);
+        molla_core::gpu_write_buffer!(queue, &self.links, 0, &saved[cells..links]);
+        molla_core::gpu_write_buffer!(queue, &self.status, 0, &saved[links..status]);
+        self.side = 0;
+        self.steps = u64::from_le_bytes(saved[status..].try_into().unwrap());
+        Ok(())
+    }
+
+    /// Wait for the queued steps and copy the states of cells and bonds and the status.
+    fn fetch(&mut self, engine: &Engine) -> Result<Vec<u8>> {
         let queue = self.queue(engine)?;
         let mut encoder = self.owner.create_command_encoder(&Default::default());
         let state = &self.states[self.side];
-        let cells = self.lattice.cells.len();
-        let state_bytes = (cells * std::mem::size_of::<StateRecord>()) as u64;
+        let state_bytes = state.size();
         let link_bytes = self.links.size();
         encoder.copy_buffer_to_buffer(state, 0, &self.staging, 0, state_bytes);
         encoder.copy_buffer_to_buffer(&self.links, 0, &self.staging, state_bytes, link_bytes);
@@ -338,51 +362,51 @@ impl GpuExplicitStrands {
         rx.recv()
             .map_err(|e| Error::Gpu(e.to_string()))?
             .map_err(|e| Error::Gpu(e.to_string()))?;
-        let result = {
-            let bytes = molla_core::gpu_readback!(slice);
-            let (states, rest) = bytes.split_at(state_bytes as usize);
-            let (links, status) = rest.split_at(link_bytes as usize);
-            let states: &[StateRecord] = bytemuck::cast_slice(states);
-            let links: &[LinkStateRecord] = bytemuck::cast_slice(links);
-            let status: &[u32] = bytemuck::cast_slice(&status[..8]);
-            let motions = states
-                .iter()
-                .zip(&self.lattice.cells)
-                .map(|(s, c)| {
-                    let both = |a: [f32; 4], b: [f32; 4]| {
-                        std::array::from_fn(|i| f64::from(a[i]) + f64::from(b[i]))
-                    };
-                    let [x, y, z, _] = both(s.center, s.center_low);
-                    let q = Quat::from_array(both(s.rotation, s.rotation_low));
-                    let state = CellState {
-                        center: Vec3::new(x, y, z),
-                        rotation: q.normalize(),
-                        velocity: vec3(s.velocity),
-                        momentum: vec3(s.momentum),
-                        omega: vec3(s.omega),
-                        slip: [[0.0; 2]; 2],
-                    };
-                    motion(&state, c)
-                })
-                .collect();
-            let damage = links[..self.lattice.links.len()]
-                .iter()
-                .map(|l| f64::from(l.slip[3]))
-                .collect();
-            (
-                status[0],
-                ExplicitState {
-                    motions,
-                    damage,
-                    fullest: status[1],
-                },
-            )
-        };
+        let bytes = molla_core::gpu_readback!(slice).to_vec();
         self.staging.unmap();
         engine.check_device()?;
-        if result.0 != 0 {
+        Ok(bytes)
+    }
+
+    /// Wait for the queued steps and read the state back.
+    pub fn read(&mut self, engine: &Engine) -> Result<ExplicitState> {
+        let bytes = self.fetch(engine)?;
+        let (states, rest) = bytes.split_at(self.states[0].size() as usize);
+        let (links, status) = rest.split_at(self.links.size() as usize);
+        let states: Vec<StateRecord> = bytemuck::pod_collect_to_vec(states);
+        let links: Vec<LinkStateRecord> = bytemuck::pod_collect_to_vec(links);
+        let status: Vec<u32> = bytemuck::pod_collect_to_vec(status);
+        let motions = states
+            .iter()
+            .zip(&self.lattice.cells)
+            .map(|(s, c)| {
+                let both = |a: [f32; 4], b: [f32; 4]| {
+                    std::array::from_fn(|i| f64::from(a[i]) + f64::from(b[i]))
+                };
+                let [x, y, z, _] = both(s.center, s.center_low);
+                let q = Quat::from_array(both(s.rotation, s.rotation_low));
+                let state = CellState {
+                    center: Vec3::new(x, y, z),
+                    rotation: q.normalize(),
+                    velocity: vec3(s.velocity),
+                    momentum: vec3(s.momentum),
+                    omega: vec3(s.omega),
+                    slip: [[0.0; 2]; 2],
+                };
+                motion(&state, c)
+            })
+            .collect();
+        let damage = links[..self.lattice.links.len()]
+            .iter()
+            .map(|l| f64::from(l.slip[3]))
+            .collect();
+        if status[0] != 0 {
             return Err(invalid("explicit step diverged on the GPU"));
         }
-        Ok(result.1)
+        Ok(ExplicitState {
+            motions,
+            damage,
+            fullest: status[1],
+        })
     }
 }
