@@ -233,6 +233,7 @@ impl FuelToWheels {
             }
             molla_vehicle::EngineModel::Curve(e) => e.inertia,
             molla_vehicle::EngineModel::Electric(e) => e.motor.inertia,
+            molla_vehicle::EngineModel::Machine(m) => m.motor.inertia,
         })
     }
 

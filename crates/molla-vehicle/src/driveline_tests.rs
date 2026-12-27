@@ -27,7 +27,7 @@ fn curve_mut(line: &mut Driveline) -> &mut Engine {
         #[cfg(feature = "combustion")]
         EngineModel::Cylinders(_) => panic!("not a torque curve"),
         #[cfg(feature = "electric")]
-        EngineModel::Electric(_) => panic!("not a torque curve"),
+        EngineModel::Electric(_) | EngineModel::Machine(_) => panic!("not a torque curve"),
     }
 }
 
