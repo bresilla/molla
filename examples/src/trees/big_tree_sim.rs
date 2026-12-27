@@ -60,9 +60,9 @@ pub struct TreeSim {
     dice: Dice,
 }
 
-/// Loss of drag area as a crown streamlines: full area up to 9 m/s, then falling with the speed.
+/// Drag coefficient of a crown on its silhouette in still air. It streamlines: 0.22 at 20 m/s.
 fn streamlined(speed: f64) -> f64 {
-    0.9 * (speed / 9.0).max(1.0).powf(-0.72)
+    0.7 * (speed / 4.7).max(1.0).powf(-0.8)
 }
 
 impl TreeSim {

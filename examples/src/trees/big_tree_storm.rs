@@ -10,7 +10,7 @@ pub const SPEC: Spec = Spec {
     name: "big_tree_storm",
     about: "A rising storm bends a big tree until its wood tears and whole limbs come down.",
     look_for: "the crown bowing further in each of four gusts, until wood tears along its fibres at a fork and a limb folds over, hangs by a strip and comes down; the pale splintered stubs are left behind. The tree is made of 420 strands of green beech, each running from the root to the tip of a twig, cut into 22 cm cells and joined to each other along the grain. The crown folds together in strong wind, so its drag grows slower than the square of the wind speed, as measured on real trees. Forests break at about 42 m/s (Virot and others, 2016), and so should the big limbs here.",
-    view: View::Fixed(camera([1.2, 9.4, 0.0], 28.0, 0.5, 0.05)),
+    view: View::Fixed(camera([1.2, 10.3, 0.0], 31.0, 0.5, 0.05)),
     seconds: 24.0,
     limits: Limits {
         budget: 1500.0,
@@ -25,7 +25,7 @@ const SHAPE: TreeShape = TreeShape {
     pitch: 0.026,
     cell: 0.22,
     bole: 3.2,
-    crown: 14.0,
+    crown: 16.0,
     flare: [0.45, 0.45],
     side: [0.34, 0.50],
     spread: 1.15,
@@ -200,7 +200,7 @@ impl Scene for Storm {
         let (number, wanted) = match self.close_up() {
             Some((cell, number)) => {
                 let at = self.sim.state.motions[cell].pose.position;
-                (2 * number - 1, camera(at.to_array(), 4.5, 0.5, 0.02))
+                (2 * number - 1, camera(at.to_array(), 6.0, 0.5, 0.02))
             }
             None => (self.close.map_or(0, |c| 2 * c.2), SPEC.view.at(0.0)),
         };

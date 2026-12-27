@@ -8,10 +8,10 @@ use std::f64::consts::PI;
 
 pub const SPEC: Spec = Spec {
     name: "trunk_snap",
-    about: "A cable bends a thick trunk until its fibres let go one by one and it splinters.",
-    look_for: "the trunk bending towards the cable; the first fibres letting go on the stretched side, then long slivers splitting off along the grain as the break runs through; the crown goes over and leaves a stump of pale splinters.",
-    view: View::Fixed(camera([0.2, 2.3, 0.0], 6.6, -0.55, 0.05)),
-    seconds: 14.0,
+    about: "A stretched rope bends a thick trunk until its fibres let go one by one and it splinters.",
+    look_for: "the trunk bending towards the rope; the first fibres letting go on the stretched side, then long slivers splitting off along the grain as the break runs through; the crown goes over and leaves a stump of pale splinters.",
+    view: View::Fixed(camera([0.2, 2.3, 0.0], 6.8, -0.75, 0.05)),
+    seconds: 16.0,
     limits: Limits {
         budget: 2400.0,
         ..Limits::DEFAULT
@@ -34,27 +34,27 @@ const SHAPE: TreeShape = TreeShape {
     lean: 0.0,
     cut: None,
 };
-/// Height of the cable on the stem, and of the winch far away (m).
+/// Height of the rope on the stem, and of the winch far away (m).
 const CABLE: f64 = 4.3;
 const WINCH: Vec3 = Vec3::new(30.0, 0.6, 0.0);
-/// Stiffness and damping of the cable (N/m, N s/m), and the speed of the winch (m/s).
-const CABLE_STIFFNESS: f64 = 1.7e6;
-const CABLE_DAMPING: f64 = 2.0e4;
-const WINCH_SPEED: f64 = 0.12;
+/// Stiffness and damping of the rope (N/m, N s/m), and the speed of the winch (m/s).
+const CABLE_STIFFNESS: f64 = 1.5e5;
+const CABLE_DAMPING: f64 = 4.0e3;
+const WINCH_SPEED: f64 = 0.52;
 /// Torn fibres that count as the start of the failure, and slow motion from then on.
 const FIRST: usize = 3;
 const SLOW: f64 = 10.0;
 /// Torn strands that start the slow motion, and those that stop the winch.
-const RUNNING: usize = 8;
-const THROUGH: usize = 300;
+const RUNNING: usize = 20;
+const THROUGH: usize = 450;
 
 struct Snap {
     sim: TreeSim,
-    /// Cells under the loop of the cable, and the middle of the loop.
+    /// Cells under the loop of the rope, and the middle of the loop.
     loop_cells: Vec<usize>,
     hold: Vec3,
     hold_speed: Vec3,
-    /// Length of the cable paid out (m) and its pull (N).
+    /// Length of the rope paid out (m) and its pull (N).
     length: f64,
     pull: f64,
     peak: f64,
@@ -115,7 +115,7 @@ impl Snap {
         self.hold_speed = mean(&|i| motions[i].linear_velocity);
     }
 
-    /// Outer-fibre stress of the full round section at `height` under the cable and the crown.
+    /// Outer-fibre stress of the full round section at `height` under the rope and the crown.
     fn bending_stress(&self, height: f64) -> f64 {
         let along = (WINCH - self.hold).normalize();
         let mut centre = Vec3::ZERO;
@@ -206,29 +206,35 @@ impl Scene for Snap {
         self.draw_cable(canvas);
         let slow = self.slowdown();
         let (number, wanted) = match self.began {
-            Some(t) if self.sim.time > t + 0.5 => (1, camera([2.6, 2.6, 0.0], 13.0, -0.45, 0.10)),
-            _ => (0, camera([0.2, 2.3, 0.0], 6.6, -0.55, 0.05)),
+            Some(t) if self.sim.time > t + 0.5 => (2, camera([3.0, 2.9, 0.0], 15.0, -0.75, 0.10)),
+            _ if self.failure.is_some() => (1, camera([0.05, 1.25, 0.0], 3.2, -1.0, 0.06)),
+            _ => (0, camera([0.2, 2.3, 0.0], 6.8, -0.75, 0.05)),
         };
         let mut film = self.film.borrow_mut();
         let dt = self.clock - film.1;
         film.1 = self.clock;
         canvas.camera = Some(film.0.step(number, wanted, dt));
         canvas.reserve([
-            "pull of the cable    000 kN",
-            "bending stress     00.0 MPa",
+            "pull of the rope     000 kN",
+            "stress at first tear 00 MPa",
             "torn fibres      000 of 000",
+            "violet:     pulled hardest",
             "slow motion            x 10",
         ]);
-        canvas.text(format!("pull of the cable  {:5.0} kN", self.pull / 1e3));
-        let stress = self
-            .failure
-            .map_or_else(|| self.bending_stress(1.2), |f| f[0]);
-        canvas.text(format!("bending stress    {:5.1} MPa", stress / 1e6));
+        canvas.text(format!("pull of the rope   {:5.0} kN", self.pull / 1e3));
+        canvas.text(match self.failure {
+            Some([stress, _]) => format!("stress at first tear {:2.0} MPa", stress / 1e6),
+            None => format!(
+                "bending stress       {:2.0} MPa",
+                self.bending_stress(1.2) / 1e6
+            ),
+        });
         canvas.text(format!(
             "torn fibres      {:3} of {:3}",
             self.sim.torn_strands(),
             SHAPE.strands
         ));
+        canvas.text("violet:     pulled hardest");
         if slow > 1.0 {
             canvas.text(format!("slow motion            x{slow:3.0}"));
         }
@@ -260,7 +266,7 @@ impl Scene for Snap {
 }
 
 impl Snap {
-    /// Steel cable from the loop on the stem to the winch; it sags to the ground once slack.
+    /// Rope from the loop on the stem to the winch; it sags to the ground once slack.
     fn draw_cable(&self, canvas: &mut Canvas) {
         let colour = palette::GRAPHITE;
         let span = self.hold.distance(WINCH);
