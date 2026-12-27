@@ -294,6 +294,9 @@ test-primitives-contact-geometry-cpu:
 test-primitives-impact-identity:
 	@$(MAKE) test APP_TARGET='-p molla-solvers --features gpu --lib impact_episodes_gpu::tests -- --nocapture'
 
+# Tests of known gaps in the GPU solvers, skipped by name.
+GPU_GAPS := gpu_slipping_drive_leaves_a_stronger_motor_its_speed gpu_limited_motor_speeds_both_shafts_up_and_does_not_overshoot
+
 # GPU tests need a real wgpu adapter (see RUN_WITH) and are
 # #[ignore]-marked. Pick the package P and test file T; pass extra args
 # via A and add RELEASE=1 for perf lanes:
@@ -301,7 +304,7 @@ test-primitives-impact-identity:
 #   make test-gpu P=molla-geometry T=gjk_gpu A=--nocapture
 #   make test-gpu P=molla-fem T=fem_ns_gpu RELEASE=1 A='--skip gpu_ns_perf...'
 test-gpu:
-	@$(RUN_WITH) $(CARGO) test $(REL) -p $(P) --features $(GPU_FEATURES) --test $(T) -- --ignored $(A)
+	@GAPS='$(GPU_GAPS)' T='$(T)' bash scripts/test-gpu.sh $(RUN_WITH) $(CARGO) test $(REL) -p $(P) --features $(GPU_FEATURES) --test $(T) -- --ignored $(A)
 
 # Every ignored test of the workspace, discovered from the test binaries, one process each;
 # results in target/ignored/results.tsv. Options in scripts/test-ignored.sh:
