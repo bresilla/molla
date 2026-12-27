@@ -1,71 +1,75 @@
 use crate::harness::prelude::*;
-use molla_compute::Engine;
+use crate::harness::soft::{Fabric, edges, sheet_triangles};
 use molla_core::WorldId;
 use molla_sim::{ClothGrid, ClothMaterial, Contacts, Control, Model, ModelBuilder, State};
+use molla_solvers::barrier_contact::BarrierParams;
 use molla_solvers::vbd_air::Air;
-use molla_solvers::{Solver, VbdSolver};
+use molla_solvers::{BarrierSolver, Solver};
 
 pub const SPEC: Spec = Spec {
     name: "flags",
     about: "Blue nylon, yellow bunting and red canvas in one gusty wind: the heavier the cloth, the lower it hangs.",
-    look_for: "the flags stream downwind and ripple as the gusts swing the wind; waves run from the hoist to the fly and the fly end whips; the light nylon flies highest and moves fastest, the canvas sags lowest and moves in slow broad folds; no flag looks stretched. Each flag is 0.8 by 0.5 m of 64 by 40 nodes on the GPU VBD, held along the hoist on a pole in a 6 m/s wind that gusts along and across. Every triangle feels quadratic air drag relative to the wind: pressure coefficient 1.2 across it, friction 0.01 along it, sea-level air, and no other damping. Fabrics in the KES-FB2 ranges (Kawabata 1980): ripstop nylon at 60 g/m2 bending 2e-6 N m, cotton bunting at 150 g/m2 1e-5 N m, cotton canvas at 300 g/m2 5e-5 N m, and a 3 % stretch cap. The threads are 10 times softer than in the cotton values of the ZOZO solver (550 instead of 5500 N/m per kg/m2), so that the solver can follow the swing of the cloth; most stretch less than half a percent, and the cap holds the rest. Sixteen substeps of 12 iterations a frame.",
+    look_for: "the flags stream downwind and ripple as the gusts swing the wind; broad folds run down from the upper corner at the pole and the fly end rolls and whips; the light nylon flies highest and moves fastest, the canvas sags lowest and moves in slow broad folds; no flag looks stretched. Each flag is 0.8 by 0.5 m of 36 by 24 nodes, held along its whole edge on a pole in a 6 m/s wind that gusts along and across, on the CPU barrier solver at 4 steps a frame, each on its own thread. The solver finds the motion of the whole sheet at once, so the cloth swings at its own pace even with stiff threads, and no stretch cap is needed. Every triangle feels quadratic air drag relative to the wind: pressure coefficient 1.2 across it, friction 0.01 along it, sea-level air, and no other damping; the air a real flag carries along is left out. Fabrics in the KES-FB2 ranges (Kawabata 1980): ripstop nylon at 60 g/m2 bending 2e-6 N m, cotton bunting at 150 g/m2 1e-5 N m, cotton canvas at 300 g/m2 5e-5 N m, with membranes of 22000 N/m per kg/m2: four times the cotton value of the ZOZO solver, and near the softer end of nine clothing fabrics measured by Petrak et al. (Materials 14, 2021, 6259). The darker hem, 1 cm wide with two more layers of the flag's cloth, and the white band at the pole, a 4.6 cm strip of the canvas sewn on, spread the load as on real flags; their sizes are assumed, not measured, and the band adds no bending stiffness. The flags start bent into a wave, without stretch, in the full wind.",
     view: View::Orbit {
         start: camera([0.3, 0.66, 0.0], 2.9, 0.12, 0.14),
         rate: 0.03,
     },
     seconds: 12.0,
     limits: Limits {
-        budget: 850.0,
+        budget: 14400.0,
         ..Limits::DEFAULT
     },
-    gpu: true,
+    gpu: false,
     build,
 };
 
 const LENGTH: f64 = 0.8;
 const HOIST: f64 = 0.5;
-const NX: u32 = 64;
-const NY: u32 = 40;
-const POLE_TOP: f64 = 2.0;
-const SPACING: f64 = 1.1;
-/// Pole height and place of the first flag in the picture; the wind is the same everywhere.
-const DRAWN_TOP: f64 = 1.25;
-const DRAWN_ROW: Vec3 = Vec3::new(0.92, 0.0, -0.35);
+const NX: u32 = 36;
+const NY: u32 = 24;
+const HX: f64 = LENGTH / (NX - 1) as f64;
+const HY: f64 = HOIST / (NY - 1) as f64;
+const POLE_TOP: f64 = 1.25;
+const ROW: Vec3 = Vec3::new(0.92, 0.0, -0.35);
 /// Areal density (kg/m²) and bending rigidity (N m) of nylon, bunting and canvas.
 const FABRICS: [(f64, f64); 3] = [(0.06, 2.0e-6), (0.15, 1.0e-5), (0.3, 5.0e-5)];
 const NAMES: [&str; 3] = ["nylon", "bunting", "canvas"];
-const MEMBRANE_PER_DENSITY: f64 = 550.0;
+const MEMBRANE_PER_DENSITY: f64 = 22000.0;
 const THICKNESS: f64 = 4.0e-4;
+/// Width (m) of the hem on the three free edges: two more layers of the flag's cloth.
+const HEM: f64 = 0.01;
+/// Cells along the length that the canvas band at the pole covers, and its density (kg/m²).
+const BAND_CELLS: u32 = 2;
+const BAND_DENSITY: f64 = 0.3;
+/// Largest turn (rad) and number of the waves the flags start bent into.
+const START_TURN: f64 = 0.6;
+const START_WAVES: f64 = 1.25;
 const STRAIN_LIMIT: f64 = 0.03;
 const WIND: f64 = 6.0;
 const RADIUS: f64 = 0.003;
 const FRAME_DT: f64 = 1.0 / 60.0;
-const SUBSTEPS: usize = 16;
+const SUBSTEPS: usize = 4;
 const SETTLED_FROM: f64 = 4.0;
 
-struct Flags {
-    engine: Engine,
+struct Flag {
     model: Model,
     state: State,
     next: State,
     control: Control,
     contacts: Contacts,
-    solver: VbdSolver,
-    grids: Vec<ClothGrid>,
-    triangles: Vec<[usize; 3]>,
+    solver: BarrierSolver,
+    grid: ClothGrid,
     edges: Vec<([usize; 2], f64)>,
     points: Vec<Vec3>,
-    /// Largest edge stretch of each flag now.
-    stretch: [f64; 3],
+    /// Largest edge stretch now and so far.
+    stretch: f64,
     worst_stretch: f64,
-    /// Largest median stretch of the threads of all flags so far.
-    median_stretch: f64,
-    /// Sums over the settled frames of each fly end's reach, drop and sideways offset
-    /// and its square.
-    reach: [f64; 3],
-    drop: [f64; 3],
-    side: [f64; 3],
-    side2: [f64; 3],
+    /// Sums over the settled frames of the fly end's reach, drop and sideways offset and its square.
+    sums: [f64; 4],
+}
+
+struct Flags {
+    flags: Vec<Flag>,
     samples: usize,
     wind: Vec3,
     time: f64,
@@ -81,21 +85,56 @@ fn wind(time: f64) -> Vec3 {
     )
 }
 
-fn pole_z(k: usize) -> f64 {
-    (k as f64 - 1.0) * SPACING
+/// Sew the hem onto a flag: springs along the threads it covers. Returns the mass that hem and
+/// band add to each node.
+fn sew(b: &mut ModelBuilder, grid: &ClothGrid, density: f64) -> Vec<f64> {
+    let hem = 2.0 * MEMBRANE_PER_DENSITY * density * HEM;
+    let mut mass = vec![0.0; (NX * NY) as usize];
+    let mut seam = |a: u32, c: u32, rest: f64| {
+        b.add_distance_constraint(a, c, rest, rest / hem, 1.0e3);
+        for n in [a, c] {
+            mass[(n - grid.first) as usize] += density * HEM * rest;
+        }
+    };
+    for j in [0, NY - 1] {
+        for i in 1..NX {
+            seam(grid.particle(i - 1, j), grid.particle(i, j), HX);
+        }
+    }
+    for j in 1..NY {
+        seam(grid.particle(NX - 1, j - 1), grid.particle(NX - 1, j), HY);
+    }
+    for j in 0..NY {
+        for i in 0..=BAND_CELLS {
+            let row = if j == 0 || j == NY - 1 { 0.5 } else { 1.0 };
+            let column = if i == BAND_CELLS { 0.5 } else { 1.0 };
+            mass[(j * NX + i) as usize] += BAND_DENSITY * HX * HY * row * column;
+        }
+    }
+    mass
 }
 
-fn build() -> Result<Box<dyn Scene>> {
-    let engine = Engine::new_gpu()?;
-    let mut b = ModelBuilder::new();
-    let mut grids = Vec::new();
-    for (k, &(density, bending)) in FABRICS.iter().enumerate() {
-        let membrane = MEMBRANE_PER_DENSITY * density;
-        let material = ClothMaterial::neo_hookean(membrane / THICKNESS, 0.35, THICKNESS, density)?
-            .with_bending(bending)
-            .with_max_stretch(STRAIN_LIMIT);
+/// Stiffen the triangles under the band by a second layer of canvas.
+fn line(model: &mut Model, grid: &ClothGrid, density: f64) -> Result<()> {
+    let layers = 1.0 + BAND_DENSITY / density;
+    let corners = model.membrane_indices.host()?.to_vec();
+    for (t, corners) in corners.chunks_exact(3).enumerate() {
+        if corners.iter().all(|n| (n - grid.first) % NX <= BAND_CELLS) {
+            model.membrane_mu.host_mut()?[t] *= layers;
+            model.membrane_lambda.host_mut()?[t] *= layers;
+        }
+    }
+    Ok(())
+}
+
+impl Flag {
+    fn new(density: f64, bending: f64) -> Result<Self> {
+        let youngs = MEMBRANE_PER_DENSITY * density / THICKNESS;
+        let material =
+            ClothMaterial::neo_hookean(youngs, 0.35, THICKNESS, density)?.with_bending(bending);
+        let mut b = ModelBuilder::new();
         let grid = b.add_cloth_sheet(
-            Vec3::new(0.0, POLE_TOP, pole_z(k)),
+            Vec3::Y * POLE_TOP,
             Vec3::X * LENGTH,
             Vec3::NEG_Y * HOIST,
             NX,
@@ -107,138 +146,144 @@ fn build() -> Result<Box<dyn Scene>> {
         for j in 0..NY {
             b.pin_particle(grid.particle(0, j));
         }
-        grids.push(grid);
-    }
-    let mut model = b.build()?;
-    let mut triangles = Vec::new();
-    for grid in &grids {
-        for j in 0..NY - 1 {
-            for i in 0..NX - 1 {
-                let [a, bb, c, d] = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
-                    .map(|(x, y)| grid.particle(x, y) as usize);
-                triangles.push([a, bb, c]);
-                triangles.push([a, c, d]);
+        let sewn = sew(&mut b, &grid, density);
+        let mut model = b.build()?;
+        line(&mut model, &grid, density)?;
+        for (n, extra) in sewn.into_iter().enumerate() {
+            let n = grid.first as usize + n;
+            if model.particle_inv_mass.host()?[n] > 0.0 {
+                let mass = model.particle_mass.host()?[n] + extra;
+                model.particle_mass.host_mut()?[n] = mass;
+                model.particle_inv_mass.host_mut()?[n] = 1.0 / mass;
             }
         }
+        let rest = model.initial_particle_q.host()?.to_vec();
+        let edges = edges(&sheet_triangles(&grid))
+            .into_iter()
+            .map(|[a, b]| ([a, b], rest[a].distance(rest[b])))
+            .collect();
+        let mut state = model.state()?;
+        let points = state.particle_q.host_mut()?;
+        let (mut x, mut z) = (0.0, 0.0);
+        for i in 1..NX {
+            let along = (f64::from(i) - 0.5) / f64::from(NX - 1);
+            let turn = START_TURN * (std::f64::consts::TAU * START_WAVES * along).sin();
+            (x, z) = (x + HX * turn.cos(), z + HX * turn.sin());
+            for j in 0..NY {
+                let p = &mut points[grid.particle(i, j) as usize];
+                (p.x, p.z) = (x, z);
+            }
+        }
+        let points = points.to_vec();
+        let solver = BarrierSolver::new()
+            .with_params(BarrierParams {
+                dhat: RADIUS,
+                newton_tol: 1.0e-2,
+                cg_tol: 1.0e-3,
+                ..BarrierParams::default()
+            })
+            .with_air(Air::new(wind(0.0)));
+        Ok(Self {
+            next: model.state()?,
+            control: model.control(),
+            contacts: Contacts::with_capacity(1),
+            model,
+            state,
+            solver,
+            grid,
+            edges,
+            points,
+            stretch: 0.0,
+            worst_stretch: 0.0,
+            sums: [0.0; 4],
+        })
     }
-    let q = model.initial_particle_q.host()?.to_vec();
-    let edges = triangles
+
+    fn step(&mut self, wind: Vec3) -> std::result::Result<(), String> {
+        self.solver.air = Air::new(wind);
+        for _ in 0..SUBSTEPS {
+            self.solver
+                .step(
+                    &self.model,
+                    &self.state,
+                    &self.control,
+                    &self.contacts,
+                    FRAME_DT / SUBSTEPS as f64,
+                    &mut self.next,
+                )
+                .map_err(|e| e.to_string())?;
+            std::mem::swap(&mut self.state, &mut self.next);
+        }
+        let q = self.state.particle_q.host().map_err(|e| e.to_string())?;
+        self.points.copy_from_slice(q);
+        self.stretch = self
+            .edges
+            .iter()
+            .map(|&([a, b], rest)| q[a].distance(q[b]) / rest - 1.0)
+            .fold(0.0, f64::max);
+        self.worst_stretch = self.worst_stretch.max(self.stretch);
+        Ok(())
+    }
+
+    /// Mean position of the fly end.
+    fn fly_end(&self) -> Vec3 {
+        (0..NY)
+            .map(|j| self.points[self.grid.particle(NX - 1, j) as usize])
+            .sum::<Vec3>()
+            / f64::from(NY)
+    }
+
+    fn record(&mut self) {
+        let end = self.fly_end();
+        let drop = POLE_TOP - 0.5 * HOIST - end.y;
+        for (sum, value) in self
+            .sums
+            .iter_mut()
+            .zip([end.x, drop, end.z, end.z * end.z])
+        {
+            *sum += value;
+        }
+    }
+
+    /// Mean reach, mean drop and root mean square sway of the fly end over `samples` frames.
+    fn means(&self, samples: usize) -> [f64; 3] {
+        let [reach, drop, side, square] = self.sums.map(|s| s / samples.max(1) as f64);
+        [reach, drop, (square - side * side).max(0.0).sqrt()]
+    }
+}
+
+fn build() -> Result<Box<dyn Scene>> {
+    let flags = FABRICS
         .iter()
-        .flat_map(|t| [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]])
-        .map(|[a, b]| ([a, b], q[a].distance(q[b])))
-        .collect();
-    let device = engine.device().ok_or("no GPU device")?.clone();
-    let queue = engine.queue().ok_or("no GPU queue")?.clone();
-    let mut state = model.state()?;
-    let mut next = model.state()?;
-    let mut control = model.control();
-    model.upload_to_device(&device, &queue)?;
-    state.upload_to_device(&device, &queue)?;
-    next.upload_to_device(&device, &queue)?;
-    control.upload_to_device(&device, &queue)?;
-    let solver = VbdSolver::new_gpu(&engine, &model)?
-        .with_iterations(12)
-        .with_substeps(SUBSTEPS)
-        .with_air(Air::new(wind(0.0)));
+        .map(|&(density, bending)| Flag::new(density, bending))
+        .collect::<Result<Vec<_>>>()?;
     Ok(Box::new(Flags {
-        engine,
-        model,
-        state,
-        next,
-        control,
-        contacts: Contacts::with_capacity(1),
-        solver,
-        grids,
-        triangles,
-        edges,
-        points: q,
-        stretch: [0.0; 3],
-        worst_stretch: 0.0,
-        median_stretch: 0.0,
-        reach: [0.0; 3],
-        drop: [0.0; 3],
-        side: [0.0; 3],
-        side2: [0.0; 3],
+        flags,
         samples: 0,
         wind: wind(0.0),
         time: 0.0,
     }))
 }
 
-impl Flags {
-    /// Median stretch of the edges along the warp and the weft.
-    fn median_thread(&self) -> f64 {
-        let mut threads: Vec<f64> = self
-            .edges
-            .iter()
-            .filter(|([a, b], _)| [1, NX as usize].contains(&a.abs_diff(*b)))
-            .map(|&([a, b], rest)| self.points[a].distance(self.points[b]) / rest - 1.0)
-            .collect();
-        let middle = threads.len() / 2;
-        *threads.select_nth_unstable_by(middle, f64::total_cmp).1
-    }
-
-    /// Mean position of the fly end of flag `k`.
-    fn fly_end(&self, k: usize) -> Vec3 {
-        let grid = &self.grids[k];
-        (0..NY)
-            .map(|j| self.points[grid.particle(NX - 1, j) as usize])
-            .sum::<Vec3>()
-            / f64::from(NY)
-    }
-
-    fn mean(sum: f64, samples: usize) -> f64 {
-        sum / samples.max(1) as f64
-    }
-
-    /// Root mean square sideways sway of the fly end of flag `k` over the settled frames.
-    fn sway(&self, k: usize) -> f64 {
-        let mean = Self::mean(self.side[k], self.samples);
-        (Self::mean(self.side2[k], self.samples) - mean * mean)
-            .max(0.0)
-            .sqrt()
-    }
-}
-
 impl Scene for Flags {
     fn step(&mut self, dt: f64) -> Result<()> {
-        let device = self.engine.device().ok_or("no GPU device")?.clone();
-        let queue = self.engine.queue().ok_or("no GPU queue")?.clone();
         for _ in 0..(dt / FRAME_DT).round() as usize {
-            self.wind = wind(self.time);
-            self.solver.set_wind(self.wind);
-            Solver::step(
-                &mut self.solver,
-                &self.model,
-                &self.state,
-                &self.control,
-                &self.contacts,
-                FRAME_DT,
-                &mut self.next,
-            )?;
-            std::mem::swap(&mut self.state, &mut self.next);
+            let wind = wind(self.time);
+            std::thread::scope(|scope| {
+                let steps: Vec<_> = self
+                    .flags
+                    .iter_mut()
+                    .map(|flag| scope.spawn(move || flag.step(wind)))
+                    .collect();
+                steps.into_iter().try_for_each(|step| {
+                    step.join()
+                        .unwrap_or_else(|_| Err("a flag's thread stopped".into()))
+                })
+            })?;
+            self.wind = wind;
             self.time += FRAME_DT;
-            self.state.particle_q.download(&device, &queue)?;
-            self.points.copy_from_slice(self.state.particle_q.host()?);
-            self.stretch = [0.0; 3];
-            let per_flag = self.edges.len() / 3;
-            for (i, &([a, b], rest)) in self.edges.iter().enumerate() {
-                let stretch = self.points[a].distance(self.points[b]) / rest - 1.0;
-                let worst = &mut self.stretch[i / per_flag];
-                *worst = worst.max(stretch);
-            }
-            let now = self.stretch.iter().copied().fold(0.0, f64::max);
-            self.worst_stretch = self.worst_stretch.max(now);
-            self.median_stretch = self.median_stretch.max(self.median_thread());
             if self.time >= SETTLED_FROM {
-                for k in 0..3 {
-                    let end = self.fly_end(k);
-                    let side = end.z - pole_z(k);
-                    self.reach[k] += end.x;
-                    self.drop[k] += POLE_TOP - 0.5 * HOIST - end.y;
-                    self.side[k] += side;
-                    self.side2[k] += side * side;
-                }
+                self.flags.iter_mut().for_each(Flag::record);
                 self.samples += 1;
             }
         }
@@ -246,77 +291,79 @@ impl Scene for Flags {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        let colors = [palette::SKY, palette::AMBER, palette::BRICK];
-        let row: Vec<Vec3> = (0..3).map(|k| DRAWN_ROW * (k as f64 - 1.0)).collect();
-        let per_flag = self.triangles.len() / 3;
-        let per_grid = self.points.len() / 3;
-        let points: Vec<Vec3> = self
-            .points
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let k = i / per_grid;
-                *p + row[k] + Vec3::new(0.0, DRAWN_TOP - POLE_TOP, -pole_z(k))
-            })
-            .collect();
-        for (k, color) in colors.into_iter().enumerate() {
-            let tip = row[k] + Vec3::Y * (DRAWN_TOP + 0.04);
-            canvas.cylinder(row[k], tip, 0.012, palette::TEAL);
+        let colours = [palette::SKY, palette::AMBER, palette::BRICK];
+        for (k, (flag, colour)) in self.flags.iter().zip(colours).enumerate() {
+            let foot = ROW * (k as f64 - 1.0);
+            let tip = foot + Vec3::Y * (POLE_TOP + 0.04);
+            canvas.cylinder(foot, tip, 0.012, palette::TEAL);
             canvas.ball(tip, 0.022, palette::VIOLET);
-            canvas.fabric(
-                &points,
-                &self.triangles[k * per_flag..(k + 1) * per_flag],
-                color,
-            );
+            let points: Vec<Vec3> = flag.points.iter().map(|p| *p + foot).collect();
+            let look = Fabric {
+                refine: 3,
+                thickness: 0.002,
+                colour: &|u, v, _| {
+                    let seam = ((1.0 - u) * LENGTH).min(v.min(1.0 - v) * HOIST);
+                    if u * LENGTH < f64::from(BAND_CELLS) * HX {
+                        Color32::from_rgb(240, 240, 236)
+                    } else if seam < HEM {
+                        colour.gamma_multiply(0.8)
+                    } else {
+                        colour
+                    }
+                },
+            };
+            canvas.cloth_grid(&flag.grid, &points, &look);
         }
         canvas.text(format!("wind        {:5.1} m/s", self.wind.length()));
         for (name, (density, _)) in NAMES.iter().zip(FABRICS) {
             canvas.text(format!("{name:8}    {:5.0} g/m2", density * 1e3));
         }
-        let now = self.stretch.iter().copied().fold(0.0, f64::max);
+        let now = self.flags.iter().map(|f| f.stretch).fold(0.0, f64::max);
         canvas.text(format!("stretch now {:5.2} %", now * 100.0));
     }
 
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
-            finite: self.points.iter().all(|p| p.is_finite()),
+            finite: self
+                .flags
+                .iter()
+                .flat_map(|f| &f.points)
+                .all(|p| p.is_finite()),
             energy: None,
             clearance: None,
         })
     }
 
     fn checks(&self) -> Vec<Check> {
-        let mut checks = vec![
-            Check::at_most(
-                "worst edge stretch",
-                self.worst_stretch * 100.0,
-                STRAIN_LIMIT * 100.0 + 0.5,
-                "%",
-            ),
-            Check::at_most(
-                "median thread stretch at its largest",
-                self.median_stretch * 100.0,
-                0.5,
-                "%",
-            ),
-        ];
-        for (k, name) in NAMES.iter().enumerate() {
+        let worst = self
+            .flags
+            .iter()
+            .map(|f| f.worst_stretch)
+            .fold(0.0, f64::max);
+        let means: Vec<_> = self.flags.iter().map(|f| f.means(self.samples)).collect();
+        let mut checks = vec![Check::at_most(
+            "worst edge stretch",
+            worst * 100.0,
+            STRAIN_LIMIT * 100.0 + 0.5,
+            "%",
+        )];
+        for (name, [reach, _, sway]) in NAMES.iter().zip(&means) {
             checks.push(Check::at_least(
                 format!("{name} fly end reach downwind"),
-                Self::mean(self.reach[k], self.samples) * 1e3,
+                reach * 1e3,
                 0.6 * LENGTH * 1e3,
                 "mm",
             ));
             checks.push(Check::at_least(
                 format!("{name} fly end sideways sway"),
-                self.sway(k) * 1e3,
+                sway * 1e3,
                 10.0,
                 "mm",
             ));
         }
         checks.push(Check::at_least(
             "canvas drop over nylon drop",
-            (Self::mean(self.drop[2], self.samples) - Self::mean(self.drop[0], self.samples)) * 1e3,
+            (means[2][1] - means[0][1]) * 1e3,
             0.0,
             "mm",
         ));

@@ -116,6 +116,9 @@ The cloth examples take their fabric from areal density with the ratios
 of the ZOZO PPF solver: a membrane of 5.5 kN/m per kg/m² (825 N/m for
 cotton at 150 g/m²) and bending near 1e-5 N m, both set through
 `ClothMaterial::neo_hookean(..).with_bending(..)`.
+The `flags` example runs on [`BarrierSolver`](./barrier_newton.md) and
+takes 22 kN/m per kg/m². Clothing fabrics without elastane, pulled to
+490 N/m, give about 19 to 150 (Petrak et al., Materials 14, 2021, 6259).
 
 **Stretch caps.** `with_max_stretch(c)` caps every cloth edge at
 `rest (1 + c)`. On both backends the cap holds inside the vertex solve
