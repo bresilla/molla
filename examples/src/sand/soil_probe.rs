@@ -30,7 +30,7 @@ fn wheel() -> DrivenWheel {
         load: 16e3,
         forward_speed: speed(),
         slip: set("PROBE_WHEELSPIN", 0.08),
-        friction: 0.6,
+        friction: set("PROBE_RUBBER", 0.6),
     }
 }
 
@@ -220,6 +220,9 @@ struct Probe {
     dense: Vec<(f64, [[f64; 3]; 9])>,
     rut: f64,
     ruts: Vec<[f64; 3]>,
+    /// Sums for the tyre: steps, torque over radius, pull, load, grains touching it and those that
+    /// slide on it.
+    grip: [f64; 6],
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -291,6 +294,7 @@ fn build() -> Result<Box<dyn Scene>> {
         dense: Vec::new(),
         rut: 0.0,
         ruts: Vec::new(),
+        grip: [0.0; 6],
     };
     for (step, squeeze) in [
         (0.0, 1.0),
@@ -405,6 +409,14 @@ impl Probe {
             }
             if (0.5..0.6).contains(&p[0]) {
                 return Some(8);
+            }
+            let ahead = if set("PROBE_FLAT", 0.0) > 0.0 {
+                p[0] * rake().sin() + p[1] * rake().cos()
+            } else {
+                p[0] + SWEEP * p[2].max(0.0) + back(p[1])
+            };
+            if ahead < 0.0 {
+                return None;
             }
             let d = share_distance(p, true);
             (0.0..0.16).contains(&d).then_some((d / 0.02) as usize)
@@ -605,6 +617,44 @@ impl Scene for Probe {
         let body = self.sand.world.body(self.wheel).ok_or("wheel")?;
         let load = self.sand.world.body_load(self.wheel).ok_or("wheel")?;
         let r = wheel().report(body, &load, self.surface);
+        let way = self.time as f32 * speed();
+        if with("PROBE_TYRE") && (0.9..length() - 1.3).contains(&way) {
+            let c = &body.collider;
+            let (radius, half) = (wheel().radius, 0.5 * wheel().width);
+            let turn = c.angular_velocity[2];
+            let creep = 0.5 * wheel().slip * speed();
+            let mut touch = [0.0; 2];
+            for g in &self.sand.grains {
+                let p: [f32; 3] = std::array::from_fn(|a| g.position[a] - c.position[a]);
+                let far = p[0].hypot(p[1]);
+                if p[2].abs() > half - 0.05
+                    || far > radius + 0.5 * self.sand.world.config().cell_size
+                {
+                    continue;
+                }
+                let rim = [
+                    c.linear_velocity[0] - turn * p[1],
+                    c.linear_velocity[1] + turn * p[0],
+                ];
+                let along = [-p[1] / far, p[0] / far];
+                let slide =
+                    (g.velocity[0] - rim[0]) * along[0] + (g.velocity[1] - rim[1]) * along[1];
+                touch[0] += 1.0;
+                touch[1] += f64::from(u8::from(slide.abs() > creep));
+            }
+            let thrust = f64::from(load.torque[2] / radius);
+            let step = [
+                1.0,
+                thrust,
+                f64::from(load.force[0]),
+                f64::from(load.force[1]),
+                touch[0],
+                touch[1],
+            ];
+            for (sum, x) in self.grip.iter_mut().zip(step) {
+                *sum += x;
+            }
+        }
         self.log.push([
             self.time,
             push[0] + push[1],
@@ -619,12 +669,12 @@ impl Scene for Probe {
             self.rut =
                 self.trace([behind, behind + 0.5], [tyre_at() - 0.3, tyre_at() + 0.3])[0].max(0.0);
         }
-        if with("PROBE_SHARE") && self.log.len() % 6 == 0 {
+        if with("PROBE_SHARE") && self.log.len().is_multiple_of(6) {
             let parts = self.densities(self.tip().0, 1.0)?;
             self.dense.push((self.time, parts));
         }
         let (tip, _) = self.tip();
-        let deep = -1.0 * self.sand.world.config().cell_size;
+        let deep = -self.sand.world.config().cell_size;
         let hidden = |g: &&molla_granular::Particle| {
             let p = std::array::from_fn(|a| g.position[a] - tip[a]);
             share_distance(p, true).min(if with("PROBE_BODY") {
@@ -782,6 +832,19 @@ impl Scene for Probe {
     }
 
     fn checks(&self) -> Vec<Check> {
+        let g = self.grip;
+        if g[0] > 0.0 {
+            println!(
+                "tyre: thrust {:.2} kN, resistance {:.2} kN, pull {:.2} kN, load {:.1} kN; {:.0} grains touch it, {:.0} % of them slide; friction {}",
+                1e-3 * g[1].abs() / g[0],
+                1e-3 * (g[1].abs() - g[2]) / g[0],
+                1e-3 * g[2] / g[0],
+                1e-3 * g[3] / g[0],
+                g[4] / g[0],
+                100.0 * g[5] / g[4],
+                wheel().friction
+            );
+        }
         let rut = self.trace([1.2, length() - 1.4], [tyre_at() - 0.3, tyre_at() + 0.3]);
         let furrow = self.trace([1.2, length() - 1.4], [share_at() - 0.2, share_at() + 0.6]);
         let by_hand = self.by_hand(false);
@@ -852,7 +915,7 @@ impl Scene for Probe {
                     } else {
                         1.0
                     });
-                    if with("PROBE_SHARE") && d < -1.0 * self.sand.world.config().cell_size {
+                    if with("PROBE_SHARE") && d < -self.sand.world.config().cell_size {
                         *spots
                             .entry(p.map(|x| (10.0 * x).floor() as i32))
                             .or_insert(0) += 1;
