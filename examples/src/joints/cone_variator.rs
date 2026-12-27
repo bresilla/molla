@@ -22,11 +22,11 @@ pub const SPEC: Spec = Spec {
     build,
 };
 
-/// View of the whole machine, distance of the near view of the roller (m), and the times in which
+/// View of the whole machine, distance of the near view (m), and the times in which
 /// the camera goes near and back (s).
 const WIDE: Camera = camera([0.0, 0.47, 0.0], 2.1, 0.3, 0.2);
-const NEAR: f64 = 1.4;
-const LOOKS: [[[f64; 2]; 2]; 2] = [[[3.0, 5.0], [11.0, 12.5]], [[13.5, 15.0], [18.5, 20.0]]];
+const NEAR: f64 = 1.65;
+const LOOK: [[f64; 2]; 2] = [[1.0, 4.5], [17.5, 21.0]];
 
 /// Mean radius of a cone, its half length and how fast its radius falls along it.
 const MEAN: f64 = 0.1;
@@ -504,15 +504,12 @@ impl ConeVariator {
         palette::mix(palette::AMBER, palette::VIOLET, share)
     }
 
-    /// The whole machine, or near the roller while it moves and while it slips.
+    /// Slowly nearer before the shift and back at the end, on the clock of the video frames.
     fn camera(&self) -> Camera {
-        let near = LOOKS
-            .iter()
-            .map(|&[there, back]| ease(self.time, there) * (1.0 - ease(self.time, back)));
-        let near: f64 = near.sum();
-        let at = self.pose(self.roller).position;
+        let time = (self.time / FRAME - 1e-6).ceil() * FRAME;
+        let near = ease(time, LOOK[0]) * (1.0 - ease(time, LOOK[1]));
         Camera {
-            target: WIDE.target.lerp(at, 0.8 * near) + Vec3::Y * (0.035 * near),
+            target: WIDE.target + Vec3::Y * (0.06 * near),
             distance: WIDE.distance + (NEAR - WIDE.distance) * near,
             ..WIDE
         }
