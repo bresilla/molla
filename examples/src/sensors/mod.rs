@@ -1,5 +1,6 @@
 //! Sensors: IMU, force, camera, LiDAR, radar, ultrasonic and sonar on live state.
 
+mod backdrop;
 pub mod camera_annotations;
 pub mod camera_exposure;
 pub mod camera_lights;
