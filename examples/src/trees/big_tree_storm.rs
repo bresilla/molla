@@ -1,0 +1,240 @@
+use super::big_tree_model::{BEECH, TreeShape};
+use super::big_tree_sim::{G, TreeSim};
+use crate::harness::follow::Film;
+use crate::harness::prelude::*;
+use molla_solvers::strands::{ExplicitConfig, Relaxation};
+use std::cell::RefCell;
+use std::f64::consts::TAU;
+
+pub const SPEC: Spec = Spec {
+    name: "big_tree_storm",
+    about: "A rising storm bends a big tree until its wood tears and whole limbs come down.",
+    look_for: "the crown leaning further with every gust, until wood tears along its fibres at a fork and a limb folds over, hangs by a strip and comes down; the pale splintered stubs are left behind. The tree is made of 520 strands of green beech, each running from the root to the tip of a twig, cut into 16 cm cells and glued to each other along the grain.",
+    view: View::Fixed(camera([1.0, 5.6, 0.0], 17.0, 0.5, 0.05)),
+    seconds: 14.0,
+    limits: Limits {
+        budget: 1500.0,
+        ..Limits::DEFAULT
+    },
+    gpu: true,
+    build,
+};
+
+const SHAPE: TreeShape = TreeShape {
+    strands: 520,
+    pitch: 0.025,
+    cell: 0.16,
+    bole: 2.1,
+    crown: 10.0,
+    flare: [0.45, 0.45],
+    side: [0.34, 0.50],
+    spread: 1.15,
+    leaves_per_cell: 5,
+    seed: 11,
+    lean: 0.0,
+    cut: None,
+};
+/// Mean wind at 10 m height: time and speed (s, m/s).
+const WIND: [[f64; 2]; 7] = [
+    [0.0, 6.0],
+    [1.5, 10.0],
+    [5.0, 28.0],
+    [7.5, 42.0],
+    [9.5, 44.0],
+    [11.0, 8.0],
+    [14.0, 1.0],
+];
+/// Limbs count from this mass (kg).
+const LIMB: f64 = 5.0;
+
+fn mean_wind(time: f64) -> f64 {
+    let i = WIND
+        .partition_point(|w| w[0] <= time)
+        .clamp(1, WIND.len() - 1);
+    let ([t0, a], [t1, b]) = (WIND[i - 1], WIND[i]);
+    a + (b - a) * ((time - t0) / (t1 - t0)).clamp(0.0, 1.0)
+}
+
+/// Wind along x with gusts that travel with it.
+fn wind(p: Vec3, time: f64) -> Vec3 {
+    let mean = mean_wind(time) * (p.y.max(0.3) / 10.0).powf(0.2);
+    let gust = |length: f64, share: f64, phase: f64| {
+        let at = (p.x + 0.4 * p.z + 0.2 * p.y) / length;
+        share * (TAU * (at - 17.0 * time / length) + phase).sin()
+    };
+    let swell = 1.0 + gust(38.0, 0.14, 0.6) + gust(17.0, 0.08, 2.1) + gust(6.3, 0.05, 4.0);
+    let across = gust(23.0, 0.10, 1.0) + gust(9.0, 0.06, 3.0);
+    let lift = gust(12.0, 0.05, 5.0);
+    Vec3::new(swell, lift, across) * mean
+}
+
+/// Limbs thicker than this radius get a close view (m) once so many fibres tear in one spot.
+const THICK: f64 = 0.05;
+const CLUSTER: usize = 6;
+/// Simulated time of a close view, its slow motion, and how many there are.
+const CLOSE: f64 = 0.9;
+const SLOW: f64 = 6.0;
+const CLOSE_UPS: u32 = 2;
+
+struct Storm {
+    sim: TreeSim,
+    /// Wind speed at 10 m when the first limb broke, and the time.
+    broke: Option<[f64; 2]>,
+    limbs: usize,
+    fallen: f64,
+    lowest: f64,
+    seen: Vec<bool>,
+    /// Recent tears in thick wood: time and cell.
+    tears: Vec<(f64, usize)>,
+    /// Start of the last close view, the cell in its middle and its number.
+    close: Option<(f64, usize, u32)>,
+    film: RefCell<(Film, f64)>,
+    clock: f64,
+}
+
+fn build() -> Result<Box<dyn Scene>> {
+    let config = ExplicitConfig {
+        gravity: Vec3::new(0.0, -G, 0.0),
+        relaxation: Relaxation {
+            ratio: 0.12,
+            time: 0.12,
+        },
+        ..Default::default()
+    };
+    Ok(Box::new(Storm {
+        sim: TreeSim::new(SHAPE.grow(BEECH)?, config)?,
+        broke: None,
+        limbs: 0,
+        fallen: 0.0,
+        lowest: 0.0,
+        seen: Vec::new(),
+        tears: Vec::new(),
+        close: None,
+        film: RefCell::default(),
+        clock: 0.0,
+    }))
+}
+
+impl Storm {
+    fn close_up(&self) -> Option<(usize, u32)> {
+        let (start, cell, number) = self.close?;
+        (self.sim.time < start + CLOSE).then_some((cell, number))
+    }
+
+    /// Start a close view where several fibres of a thick limb have just torn.
+    fn watch(&mut self) {
+        let now = self.sim.time;
+        let fresh = self.sim.fresh_tears(THICK, &mut self.seen);
+        self.tears.extend(fresh.into_iter().map(|cell| (now, cell)));
+        self.tears.retain(|t| t.0 > now - 0.25);
+        let count = self.close.map_or(0, |c| c.2);
+        let ready = self.close.is_none_or(|c| now > c.0 + CLOSE + 0.8);
+        if count >= CLOSE_UPS || !ready {
+            return;
+        }
+        let cells = self.sim.tree.model.fibers();
+        let at = |cell: usize| cells[cell].rest.position;
+        let near = |cell: usize| {
+            let close = |t: &&(f64, usize)| at(t.1).distance(at(cell)) < 0.5;
+            self.tears.iter().filter(close).count()
+        };
+        let spot = self.tears.iter().map(|t| (near(t.1), t.1)).max();
+        if let Some((_, cell)) = spot.filter(|s| s.0 >= CLUSTER) {
+            self.close = Some((now, cell, count + 1));
+        }
+    }
+
+    fn log(&self) {
+        let [fast, mean] = self.sim.speeds();
+        let pieces = self.sim.pieces();
+        eprintln!(
+            "t {:.3} wind {:.1} torn {} limbs {} fallen {:.1} kg fast {fast:.2} mean {mean:.4} low {:.4} full {} close {:?} biggest {:?}",
+            self.sim.time,
+            mean_wind(self.sim.time),
+            self.sim.torn_fibres(),
+            self.limbs,
+            self.fallen,
+            self.lowest,
+            self.sim.state.fullest,
+            self.close
+                .map(|c| (c.0, self.sim.tree.model.fibers()[c.1].rest.position)),
+            pieces.get(1).map(|p| (p.mass, p.centre.y, p.velocity.y)),
+        );
+    }
+}
+
+impl Scene for Storm {
+    fn slowdown(&self) -> f64 {
+        self.close_up().map_or(1.0, |_| SLOW)
+    }
+
+    fn step(&mut self, dt: f64) -> Result<()> {
+        self.clock += dt * self.slowdown();
+        self.sim.step(dt, &wind, &|_, _| Vec3::ZERO)?;
+        self.watch();
+        let pieces = self.sim.pieces();
+        let loose: Vec<_> = pieces.iter().filter(|p| !p.rooted).collect();
+        self.limbs = loose.iter().filter(|p| p.mass >= LIMB).count();
+        self.fallen = loose.iter().map(|p| p.mass).sum();
+        if self.limbs > 0 && self.broke.is_none() {
+            self.broke = Some([mean_wind(self.sim.time), self.sim.time]);
+        }
+        self.lowest = self.lowest.min(self.sim.lowest());
+        if std::env::var_os("TREE_LOG").is_some() {
+            self.log();
+        }
+        Ok(())
+    }
+
+    fn draw(&self, canvas: &mut Canvas) {
+        self.sim.draw(canvas);
+        let (number, wanted) = match self.close_up() {
+            Some((cell, number)) => {
+                let at = self.sim.state.motions[cell].pose.position;
+                (2 * number - 1, camera(at.to_array(), 3.6, 0.5, 0.02))
+            }
+            None => (self.close.map_or(0, |c| 2 * c.2), SPEC.view.at(0.0)),
+        };
+        let mut film = self.film.borrow_mut();
+        let dt = self.clock - film.1;
+        film.1 = self.clock;
+        canvas.camera = Some(film.0.step(number, wanted, dt));
+        canvas.reserve([
+            "wind at 10 m   00.0 m/s",
+            "torn fibres       0000",
+            "limbs down          00",
+            "slow motion         x6",
+        ]);
+        canvas.text(format!(
+            "wind at 10 m   {:4.1} m/s",
+            mean_wind(self.sim.time)
+        ));
+        canvas.text(format!("torn fibres    {:7}", self.sim.torn_fibres()));
+        canvas.text(format!("limbs down     {:7}", self.limbs));
+        if self.close_up().is_some() {
+            canvas.text(format!("slow motion         x{SLOW:.0}"));
+        }
+    }
+
+    fn sample(&self) -> Result<Sample> {
+        Ok(Sample {
+            finite: self.sim.speeds()[0].is_finite(),
+            energy: None,
+            clearance: Some(self.sim.lowest()),
+        })
+    }
+
+    fn checks(&self) -> Vec<Check> {
+        let [wind, _] = self.broke.unwrap_or([f64::NAN; 2]);
+        vec![
+            Check::within(
+                "wind when the first limb breaks, less 42",
+                wind - 42.0,
+                10.0,
+                "m/s",
+            ),
+            Check::at_least("limbs broken off", self.limbs as f64, 2.0, ""),
+            Check::at_most("mean speed at the end", self.sim.speeds()[1], 0.05, "m/s"),
+        ]
+    }
+}

@@ -1,0 +1,291 @@
+use super::big_tree_model::{BEECH, TreeShape};
+use super::big_tree_sim::{G, TreeSim};
+use crate::harness::follow::Film;
+use crate::harness::prelude::*;
+use molla_solvers::strands::{ExplicitConfig, Relaxation};
+use std::cell::RefCell;
+use std::f64::consts::PI;
+
+pub const SPEC: Spec = Spec {
+    name: "trunk_snap",
+    about: "A cable bends a thick trunk until its fibres let go one by one and it splinters.",
+    look_for: "the trunk bending towards the cable; the first fibres letting go on the stretched side, then long slivers splitting off along the grain as the break runs through; the crown goes over and leaves a stump of pale splinters.",
+    view: View::Fixed(camera([0.3, 1.9, 0.0], 5.2, 0.35, 0.04)),
+    seconds: 14.0,
+    limits: Limits {
+        budget: 2400.0,
+        ..Limits::DEFAULT
+    },
+    gpu: true,
+    build,
+};
+
+const SHAPE: TreeShape = TreeShape {
+    strands: 620,
+    pitch: 0.018,
+    cell: 0.12,
+    bole: 4.6,
+    crown: 7.0,
+    flare: [0.45, 0.5],
+    side: [0.28, 0.46],
+    spread: 0.9,
+    leaves_per_cell: 5,
+    seed: 5,
+    lean: 0.0,
+    cut: None,
+};
+/// Height of the cable on the stem, and of the winch far away (m).
+const CABLE: f64 = 4.3;
+const WINCH: Vec3 = Vec3::new(30.0, 0.6, 0.0);
+/// Stiffness and damping of the cable (N/m, N s/m), and the speed of the winch (m/s).
+const CABLE_STIFFNESS: f64 = 1.7e6;
+const CABLE_DAMPING: f64 = 2.0e4;
+const WINCH_SPEED: f64 = 0.12;
+/// Torn fibres that count as the start of the failure, and slow motion from then on.
+const FIRST: usize = 3;
+const SLOW: f64 = 10.0;
+
+struct Snap {
+    sim: TreeSim,
+    /// Cells under the loop of the cable, and the middle of the loop.
+    loop_cells: Vec<usize>,
+    hold: Vec3,
+    hold_speed: Vec3,
+    /// Length of the cable paid out (m) and its pull (N).
+    length: f64,
+    pull: f64,
+    peak: f64,
+    began: Option<f64>,
+    /// Bending stress in the outer fibres where they first tore (Pa) and its height (m).
+    failure: Option<[f64; 2]>,
+    top_speed: f64,
+    lowest: f64,
+    film: RefCell<(Film, f64)>,
+    clock: f64,
+}
+
+fn build() -> Result<Box<dyn Scene>> {
+    let config = ExplicitConfig {
+        gravity: Vec3::new(0.0, -G, 0.0),
+        relaxation: Relaxation {
+            ratio: 0.12,
+            time: 0.05,
+        },
+        ..Default::default()
+    };
+    let mut sim = TreeSim::new(SHAPE.grow(BEECH)?, config)?;
+    sim.show_pull = true;
+    let near =
+        |i: &usize| (sim.tree.model.fibers()[*i].rest.position.y - CABLE).abs() < 0.5 * SHAPE.cell;
+    let loop_cells: Vec<usize> = (0..sim.tree.model.fibers().len()).filter(near).collect();
+    let mut scene = Snap {
+        hold: Vec3::Y * CABLE,
+        hold_speed: Vec3::ZERO,
+        length: 0.0,
+        loop_cells,
+        sim,
+        pull: 0.0,
+        peak: 0.0,
+        began: None,
+        failure: None,
+        top_speed: 0.0,
+        lowest: 0.0,
+        film: RefCell::default(),
+        clock: 0.0,
+    };
+    scene.follow_loop();
+    scene.length = scene.hold.distance(WINCH);
+    Ok(Box::new(scene))
+}
+
+impl Snap {
+    fn follow_loop(&mut self) {
+        let n = self.loop_cells.len() as f64;
+        let motions = &self.sim.state.motions;
+        let mean =
+            |f: &dyn Fn(usize) -> Vec3| self.loop_cells.iter().map(|&i| f(i)).sum::<Vec3>() / n;
+        self.hold = mean(&|i| motions[i].pose.position);
+        self.hold_speed = mean(&|i| motions[i].linear_velocity);
+    }
+
+    /// Outer-fibre stress of the full round section at `height` under the cable and the crown.
+    fn bending_stress(&self, height: f64) -> f64 {
+        let along = (WINCH - self.hold).normalize();
+        let mut centre = Vec3::ZERO;
+        let mut count = 0.0;
+        let mut moment = Vec3::ZERO;
+        let cells = self.sim.tree.model.fibers();
+        for (cell, motion) in cells.iter().zip(&self.sim.state.motions) {
+            if (cell.rest.position.y - height).abs() < 0.5 * SHAPE.cell {
+                centre += motion.pose.position;
+                count += 1.0;
+            }
+        }
+        centre /= count;
+        for (cell, motion) in cells.iter().zip(&self.sim.state.motions) {
+            if cell.rest.position.y > height {
+                moment += (motion.pose.position - centre).cross(-Vec3::Y * (G * cell.mass.mass));
+            }
+        }
+        moment += (self.hold - centre).cross(along * self.pull);
+        let radius = SHAPE.stem_radius(height);
+        4.0 * moment.with_y(0.0).length() / (PI * radius.powi(3))
+    }
+}
+
+impl Scene for Snap {
+    fn slowdown(&self) -> f64 {
+        match self.began {
+            Some(t) if self.sim.time < t + 0.55 => SLOW,
+            Some(t) if self.sim.time < t + 1.6 => 3.0,
+            _ => 1.0,
+        }
+    }
+
+    fn step(&mut self, dt: f64) -> Result<()> {
+        self.clock += dt * self.slowdown();
+        let rounds = (dt / 2.0e-3).ceil() as usize;
+        let h = dt / rounds as f64;
+        for _ in 0..rounds {
+            self.follow_loop();
+            if self.began.is_none() {
+                self.length -= WINCH_SPEED * h;
+            }
+            let line = WINCH - self.hold;
+            let along = line.normalize();
+            let stretch = line.length() - self.length;
+            let rate = -self.hold_speed.dot(along)
+                + if self.began.is_none() {
+                    WINCH_SPEED
+                } else {
+                    0.0
+                };
+            self.pull = if stretch > 0.0 {
+                (CABLE_STIFFNESS * stretch + CABLE_DAMPING * rate).max(0.0)
+            } else {
+                0.0
+            };
+            self.peak = self.peak.max(self.pull);
+            let mut pushes = vec![Vec3::ZERO; self.sim.tree.model.fibers().len()];
+            for &i in &self.loop_cells {
+                pushes[i] = along * (self.pull / self.loop_cells.len() as f64);
+            }
+            self.sim.step(h, &|_, _| Vec3::ZERO, &|i, _| pushes[i])?;
+            if self.began.is_none() && self.sim.torn_fibres() >= FIRST {
+                self.began = Some(self.sim.time);
+                let height = self.sim.mean_break_height();
+                self.failure = Some([self.bending_stress(height), height]);
+            }
+        }
+        self.top_speed = self.top_speed.max(self.sim.speeds()[0]);
+        self.lowest = self.lowest.min(self.sim.lowest());
+        if std::env::var_os("TREE_LOG").is_some() {
+            let [fast, mean] = self.sim.speeds();
+            eprintln!(
+                "t {:.4} pull {:.1} kN torn {} fast {fast:.2} mean {mean:.4} low {:.4} full {} hold {:.3?} failure {:?}",
+                self.sim.time,
+                self.pull / 1e3,
+                self.sim.torn_fibres(),
+                self.lowest,
+                self.sim.state.fullest,
+                self.hold.to_array(),
+                self.failure
+            );
+        }
+        Ok(())
+    }
+
+    fn draw(&self, canvas: &mut Canvas) {
+        self.sim.draw(canvas);
+        self.draw_cable(canvas);
+        let slow = self.slowdown();
+        let (number, wanted) = match self.began {
+            Some(t) if self.sim.time > t + 0.5 => (1, camera([1.6, 2.0, 0.0], 10.5, 0.35, 0.10)),
+            _ => (0, camera([0.3, 1.9, 0.0], 5.2, 0.35, 0.04)),
+        };
+        let mut film = self.film.borrow_mut();
+        let dt = self.clock - film.1;
+        film.1 = self.clock;
+        canvas.camera = Some(film.0.step(number, wanted, dt));
+        canvas.reserve([
+            "pull of the cable    000 kN",
+            "bending stress     00.0 MPa",
+            "torn fibres      000 of 000",
+            "slow motion            x 10",
+        ]);
+        canvas.text(format!("pull of the cable  {:5.0} kN", self.pull / 1e3));
+        let stress = self
+            .failure
+            .map_or_else(|| self.bending_stress(1.2), |f| f[0]);
+        canvas.text(format!("bending stress    {:5.1} MPa", stress / 1e6));
+        canvas.text(format!(
+            "torn fibres      {:3} of {:3}",
+            self.sim.torn_strands(),
+            SHAPE.strands
+        ));
+        if slow > 1.0 {
+            canvas.text(format!("slow motion            x{slow:3.0}"));
+        }
+    }
+
+    fn sample(&self) -> Result<Sample> {
+        Ok(Sample {
+            finite: self.sim.speeds()[0].is_finite(),
+            energy: None,
+            clearance: Some(self.sim.lowest()),
+        })
+    }
+
+    fn checks(&self) -> Vec<Check> {
+        let [stress, _] = self.failure.unwrap_or([f64::NAN; 2]);
+        let torn = self.sim.torn_strands() as f64 / SHAPE.strands as f64;
+        vec![
+            Check::within(
+                "bending stress at the first tear, less 59 MPa",
+                stress / 1e6 - 59.0,
+                15.0,
+                "MPa",
+            ),
+            Check::at_least("strands torn", 100.0 * torn, 90.0, "%"),
+            Check::at_most("fastest cell", self.top_speed, 60.0, "m/s"),
+            Check::at_most("mean speed at the end", self.sim.speeds()[1], 0.05, "m/s"),
+        ]
+    }
+}
+
+impl Snap {
+    /// Steel cable from the loop on the stem to the winch; it sags to the ground once slack.
+    fn draw_cable(&self, canvas: &mut Canvas) {
+        let colour = palette::GRAPHITE;
+        let span = self.hold.distance(WINCH);
+        let sag = (0.375 * span * (self.length - span).max(0.0)).sqrt();
+        let points: Vec<Vec3> = (0..=40)
+            .map(|k| {
+                let u = f64::from(k) / 40.0;
+                let p = self.hold.lerp(WINCH, u) - Vec3::Y * (4.0 * sag * u * (1.0 - u));
+                p.with_y(p.y.max(0.014))
+            })
+            .collect();
+        let motions = &self.sim.state.motions;
+        let (mut up, mut side) = (Vec3::ZERO, Vec3::ZERO);
+        for &i in &self.loop_cells {
+            up += motions[i].pose.rotation * Vec3::Z;
+            let rest = self.sim.tree.model.fibers()[i].rest.position;
+            side += (motions[i].pose.position - self.hold) * rest.x;
+        }
+        let up = up.normalize_or(Vec3::Y);
+        let side = (side - up * side.dot(up)).normalize_or(up.any_orthonormal_vector());
+        let across = up.cross(side);
+        let radius = SHAPE.stem_radius(CABLE) + 0.02;
+        for lift in [-0.03, 0.0, 0.03] {
+            let ring: Vec<Vec3> = (0..=24)
+                .map(|k| {
+                    let (s, c) = (f64::from(k) * PI / 12.0).sin_cos();
+                    self.hold + up * lift + (side * c + across * s) * radius
+                })
+                .collect();
+            canvas.polyline(&ring, 0.014, colour);
+        }
+        canvas.polyline(&points, 0.014, colour);
+    }
+}

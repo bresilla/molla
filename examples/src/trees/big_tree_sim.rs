@@ -1,0 +1,390 @@
+//! Large strand trees stepped on the GPU, with wind on their crowns and leaves that blow off.
+use super::big_tree_draw::TreeSkin;
+use super::big_tree_model::{BigTree, Dice};
+use crate::harness::Result;
+use crate::harness::look::Canvas;
+use molla_compute::Engine;
+use molla_math::Vec3;
+use molla_solvers::strands::{CellLoad, ExplicitConfig, ExplicitState, GpuExplicitStrands};
+use std::collections::HashSet;
+
+pub const G: f64 = 9.81;
+const AIR: f64 = 1.2;
+/// Longest time between two searches for touching cells, and between two updates of the loads (s).
+const SEARCH: f64 = 1.0e-3;
+const UPDATE: f64 = 4.0e-3;
+/// Speed at which a loose leaf falls through still air (m/s).
+const LEAF_FALL: f64 = 1.7;
+
+/// Leaf that has come off.
+#[derive(Clone, Copy)]
+pub struct LooseLeaf {
+    pub index: usize,
+    pub position: Vec3,
+    pub velocity: Vec3,
+    pub direction: Vec3,
+    pub normal: Vec3,
+    spin: Vec3,
+}
+
+/// Piece of wood held together by unbroken bonds.
+#[derive(Clone, Debug, Default)]
+pub struct Piece {
+    pub cells: Vec<usize>,
+    pub mass: f64,
+    pub centre: Vec3,
+    pub velocity: Vec3,
+    pub rooted: bool,
+}
+
+pub struct TreeSim {
+    pub tree: BigTree,
+    pub skin: TreeSkin,
+    pub state: ExplicitState,
+    engine: Engine,
+    solver: GpuExplicitStrands,
+    pub time: f64,
+    masses: Vec<f64>,
+    /// Drag area of the foliage and of the bare wood of every cell (m^2).
+    foliage: Vec<f64>,
+    bare: Vec<f64>,
+    /// Wind speed that tears each leaf off (m/s), infinite once it is off.
+    grip: Vec<f64>,
+    pub loose: Vec<LooseLeaf>,
+    /// Colour the fibres by how hard they are pulled.
+    pub show_pull: bool,
+    dice: Dice,
+}
+
+/// Loss of drag area as a crown streamlines: full area up to 9 m/s, then falling with the speed.
+fn streamlined(speed: f64) -> f64 {
+    0.9 * (speed / 9.0).max(1.0).powf(-0.72)
+}
+
+impl TreeSim {
+    pub fn new(tree: BigTree, config: ExplicitConfig) -> Result<Self> {
+        let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
+        let mut solver = GpuExplicitStrands::new(&engine, &tree.model, config)?;
+        let state = solver.read(&engine)?;
+        let skin = TreeSkin::new(&tree);
+        let cells = tree.model.fibers();
+        let mut leaves = vec![0usize; cells.len()];
+        for leaf in &tree.leaves {
+            leaves[leaf.cell] += 1;
+        }
+        // Silhouette of the crown seen along the wind, shared out over its leaves.
+        let mut columns = HashSet::new();
+        for leaf in &tree.leaves {
+            let p = cells[leaf.cell].rest.transform_point(leaf.centre);
+            columns.insert([(p.y / 0.25).floor() as i64, (p.z / 0.25).floor() as i64]);
+        }
+        let share = columns.len() as f64 * 0.0625 / tree.leaves.len().max(1) as f64;
+        let bare = (0..cells.len())
+            .map(|i| {
+                let v = cells[i].shape.vertices();
+                skin.bare_share(i) * 2.0 * v[6].z * v[6].truncate().length()
+            })
+            .collect();
+        let mut dice = Dice::new(0x60f7);
+        let grip = tree
+            .leaves
+            .iter()
+            .map(|_| 24.0 + 60.0 * dice.roll().sqrt())
+            .collect();
+        eprintln!(
+            "{} strands, {} cells, {} bonds, {} leaves; mass {:.0} kg, crown {:.1} m^2, step {:.2e} s",
+            tree.strands.len(),
+            cells.len(),
+            tree.model.bonds().len(),
+            tree.leaves.len(),
+            cells.iter().map(|c| c.mass.mass).sum::<f64>(),
+            columns.len() as f64 * 0.0625,
+            solver.step_size()
+        );
+        Ok(Self {
+            masses: cells.iter().map(|c| c.mass.mass).collect(),
+            foliage: leaves.iter().map(|&n| n as f64 * share).collect(),
+            bare,
+            grip,
+            loose: Vec::new(),
+            show_pull: false,
+            dice,
+            time: 0.0,
+            skin,
+            state,
+            engine,
+            solver,
+            tree,
+        })
+    }
+
+    /// Step for `dt` in the wind `air(position, time)` with the extra forces `push(cell)`.
+    pub fn step(
+        &mut self,
+        dt: f64,
+        air: &dyn Fn(Vec3, f64) -> Vec3,
+        push: &dyn Fn(usize, &ExplicitState) -> Vec3,
+    ) -> Result<()> {
+        let rounds = (dt / UPDATE).ceil().max(1.0) as usize;
+        let span = dt / rounds as f64;
+        for _ in 0..rounds {
+            let mut loads = vec![CellLoad::default(); self.masses.len()];
+            for (i, load) in loads.iter_mut().enumerate() {
+                let motion = &self.state.motions[i];
+                load.force = push(i, &self.state);
+                if self.foliage[i] + self.bare[i] > 0.0 {
+                    load.air = air(motion.pose.position, self.time);
+                    let speed = (load.air - motion.linear_velocity).length();
+                    let area = streamlined(speed) * self.foliage[i] + self.bare[i];
+                    load.drag = 0.5 * AIR * area;
+                }
+            }
+            self.shed(span, air);
+            self.solver.set_loads(&self.engine, &loads)?;
+            let end = self.time + span;
+            let searches = (span / SEARCH).ceil() as usize;
+            for k in 1..=searches {
+                let until = self.time + span * k as f64 / searches as f64;
+                let left = (until - self.solver.time()) / self.solver.step_size();
+                self.solver
+                    .advance(&self.engine, left.round().max(0.0) as usize)?;
+            }
+            self.time = end;
+            self.state = self.solver.read(&self.engine)?;
+        }
+        Ok(())
+    }
+
+    /// Tear leaves off in strong air and carry the loose ones along.
+    fn shed(&mut self, dt: f64, air: &dyn Fn(Vec3, f64) -> Vec3) {
+        for (index, leaf) in self.tree.leaves.iter().enumerate() {
+            if self.grip[index].is_infinite() {
+                continue;
+            }
+            let motion = &self.state.motions[leaf.cell];
+            let position = motion.pose.transform_point(leaf.centre);
+            let wind = (air(position, self.time) - motion.linear_velocity).length();
+            if wind > self.grip[index] {
+                self.grip[index] = f64::INFINITY;
+                let mut any = || self.dice.within(-1.0, 1.0);
+                self.loose.push(LooseLeaf {
+                    index,
+                    position,
+                    velocity: motion.linear_velocity,
+                    direction: motion.pose.rotation * leaf.direction,
+                    normal: motion.pose.rotation * leaf.normal,
+                    spin: Vec3::new(any(), any(), any()) * 14.0,
+                });
+            }
+        }
+        for leaf in &mut self.loose {
+            let floor = 0.012;
+            if leaf.position.y <= floor {
+                continue;
+            }
+            let wind = air(leaf.position, self.time) - leaf.velocity;
+            // Drag grows with the square of the speed and balances gravity at the falling speed.
+            let rate = G * wind.length() / (LEAF_FALL * LEAF_FALL);
+            let steady = wind - Vec3::Y * (G / rate.max(1e-6));
+            leaf.velocity += steady * (1.0 - (-rate * dt).exp());
+            leaf.position += leaf.velocity * dt;
+            let turn = molla_math::Quat::from_scaled_axis(leaf.spin * dt);
+            leaf.direction = turn * leaf.direction;
+            leaf.normal = turn * leaf.normal;
+            if leaf.position.y <= floor {
+                leaf.position.y = floor;
+                leaf.direction = leaf.direction.with_y(0.0).normalize_or(Vec3::X);
+                leaf.normal = Vec3::Y;
+            }
+        }
+    }
+
+    /// Saw through the bonds with these indices.
+    pub fn sever(&mut self, bonds: &[usize]) -> Result<()> {
+        Ok(self.solver.sever(&self.engine, bonds)?)
+    }
+
+    pub fn mass(&self) -> f64 {
+        self.masses.iter().sum()
+    }
+
+    /// Centre of mass (m).
+    pub fn centre(&self) -> Vec3 {
+        let motions = self.state.motions.iter().zip(&self.masses);
+        motions.map(|(m, w)| m.pose.position * *w).sum::<Vec3>() / self.mass()
+    }
+
+    /// Kinetic energy (J).
+    pub fn motion_energy(&self) -> f64 {
+        let motions = self.state.motions.iter().zip(&self.masses);
+        let slide = motions.map(|(m, w)| 0.5 * w * m.linear_velocity.length_squared());
+        let cells = self.tree.model.fibers().iter().zip(&self.state.motions);
+        let spin = cells.map(|(c, m)| {
+            let w = m.pose.rotation.conjugate() * m.angular_velocity;
+            0.5 * w.dot(c.mass.inertia * w)
+        });
+        slide.sum::<f64>() + spin.sum::<f64>()
+    }
+
+    /// Pieces of wood, the heaviest first.
+    pub fn pieces(&self) -> Vec<Piece> {
+        let n = self.masses.len();
+        let mut root: Vec<usize> = (0..n).collect();
+        fn find(root: &mut [usize], mut i: usize) -> usize {
+            while root[i] != i {
+                root[i] = root[root[i]];
+                i = root[i];
+            }
+            i
+        }
+        for (bond, &damage) in self.tree.model.bonds().iter().zip(&self.state.damage) {
+            if damage < 1.0 {
+                let [a, b] = bond.fibers.map(|id| find(&mut root, id as usize));
+                root[a.max(b)] = a.min(b);
+            }
+        }
+        let mut pieces = vec![Piece::default(); n];
+        for i in 0..n {
+            let piece = &mut pieces[find(&mut root, i)];
+            let (m, motion) = (self.masses[i], &self.state.motions[i]);
+            piece.cells.push(i);
+            piece.mass += m;
+            piece.centre += motion.pose.position * m;
+            piece.velocity += motion.linear_velocity * m;
+            piece.rooted |= self.tree.model.fibers()[i].pin.is_some();
+        }
+        pieces.retain(|p| !p.cells.is_empty());
+        for piece in &mut pieces {
+            piece.centre /= piece.mass;
+            piece.velocity /= piece.mass;
+        }
+        pieces.sort_by(|a, b| b.mass.total_cmp(&a.mass));
+        pieces
+    }
+
+    /// Lowest point of the rounded cells (m).
+    pub fn lowest(&self) -> f64 {
+        let cells = self.tree.model.fibers().iter().zip(&self.state.motions);
+        cells
+            .filter(|(c, _)| c.pin.is_none())
+            .map(|(c, m)| {
+                let v = c.shape.vertices();
+                let radius =
+                    0.75_f64.sqrt() * v[0].truncate().length().min(v[6].truncate().length());
+                let half = (v[6].z - radius).max(0.0);
+                m.pose.position.y - (m.pose.rotation * Vec3::Z).y.abs() * half - radius
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Speed of the fastest cell and the mean speed by mass (m/s).
+    pub fn speeds(&self) -> [f64; 2] {
+        let speed = self
+            .state
+            .motions
+            .iter()
+            .map(|m| m.linear_velocity.length());
+        let total: f64 = self.masses.iter().sum();
+        let mean = speed
+            .clone()
+            .zip(&self.masses)
+            .map(|(v, m)| v * m)
+            .sum::<f64>();
+        [speed.fold(0.0, f64::max), mean / total]
+    }
+
+    /// Fraction of the end-to-end bonds that have torn, as a count.
+    pub fn torn_fibres(&self) -> usize {
+        let torn = |d: &&f64| **d >= 1.0;
+        self.state.damage[..self.tree.end_bonds]
+            .iter()
+            .filter(torn)
+            .count()
+    }
+
+    /// Pull along the grain on every cell, as a fraction of its tensile strength.
+    fn pull(&self) -> Vec<f64> {
+        let mut pull = vec![0.0; self.masses.len()];
+        let bonds = &self.tree.model.bonds()[..self.tree.end_bonds];
+        for (bond, &damage) in bonds.iter().zip(&self.state.damage) {
+            let [a, b] = bond.fibers.map(|id| id as usize);
+            if damage >= 1.0 {
+                continue;
+            }
+            let [p, q] = [a, b].map(|i| self.state.motions[i].pose);
+            let gap = q.transform_point(bond.anchors[1]) - p.transform_point(bond.anchors[0]);
+            let along = (p.rotation.conjugate() * gap - bond.rest_offset).z;
+            let limit = bond.strength.map_or(f64::INFINITY, |s| s.tension);
+            let share = along / (bond.material.translation.z * limit);
+            for i in [a, b] {
+                pull[i] = f64::max(pull[i], share);
+            }
+        }
+        pull
+    }
+
+    /// End-to-end bonds of stems thicker than `radius` that have torn since the last call; `seen`
+    /// keeps count.
+    pub fn fresh_tears(&self, radius: f64, seen: &mut Vec<bool>) -> Vec<usize> {
+        seen.resize(self.tree.end_bonds, false);
+        let bonds = self.tree.model.bonds()[..self.tree.end_bonds].iter();
+        let mut fresh = Vec::new();
+        for ((bond, &damage), seen) in bonds.zip(&self.state.damage).zip(seen) {
+            let cell = bond.fibers[0] as usize;
+            if damage >= 1.0 && !*seen {
+                *seen = true;
+                if self.tree.seats[cell].radius > radius {
+                    fresh.push(cell);
+                }
+            }
+        }
+        fresh
+    }
+
+    /// Strands torn through at least once.
+    pub fn torn_strands(&self) -> usize {
+        let cells = self.tree.strands.iter();
+        let mut first = 0;
+        cells
+            .filter(|ids| {
+                let bonds = first..first + ids.len() - 1;
+                first = bonds.end;
+                self.state.damage[bonds].iter().any(|&d| d >= 1.0)
+            })
+            .count()
+    }
+
+    /// Mean height at rest of the torn end-to-end bonds (m).
+    pub fn mean_break_height(&self) -> f64 {
+        let cells = self.tree.model.fibers();
+        let bonds = self.tree.model.bonds()[..self.tree.end_bonds].iter();
+        let (mut sum, mut count) = (0.0, 0.0);
+        for (bond, &damage) in bonds.zip(&self.state.damage) {
+            if damage >= 1.0 {
+                let [a, b] = bond.fibers.map(|id| cells[id as usize].rest.position.y);
+                sum += 0.5 * (a + b);
+                count += 1.0;
+            }
+        }
+        sum / count
+    }
+
+    pub fn draw(&self, canvas: &mut Canvas) {
+        let (tree, motions) = (&self.tree, &self.state.motions);
+        let pull = self.show_pull.then(|| self.pull());
+        canvas.hero(|c| {
+            self.skin
+                .wood(tree, motions, &self.state.damage, pull.as_deref(), c);
+        });
+        let keep = |i: usize| self.grip[i].is_finite();
+        self.skin.foliage(tree, motions, &keep, canvas);
+        for leaf in &self.loose {
+            self.skin.leaf(
+                tree,
+                leaf.index,
+                [leaf.position, leaf.direction, leaf.normal],
+                canvas,
+            );
+        }
+    }
+}
