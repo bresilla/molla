@@ -106,6 +106,7 @@ Each scene adds its own invariants:
 | `differential` | RigidWorld | left + right wheel = 2 housings within 1.62 deg and the housing follows the motor through 12 to 36 teeth within 0.39 deg, all the time; with even brakes, one braked harder, one held and the planets clamped the left wheel turns 1, 1.5, 2 and 1 times with the housing within 2.6, 0.8, 0.6 and 1.4 %; the torques on the wheels are equal, and 1 to 3 with the planets clamped; the planets roll (left - right) / 2 x 16/10 within 0.0072 turns; [limits](#limits-of-the-gear-scenes) |
 | `gear_shift` | RigidWorld | in each of the three gears motor and wheel turn in the ratio of the teeth, 4.048, 2.333 and 1 to 1, within 1.4, 1.0 and 0.21 %, and their torques in the inverse ratio within 2.4, 2.1 and 0.21 %; the dogs meet at <= 0.12 rad/s of speed difference and strike with a jump <= 0.24 rad/s before the load comes on; no gear leaves its teeth; [limits](#limits-of-the-gear-scenes) |
 | `planetary_modes` | RigidWorld | the same 12, 12 and 36 teeth with the ring, the carrier or the sun held, started 4 s apart, turn motor and output at 4, -3 and 1.333 to 1 within 0.20, 0.22 and 0.07 %; output and clamp carry the torques of an ideal set within 0.7 and 2.2 %; no gear stands off its teeth by more than 0.05 teeth; [limits](#limits-of-the-gear-scenes) |
+| `cardan_shafts` | RigidWorld | with both joints bent by 35 deg the output runs at the speed of the closed formula within 0.28 % of the drive's with the forks in line and 0.62 % with one turned, from 0.671 to 1.490 of the drive; the motor's torque follows load, speed ratio and inertia within 0.001 and 0.38 N m at 60 rpm and 0.76 and 21.5 N m at 540 rpm; the motor shakes on its mounts by 0.11 and 1.95 deg within 10 %; work in and out agree within 1 %; [limits](#limits-of-the-gear-scenes) |
 | `worm_hoist` | RigidWorld | worms with one and four threads turn 30 and 7.5 times for one turn of their wheel within 0.49 and 0.62 %; the motors lift with the torque of the power-screw formula, 0.862 and 1.949 N m, within 1.9 and 1.4 %; let go, the shallow wheel slips <= 0.39 deg and the steep worm runs back at 3.72 rad/s within 2.5 %; [limits](#limits-of-the-gear-scenes) |
 | `geneva_drive` | RigidWorld | both wheels follow the closed form of pin and slot within the play of the pin; the disc holds them within 0.24 and 0.16 deg between steps and carries the torque of the hanging weights; each turn of the crank gives one step of 1/4 and 1/6 turn; the ropes stay taut |
 | `pendulum_clock` | RigidWorld | period within 0.106 % of the pendulum's at its swing of 11 deg; the wheel gives back the 35 mJ a swing that friction takes within 2.3 %; one tooth passes per period; an equal pendulum without a wheel keeps its own period within 0.006 % and dies away as friction says within 0.3 %; the driving weight's rope stays taut |
@@ -512,6 +513,16 @@ The limits follow from the shape of the teeth and the springs of `k = 5e5 N/m` b
   and `R` teeth, and the torques on the three stand in the proportion `S : -(S + R) : R`. The play of
   both meshes of a planet adds up to the largest departure. Each set is measured over the same
   19.4 s after its own start.
+- **`cardan_shafts`.** One joint bent by `b` turns its output at `cos b / (1 - sin^2 b sin^2 a)` of
+  the input, where `a` is the angle of the driving pin from the axis of the bend. With both joints
+  bent alike and the forks of the middle shaft in line, the second joint undoes the first. With one
+  fork turned by 90 degrees the two factors multiply, and the output runs between `cos^2 b` and
+  `1 / cos^2 b` of the motor. The motor's torque is the load times the speed ratio, plus half the
+  square of the speed times the slope of the inertia that the motor feels, crosses included. Speed
+  and torque may be off by what they change in one world step of 1/960 s. The load is a constant
+  torque. Each motor hangs on rubber mounts, a spring and damper about the shaft. Their values are
+  a choice for this scene: a natural frequency of 12 Hz, below the 18 Hz at which the turned fork
+  tugs at 540 rpm. The expected shake is the answer of that spring to the torque of the formula.
 - **`worm_hoist`.** The teeth rub with `mu = 0.15`. A thread of slope `tan l` under the normal
   pressure angle `p` holds its load when `mu >= cos p tan l`; the slopes here are 0.1 and 0.4. The
   wheels are cut the way a hob cuts them: in every plane across the wheel the turning worm is a rack

@@ -1,5 +1,6 @@
 //! Joints and linkages: hinges, sliders, ball joints and closed loops.
 
+pub mod cardan_shafts;
 pub mod cartpole;
 pub mod chain_stairs;
 pub mod chain_whip;
@@ -37,6 +38,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&differential::SPEC),
     Entry::Scene(&gear_shift::SPEC),
     Entry::Scene(&planetary_modes::SPEC),
+    Entry::Scene(&cardan_shafts::SPEC),
     Entry::Scene(&geneva_drive::SPEC),
     Entry::Scene(&worm_hoist::SPEC),
     Entry::Scene(&pendulum_clock::SPEC),
