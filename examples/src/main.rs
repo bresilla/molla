@@ -16,6 +16,7 @@ mod cloth;
 mod contact;
 mod control;
 mod drones;
+mod engines;
 mod fluids;
 mod gradients;
 mod harness;
