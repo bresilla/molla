@@ -180,3 +180,25 @@ fn governor_adds_fuel_under_load_until_the_engine_stalls() {
     }
     assert_eq!(points[3].0, 0.0);
 }
+
+#[test]
+fn a_free_crank_gains_the_work_of_the_gas_as_it_turns() {
+    let mut engine = single(false);
+    engine.friction = Friction::NONE;
+    engine.flywheel = 0.01;
+    let mut state = EngineState::at(&engine, 0.5);
+    let mut speed = 150.0;
+    let kinetic = |angle: f64, speed: f64| 0.5 * engine.inertia(angle) * speed * speed;
+    let (mut range, dt) = (0.0_f64, 5e-6);
+    let start = kinetic(state.angle, speed);
+    let size = state.chambers[0].gas.size;
+    for _ in 0..12_000 {
+        let step = engine.advance(&mut state, Controls::MOTORED, speed, dt);
+        speed += dt * step.torque / step.inertia;
+        let outside = engine.ambient.pressure * (state.chambers[0].gas.size - size);
+        let gained = kinetic(state.angle, speed) - start;
+        range = range.max((gained - (state.tally.work - outside)).abs());
+    }
+    println!("free crank: {start:.2} J, off by {range:.1e} J at most");
+    assert!(range < 5e-3 * start, "{range}");
+}
