@@ -1,5 +1,5 @@
-use super::car_slalom::{car_driveline, car_spec};
-use crate::harness::car::{self, Machine, SkidMarks};
+use super::car_slalom::{car_driveline, car_spec, gear_name};
+use crate::harness::car::{self, Machine};
 use crate::harness::prelude::*;
 use molla_solvers::vehicle::VehicleInput;
 use molla_vehicle::{
@@ -53,7 +53,6 @@ fn converter() -> TorqueConverter {
 struct Converter {
     world: RigidWorld,
     car: Machine,
-    marks: SkidMarks,
     time: f64,
     stall_speed: f64,
     stall: [f64; 2],
@@ -75,7 +74,7 @@ fn build() -> Result<Box<dyn Scene>> {
         coupling: Coupling::Converter(converter()),
         ..car_driveline()
     };
-    let engine = line.engine.clone();
+    let engine = line.engine.curve().ok_or("no torque curve")?.clone();
     car.vehicle = car
         .vehicle
         .clone()
@@ -94,7 +93,6 @@ fn build() -> Result<Box<dyn Scene>> {
     Ok(Box::new(Converter {
         world,
         car,
-        marks: SkidMarks::default(),
         time: 0.0,
         stall_speed: 0.5 * (lo + hi),
         stall: [0.0; 2],
@@ -145,9 +143,9 @@ impl Scene for Converter {
         for _ in 0..SUBSTEPS {
             let input = self.input();
             self.car.vehicle.step(&mut self.world, input, h)?;
+            self.car.track_forces(&self.world, h);
             self.time += h;
         }
-        self.marks.record(&self.world, 0.07);
         if let Some((engine, turbine, _, multiplied)) = self.shafts() {
             if self.time < STALL[1] {
                 self.stall = [engine, multiplied];
@@ -165,36 +163,47 @@ impl Scene for Converter {
         let pose = self.car.pose(&self.world);
         let at = pose.position;
         canvas.focus = Some((at + pose.rotation * Vec3::X * 0.8).with_y(0.35));
-        self.marks.draw(canvas, 0.2);
-        self.car.draw(&self.world, canvas, palette::SKY);
-        self.car.draw_forces(&self.world, canvas, 1.0 / 2500.0);
-        let phase = if self.time < STALL[1] {
+        canvas.hero(|canvas| self.car.draw(&self.world, canvas, palette::SKY));
+        self.car.draw_forces(canvas, 1.0 / 2500.0);
+        let stalled = self.time < STALL[1];
+        let phase = if stalled {
             "stall test: brakes on, full throttle"
         } else {
             "launch"
         };
         let speed = self.car.velocity(&self.world).linear.with_y(0.0).length();
-        canvas.text(format!(
-            "t {:5.2} s   {phase}   speed {speed:5.2} m/s",
-            self.time
-        ));
-        if let (Some((engine, turbine, pump, multiplied)), Some(p)) =
+        if let (Some((engine, turbine, _, multiplied)), Some(p)) =
             (self.shafts(), self.car.vehicle.powertrain.as_ref())
         {
             let rpm = 60.0 / std::f64::consts::TAU;
             canvas.text(format!(
-                "gear {:?}  engine {:5.0} rpm  turbine {:5.0} rpm  speed ratio {:4.2}",
-                p.state.gear,
-                engine * rpm,
-                turbine * rpm,
-                turbine / engine.max(1e-9)
+                "{phase}   gear {}   {speed:5.2} m/s",
+                gear_name(p.state.gear)
             ));
-            canvas.text(format!(
-                "impeller {pump:5.0} N m  wheel / impeller torque {multiplied:4.2}  stall {:5.0} rpm (closed form {:5.0})",
-                self.stall[0] * rpm,
-                self.stall_speed * rpm
-            ));
+            if stalled {
+                canvas.text(format!(
+                    "torque into the gears {multiplied:4.2} x the engine's, predicted {STALL_RATIO:4.2}"
+                ));
+                canvas.text(format!(
+                    "engine held at {:4.0} rpm, predicted {:4.0} rpm",
+                    engine * rpm,
+                    self.stall_speed * rpm
+                ));
+            } else {
+                canvas.text(format!(
+                    "torque into the gears {multiplied:4.2} x the engine's"
+                ));
+                canvas.text(format!(
+                    "engine {:4.0} rpm, converter output {:3.0} % of it",
+                    engine * rpm,
+                    100.0 * turbine / engine.max(1e-9)
+                ));
+            }
         }
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

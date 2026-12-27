@@ -545,11 +545,11 @@ impl Scene for Rig {
             palette::TEAL,
         );
         canvas.cuboid(
-            Transform::from_translation(z_up(RAIL + Vec3::new(0.65, 0.0, 0.08))),
-            Vec3::new(0.85, 0.03, 0.03),
+            Transform::from_translation(z_up(RAIL + Vec3::new(0.75, 0.0, 0.08))),
+            Vec3::new(0.75, 0.03, 0.03),
             palette::SKY,
         );
-        for x in [-0.18, 1.48] {
+        for x in [0.02, 1.48] {
             let foot = Vec3::new(RAIL.x + x, 0.0, 0.0);
             canvas.cylinder(
                 z_up(foot),

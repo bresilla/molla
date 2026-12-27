@@ -10,6 +10,8 @@ struct Camera {
     viewport: vec4<f32>,
     // Tile group size (m) and the drawn position of the world origin the tiles are fixed to.
     tiles: vec4<f32>,
+    // Centre of the fog (xyz) and its extinction (w, 1/m).
+    fog: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadows: texture_depth_2d;
@@ -40,6 +42,25 @@ fn clip_position(world: vec3<f32>) -> vec4<f32> {
         (100.0*depth-5.0)/99.95,depth);
 }
 @vertex fn depth_vertex(v: Vertex) -> @builtin(position) vec4<f32> { return clip_position(v.position); }
+struct GrainInstance { @location(0) ball: vec4<f32>, @location(1) color: vec4<f32>, @location(2) sides: u32 }
+// World position and normal of a corner of a grain: a dome about the line of sight, shaded as a sphere.
+fn grain_geometry(index: u32, g: GrainInstance) -> array<vec3<f32>,2> {
+    let up = normalize(camera.eye.xyz-g.ball.xyz);
+    let sides = g.sides & 0xffffu;
+    let level = cross(up,vec3<f32>(0.0,1.0,0.0));
+    let u = select(vec3<f32>(1.0,0.0,0.0),normalize(level),dot(level,level) > 1e-12);
+    if index%3u == 0u { return array<vec3<f32>,2>(g.ball.xyz+up*g.ball.w,up); }
+    let corner = min(index/3u+index%3u-1u,sides)%sides;
+    let angle = 6.2831853*(g.color.a+f32(corner)/f32(sides));
+    let out = u*cos(angle)+cross(up,u)*sin(angle);
+    return array<vec3<f32>,2>(g.ball.xyz+out*g.ball.w,out*0.94+up*0.34);
+}
+@vertex fn grain_shadow_vertex(@builtin(vertex_index) index: u32, g: GrainInstance) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(light_position(grain_geometry(index,g)[0]),1.0);
+}
+@vertex fn grain_depth_vertex(@builtin(vertex_index) index: u32, g: GrainInstance) -> @builtin(position) vec4<f32> {
+    return clip_position(grain_geometry(index,g)[0]);
+}
 fn project(world: vec3<f32>, normal: vec3<f32>, color: vec4<f32>, uv: vec2<f32>) -> Surface {
     var out: Surface;
     out.position = clip_position(world);
@@ -48,6 +69,11 @@ fn project(world: vec3<f32>, normal: vec3<f32>, color: vec4<f32>, uv: vec2<f32>)
     return out;
 }
 @vertex fn vertex(v: Vertex) -> Surface { return project(v.position,v.normal,v.color,v.uv); }
+@vertex fn grain_vertex(@builtin(vertex_index) index: u32, g: GrainInstance) -> Surface {
+    let at = grain_geometry(index,g);
+    let material = select(19.0,20.0,g.sides > 0xffffu);
+    return project(at[0],at[1],vec4<f32>(g.color.rgb,material),vec2<f32>(0.0));
+}
 // Canonical leaf vertex: blade fraction t, lateral offset x (blade lengths), face ±1,
 // kind 0 blade / 1–3 petiole corners. Instances carry one leaf's pose and look.
 struct LeafVertex { @location(0) shape: vec4<f32> }
@@ -204,6 +230,8 @@ fn tone(input: vec3<f32>) -> vec3<f32> {
     return mix(c*lowered/peak,vec3<f32>(lowered),g);
 }
 // Background seen along a ray: a pale studio sweep.
+// Colour of thick fog, linear: that of the ground.
+const FOG = vec3<f32>(0.617,0.624,0.617);
 fn backdrop(ray: vec3<f32>) -> vec3<f32> {
     let rise = smoothstep(0.0,0.55,ray.y);
     return mix(linear(vec3<f32>(214.0,214.0,212.0)),linear(vec3<f32>(150.0,161.0,176.0)),rise);
@@ -261,7 +289,8 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
 @fragment fn backdrop_fragment(v: Backdrop) -> @location(0) vec4<f32> {
     let ray = normalize(camera.right.xyz*(v.ndc.x/camera.projection.x)+camera.up.xyz*(v.ndc.y/2.5)-camera.forward.xyz);
     let noise = (dither(v.position.xy)-0.5)/255.0;
-    return vec4<f32>(pow(backdrop(ray),vec3<f32>(1.0/2.2))+noise,1.0);
+    let behind = mix(backdrop(ray),FOG,1.0-exp(-100.0*camera.fog.w));
+    return vec4<f32>(pow(behind,vec3<f32>(1.0/2.2))+noise,1.0);
 }
 @fragment fn fragment(v: Surface) -> @location(0) vec4<f32> {
     let n0 = normalize(v.normal); var n = n0;
@@ -325,6 +354,8 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
     }
     if material >= 9.99 && material < 11.4 { rough = 0.34; }
     if material >= 11.5 && material < 12.5 { rough = 0.30; metal = 0.85; }
+    if material > 18.5 && material < 19.5 { rough = 0.65; gloss = 0.03; }
+    if material > 19.5 && material < 20.5 { rough = 0.3; }
     if material > 14.5 && material < 15.5 { rough = 0.28; metal = 0.9; }
     let shadow = shadow_visibility(v.world,n0,v.position.xy);
     if material > 14.5 && material < 15.5 {
@@ -365,6 +396,8 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
     let ambient = mix(below,above,0.5+0.5*n.y);
     let bounce = open/(1.0-min(color,vec3<f32>(0.9))*(1.0-open));
     var lit = ambient*bounce+key*diffuse*mix(1.0,open,0.35);
+    // Light passed on from grain to grain.
+    if material > 18.5 && material < 19.5 { lit *= 1.24; }
     if material > 3.5 && material < 7.5 {
         lit += vec3<f32>(1.0,1.06,0.62)*max(dot(-n,camera.sun.xyz),0.0)*0.42*mix(0.4,1.0,shadow);
         rough = 0.55;
@@ -390,6 +423,8 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
     let beyond = max(away/max(camera.distance,1.0)-1.4,0.0);
     let thin = 1.0-exp(-0.05*beyond*beyond);
     let haze = max(select(0.45*thin,thin,ground),smoothstep(60.0,92.0,away)*f32(ground));
-    let mapped = mix(tone(result),backdrop(-view),haze);
+    let clear = mix(tone(result),backdrop(-view),haze);
+    let veil = 1.0-exp(-camera.fog.w*distance(camera.fog.xyz,v.world));
+    let mapped = mix(clear,FOG,veil);
     return vec4<f32>(pow(max(mapped,vec3<f32>(0.0)),vec3<f32>(1.0/2.2))+(dither(v.position.xy)-0.5)/255.0,1.0);
 }

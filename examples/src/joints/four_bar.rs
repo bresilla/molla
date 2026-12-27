@@ -8,7 +8,7 @@ pub const SPEC: Spec = Spec {
     about: "A motor turns the short crank round and round, and the linkage rocks the long arm back and forth.",
     look_for: "the crank turns full circles while the rocker swings back and forth; the closing pin never opens.",
     view: View::Orbit {
-        start: camera([-0.32, 1.0, 0.0], 3.75, 0.22, 0.12),
+        start: camera([-0.36, 0.95, 0.0], 3.9, 0.22, 0.12),
         rate: 0.025,
     },
     seconds: 10.0,
@@ -182,11 +182,11 @@ impl Scene for FourBar {
         canvas.cuboid(
             Transform::from_translation(Vec3::new(0.0, 0.05, -0.12)),
             Vec3::new(0.85, 0.05, 0.2),
-            palette::GRAPHITE,
+            palette::SKY,
         );
         for ground in [GROUND_A, GROUND_D] {
             let base = ground.with_y(0.1) - Vec3::Z * 0.12;
-            canvas.cylinder(base, ground - Vec3::Z * 0.12, 0.035, palette::STEEL);
+            canvas.cylinder(base, ground - Vec3::Z * 0.12, 0.035, palette::CORAL);
             canvas.cylinder(
                 ground - Vec3::Z * 0.12,
                 ground + Vec3::Z * 0.05,
@@ -218,15 +218,21 @@ impl Scene for FourBar {
             );
         }
         canvas.text(format!("crank turns      {:6.2}", self.crank_turned / TAU));
-        canvas.text(format!("loop pin gap     {:9.2e} m", self.gap()));
-        canvas.text(format!("max pin gap      {:9.2e} m", self.max_gap));
         canvas.text(format!(
-            "rocker swing     {:6.2} deg (geometry {:.2} deg)",
+            "closing pin open {:6.4} mm at most",
+            self.max_gap * 1e3
+        ));
+        canvas.text(format!(
+            "rocker swing     {:6.2} deg   geometry {:.2} deg",
             (self.rocker_range[1] - self.rocker_range[0])
                 .max(0.0)
                 .to_degrees(),
             analytic_swing().to_degrees()
         ));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

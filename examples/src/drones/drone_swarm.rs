@@ -45,6 +45,8 @@ const COLOURS: [Color32; 3] = [palette::AMBER, palette::CORAL, palette::SKY];
 const FILL: [f64; 2] = [0.53, 0.29];
 /// Time the links between neighbours take to appear and to go (s).
 const FADE: f64 = 0.5;
+/// Flight time a trail behind a drone covers (s).
+const TRAIL: f64 = 0.7;
 
 struct Drone {
     body: BodyHandle,
@@ -437,6 +439,20 @@ impl Swarm {
     }
 }
 
+/// Trail that ends `behind` a drone at `from`, getting thinner and paler on the way.
+fn trail(canvas: &mut Canvas, from: Vec3, behind: Vec3, colour: Color32) {
+    const PIECES: usize = 8;
+    for i in 0..PIECES {
+        let [near, middle, far] = [0.0, 0.5, 1.0].map(|part| (i as f64 + part) / PIECES as f64);
+        canvas.cylinder(
+            from - behind * far,
+            from - behind * near,
+            0.014 * (1.0 - middle),
+            palette::mix(colour, palette::IVORY, middle),
+        );
+    }
+}
+
 impl Scene for Swarm {
     fn step(&mut self, dt: f64) -> Result<()> {
         for _ in 0..(dt / DT).round() as usize {
@@ -463,7 +479,7 @@ impl Scene for Swarm {
                     .body_velocity(drone.body)
                     .map_or(Vec3::ZERO, |v| v.linear);
                 if v.length() > 0.2 {
-                    canvas.cylinder(belly - v * 0.3, belly, 0.02, colour);
+                    trail(canvas, belly, v * TRAIL.min(since / 3.0), colour);
                 }
             }
         }
@@ -484,6 +500,10 @@ impl Scene for Swarm {
             "drone width        {:5.2} m",
             2.0 * (ARM * SQRT_2 + ROTOR)
         ));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

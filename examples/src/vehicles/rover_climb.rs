@@ -482,7 +482,7 @@ impl Scene for Rover {
                 .collect();
             canvas.polyline(&points, 0.008, *colour);
         }
-        self.draw_rover(canvas);
+        canvas.hero(|canvas| self.draw_rover(canvas));
         let tilt = pitch(self.pose(self.body)).to_degrees();
         let rockers = [0, 1].map(|k| pitch(self.pose(self.sides[k].rocker)).to_degrees());
         canvas.text(format!(
@@ -508,6 +508,10 @@ impl Scene for Rover {
             yaw: view.yaw - 0.02 * self.time,
             ..view
         });
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

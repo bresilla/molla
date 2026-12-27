@@ -7,7 +7,7 @@ use molla_solvers::devices::WorldReadout;
 pub const SPEC: Spec = Spec {
     name: "touch_pad",
     about: "Balls, crates and logs land on 196 contact sensors that light up with the force on each.",
-    look_for: "every landing flashes on the pad and settles to a steady glow; the ball rolls a bright trail across the tiles; the summed force on the right spikes with each impact and always returns to the weight on the pad.",
+    look_for: "a cord lowers each object into the picture and lets it go; every landing flashes on the pad and settles to a steady glow; the ball rolls a bright trail across the tiles; the force of all tiles together on the right spikes with each impact and always returns to the weight on the pad.",
     view: View::Orbit {
         start: camera([0.0, 0.25, 0.0], 5.4, 0.55, 0.66),
         rate: 0.04,
@@ -27,6 +27,10 @@ const RIM: f64 = 0.06;
 const G: f64 = 9.81;
 /// Start of the window in which nothing lands any more (s).
 const QUIET: f64 = 12.5;
+/// Time a drawn cord takes to lower an object to its release point (s), and from what height
+/// above it (m).
+const LOWER: f64 = 1.2;
+const HIGH: f64 = 3.0;
 
 #[derive(Clone, Copy)]
 enum Item {
@@ -170,6 +174,51 @@ const DROPS: [Drop; 13] = [
     ),
 ];
 
+impl Drop {
+    fn pose(&self) -> Transform {
+        let turn = match self.item {
+            Item::Log(..) => {
+                Quat::from_rotation_y(self.tilt)
+                    * Quat::from_rotation_z(std::f64::consts::FRAC_PI_2)
+            }
+            _ => Quat::from_rotation_z(self.tilt) * Quat::from_rotation_y(self.tilt),
+        };
+        Transform::new(Vec3::from_array(self.from), turn)
+    }
+}
+
+fn item_colour(i: usize) -> Color32 {
+    match DROPS[i].item {
+        Item::Ball(_) => [palette::IVORY, palette::SKY, palette::TEAL][i % 3],
+        Item::Crate(..) => palette::SAND,
+        Item::Log(..) => palette::LIME,
+    }
+}
+
+/// The cord of drop `i`, and the object on it while `hanging`.
+fn draw_cord(canvas: &mut Canvas, i: usize, time: f64, hanging: bool) {
+    let wait = DROPS[i].at - time;
+    if DROPS[i].at == 0.0 || wait.abs() > LOWER {
+        return;
+    }
+    let mut pose = DROPS[i].pose();
+    pose.position += Vec3::Y * HIGH * (wait / LOWER).powi(2);
+    let top = pose.position + Vec3::Y * HIGH;
+    canvas.rod(pose.position, top, 0.006, 8, palette::GRAPHITE);
+    if !hanging {
+        return;
+    }
+    let colour = item_colour(i);
+    match DROPS[i].item {
+        Item::Ball(radius) => canvas.ball(pose.position, radius, colour),
+        Item::Crate(x, y, z) => canvas.cuboid(pose, Vec3::new(x, y, z), colour),
+        Item::Log(radius, half) => {
+            let axis = pose.rotation * Vec3::Y * half;
+            canvas.cylinder(pose.position - axis, pose.position + axis, radius, colour);
+        }
+    }
+}
+
 struct Dropped {
     body: BodyHandle,
     mass: f64,
@@ -307,14 +356,7 @@ impl TouchPad {
                 )
             }
         };
-        let turn = match drop.item {
-            Item::Log(..) => {
-                Quat::from_rotation_y(drop.tilt)
-                    * Quat::from_rotation_z(std::f64::consts::FRAC_PI_2)
-            }
-            _ => Quat::from_rotation_z(drop.tilt) * Quat::from_rotation_y(drop.tilt),
-        };
-        let pose = Transform::new(Vec3::from_array(drop.from), turn);
+        let pose = drop.pose();
         let body = rigid::body(&mut self.world, pose, drop.mass, inertia)?;
         rigid::collider(&mut self.world, body, geometry, 0.6, 0.25)?;
         let velocity = SpatialVector::new(Vec3::from_array(drop.velocity), Vec3::ZERO);
@@ -387,14 +429,19 @@ impl TouchPad {
         sheet.curve(area, &map, weight, 6.0, Color32::from_rgb(92, 104, 124));
         let force = self.history.iter().map(|h| (h.0, h.1));
         sheet.curve(area, &map, force, 2.0, palette::AMBER);
-        sheet.text(62, 630, "summed force (N) over time (s)", palette::AMBER);
         sheet.text(
-            400,
+            62,
             630,
-            "weight on the pad",
+            "all tiles together (N) over time (s)",
+            palette::AMBER,
+        );
+        sheet.text(
+            440,
+            630,
+            "weight let go so far",
             Color32::from_rgb(140, 152, 172),
         );
-        sheet.into_panel(format!("{} contact force sensors", TILES * TILES))
+        sheet.into_panel(format!("{} touch sensors", TILES * TILES))
     }
 }
 
@@ -479,18 +526,20 @@ impl Scene for TouchPad {
         }
         rigid::draw_colliders(&self.world, canvas, |body| {
             let i = self.dropped.iter().position(|d| d.body == body)?;
-            Some(match DROPS[i].item {
-                Item::Ball(_) => [palette::IVORY, palette::SKY, palette::TEAL][i % 3],
-                Item::Crate(..) => palette::SAND,
-                Item::Log(..) => palette::LIME,
-            })
+            Some(item_colour(i))
         });
-        if let Some(&(_, force, weight)) = self.history.last() {
-            canvas.text(format!("summed force  {force:7.1} N"));
-            canvas.text(format!("weight        {weight:7.1} N"));
+        for i in 0..DROPS.len() {
+            draw_cord(canvas, i, self.time, i >= self.dropped.len());
         }
-        canvas.text(format!("impulse error {:8.1e}", self.impulse_error()));
+        if let Some(&(_, force, weight)) = self.history.last() {
+            canvas.text(format!("all tiles together  {force:5.0} N"));
+            canvas.text(format!("weight let go       {weight:5.0} N"));
+        }
         canvas.panel(self.sheet());
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

@@ -15,6 +15,16 @@ motor-driven propellers, landing skids, plumbing and four downward nozzles. Its
 rotors follow the integrated motor phases. This is a separate `--ag-spray` mode;
 the orchard mode (`drone_orchard`) remains available.
 
+Before the clock starts the drone climbs to its spray height over the first tree and hovers
+there, five seconds in all, so that the downwash is steady. This run-up is not part of the
+film. For the first three seconds the leaves hold on; in the last two they have their normal
+strength, and leaves that the downwash tears off then are already missing when the film
+begins. In the recorded run these are 26 of 15,440; 53 more fall in the first second of
+the film, and 277 are gone after 30 seconds. The leaf stems are made weaker than real ones so that you can see the air tear leaves off.
+
+In views of whole trees every simulated parcel in the air is drawn as a blue streak along
+its path, larger than life. The close-up shows the drops on the leaf instead.
+
 The mission travels in a serpentine route over all 16 trees, returns to the first
 tree and holds. Every travel leg uses the bounded-jerk reference and existing
 rigid-body controller. Spraying requires position error below 10 cm, speed below

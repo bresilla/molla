@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand, slope};
+use crate::harness::sand::{GrainView, LAYERS, Sand, slope};
 use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId};
 
 pub const SPEC: Spec = Spec {
@@ -7,7 +7,7 @@ pub const SPEC: Spec = Spec {
     about: "Layered sand drains through a slot in the floor of a silo.",
     look_for: "funnel flow above the slot and a steady discharge rate near the Beverloo law W = C rho sqrt(g) D^(3/2).",
     view: View::Orbit {
-        start: camera([0.0, 0.2, 0.015], 0.95, 0.25, 0.12),
+        start: camera([-0.04, 0.185, 0.015], 0.68, 0.25, 0.12),
         rate: 0.03,
     },
     seconds: 6.0,
@@ -34,6 +34,33 @@ struct Silo {
     discharged: Vec<(f64, f64)>,
 }
 
+/// The two plates of the floor and the gate that closes the slot between them. The gate reaches
+/// a plate thickness past the slot, so that one of them holds the sand up at every node.
+fn closed_floor() -> [Collider; 3] {
+    let half = 0.5 * (HALF_WIDTH - 0.5 * SLOT) + 0.02;
+    let plate = |side: f32| {
+        Collider::new(
+            ColliderShape::Box {
+                half_extents: [half, 0.5 * PLATE_THICKNESS, DEPTH],
+            },
+            [
+                side * (0.5 * SLOT + half),
+                PLATE + 0.5 * PLATE_THICKNESS,
+                0.5 * DEPTH,
+            ],
+        )
+        .with_friction(0.5)
+    };
+    let gate = Collider::new(
+        ColliderShape::Box {
+            half_extents: [0.5 * SLOT + PLATE_THICKNESS, 0.5 * PLATE_THICKNESS, DEPTH],
+        },
+        [0.0, PLATE + 0.5 * PLATE_THICKNESS, 0.5 * DEPTH],
+    )
+    .with_friction(0.5);
+    [plate(-1.0), plate(1.0), gate]
+}
+
 fn build() -> Result<Box<dyn Scene>> {
     let top = PLATE + PLATE_THICKNESS + FILL + 0.02;
     let mut cfg = GranularConfig::new([-HALF_WIDTH, 0.0, 0.0], [HALF_WIDTH, top, DEPTH]);
@@ -54,33 +81,12 @@ fn build() -> Result<Box<dyn Scene>> {
             [0.0; 3],
         )?;
     }
-    let half = 0.5 * (HALF_WIDTH - 0.5 * SLOT) + 0.02;
-    let plate = |side: f32| {
-        Collider::new(
-            ColliderShape::Box {
-                half_extents: [half, 0.5 * PLATE_THICKNESS, DEPTH],
-            },
-            [
-                side * (0.5 * SLOT + half),
-                PLATE + 0.5 * PLATE_THICKNESS,
-                0.5 * DEPTH,
-            ],
-        )
-        .with_friction(0.5)
-    };
-    let gate = Collider::new(
-        ColliderShape::Box {
-            half_extents: [0.5 * SLOT + 0.004, 0.5 * PLATE_THICKNESS, DEPTH],
-        },
-        [0.0, PLATE + 0.5 * PLATE_THICKNESS, 0.5 * DEPTH],
-    )
-    .with_friction(0.5);
-    let plates = [plate(-1.0), plate(1.0)];
-    sand.world.set_colliders(&[plates[0], plates[1], gate])?;
+    let [left, right, gate] = closed_floor();
+    sand.world.set_colliders(&[left, right, gate])?;
     sand.read()?;
     Ok(Box::new(Silo {
         sand,
-        plates,
+        plates: [left, right],
         time: 0.0,
         discharged: Vec::new(),
     }))
@@ -139,14 +145,15 @@ impl Scene for Silo {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        let mut solid = Vec::new();
         for c in self.sand.world.colliders() {
             if let ColliderShape::Box { half_extents: h } = c.shape {
                 let p = c.position.map(f64::from);
-                canvas.cuboid(
-                    Transform::from_translation(Vec3::new(p[0], p[1], 0.5 * f64::from(DEPTH))),
-                    Vec3::new(f64::from(h[0]), f64::from(h[1]), 0.5 * f64::from(DEPTH)),
-                    palette::AMBER,
-                );
+                let pose =
+                    Transform::from_translation(Vec3::new(p[0], p[1], 0.5 * f64::from(DEPTH)));
+                let half = Vec3::new(f64::from(h[0]), f64::from(h[1]), 0.5 * f64::from(DEPTH));
+                canvas.cuboid(pose, half, palette::AMBER);
+                solid.push((pose, half));
             }
         }
         let h = 0.5 * f64::from(PLATE + PLATE_THICKNESS + FILL + 0.02);
@@ -166,12 +173,16 @@ impl Scene for Silo {
             Vec3::new(f64::from(HALF_WIDTH) + 0.008, h, 0.004),
             palette::mix(palette::STEEL, palette::SKY, 0.35),
         );
-        self.sand.draw(canvas, f64::from(CELL), &LAYERS);
-        canvas.text(format!("discharged {:7.3} kg", self.below()));
-        let c = self.beverloo();
-        if c.is_finite() {
-            canvas.text(format!("W / (rho sqrt(g) D^1.5) {c:5.2}"));
-        }
+        self.sand.draw_grains(
+            canvas,
+            GrainView {
+                colors: &LAYERS,
+                hidden: &[[1, 0]],
+                solid: &solid,
+                ..Default::default()
+            },
+        );
+        canvas.text(format!("sand drained {:6.2} kg", self.below()));
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -188,5 +199,24 @@ impl Scene for Silo {
             Check::at_least("Beverloo coefficient", c, 0.6, ""),
             Check::at_most("Beverloo coefficient", c, 1.6, ""),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::sand::holds;
+
+    #[test]
+    fn the_closed_floor_holds_the_sand_up_at_every_node() {
+        let top = PLATE + PLATE_THICKNESS;
+        let floor = closed_floor();
+        let columns = (HALF_WIDTH / CELL).round() as i32;
+        for i in -columns..=columns {
+            for depth in [0.25, 0.5, 0.75] {
+                let at = [i as f32 * CELL, top - depth * CELL, 0.5 * DEPTH];
+                assert!(holds(&floor, at, [0.0, 1.0, 0.0]), "{at:?}");
+            }
+        }
     }
 }

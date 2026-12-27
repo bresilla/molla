@@ -1,5 +1,6 @@
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
+use crate::harness::tone;
 use crate::render::video_capture::FPS;
 use molla_core::BodyId;
 use molla_sensors::rig::ContactMatch;
@@ -12,9 +13,9 @@ use std::f64::consts::PI;
 pub const SPEC: Spec = Spec {
     name: "force_torque_wrist",
     about: "An arm wipes a sprung table, holding a set force with its wrist force/torque sensor.",
-    look_for: "the pad comes down, presses at 15, 30, 45 and 20 N and wipes the stains away, faster under more force; the wrist reading lies on the reading of the scale under the table, the drag on friction times load, and the pressure centre found from the wrench stays inside the pad.",
+    look_for: "the pad comes down, presses at 15, 30, 45 and 20 N and wipes the stains away, faster under more force; the wrist reading lies on the reading of the scale under the table, the drag on friction times load, and the point of pressure found from the wrist sensor stays inside the pad; the arrow shows the force on the pad averaged over about a tenth of a second.",
     view: View::Orbit {
-        start: camera([0.42, 0.5, 0.0], 2.0, 0.75, 0.5),
+        start: camera([0.42, 0.6, 0.0], 2.2, 0.75, 0.5),
         rate: 0.05,
     },
     seconds: 14.0,
@@ -32,6 +33,8 @@ const PAD_MASS: f64 = 0.6;
 /// Wrist axis above the pad centre (m).
 const STEM: f64 = 0.12;
 const FRICTION: f64 = 0.4;
+/// Averaging time of the drawn arrow (s).
+const ARROW: f64 = 0.12;
 const TABLE: Vec3 = Vec3::new(0.24, 0.02, 0.36);
 const TABLE_AT: Vec3 = Vec3::new(0.62, 0.40, 0.0);
 const TABLE_MASS: f64 = 4.0;
@@ -88,6 +91,8 @@ struct Wiper {
     touched: Option<f64>,
     time: f64,
     load: Load,
+    /// The load averaged over about [`ARROW`], for the drawn arrow.
+    shown: Load,
     stains: Vec<f64>,
     dirt: f64,
     history: Vec<Record>,
@@ -260,6 +265,7 @@ fn build() -> Result<Box<dyn Scene>> {
         touched: None,
         time: 0.0,
         load: Load::default(),
+        shown: Load::default(),
         dirt: stains.iter().sum(),
         stains,
         history: Vec::new(),
@@ -398,12 +404,12 @@ impl Wiper {
                 let i = ((x / TABLE.x + 1.0) * 0.5 * CELLS.0 as f64) as usize;
                 let j = ((z / TABLE.z + 1.0) * 0.5 * CELLS.1 as f64) as usize;
                 let dirt = self.stains[j.min(CELLS.1 - 1) * CELLS.0 + i.min(CELLS.0 - 1)];
-                let base = palette::mix(Color32::from_rgb(44, 54, 70), palette::BRICK, dirt);
+                let base = palette::mix(tone::GROUND, palette::BRICK, dirt);
                 let world = Vec3::new(TABLE_AT.x + x, pad.position.y, z);
                 let q = pad.inverse_transform_point(world).abs() - PAD;
                 let edge = q.x.max(q.z);
                 if edge < 0.0 && edge > -0.003 && touching {
-                    Color32::WHITE
+                    tone::INK
                 } else {
                     base
                 }
@@ -417,11 +423,12 @@ impl Wiper {
             )
         };
         for pair in self.trail.windows(2) {
-            let colour = panel::turbo(pair[1].1 / 50.0);
+            let force = panel::turbo(pair[1].1 / 50.0);
+            let colour = tone::readable(force, tone::GROUND, tone::LINE);
             sheet.line(area, place(pair[0].0), place(pair[1].0), 3.0, colour);
         }
         sheet.outline(area, Color32::from_rgb(92, 104, 124));
-        sheet.text(12, 10, "pressure centre from the wrench", ink);
+        sheet.text(12, 10, "where the pad presses, felt at the wrist", ink);
         sheet.text(12, 372, "line colour = force, 0 to 50 N", ink);
 
         // Read-outs beside the map
@@ -436,8 +443,8 @@ impl Wiper {
         for (i, (name, value, colour)) in rows.into_iter().enumerate() {
             let y = 14 + 92 * i;
             sheet.text(624, y, name, ink);
-            sheet.text(800, y, format!("{value:5.1} N"), colour);
-            sheet.fill(Area(624, y + 32, 280, 18), Color32::from_rgb(30, 38, 50));
+            sheet.text(800, y, format!("{:5.1} N", tenths(value)), colour);
+            sheet.fill(Area(624, y + 32, 280, 18), tone::GRID);
             let length = (value.clamp(0.0, 50.0) / 50.0 * 280.0) as usize;
             sheet.fill(Area(624, y + 32, length.max(1), 18), colour);
         }
@@ -493,6 +500,11 @@ impl Wiper {
     }
 }
 
+/// `value` rounded to tenths for display, without a negative zero.
+fn tenths(value: f64) -> f64 {
+    (10.0 * value).round() / 10.0 + 0.0
+}
+
 /// World centre of stain cell `k` on the unloaded table top.
 fn cell(k: usize) -> Vec3 {
     let at = |n: usize, count: usize| (n as f64 + 0.5) / count as f64 * 2.0 - 1.0;
@@ -514,6 +526,11 @@ impl Scene for Wiper {
             self.score(h)?;
         }
         let f = self.load.force;
+        let share = 1.0 - (-dt / ARROW).exp();
+        self.shown.force = self.shown.force.lerp(f, share);
+        if f.y > 1.0 {
+            self.shown.centre = self.shown.centre.lerp(self.load.centre, share);
+        }
         let slip = self.world.scene.body_velocity(self.pad)?.linear;
         self.history.push(Record {
             time: self.time,
@@ -596,9 +613,9 @@ impl Scene for Wiper {
         canvas.cuboid(pad, PAD, palette::SKY);
 
         // Load on the pad, drawn at its centre of pressure
-        let f = self.load.force;
+        let f = self.shown.force;
         if f.y > 1.0 {
-            let at = pad.transform_point(Vec3::Y * STEM + self.load.centre);
+            let at = pad.transform_point(Vec3::Y * STEM + self.shown.centre);
             let tip = at + pad.rotation * f * 0.012;
             let axis = (tip - at).normalize();
             canvas.cylinder(at, tip, 0.008, palette::CORAL);
@@ -616,11 +633,15 @@ impl Scene for Wiper {
         canvas.text(format!(
             "set {:4.0} N   wrist {:5.1} N",
             set_force(self.time),
-            f.y
+            tenths(self.load.force.y)
         ));
-        canvas.text(format!("scale under table {:5.1} N", self.scale()));
+        canvas.text(format!("scale under table {:5.1} N", tenths(self.scale())));
         canvas.text(format!("stains removed {:5.1} %", 100.0 * self.cleaned()));
         canvas.panel(self.sheet());
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

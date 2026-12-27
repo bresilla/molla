@@ -1,3 +1,4 @@
+use super::car_slalom::gear_name;
 use super::tractor_pull::{tractor_driveline, tractor_spec};
 use crate::harness::car::{self, Machine};
 use crate::harness::prelude::*;
@@ -9,7 +10,7 @@ pub const SPEC: Spec = Spec {
     about: "A parked tractor spins up its mowing drum from the engine, then mows away in first gear.",
     look_for: "with the PTO off the engine runs to its governed top speed; as the PTO clutch closes over 2 s it slips at its rising capacity while the drum spins up and pulls the engine down, then locks at the speed where the engine curve meets the drum load; in first gear the tractor creeps at that engine speed's road speed while the drum keeps cutting and the mown swath grows behind it as a pale green strip.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 7.9, -1.05, 0.40)),
-    seconds: 14.0,
+    seconds: 12.5,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -25,7 +26,7 @@ const PTO: Pto = Pto {
 const CUT: f64 = 42.0;
 const DRUM_INERTIA: f64 = 10.0;
 const ENGAGE: [f64; 2] = [1.0, 3.0];
-const MEASURE: f64 = 7.0;
+const MEASURE: f64 = 5.5;
 
 struct Mower {
     world: RigidWorld,
@@ -94,10 +95,13 @@ fn build() -> Result<Box<dyn Scene>> {
 /// driving the load `CUT w` on its drum, by bisection.
 fn balance(line: &Driveline) -> f64 {
     let gain = 1.0 / (1.0 / PTO.stiffness + PTO.ratio * PTO.ratio * PTO.efficiency / CUT);
-    let (mut lo, mut hi) = (line.engine.idle, line.engine.redline);
+    let Some(engine) = line.engine.curve() else {
+        return f64::NAN;
+    };
+    let (mut lo, mut hi) = (engine.idle, engine.redline);
     for _ in 0..200 {
         let mid = 0.5 * (lo + hi);
-        if line.engine.torque(mid, 1.0) > gain * mid {
+        if engine.torque(mid, 1.0) > gain * mid {
             lo = mid;
         } else {
             hi = mid;
@@ -143,7 +147,7 @@ impl Scene for Mower {
             };
             self.tractor.vehicle.apply(&mut self.world, input, h)?;
             let vehicle = &mut self.tractor.vehicle;
-            let mut spin = 0.0;
+            let (mut spin, mut held, mut driven) = (0.0, 0.0, 0.0);
             self.world.step_with_forces(
                 h,
                 |_, _| false,
@@ -154,15 +158,17 @@ impl Scene for Mower {
                     spin = (twists[drum].angular - twists[frame].angular).dot(axle);
                     wrenches[drum].angular -= axle * (CUT * spin);
                     wrenches[frame].angular += axle * (CUT * spin);
+                    let most = engaged * PTO.capacity;
+                    held += h * most * PTO.ratio * PTO.passing(most, spin);
+                    driven += h;
                     vehicle.drive(state, h, wrenches)
                 },
             )?;
             self.spin = spin;
             self.angle += spin * h;
             self.time += h;
-            let held = engaged * PTO.capacity * PTO.ratio * PTO.efficiency;
             if held > 0.0 {
-                let over = self.tractor.vehicle.pto_torque().abs() / held - 1.0;
+                let over = self.tractor.vehicle.pto_torque().abs() * driven / held - 1.0;
                 self.worst_cap = self.worst_cap.max(over);
                 if over > -1e-9 {
                     self.slipping += 1;
@@ -205,51 +211,54 @@ impl Scene for Mower {
                 palette::mix(palette::LIME, palette::IVORY, 0.35),
             );
         }
-        self.tractor.draw(&self.world, canvas, palette::LIME);
-        if let Ok((hub, _)) = rigid::joint_anchors(&self.world, self.joint) {
-            let pose = self.world.scene.body_pose(self.drum).unwrap_or_default();
-            let axis = pose.rotation * Vec3::Z;
-            canvas.cylinder(hub - axis * 1.0, hub + axis * 1.0, 0.22, palette::STEEL);
-            for k in 0..6 {
-                let phase = self.angle + k as f64 * std::f64::consts::TAU / 6.0;
-                let arm = Quat::from_axis_angle(axis, phase) * Vec3::X;
-                let z = -0.9 + 0.36 * k as f64;
-                canvas.cylinder(
-                    hub + axis * z,
-                    hub + axis * z + arm * 0.3,
-                    0.035,
-                    palette::CORAL,
-                );
+        canvas.hero(|canvas| {
+            self.tractor.draw(&self.world, canvas, palette::LIME);
+            if let Ok((hub, _)) = rigid::joint_anchors(&self.world, self.joint) {
+                let pose = self.world.scene.body_pose(self.drum).unwrap_or_default();
+                let axis = pose.rotation * Vec3::Z;
+                canvas.cylinder(hub - axis * 1.0, hub + axis * 1.0, 0.22, palette::VIOLET);
+                for k in 0..6 {
+                    let phase = self.angle + k as f64 * std::f64::consts::TAU / 6.0;
+                    let arm = Quat::from_axis_angle(axis, phase) * Vec3::X;
+                    let z = -0.9 + 0.36 * k as f64;
+                    canvas.cylinder(
+                        hub + axis * z,
+                        hub + axis * z + arm * 0.3,
+                        0.035,
+                        palette::CORAL,
+                    );
+                }
+                canvas.cylinder(hub, hub + Vec3::new(1.2, 0.25, 0.0), 0.05, palette::AMBER);
             }
-            canvas.cylinder(hub, hub + Vec3::new(1.2, 0.25, 0.0), 0.05, palette::AMBER);
-        }
+        });
         let rpm = 60.0 / std::f64::consts::TAU;
-        if let Some(p) = &self.tractor.vehicle.powertrain {
-            canvas.text(format!(
-                "t {:5.2} s   engine {:5.0} rpm   gear {:?}   PTO clutch engaged {:3.0}%",
-                self.time,
-                p.state.engine_speed * rpm,
-                p.state.gear,
-                100.0 * self.engagement()
-            ));
-        }
-        canvas.text(format!(
-            "drum {:5.0} rpm   PTO torque {:6.0} N m   cutting power {:5.1} kW",
-            self.spin * rpm,
-            self.tractor.vehicle.pto_torque(),
-            CUT * self.spin * self.spin / 1e3
-        ));
         let v = self
             .tractor
             .velocity(&self.world)
             .linear
             .with_y(0.0)
             .length();
+        if let Some(p) = &self.tractor.vehicle.powertrain {
+            canvas.text(format!(
+                "gear {}   {v:4.2} m/s   mower clutch {:3.0} % closed",
+                gear_name(p.state.gear),
+                100.0 * self.engagement()
+            ));
+            canvas.text(format!(
+                "engine {:4.0} rpm, predicted with the drum {:4.0} rpm",
+                p.state.engine_speed * rpm,
+                balance(&tractor_driveline()) * rpm
+            ));
+        }
         canvas.text(format!(
-            "ground speed {v:4.2} m/s   mown (pale green strip) {:5.1} m   balance engine {:5.0} rpm",
-            (mown - cut).max(0.0),
-            balance(&tractor_driveline()) * rpm
+            "drum {:4.0} rpm   cutting {:4.1} kW",
+            self.spin * rpm,
+            CUT * self.spin * self.spin / 1e3
         ));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

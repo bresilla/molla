@@ -1,14 +1,14 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand};
+use crate::harness::sand::{GrainView, LAYERS, Sand};
 use molla_granular::measure::deposit_front;
 use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId};
 
 pub const SPEC: Spec = Spec {
     name: "sand_collapse_gate",
-    about: "A gate lifts and a banded column of sand slumps into a wedge, shown four times slower.",
+    about: "A gate lifts and sand slumps into a wedge, 4x slower.",
     look_for: "the gate lifts clear, the column slumps into a wedge in 4x slow motion and the runout lands near Lube et al. 2005, 1.9 a^(2/3) column widths.",
     view: View::Orbit {
-        start: camera([0.25, 0.13, 0.06], 0.88, 0.35, 0.26),
+        start: camera([0.22, 0.13, 0.06], 0.88, 0.35, 0.26),
         rate: 0.05,
     },
     seconds: 9.4,
@@ -93,8 +93,15 @@ fn lube() -> f64 {
 }
 
 impl Scene for CollapseGate {
+    fn slowdown(&self) -> f64 {
+        if (HOLD..HOLD + SLOW_FOR).contains(&(self.clock + 1e-9)) {
+            SLOW
+        } else {
+            1.0
+        }
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
-        let slow = (HOLD..HOLD + SLOW_FOR).contains(&self.clock);
         if !self.lifted && self.clock + 1e-9 >= HOLD {
             let gate = Collider {
                 linear_velocity: [0.0, GATE_SPEED, 0.0],
@@ -113,8 +120,8 @@ impl Scene for CollapseGate {
             self.sand.world.set_colliders(&[])?;
             self.cleared = true;
         }
-        self.clock += dt;
-        self.sand.step(if slow { dt / SLOW } else { dt })
+        self.clock += dt * self.slowdown();
+        self.sand.step(dt)
     }
 
     fn draw(&self, canvas: &mut Canvas) {
@@ -137,12 +144,23 @@ impl Scene for CollapseGate {
             Vec3::new(0.325, 0.001, d + 0.01),
             palette::TEAL,
         );
-        self.sand.draw(canvas, f64::from(CELL), &LAYERS);
-        if (HOLD..HOLD + SLOW_FOR).contains(&self.clock) {
-            canvas.text(format!("slow motion x{SLOW}"));
-        }
+        self.sand.draw_grains(
+            canvas,
+            GrainView {
+                colors: &LAYERS,
+                hidden: &[[1, 0]],
+                ..Default::default()
+            },
+        );
         canvas.text(format!("runout / width {:6.2}", self.runout()));
-        canvas.text(format!("Lube 2005      {:6.2}", lube()));
+        let expected = format!("expected       {:6.2}", lube());
+        let slowed = format!("{expected}   slow motion x{SLOW}");
+        canvas.reserve([&*slowed]);
+        canvas.text(if self.slowdown() > 1.0 {
+            slowed
+        } else {
+            expected
+        });
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -164,9 +182,9 @@ impl Scene for CollapseGate {
                 1.0,
                 "",
             ),
-            Check::at_most(
+            Check::within(
                 "runout error vs Lube 2005",
-                100.0 * (self.runout() / lube() - 1.0).abs(),
+                100.0 * (self.runout() / lube() - 1.0),
                 25.0,
                 "%",
             ),

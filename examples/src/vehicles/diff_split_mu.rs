@@ -229,7 +229,7 @@ impl Run {
             .vehicle
             .powertrain
             .as_ref()
-            .map_or(0.0, |p| p.state.engine_speed / p.driveline.engine.redline)
+            .map_or(0.0, |p| p.state.engine_speed / p.driveline.engine.redline())
     }
 }
 
@@ -259,6 +259,7 @@ impl Scene for Split {
             )?;
             self.time += h;
             for run in &mut self.runs {
+                run.car.track_forces(&self.world, h);
                 let v = run.car.velocity(&self.world).linear.x;
                 let heading = run.heading(&self.world);
                 for ((slot, yaw), at) in run.speeds.iter_mut().zip(&mut run.yaws).zip(WINDOW) {
@@ -310,24 +311,32 @@ impl Scene for Split {
         }
         self.marks.draw(canvas, 0.18);
         for run in &self.runs {
-            run.car.draw(&self.world, canvas, run.colour);
-            run.car.draw_forces(&self.world, canvas, 1.0 / 2000.0);
+            canvas.hero(|canvas| run.car.draw(&self.world, canvas, run.colour));
+            run.car.draw_forces(canvas, 1.0 / 2000.0);
         }
         canvas.text(format!(
-            "t {:4.2} s   blue strips: ice, mu {ICE}   bare tiles: mu {ASPHALT}",
-            self.time
+            "blue strips are ice with grip {ICE}, the bare tiles grip {ASPHALT}"
         ));
-        let hues = ["pink", "teal", "blue", "amber", "red"];
-        for (run, hue) in self.runs.iter().zip(hues) {
+        let rows = [
+            ("pink", "locked axle, not steered"),
+            ("teal", "open differential, not steered"),
+            ("blue", "open differential, steered"),
+            ("amber", "limited-slip differential, steered"),
+            ("red", "locked axle, steered"),
+        ];
+        for (run, (hue, label)) in self.runs.iter().zip(rows) {
             let v = run.car.velocity(&self.world).linear.x;
             let r = run.car.vehicle.readout();
             let pull = (r[2].drive_torque + r[3].drive_torque) / run.car.spec.radius;
             canvas.text(format!(
-                "{hue:5}  {:18}  speed {v:5.2} m/s   pull {:4.2} kN",
-                run.name,
+                "{hue:5}  {label:34}  {v:5.2} m/s   pull {:4.2} kN",
                 1e-3 * pull
             ));
         }
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

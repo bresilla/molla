@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand, draw_tray};
+use crate::harness::sand::{GrainView, LAYERS, Sand, draw_tray};
 use molla_granular::{
     Body, BodyId, Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId,
 };
@@ -129,7 +129,14 @@ impl Scene for Impact {
         let (x, z) = (f64::from(HALF_WIDTH), f64::from(DEPTH));
         let rim = f64::from(BED);
         draw_tray(canvas, (-x, x), (0.0, z), rim, true, palette::TEAL);
-        self.sand.draw(canvas, f64::from(CELL), &LAYERS);
+        self.sand.draw_grains(
+            canvas,
+            GrainView {
+                colors: &LAYERS,
+                hidden: &[[1, 0]],
+                ..Default::default()
+            },
+        );
         let colors = [palette::CORAL, palette::VIOLET, palette::LIME];
         for ((&id, (_, h)), color) in self.balls.iter().zip(DROPS).zip(colors) {
             let c = self.ball(id);
@@ -145,7 +152,7 @@ impl Scene for Impact {
                 format!("depth {:5.1} mm", 1e3 * d)
             };
             canvas.text(format!(
-                "drop {h:4.2} m  {state:<14}  Ambroso {:5.1} mm",
+                "drop {h:4.2} m  {state:<14}  expected {:5.1} mm",
                 1e3 * ambroso(f64::from(h), d.max(0.0))
             ));
         }

@@ -5,10 +5,10 @@ use molla_solvers::coupling::SphRigid;
 
 pub const SPEC: Spec = Spec {
     name: "floating_blocks",
-    about: "Blocks of 200, 400, 600, 800 and 1500 kg/m^3 drop into a pool, simulated on the GPU.",
+    about: "Five blocks drop into a pool, cut open to show how deep each one floats. The heaviest sinks.",
     look_for: "the splash rocks the pool, four blocks bob up and settle each at its own depth, as deep as Archimedes says, and the fifth sinks to the floor.",
     view: View::Orbit {
-        start: camera([0.6, 0.28, 0.27], 1.75, 0.22, 0.3),
+        start: camera([0.5, 0.2, 0.27], 1.9, 0.12, 0.3),
         rate: -0.022,
     },
     seconds: 9.0,
@@ -30,6 +30,8 @@ const COLORS: [Color32; 5] = [
     palette::CORAL,
 ];
 const SUBSTEPS: u32 = 32;
+/// The water in front of this plane is left out of the picture (m).
+const CUT: f64 = 0.22;
 /// The drafts are averaged from this time on (s).
 const SETTLED: f64 = 7.0;
 const LOOK: Look = Look {
@@ -136,8 +138,8 @@ impl Scene for Blocks {
             Some(COLORS[i])
         });
         let water = &self.fluid.water;
-        water::draw_water(canvas, &LOOK, &water.positions, &water.velocities);
-        canvas.text("kg/m^3   submerged   Archimedes");
+        water::draw_cut_water(canvas, &LOOK, CUT, &water.positions, &water.velocities);
+        canvas.text("kg/m^3   submerged     expected");
         let level = self.level();
         for (i, pose) in self.poses().iter().enumerate() {
             let depth = (level - (pose.position.y - HALF.y)).max(0.0);
@@ -154,6 +156,10 @@ impl Scene for Blocks {
         }
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: self.fluid.water.finite() && rigid::finite(&self.world),
@@ -165,9 +171,9 @@ impl Scene for Blocks {
     fn checks(&self) -> Vec<Check> {
         let mut checks: Vec<Check> = (0..4)
             .map(|i| {
-                Check::at_most(
+                Check::within(
                     format!("{:.0} kg/m^3 block off Archimedes' draft", DENSITY[i]),
-                    1e3 * (self.draft(i) - archimedes(DENSITY[i])).abs(),
+                    1e3 * (self.draft(i) - archimedes(DENSITY[i])),
                     0.5e3 * f64::from(S),
                     "mm",
                 )

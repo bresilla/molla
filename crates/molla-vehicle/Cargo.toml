@@ -12,3 +12,11 @@ workspace = true
 
 [dependencies]
 molla-math = { path = "../molla-math" }
+molla-combustion = { path = "../molla-combustion", optional = true }
+molla-electric = { path = "../molla-electric", optional = true }
+
+[features]
+# Engines that are simulated from the combustion in their cylinders.
+combustion = ["dep:molla-combustion"]
+# Electric motors fed by a simulated battery.
+electric = ["dep:molla-electric"]

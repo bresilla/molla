@@ -11,6 +11,34 @@ pub(super) struct ShellBvh {
     edges: MeshBvh,
 }
 
+/// Distance (in d̂) a search reaches beyond what it was asked for.
+const SKIN: Real = 2.0;
+
+/// The pairs of one search, used again while the points have moved little against each other.
+#[derive(Default)]
+pub(super) struct PairSearch {
+    reach: Real,
+    at: Vec<Vec3>,
+    pairs: Vec<SelfPair>,
+}
+
+impl PairSearch {
+    /// Bound on how much the distance between two points of the surface has changed since the
+    /// search: the diagonal of the box around the displacements of the vertices.
+    fn drift(&self, x: &[Vec3]) -> Real {
+        if self.at.len() != x.len() || x.is_empty() {
+            return Real::INFINITY;
+        }
+        let first = x[0] - self.at[0];
+        let (lo, hi) = x
+            .iter()
+            .zip(&self.at)
+            .map(|(x, at)| *x - *at)
+            .fold((first, first), |(lo, hi), d| (lo.min(d), hi.max(d)));
+        (hi - lo).length()
+    }
+}
+
 impl BarrierShell {
     pub(super) fn shell_bvh(&self, x: &[Vec3]) -> ShellBvh {
         let segments: Vec<[u32; 3]> = self
@@ -63,12 +91,9 @@ impl BarrierShell {
         vertex_triangles.sort_unstable();
         let mut out = Vec::new();
         for (t, v) in vertex_triangles {
-            let tri = self.triangles[t as usize];
-            let (a, b, c) = (x[tri[0] as usize], x[tri[1] as usize], x[tri[2] as usize]);
-            let w = Self::tri_closest_weights(x[v as usize], a, b, c);
-            let gap = (x[v as usize] - (a * w[0] + b * w[1] + c * w[2])).length();
-            if gap < reach {
-                out.push((SelfPair::VertTri(v, t, w), gap));
+            let pair = self.vertex_triangle(x, v, t);
+            if pair.1 < reach {
+                out.push(pair);
             }
         }
         let mut edge_pairs = Vec::new();
@@ -93,17 +118,52 @@ impl BarrierShell {
         }
         edge_pairs.sort_unstable();
         for (i, j) in edge_pairs {
-            let e1 = self.collision_edges[i as usize];
-            let e2 = self.collision_edges[j as usize];
-            let (a0, a1) = (x[e1[0] as usize], x[e1[1] as usize]);
-            let (b0, b1) = (x[e2[0] as usize], x[e2[1] as usize]);
-            let (s, t) = Self::seg_closest_params(a0, a1, b0, b1);
-            let gap = ((a0 * (1.0 - s) + a1 * s) - (b0 * (1.0 - t) + b1 * t)).length();
-            if gap < reach {
-                out.push((SelfPair::EdgeEdge(i, j, s, t), gap));
+            let pair = self.edge_edge(x, i, j);
+            if pair.1 < reach {
+                out.push(pair);
             }
         }
         out
+    }
+
+    /// Vertex `v` and the closest point of triangle `t` at `x`, with their distance.
+    fn vertex_triangle(&self, x: &[Vec3], v: u32, t: u32) -> (SelfPair, Real) {
+        let [a, b, c] = self.triangles[t as usize].map(|i| x[i as usize]);
+        let w = Self::tri_closest_weights(x[v as usize], a, b, c);
+        let gap = (x[v as usize] - (a * w[0] + b * w[1] + c * w[2])).length();
+        (SelfPair::VertTri(v, t, w), gap)
+    }
+
+    /// The closest points of collision edges `i` and `j` at `x`, with their distance.
+    fn edge_edge(&self, x: &[Vec3], i: u32, j: u32) -> (SelfPair, Real) {
+        let [a0, a1] = self.collision_edges[i as usize].map(|i| x[i as usize]);
+        let [b0, b1] = self.collision_edges[j as usize].map(|i| x[i as usize]);
+        let (s, t) = Self::seg_closest_params(a0, a1, b0, b1);
+        let gap = ((a0 * (1.0 - s) + a1 * s) - (b0 * (1.0 - t) + b1 * t)).length();
+        (SelfPair::EdgeEdge(i, j, s, t), gap)
+    }
+
+    /// The pairs closer than `reach` at `x` with their gaps, in the order of
+    /// [`Self::self_pairs_within`], from the last search as long as it covers them.
+    pub(super) fn pairs_within(
+        &self,
+        x: &[Vec3],
+        reach: Real,
+        search: &mut PairSearch,
+    ) -> Vec<(SelfPair, Real)> {
+        // The margin covers the rounding of the gaps.
+        let covered = (reach + search.drift(x)) * (1.0 + 1.0e-9) <= search.reach;
+        if !covered {
+            search.reach = reach + SKIN * self.params.dhat;
+            search.at = x.to_vec();
+            let found = self.self_pairs_within(x, &self.shell_bvh(x), search.reach);
+            search.pairs = found.into_iter().map(|(pair, _)| pair).collect();
+        }
+        let now = search.pairs.iter().map(|pair| match *pair {
+            SelfPair::VertTri(v, t, _) => self.vertex_triangle(x, v, t),
+            SelfPair::EdgeEdge(i, j, _, _) => self.edge_edge(x, i, j),
+        });
+        now.filter(|(_, gap)| *gap < reach).collect()
     }
 
     /// Smallest non-adjacent vertex-triangle or edge-edge distance at `x`: pairs within a
@@ -130,8 +190,9 @@ impl BarrierShell {
         }
     }
 
-    /// Whether a collision edge crosses a triangle or a vertex lies on one at `x`.
-    pub(super) fn has_intersections_at(&self, x: &[Vec3]) -> bool {
+    /// First collision edge that crosses a triangle at `x`, or vertex that lies on one, given as
+    /// an edge with equal ends.
+    pub(super) fn crossing_at(&self, x: &[Vec3]) -> Option<([u32; 2], [u32; 3])> {
         let bvh = self.shell_bvh(x);
         let scale = x
             .iter()
@@ -165,7 +226,7 @@ impl BarrierShell {
                         [t.contains(&e[0]), t.contains(&e[1])],
                     )
                 {
-                    return true;
+                    return Some((e, *t));
                 }
             }
         }
@@ -183,11 +244,11 @@ impl BarrierShell {
                 let inside =
                     p.cmple(hi + Vec3::splat(eps)).all() && p.cmpge(lo - Vec3::splat(eps)).all();
                 if inside && validation::segment_triangle(p, p, a, b, c, [false; 2]) {
-                    return true;
+                    return Some(([i as u32; 2], t));
                 }
             }
         }
-        false
+        None
     }
 }
 
@@ -321,6 +382,36 @@ mod tests {
         }
     }
 
+    /// A drifting, shaking shell whose upper layer sinks onto the lower one: every reused search
+    /// gives the pairs of a fresh one, bit for bit and in the same order, and most calls reuse one.
+    #[test]
+    fn reused_searches_match_fresh_ones() {
+        let shell = folded_shell();
+        let reach = 8.0e-3;
+        let mut search = PairSearch::default();
+        let mut x = shell.positions.clone();
+        let (mut searches, mut found) = (0, 0);
+        for step in 0..60 {
+            for (i, p) in x.iter_mut().enumerate() {
+                let turn = (i * 7 + step * 13) as Real;
+                *p += Vec3::new(5.0e-3, 0.0, 0.0);
+                *p += Vec3::new(turn.sin(), turn.cos(), (1.7 * turn).sin()) * 1.5e-4;
+                if i < 144 && i % 12 > 7 {
+                    p.y -= 1.5e-4;
+                }
+            }
+            let before = search.at.clone();
+            let reused = shell.pairs_within(&x, reach, &mut search);
+            searches += usize::from(search.at != before);
+            found += reused.len();
+            let fresh = shell.self_pairs_within(&x, &shell.shell_bvh(&x), reach);
+            let text = |pairs: &[(SelfPair, Real)]| pairs.iter().map(key).collect::<Vec<_>>();
+            assert_eq!(text(&reused), text(&fresh), "step {step}");
+        }
+        assert!(found > 1000, "only {found} pairs");
+        assert!((2..=30).contains(&searches), "{searches} searches");
+    }
+
     #[test]
     fn the_smallest_gap_is_the_smallest_of_every_pair() {
         let shell = folded_shell();
@@ -342,13 +433,13 @@ mod tests {
     fn crossings_are_found_through_the_bvh() {
         let shell = folded_shell();
         let x = shell.positions.clone();
-        assert!(!shell.has_intersections_at(&x));
+        assert!(shell.crossing_at(&x).is_none());
         let mut crossed = x.clone();
         let tip = shell.positions.len() - 10;
         let lone = shell.positions.len() - 1;
         crossed[tip].y = -0.01;
         assert!(
-            shell.has_intersections_at(&crossed),
+            shell.crossing_at(&crossed).is_some(),
             "yarn through the sheet"
         );
         let mut touching = x.clone();
@@ -356,7 +447,7 @@ mod tests {
         touching[lone] =
             (x[target[0] as usize] + x[target[1] as usize] + x[target[2] as usize]) / 3.0;
         assert!(
-            shell.has_intersections_at(&touching),
+            shell.crossing_at(&touching).is_some(),
             "a lone particle on a triangle"
         );
     }

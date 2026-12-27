@@ -2,14 +2,14 @@ use crate::harness::car::{self, Machine, MachineSpec, SkidMarks};
 use crate::harness::prelude::*;
 use molla_solvers::vehicle::VehicleInput;
 use molla_vehicle::{
-    Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, MagicFormula,
-    MfCoefficients, TireModel, TorqueCurve,
+    Clutch, Coupling, DiffNode, Differential, Driveline, Engine, EngineModel, Gear, Gearbox,
+    MagicFormula, MfCoefficients, TireModel, TorqueCurve,
 };
 use std::sync::Arc;
 
 pub const SPEC: Spec = Spec {
     name: "car_slalom",
-    about: "A rear-drive car weaves through a row of cones at 13 m/s.",
+    about: "A rear-drive car weaves through a row of barrels at 13 m/s.",
     look_for: "the car threads every gate at about 0.8 g; force arrows turn from green to red and dark tyre marks appear as the slip angles near the tyre peak at each direction change.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 10.5, 2.35, 0.40)),
     seconds: 12.0,
@@ -33,6 +33,15 @@ fn mf_tyre(radius: f64, _load: f64) -> Arc<dyn TireModel> {
     ))
 }
 
+/// Gear as the panel shows it.
+pub fn gear_name(gear: Gear) -> String {
+    match gear {
+        Gear::Forward(n) => n.to_string(),
+        Gear::Neutral => "neutral".into(),
+        Gear::Reverse => "reverse".into(),
+    }
+}
+
 pub fn car_spec(tyre: car::Tyre) -> MachineSpec {
     MachineSpec {
         chassis_mass: 1200.0,
@@ -41,6 +50,7 @@ pub fn car_spec(tyre: car::Tyre) -> MachineSpec {
         wheel_mass: 20.0,
         wheel_inertia: 1.0,
         radius: 0.31,
+        front_radius: None,
         width: 0.21,
         wheelbase: 2.6,
         com_ahead: 1.5,
@@ -53,14 +63,14 @@ pub fn car_spec(tyre: car::Tyre) -> MachineSpec {
 
 pub fn car_driveline() -> Driveline {
     Driveline {
-        engine: Engine {
+        engine: EngineModel::Curve(Engine {
             curve: TorqueCurve::new(vec![[0.0, 150.0], [325.0, 300.0], [650.0, 240.0]])
                 .expect("torque curve"),
             inertia: 0.25,
             idle: 90.0,
             redline: 650.0,
             drag: 0.08,
-        },
+        }),
         coupling: Coupling::Clutch(Clutch {
             stiffness: 60.0,
             capacity: 600.0,
@@ -167,6 +177,7 @@ impl Scene for Slalom {
         for _ in 0..SUBSTEPS {
             let input = self.control();
             self.car.vehicle.step(&mut self.world, input, h)?;
+            self.car.track_forces(&self.world, h);
             self.time += h;
         }
         self.marks.record(&self.world, 0.07);
@@ -206,20 +217,19 @@ impl Scene for Slalom {
             })
             .collect();
         car::paint_line(canvas, &path, 0.12, palette::SKY);
-        self.car.draw(&self.world, canvas, palette::CORAL);
-        self.car.draw_forces(&self.world, canvas, 1.0 / 2500.0);
+        canvas.hero(|canvas| self.car.draw(&self.world, canvas, palette::CORAL));
+        self.car.draw_forces(canvas, 1.0 / 2500.0);
         let v = self.car.velocity(&self.world);
         let speed = v.linear.with_y(0.0).length();
-        canvas.text(format!("speed          {speed:6.2} m/s"));
         canvas.text(format!(
-            "lateral accel  {:6.2} m/s2   steer {:5.1} deg",
+            "speed {speed:5.2} m/s   sideways acceleration {:5.2} m/s2   steering {:5.1} deg",
             speed * v.angular.y,
             self.steer.to_degrees()
         ));
         let r = self.car.vehicle.readout();
         let slips = self.car.wheel_slips(&self.world);
         canvas.text(format!(
-            "slip angle deg  FL {:5.1} FR {:5.1} RL {:5.1} RR {:5.1}",
+            "tyre slip angle (deg)   front left {:5.1}  right {:5.1}   rear left {:5.1}  right {:5.1}",
             slips[0].1.to_degrees(),
             slips[1].1.to_degrees(),
             slips[2].1.to_degrees(),
@@ -227,13 +237,17 @@ impl Scene for Slalom {
         ));
         if let Some(p) = &self.car.vehicle.powertrain {
             canvas.text(format!(
-                "gear {:?}  engine {:5.0} rpm  drive {:5.0} {:5.0} N m",
-                p.state.gear,
+                "gear {}   engine {:5.0} rpm   rear wheel torque left {:5.0}  right {:5.0} N m",
+                gear_name(p.state.gear),
                 p.state.engine_speed * 60.0 / std::f64::consts::TAU,
                 r[2].drive_torque,
                 r[3].drive_torque
             ));
         }
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

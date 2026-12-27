@@ -38,6 +38,20 @@ world.step(1.0 / 240.0)?;
   solve with penalty normal contacts and regularized Coulomb friction, joint
   limits, drives and motors. `step_with_forces` adds a per-substep wrench
   callback.
+- **Sleeping.** Off until `set_sleep_settings` gives a speed limit and a quiet
+  time. A resting group is then left out of the solve until something touches
+  or changes it. This also holds in `step_with_forces`: the callback still runs
+  for every body, sees sleeping ones at zero speed, and gets a clean wrench
+  buffer. Each body rests on the wrench it had when its quiet time began. The
+  group wakes, or its quiet time starts again, when a wrench differs from that
+  by enough to bring the body to the speed limit within the quiet time. So a
+  steady wind lets bodies sleep, and a gust, a wind that dies down and one that
+  grows slowly all wake them. Up to now a callback step woke everything; it
+  still does while no sleep settings are given.
+  Known limit: a body that only static friction holds can be set sliding by a
+  smaller change than that, and then stays asleep. Not covered, every body
+  stays awake: callback steps with breakable joints, and worlds with tracks or
+  with devices that need forces.
 - **Attachments.** `world.wheels` (`WheelDesc` with a `TireModel`),
   `world.tracks`, and `world.devices` (motors, propellers, thrusters,
   rockets, orbital and space-environment models, and a CPU IMU in
@@ -101,6 +115,20 @@ time (Gauss–Seidel), so stiffness depends on the iteration count. VBD
 solves a 3×3 Newton block per vertex over a graph colouring, so its
 stiffness is the physical implicit-Euler value; prefer it for stiff cloth
 and tetrahedral solids.
+
+## Parallel arm worlds
+
+`VectorizedArmEnv` steps many separate 7-joint arms at once, each with its own
+target for the tip. World `i`'s `n`-th target depends only on
+`ArmEnvConfig::seed`, `i` and `n`, not on the number of worlds or on what
+happens in the others. A world moves on to its next target when it restarts,
+and the CPU and the GPU use the same targets.
+
+The three numbers go through the pcg4d hash of
+[Jarzynski and Olano (2020)](https://www.jcgt.org/published/0009/03/02/),
+which gives each joint an even share of its range. Training runs recorded
+before `ArmEnvConfig` had a seed had other targets and cannot be repeated with
+any seed.
 
 ## Other drivers
 

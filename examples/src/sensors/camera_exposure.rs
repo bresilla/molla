@@ -10,10 +10,10 @@ use molla_sim::{ShapeGeometry, State};
 pub const SPEC: Spec = Spec {
     name: "camera_exposure",
     about: "Four cameras pass a fence and a spinning cross: sharp, skewed, blurred and noisy.",
-    look_for: "the global shutter keeps the pickets upright; the rolling shutter leans them one way while the pan swings right and the other way on the swing back; the blurred camera smears every picket sideways by the pan of its exposure and stays sharp at the turning points; the noisy camera grains the dark wall more than the lit pickets and its depth panel speckles more with distance.",
+    look_for: "the global shutter keeps the pickets upright; the rolling shutter leans them one way while the pan swings right and the other way on the swing back; the blurred camera smears every picket sideways by the pan of its exposure and stays sharp at the turning points; the noisy camera puts grain on everything, most of all on the bright floor, and the last picture shows its distances going further wrong the further away things are.",
     view: View::Orbit {
-        start: camera([0.0, 1.0, -1.5], 8.5, 0.5, 0.4),
-        rate: 0.04,
+        start: camera([0.5, 1.6, -1.0], 8.8, 0.35, 0.42),
+        rate: 0.02,
     },
     seconds: 10.0,
     limits: Limits::DEFAULT,
@@ -23,10 +23,12 @@ pub const SPEC: Spec = Spec {
 
 const IMAGE: (u32, u32) = (160, 96);
 const RANGE: f32 = 30.0;
-const EYE: Vec3 = Vec3::new(0.0, 1.1, 2.6);
-const PITCH: f64 = -0.1;
+const EYE: Vec3 = Vec3::new(0.0, 1.1, 1.5);
+const PITCH: f64 = -0.04;
+/// Vertical field of view (rad).
+const FOV: f64 = 40.0 * std::f64::consts::PI / 180.0;
 /// Pan amplitude (rad) and rate (rad/s), slide amplitude (m) and rate (rad/s).
-const PAN: (f64, f64) = (0.45, 2.4);
+const PAN: (f64, f64) = (0.36, 3.0);
 const SLIDE: (f64, f64) = (0.5, 1.2);
 /// Rolling shutter readout of the whole image (s).
 const READOUT: f32 = 0.06;
@@ -39,8 +41,8 @@ const NOISE: CameraNoise = CameraNoise {
     seed: 11,
 };
 const PICKETS: usize = 15;
-const PICKET: Vec3 = Vec3::new(0.05, 0.7, 0.05);
-const CROSS_AT: Vec3 = Vec3::new(1.2, 1.6, -1.2);
+const PICKET: Vec3 = Vec3::new(0.06, 1.0, 0.05);
+const CROSS_AT: Vec3 = Vec3::new(0.6, 1.25, -1.2);
 /// Cross spin about the view axis (rad/s).
 const SPIN: f64 = 2.5;
 const AMBIENT: f64 = 0.18;
@@ -77,6 +79,7 @@ struct Frame {
 struct Exposure {
     world: RigidWorld,
     cross: BodyHandle,
+    wall: BodyHandle,
     engine: Engine,
     scene: SensorScene,
     state: State,
@@ -143,7 +146,7 @@ fn config(camera: usize) -> TiledCameraConfig {
     TiledCameraConfig {
         width: IMAGE.0,
         height: IMAGE.1,
-        fov_y_radians: 60f32.to_radians(),
+        fov_y_radians: FOV as f32,
         channels: CameraChannels::COLOR
             | CameraChannels::HDR_COLOR
             | CameraChannels::DEPTH
@@ -368,27 +371,43 @@ fn panels(frames: &[Frame]) -> Vec<Panel> {
             .map(|&c| Color32::from_rgb(c as u8, (c >> 8) as u8, (c >> 16) as u8))
             .collect()
     };
-    let depth: Vec<f64> = frames[NOISY]
-        .depth
-        .iter()
-        .map(|&d| if d > 0.0 { d } else { f64::NAN })
+    let pairs = || frames[NOISY].depth.iter().zip(&frames[GLOBAL].depth);
+    let seen = |clean: f64, value: f64| if clean > 0.0 { value } else { f64::NAN };
+    let depth: Vec<f64> = pairs().map(|(&d, &clean)| seen(clean, d)).collect();
+    let wrong: Vec<f64> = pairs()
+        .map(|(&d, &clean)| seen(clean, 100.0 * (d - clean).abs()))
         .collect();
     vec![
-        Panel::new("global shutter", w, h, rgb(&frames[GLOBAL])),
+        Panel::new("sharp: all rows at once", w, h, rgb(&frames[GLOBAL])),
         Panel::new(
-            format!("rolling shutter, {} ms readout", READOUT * 1e3),
+            format!("skewed: row by row in {:.0} ms", READOUT * 1e3),
             w,
             h,
             rgb(&frames[ROLLING]),
         ),
         Panel::new(
-            format!("motion blur, {} ms over {SAMPLES} samples", EXPOSURE * 1e3),
+            format!("blurred: open for {:.0} ms", EXPOSURE * 1e3),
             w,
             h,
             rgb(&frames[BLURRED]),
         ),
-        Panel::new("shot and read noise", w, h, rgb(&frames[NOISY])),
-        Panel::scalar("noisy depth", w, h, &depth, (1.0, 8.0), panel::turbo),
+        Panel::new("noisy: little light", w, h, rgb(&frames[NOISY])),
+        Panel::scalar(
+            "noisy distance, red = near",
+            w,
+            h,
+            &depth,
+            (2.0, 10.0),
+            panel::nearness,
+        ),
+        Panel::scalar(
+            "distance error, 0 to 40 cm",
+            w,
+            h,
+            &wrong,
+            (0.0, 40.0),
+            panel::turbo,
+        ),
     ]
 }
 
@@ -401,24 +420,24 @@ fn build() -> Result<Box<dyn Scene>> {
         let body = rigid::fixed(world, Transform::from_translation(at))?;
         rigid::collider(world, body, cuboid(half), 0.8, 0.0)?;
         tints.push((body, colour));
-        Result::Ok(())
+        Result::Ok(body)
     };
-    fixed(
+    let wall = fixed(
         &mut world,
-        Vec3::new(0.0, 3.0, -5.0),
-        Vec3::new(6.0, 3.0, 0.1),
+        Vec3::new(0.0, 2.6, -5.0),
+        Vec3::new(10.0, 2.6, 0.1),
         palette::SKY,
     )?;
     for k in 0..PICKETS {
         let x = -3.5 + 0.5 * k as f64;
         let colour = if k % 2 == 0 {
-            palette::IVORY
+            palette::ROSE
         } else {
             palette::AMBER
         };
         fixed(&mut world, Vec3::new(x, PICKET.y, -2.5), PICKET, colour)?;
     }
-    for y in [0.35, 1.1] {
+    for y in [0.45, 1.6] {
         let rail = Vec3::new(3.8, 0.04, 0.03);
         fixed(&mut world, Vec3::new(0.0, y, -2.42), rail, palette::STEEL)?;
     }
@@ -435,7 +454,7 @@ fn build() -> Result<Box<dyn Scene>> {
     world.scene.set_body_velocity(cross, velocity)?;
     let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     let model = world.scene.model();
-    let mut albedo = vec![linear(palette::GRAPHITE); model.shape_count];
+    let mut albedo = vec![linear(palette::IVORY); model.shape_count];
     for (handle, desc) in world.scene.colliders() {
         let (Some(body), Some(shape)) = (desc.parent, world.scene.collider_index(handle)) else {
             continue;
@@ -453,6 +472,7 @@ fn build() -> Result<Box<dyn Scene>> {
     let mut scene = Exposure {
         world,
         cross,
+        wall,
         engine,
         scene,
         state,
@@ -478,43 +498,45 @@ impl Scene for Exposure {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
+        let tint = |body: BodyHandle| self.tints.iter().find(|t| t.0 == body).map(|t| t.1);
         rigid::draw_colliders(&self.world, canvas, |body| {
-            self.tints
-                .iter()
-                .find(|(b, _)| *b == body)
-                .map(|(_, colour)| *colour)
+            tint(body).filter(|_| body == self.wall)
         });
-        let (pose, _) = rig(self.time);
-        canvas.ball(pose.position, 0.1, palette::AMBER);
-        canvas.polyline(
-            &[
-                pose.position,
-                pose.position + pose.rotation * -Vec3::Z * 0.6,
-            ],
-            0.02,
-            palette::AMBER,
-        );
+        let (pose, motion) = rig(self.time);
+        canvas.hero(|canvas| {
+            rigid::draw_colliders(&self.world, canvas, |body| {
+                tint(body).filter(|_| body != self.wall)
+            });
+            canvas.ball(pose.position, 0.14, palette::AMBER);
+            // Outline of the view at one metre.
+            let up = (0.5 * FOV).tan();
+            let side = up * f64::from(IMAGE.0) / f64::from(IMAGE.1);
+            let corners = [(-side, -up), (side, -up), (side, up), (-side, up)]
+                .map(|(x, y)| pose.transform_point(Vec3::new(x, y, -1.0)));
+            for k in 0..4 {
+                let edges = [pose.position, corners[k], corners[(k + 1) % 4]];
+                canvas.polyline(&edges, 0.015, palette::AMBER);
+            }
+        });
         for p in &self.panels {
             canvas.panel(p.clone());
         }
-        let s = &self.stats;
-        let (_, motion) = rig(self.time);
+        let turn = motion.angular.y;
+        let way = if turn > 0.0 { "left" } else { "right" };
+        let focal = 0.5 * f64::from(IMAGE.1) / (0.5 * FOV).tan();
         canvas.text(format!(
-            "t {:5.2} s   pan {:+.2} rad/s   slide {:+.2} m/s",
-            self.time, motion.angular.y, motion.linear.x
+            "cameras turn {way:5} {:3.0} deg/s",
+            turn.abs().to_degrees()
         ));
         canvas.text(format!(
-            "shutters: {} settled pixels, {} shape mismatches, depth error {:.1e} m",
-            s.settled, s.shape_mismatches, s.depth_error
+            "blur in one picture {:3.1} pixels",
+            turn.abs() * f64::from(EXPOSURE) * focal
         ));
-        canvas.text(format!(
-            "blur: {:.1e} off the mean of {SAMPLES} host-shaded samples over {} pixels",
-            s.blur_error, s.blurred
-        ));
-        canvas.text(format!(
-            "noise over {} pixels: {:.1e}, depth {:.1e} m off the model, {} misrounded",
-            s.noisy, s.noise_hdr_error, s.noise_depth_error, s.noise_lsb
-        ));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

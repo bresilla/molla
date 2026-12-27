@@ -410,7 +410,7 @@ impl Scene for Balance {
             let lean = m.map_or(f64::NAN, |m| m.lean.to_degrees());
             let push = done.map_or(0.0, |n| 100.0 * PUSHES[i][n].abs());
             let state = match self.robots[i].fallen {
-                Some(_) => "fallen, motors off",
+                Some(_) => "fallen",
                 None => "balancing",
             };
             canvas.text(format!(
@@ -418,6 +418,10 @@ impl Scene for Balance {
                 self.robots[i].torque
             ));
         }
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

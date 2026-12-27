@@ -185,7 +185,7 @@ impl Scene for NewtonsCradle {
             canvas.cuboid(
                 Transform::from_translation(Vec3::new(0.0, 0.03, z)),
                 Vec3::new(reach + 0.06, 0.03, RAIL + 0.06),
-                palette::SAND,
+                accent,
             );
             for side in [-RAIL, RAIL] {
                 let top = |x: f64| Vec3::new(x, PIVOT, z + side);
@@ -235,6 +235,10 @@ impl Scene for NewtonsCradle {
                 100.0 * c.energy_error
             ));
         }
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

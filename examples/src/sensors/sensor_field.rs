@@ -1,15 +1,17 @@
+use super::backdrop;
 use super::sensor_rover::loop_pose;
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand};
+use crate::harness::sand::{GrainView, LAYERS, Sand};
 use molla_compute::Engine;
 use molla_core::{BodyId, WorldId};
 use molla_granular::{Emitter, GranularConfig, GranularMaterial, GranularWorld};
 use molla_sensors::{
-    CameraLight, CameraLights, Lidar, LidarScan, ParticleCloud, ScanMetadata, ScanMotion,
-    SensorScene, SensorSceneOptions, TiledCamera, TiledCameraConfig,
+    Lidar, LidarScan, ParticleCloud, ScanMetadata, ScanMotion, SensorScene, SensorSceneOptions,
+    TiledCamera, TiledCameraConfig,
 };
 use molla_sim::{
-    Contacts, Control, INVALID_VERT, Model, ModelBuilder, SoftSurfaceKind, State, TetMaterial,
+    Contacts, Control, INVALID_VERT, Model, ModelBuilder, SoftSurface, SoftSurfaceKind, State,
+    TetMaterial,
 };
 use molla_solvers::{Solver, VbdSolver};
 use std::f64::consts::TAU;
@@ -17,7 +19,7 @@ use std::f64::consts::TAU;
 pub const SPEC: Spec = Spec {
     name: "sensor_field",
     about: "A rover's camera and laser scanner watch jelly, cloth and pouring sand move.",
-    look_for: "the camera, depth and segmentation panels show the jelly wobbling, the cloth settling over the crate and the sand heap growing; the LiDAR rings bend over all three, and each keeps its own segmentation colour.",
+    look_for: "the three camera pictures show the jelly wobbling, the cloth settling over the crate and the sand heap growing; the rings of the laser scanner bend over all three, and in the third picture each object keeps one colour of its own.",
     view: View::Orbit {
         start: camera([0.0, 0.2, 0.0], 8.5, 0.6, 0.5),
         rate: 0.03,
@@ -33,8 +35,12 @@ const LAP: f64 = 16.0;
 const ROVER_HALF: Vec3 = Vec3::new(0.4, 0.14, 0.26);
 const WHEEL: f64 = 0.11;
 const MAST: f64 = 0.4;
-const IMAGE: (u32, u32) = (192, 120);
+const IMAGE: (u32, u32) = (160, 160);
+/// Side of the picture of laser hits (pixels).
+const PLAN: usize = 240;
 const COLUMNS: u32 = 450;
+/// Field of view of the camera, both ways (rad).
+const FOV: f64 = 56.0 * std::f64::consts::PI / 180.0;
 const RANGE: f64 = 12.0;
 const PLOT: f64 = 6.0;
 const DT: f64 = 1.0 / 240.0;
@@ -44,7 +50,11 @@ const SIDE: f64 = 0.4;
 const JELLY_AT: Vec3 = Vec3::new(-1.0, 0.85, -0.3);
 const CRATE_AT: Vec3 = Vec3::new(1.0, 0.25, -0.5);
 const CRATE_HALF: Vec3 = Vec3::new(0.3, 0.25, 0.25);
-const CLOTH_NODES: u32 = 14;
+const CLOTH_NODES: u32 = 20;
+/// Distance (m) at which the cloth nodes touch; with the short edges between them it keeps the
+/// flat triangles off the sharp crate edge.
+const CLOTH_RADIUS: f64 = 0.03;
+const CLOTH_MASS: f64 = 9.8;
 const CLOTH_SIZE: f64 = 1.2;
 const TARGET: Vec3 = Vec3::new(0.0, 0.3, -0.1);
 const CHANNELS: u32 = 32;
@@ -147,6 +157,8 @@ struct Field {
     edge_error: [f64; 2],
     grain_error: f64,
     cloth_penetration: f64,
+    /// Deepest point of a cloth triangle inside the crate, negative while all stay outside.
+    cloth_cut: f64,
     cloth_drift: f64,
 }
 
@@ -214,8 +226,8 @@ fn add_cloth(b: &mut ModelBuilder) {
         Vec3::Z * CLOTH_SIZE,
         CLOTH_NODES,
         CLOTH_NODES,
-        0.05,
-        0.02,
+        CLOTH_MASS / f64::from(CLOTH_NODES * CLOTH_NODES),
+        CLOTH_RADIUS,
         5.0e-6,
         0.1,
         WorldId(0),
@@ -230,6 +242,20 @@ fn add_ground(b: &mut ModelBuilder, statics: &[(Vec3, Vec3)]) -> Result<()> {
     Ok(())
 }
 
+/// The cloth above the crate and the ground, with its solver.
+fn cloth() -> Result<Soft> {
+    let mut b = ModelBuilder::new();
+    b.set_linear_damping(0.45);
+    add_cloth(&mut b);
+    add_ground(&mut b, &STATICS[..1])?;
+    Soft::new(
+        b.build()?,
+        VbdSolver::new_cpu()
+            .with_iterations(12)
+            .with_contact_stiffness(6.0e4),
+    )
+}
+
 fn sand(engine: &Engine) -> Result<Sand> {
     let s = SAND_AT.as_vec3().to_array();
     let mut config = GranularConfig::new(
@@ -241,12 +267,10 @@ fn sand(engine: &Engine) -> Result<Sand> {
     config.floor_friction = 2.0;
     config.max_particles = 1 << 16;
     let mut world = GranularWorld::new(engine, config, GranularMaterial::dry_sand())?;
-    world.add_emitter(Emitter::new(
-        [s[0], 0.5, s[2]],
-        [0.0, -1.0, 0.0],
-        0.035,
-        0.6,
-    ));
+    world.add_emitter(Emitter {
+        jitter: 1.0,
+        ..Emitter::new([s[0], 0.5, s[2]], [0.0, -1.0, 0.0], 0.035, 0.6)
+    });
     Ok(Sand {
         world,
         grains: Vec::new(),
@@ -259,6 +283,15 @@ fn linear(c: Color32) -> Vec3 {
 
 fn jelly_colour() -> Color32 {
     palette::mix(palette::LIME, palette::TEAL, 0.35)
+}
+
+/// Corner indices of the triangles of one soft surface.
+fn triangles(model: &Model, surface: &SoftSurface) -> Vec<[usize; 3]> {
+    model.soft_surface_tris[surface.tri_offset as usize..][..surface.tri_count as usize]
+        .iter()
+        .filter(|t| !t.contains(&INVALID_VERT))
+        .map(|t| t.map(|v| v as usize))
+        .collect()
 }
 
 fn sensors(engine: Engine) -> Result<Sensors> {
@@ -291,38 +324,28 @@ fn sensors(engine: Engine) -> Result<Sensors> {
             .ok_or("sensor field: no cloud slot")?,
     };
     let mut colours = vec![linear(palette::STEEL); scene.shape_id_count()];
-    colours[0] = linear(palette::IVORY);
+    colours[0] = linear(backdrop::FLOOR);
     for (slot, colour) in colours[1..].iter_mut().zip(STATIC_COLOURS) {
         *slot = linear(colour);
     }
     colours[ids.jelly as usize] = linear(jelly_colour());
     colours[ids.cloth as usize] = linear(palette::CORAL);
-    colours[ids.sand as usize] = linear(palette::SAND);
+    colours[ids.sand as usize] = linear(LAYERS[0]);
     scene.set_shape_colors(&engine, &colours)?;
     let surfaces = model
         .soft_surfaces
         .iter()
         .enumerate()
-        .map(|(k, s)| {
-            let tris = model.soft_surface_tris[s.tri_offset as usize..][..s.tri_count as usize]
-                .iter()
-                .filter(|t| !t.contains(&INVALID_VERT))
-                .map(|t| t.map(|v| v as usize))
-                .collect();
-            (shapes.first_surface + k as u32, tris)
-        })
+        .map(|(k, s)| (shapes.first_surface + k as u32, triangles(&model, s)))
         .collect();
     let state = model.state()?;
     let config = TiledCameraConfig {
         width: IMAGE.0,
         height: IMAGE.1,
-        fov_y_radians: 50f32.to_radians(),
+        fov_y_radians: FOV as f32,
         max_distance: 40.0,
-        ambient: Vec3::new(0.35, 0.35, 0.4),
-        lights: CameraLights::one(
-            CameraLight::directional(Vec3::new(-0.4, -0.8, -0.45), Vec3::new(1.0, 1.0, 0.95))
-                .with_shadows(),
-        ),
+        ambient: backdrop::AMBIENT,
+        lights: backdrop::sun(Vec3::new(-0.4, -0.8, -0.45)),
         ..Default::default()
     };
     let camera = TiledCamera::new(&engine, config, 1)?;
@@ -349,16 +372,7 @@ fn build() -> Result<Box<dyn Scene>> {
             .with_iterations(12)
             .with_contact_stiffness(1.0e6),
     )?;
-    let mut b = ModelBuilder::new();
-    b.set_linear_damping(0.45);
-    add_cloth(&mut b);
-    add_ground(&mut b, &STATICS[..1])?;
-    let cloth = Soft::new(
-        b.build()?,
-        VbdSolver::new_cpu()
-            .with_iterations(12)
-            .with_contact_stiffness(6.0e4),
-    )?;
+    let cloth = cloth()?;
     let engine = crate::harness::gpu::cached(molla_granular::engine()?)?;
     let sand = sand(&engine)?;
     let sensors = sensors(engine)?;
@@ -379,6 +393,7 @@ fn build() -> Result<Box<dyn Scene>> {
         edge_error: [0.0; 2],
         grain_error: 0.0,
         cloth_penetration: 0.0,
+        cloth_cut: f64::NEG_INFINITY,
         cloth_drift: 0.0,
     };
     field.sense()?;
@@ -409,6 +424,29 @@ fn crate_distance(p: Vec3) -> f64 {
     let q = Vec3::new(local.x.abs(), local.y.abs(), local.z.abs()) - CRATE_HALF;
     let outside = Vec3::new(q.x.max(0.0), q.y.max(0.0), q.z.max(0.0));
     outside.length() + q.x.max(q.y.max(q.z)).min(0.0)
+}
+
+/// Deepest point (m) of triangle `abc` inside the crate, negative when it stays outside. The depth
+/// is concave over the triangle, so a nested ternary search finds its maximum.
+fn cut_depth([a, b, c]: [Vec3; 3]) -> f64 {
+    let centre = (a + b + c) / 3.0;
+    let reach = [a, b, c].map(|p| (p - centre).length());
+    let depth = -crate_distance(centre);
+    if depth + reach.into_iter().fold(0.0, f64::max) < 0.0 {
+        return depth;
+    }
+    let peak = |f: &dyn Fn(f64) -> f64| {
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..32 {
+            let (u, v) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if f(u) < f(v) { lo = u } else { hi = v }
+        }
+        f(0.5 * (lo + hi)).max(f(0.0)).max(f(1.0))
+    };
+    peak(&|s| {
+        let (p, q) = (a.lerp(b, s), a.lerp(c, s));
+        peak(&|t| -crate_distance(p.lerp(q, t)))
+    })
 }
 
 impl Field {
@@ -546,23 +584,31 @@ impl Field {
             .iter()
             .map(|&(p, t)| {
                 let local = inverse.transform_point(p);
-                (-local.z, local.x, panel::turbo(t / RANGE))
+                (-local.z, local.x, panel::nearness(t / RANGE))
             })
             .collect();
         self.panels = vec![
-            Panel::new("camera rgb", w, h, rgb),
-            Panel::scalar("camera depth", w, h, &depth, (0.0, 8.0), panel::grey),
-            Panel::labels("segmentation by shape id", w, h, &ids, u32::MAX),
+            Panel::new("camera", w, h, rgb),
+            Panel::scalar(
+                "distance, red = near",
+                w,
+                h,
+                &depth,
+                (0.0, 8.0),
+                panel::nearness,
+            ),
+            Panel::labels("object by colour", w, h, &ids, u32::MAX),
             Panel::scatter(
-                "lidar top view, colour = range",
-                h * 2,
-                h * 2,
+                "laser scanner from above",
+                PLAN,
+                PLAN,
                 &dots,
                 (-PLOT, PLOT),
                 (-PLOT, PLOT),
                 1,
             ),
         ];
+        backdrop::behind(&s.camera, &ids, &mut self.panels[..3])?;
         Ok(())
     }
 }
@@ -576,6 +622,9 @@ impl Scene for Field {
         let points = self.cloth.points()?;
         for p in points {
             self.cloth_penetration = self.cloth_penetration.max(-crate_distance(*p));
+        }
+        for t in triangles(&self.cloth.model, &self.cloth.model.soft_surfaces[0]) {
+            self.cloth_cut = self.cloth_cut.max(cut_depth(t.map(|v| points[v])));
         }
         let centre = points.iter().copied().sum::<Vec3>() / points.len().max(1) as f64;
         let offset = Vec3::new(centre.x - CRATE_AT.x, 0.0, centre.z - CRATE_AT.z);
@@ -606,7 +655,14 @@ impl Scene for Field {
                 canvas.surface(&points, tris, colour);
             }
         }
-        self.sand.draw(canvas, f64::from(SAND_CELL), &LAYERS);
+        self.sand.draw_grains(
+            canvas,
+            GrainView {
+                colors: &LAYERS,
+                hidden: &[[1, 0]],
+                ..Default::default()
+            },
+        );
         let pose = self.pose();
         canvas.cuboid(pose, ROVER_HALF, palette::AMBER);
         for (side, axle) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
@@ -629,25 +685,20 @@ impl Scene for Field {
         );
         let stride = self.points.len().div_ceil(1000).max(1);
         for (p, t) in self.points.iter().step_by(stride) {
-            canvas.dot(*p, 0.02, panel::turbo(t / RANGE));
+            canvas.dot(*p, 0.02, panel::nearness(t / RANGE));
         }
         for p in &self.panels {
             canvas.panel(p.clone());
         }
         let f = self.frame;
-        canvas.text(format!(
-            "t {:5.2} s   grains {}",
-            self.time,
-            self.sand.grains.len()
-        ));
-        canvas.text(format!(
-            "lidar returns  jelly {:4}  cloth {:4}  sand {:4}  ground {:4}",
-            f.jelly, f.cloth, f.sand, f.ground
-        ));
-        canvas.text(format!(
-            "lidar off surface: jelly/cloth {:.1e} m ({} jelly, {} cloth on edges), sand grains {:.1e} m",
-            self.surface_error, self.edge_returns[0], self.edge_returns[1], self.grain_error
-        ));
+        for (name, points) in [
+            ("jelly", f.jelly),
+            ("cloth", f.cloth),
+            ("sand", f.sand),
+            ("floor", f.ground),
+        ] {
+            canvas.text(format!("points on {name:5}  {points:5}"));
+        }
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -721,6 +772,12 @@ impl Scene for Field {
                 "m",
             ),
             Check::at_most(
+                "deepest point of the crate inside the cloth",
+                self.cloth_cut,
+                0.0,
+                "m",
+            ),
+            Check::at_most(
                 "cloth centre drift off the crate",
                 self.cloth_drift,
                 0.05,
@@ -733,5 +790,35 @@ impl Scene for Field {
                 "",
             ),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_triangle_bent_over_the_crate_edge_is_cut_between_its_corners() {
+        let edge = CRATE_AT + Vec3::new(0.0, CRATE_HALF.y, CRATE_HALF.z);
+        let gap = 0.01;
+        let on_top = edge + Vec3::new(0.0, gap, -0.05);
+        let beside = edge + Vec3::new(0.0, -0.05, gap);
+        let depth = cut_depth([on_top, beside, beside + Vec3::X * 0.05]);
+        assert!((depth - 0.5 * (0.05 - gap)).abs() < 1e-6, "{depth}");
+        assert!([on_top, beside].iter().all(|p| crate_distance(*p) > 0.0));
+        let above = [on_top, on_top + Vec3::X * 0.05, on_top - Vec3::Z * 0.05];
+        assert!((cut_depth(above) + gap).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_falling_cloth_stays_outside_the_crate() {
+        let mut cloth = cloth().unwrap();
+        let tris = triangles(&cloth.model, &cloth.model.soft_surfaces[0]);
+        for _ in 0..45 {
+            cloth.step(1.0 / 30.0).unwrap();
+            let q = cloth.points().unwrap();
+            let depth = tris.iter().map(|t| cut_depth(t.map(|v| q[v])));
+            assert!(depth.fold(f64::MIN, f64::max) <= 0.0);
+        }
     }
 }

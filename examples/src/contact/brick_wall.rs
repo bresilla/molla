@@ -8,10 +8,10 @@ pub const SPEC: Spec = Spec {
     about: "A wrecking ball swings into a wall of loose bricks.",
     look_for: "the wall stands perfectly still until the ball arrives, then bricks fly and tumble; nothing passes through anything.",
     view: View::Orbit {
-        start: camera([0.0, 1.8, 0.0], 9.0, 0.95, 0.2),
+        start: camera([0.35, 1.05, 0.0], 5.5, 0.95, 0.2),
         rate: 0.03,
     },
-    seconds: 10.0,
+    seconds: 6.0,
     limits: Limits {
         budget: 1100.0,
         ..Limits::DEFAULT
@@ -25,7 +25,7 @@ pub const SPEC_GPU: Spec = Spec {
     about: "The brick wall on the GPU rigid runtime, with backward-Euler contact normals.",
     look_for: "the wall stands still under its own weight until the ball arrives, then bricks fly and tumble.",
     view: View::Orbit {
-        start: camera([0.0, 1.8, 0.0], 9.0, 0.95, 0.2),
+        start: camera([0.35, 1.05, 0.0], 5.5, 0.95, 0.2),
         rate: 0.03,
     },
     seconds: 10.0,
@@ -302,56 +302,52 @@ impl Scene for BrickWall {
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::ROBOT);
-        for z in [-0.9, 0.9] {
-            let foot = Vec3::new(PIVOT.x, 0.0, z * 1.25);
-            canvas.cylinder(
-                foot - Vec3::X * 0.9,
-                PIVOT + Vec3::Z * z,
-                0.05,
-                palette::STEEL,
-            );
-            canvas.cylinder(
-                foot + Vec3::X * 0.9,
-                PIVOT + Vec3::Z * z,
-                0.05,
-                palette::STEEL,
-            );
-        }
-        canvas.cylinder(
-            PIVOT - Vec3::Z * 0.95,
-            PIVOT + Vec3::Z * 0.95,
-            0.06,
-            palette::GRAPHITE,
+        let mast = PIVOT - Vec3::Z * 2.6;
+        canvas.cuboid(
+            Transform::from_translation(mast.with_y(0.06)),
+            Vec3::new(0.35, 0.06, 0.35),
+            palette::AMBER,
         );
+        canvas.cylinder(mast.with_y(0.0), mast, 0.06, palette::AMBER);
+        canvas.cylinder(mast, PIVOT, 0.05, palette::AMBER);
         let ball = self.position(self.ball);
         canvas.cylinder(PIVOT, ball, 0.025, palette::GRAPHITE);
         let shades = [
-            palette::BRICK,
-            palette::mix(palette::BRICK, palette::SAND, 0.25),
+            palette::CORAL,
+            palette::mix(palette::CORAL, palette::AMBER, 0.7),
+            palette::mix(palette::CORAL, palette::ROSE, 0.8),
         ];
         rigid::draw_colliders(&self.world, canvas, |b| {
             if b == self.ball {
-                return Some(palette::STEEL);
+                return Some(palette::SKY);
             }
             let i = self.bricks.iter().position(|&x| x == b)?;
-            Some(shades[i % 2])
+            let layer = self.layer[i];
+            let column = i - self.layer.partition_point(|&l| l < layer);
+            let shade = match column {
+                _ if layer.is_multiple_of(2) => column,
+                _ if column < COLUMNS - 1 => column + 2,
+                _ => COLUMNS - column,
+            };
+            Some(shades[shade % 3])
         });
         canvas.text(format!(
-            "wall drift before impact {:7.3} mm",
+            "wall moved before the hit {:7.3} mm",
             self.rest_drift * 1e3
         ));
         canvas.text(format!(
-            "top course sag           {:7.3} mm",
-            self.sag[LAYERS - 1] * 1e3
-        ));
-        canvas.text(format!(
-            "ball speed               {:7.2} m/s",
+            "ball speed                {:7.2} m/s",
             self.ball_speed()
         ));
         canvas.text(format!(
-            "bricks moved > 10 cm     {:7}",
-            self.displaced(0.1)
+            "bricks moved over 10 cm   {:3} of {}",
+            self.displaced(0.1),
+            self.bricks.len()
         ));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

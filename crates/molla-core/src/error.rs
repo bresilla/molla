@@ -38,3 +38,29 @@ pub enum Error {
     #[error("internal invariant violated: {0}")]
     Internal(String),
 }
+
+/// Fails with a named error when a kernel needs more workgroup memory than the device allows.
+#[cfg(feature = "gpu")]
+pub fn require_workgroup_storage(kernel: &str, needs: u32, allows: u32) -> Result<()> {
+    if needs > allows {
+        return Err(Error::Gpu(format!(
+            "{kernel} needs {needs} bytes of workgroup memory, this device allows {allows}"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "gpu"))]
+mod tests {
+    use super::require_workgroup_storage;
+
+    #[test]
+    fn workgroup_storage_is_named_only_above_the_limit() {
+        assert!(require_workgroup_storage("CRBA", 25_088, 25_088).is_ok());
+        let error = require_workgroup_storage("CRBA", 25_088, 16_384).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "gpu backend error: CRBA needs 25088 bytes of workgroup memory, this device allows 16384"
+        );
+    }
+}

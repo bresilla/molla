@@ -194,12 +194,7 @@ impl GyroTops {
 
     fn draw_top(&self, canvas: &mut Canvas, k: usize, color: Color32) {
         let (pivot, pose) = (TOPS[k], self.pose(self.tops[k]));
-        canvas.cylinder(
-            pivot.with_y(0.0),
-            pivot.with_y(0.03),
-            0.2,
-            palette::GRAPHITE,
-        );
+        canvas.cylinder(pivot.with_y(0.0), pivot.with_y(0.03), 0.2, color);
         canvas.cylinder(
             pivot.with_y(0.03),
             pivot - Vec3::Y * 0.02,
@@ -294,16 +289,18 @@ impl Scene for GyroTops {
             nutation_tilt().to_degrees()
         ));
         let expected = flip_period(nut_rates());
-        match self.mean_flip() {
-            Some(t) => canvas.text(format!(
-                "free body     flips every {t:6.4} s   closed form {expected:6.4}"
-            )),
-            None => canvas.text("free body     waiting for two flips"),
-        }
+        canvas.text(format!(
+            "free body     flips every {} s   closed form {expected:6.4}",
+            reading(self.mean_flip(), 6, 4)
+        ));
         canvas.text(format!(
             "amber rod     its angular momentum, drift {:7.1e}",
             self.nut_drift
         ));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

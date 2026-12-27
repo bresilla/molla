@@ -176,10 +176,7 @@ impl Scene for ChainStairs {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        for (i, &(pose, half)) in self.steps.iter().enumerate() {
-            let shade = palette::mix(palette::STEEL, palette::GRAPHITE, i as f64 / STEPS as f64);
-            canvas.cuboid(pose, half, shade);
-        }
+        super::draw_steps(canvas, &self.steps);
         for (i, &link) in self.links.iter().enumerate() {
             let (a, b) = self.link_axis(link);
             let colour = if i % 2 == 0 {
@@ -201,6 +198,10 @@ impl Scene for ChainStairs {
             "chain centre x         {:8.2} m",
             self.centroid().x
         ));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

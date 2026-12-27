@@ -4,8 +4,8 @@ use crate::harness::prelude::*;
 use molla_solvers::vehicle::{SteeringMotor, Vehicle, VehicleInput, VehicleWheel};
 use molla_solvers::wheel_forces::WheelDesc;
 use molla_vehicle::{
-    BrushTire, Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox,
-    TireModel, TorqueCurve,
+    BrushTire, Clutch, Coupling, DiffNode, Differential, Driveline, Engine, EngineModel, Gear,
+    Gearbox, TireModel, TorqueCurve,
 };
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -73,6 +73,7 @@ fn truck_spec() -> MachineSpec {
         wheel_mass: 110.0,
         wheel_inertia: 13.0,
         radius: 0.5,
+        front_radius: None,
         width: 0.42,
         wheelbase: WHEELBASE,
         com_ahead: 2.3,
@@ -85,14 +86,14 @@ fn truck_spec() -> MachineSpec {
 
 fn driveline() -> Driveline {
     Driveline {
-        engine: Engine {
+        engine: EngineModel::Curve(Engine {
             curve: TorqueCurve::new(vec![[0.0, 900.0], [120.0, 1700.0], [230.0, 1300.0]])
                 .expect("torque curve"),
             inertia: 2.5,
             idle: 60.0,
             redline: 230.0,
             drag: 0.6,
-        },
+        }),
         coupling: Coupling::Clutch(Clutch {
             stiffness: 500.0,
             capacity: 3000.0,
@@ -669,8 +670,8 @@ impl Scene for Rig {
                 }
             }
         }
-        self.draw_truck(canvas);
-        self.draw_trailer(canvas);
+        canvas.hero(|canvas| self.draw_truck(canvas));
+        canvas.hero(|canvas| self.draw_trailer(canvas));
         let (v, _) = self.truck_motion();
         let angle = self.hitch_angle().to_degrees();
         canvas.text(format!(
@@ -695,6 +696,10 @@ impl Scene for Rig {
             yaw: view.yaw - 0.01 * self.time,
             ..view
         });
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

@@ -17,6 +17,8 @@ pub const SPEC: Spec = Spec {
 };
 
 const BLOCK: Vec3 = Vec3::new(0.16, 0.14, 0.24);
+/// Collider size over block size.
+const SHRINK: f64 = 0.998;
 const COLUMNS: usize = 6;
 const ROWS: usize = 6;
 const DENSITY: f64 = 260.0;
@@ -49,6 +51,7 @@ struct WreckingBall {
     gap: f64,
     fastest: f64,
     energy: f64,
+    landings: Landings,
 }
 
 fn block_mass() -> f64 {
@@ -92,7 +95,7 @@ fn build() -> Result<Box<dyn Scene>> {
                 rigid::box_inertia(mass, BLOCK),
             )?;
             let shape = ColliderGeometry::Cuboid {
-                half_extents: BLOCK * 0.998,
+                half_extents: BLOCK * SHRINK,
             };
             rigid::collider(&mut world, block, shape, MU, 0.0)?;
             let seam = at - Vec3::Y * BLOCK.y;
@@ -149,6 +152,7 @@ fn build() -> Result<Box<dyn Scene>> {
         hook,
         along,
     )?);
+    let law = rigid::compliance(&world, blocks[0]);
     let mut scene = WreckingBall {
         world,
         blocks,
@@ -164,6 +168,7 @@ fn build() -> Result<Box<dyn Scene>> {
         gap: 0.0,
         fastest: 0.0,
         energy: 0.0,
+        landings: Landings::new(BLOCK * SHRINK, mass, rigid::box_inertia(mass, BLOCK), law),
     };
     scene.energy = scene.total_energy()?;
     Ok(Box::new(scene))
@@ -203,10 +208,22 @@ impl WreckingBall {
             .count()
     }
 
-    /// Mean upward ground force on the wall over the last frame, over the weight of its blocks.
-    fn support(&self, dt: f64) -> f64 {
-        let impulse: f64 = self
-            .world
+    /// Follow the blocks that hit the ground; course `k + 1` is glued to course `k`.
+    fn watch(&mut self, dt: f64) -> Result<()> {
+        let (blocks, glue, scene) = (&self.blocks, &self.glue, &self.world.scene);
+        self.landings.follow(&self.world, blocks, dt, |body| {
+            let i = blocks.iter().position(|&b| b == body).unwrap_or(0);
+            [i.checked_sub(COLUMNS), Some(i)]
+                .into_iter()
+                .flatten()
+                .filter_map(|j| glue.get(j))
+                .any(|&j| !scene.joint_broken(j).unwrap_or(true))
+        })
+    }
+
+    /// Upward ground impulse on the wall over the last step (N s).
+    fn push(&self) -> f64 {
+        self.world
             .contact_pairs()
             .iter()
             .filter(|pair| {
@@ -215,22 +232,27 @@ impl WreckingBall {
             })
             .flat_map(|pair| &pair.points)
             .map(|c| (c.normal_impulse * c.normal.y).abs())
-            .sum();
-        impulse / dt / (self.blocks.len() as f64 * block_mass() * 9.81)
+            .sum()
     }
 }
 
 impl Scene for WreckingBall {
     fn step(&mut self, dt: f64) -> Result<()> {
-        self.world.solver.substeps = SUBSTEPS;
-        self.world.step(dt)?;
+        self.world.solver.substeps = 1;
+        let h = dt / SUBSTEPS as f64;
+        let (mut impulse, mut events) = (0.0, Vec::new());
+        for _ in 0..SUBSTEPS {
+            self.world.step(h)?;
+            impulse += self.push();
+            events.extend(self.world.drain_joint_break_events());
+            self.watch(h)?;
+        }
         self.time += dt;
         for &joint in &self.chain {
             let (a, b) = rigid::joint_anchors(&self.world, joint)?;
             self.gap = self.gap.max((a - b).length());
         }
         let speed = self.world.scene.body_velocity(self.ball)?.linear.length();
-        let events = self.world.drain_joint_break_events();
         if self.impact.is_none() {
             let front = self.position(self.ball).x + BALL_RADIUS;
             if !events.is_empty() || front >= -BLOCK.x {
@@ -241,7 +263,8 @@ impl Scene for WreckingBall {
                     quiet_time: 0.3,
                 }))?;
             } else {
-                self.support = Some(self.support(dt));
+                let weight = self.blocks.len() as f64 * block_mass() * 9.81;
+                self.support = Some(impulse / dt / weight);
                 self.before = self.broken();
                 self.fastest = self.fastest.max(speed);
             }
@@ -278,7 +301,7 @@ impl Scene for WreckingBall {
         canvas.cuboid(
             Transform::from_translation(mast.with_y(0.1)),
             Vec3::new(0.6, 0.1, 0.5),
-            palette::GRAPHITE,
+            palette::AMBER,
         );
         canvas.ball(PIVOT, 0.09, palette::GRAPHITE);
         for (i, &link) in self.links.iter().enumerate() {
@@ -295,11 +318,13 @@ impl Scene for WreckingBall {
             };
             canvas.capsule(end(-1.0), end(1.0), LINK_RADIUS, color);
         }
-        canvas.ball(self.position(self.ball), BALL_RADIUS, palette::STEEL);
+        canvas.hero(|canvas| {
+            canvas.ball(self.position(self.ball), BALL_RADIUS, palette::VIOLET);
+        });
         let shades = [
-            palette::BRICK,
-            palette::mix(palette::BRICK, palette::SAND, 0.35),
-            palette::mix(palette::BRICK, palette::GRAPHITE, 0.25),
+            palette::CORAL,
+            palette::mix(palette::CORAL, palette::AMBER, 0.7),
+            palette::mix(palette::CORAL, palette::ROSE, 0.8),
         ];
         for (i, &block) in self.blocks.iter().enumerate() {
             let pose = self
@@ -344,6 +369,11 @@ impl Scene for WreckingBall {
                 .body_velocity(self.ball)
                 .map_or(f64::NAN, |v| v.linear.length())
         ));
+        canvas.text(self.landings.text());
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -353,12 +383,12 @@ impl Scene for WreckingBall {
                 total: self.total_energy()?,
                 scale: self.energy,
             }),
-            clearance: Some(rigid::clearance(&self.world)?),
+            clearance: self.landings.clearance(),
         })
     }
 
     fn checks(&self) -> Vec<Check> {
-        vec![
+        let mut checks = vec![
             Check::at_most(
                 "ground reaction off the weight",
                 100.0 * (self.support.unwrap_or(f64::NAN) - 1.0).abs(),
@@ -370,6 +400,8 @@ impl Scene for WreckingBall {
             Check::at_least("least load over limit at a break", self.weakest, 1.0, ""),
             Check::at_least("blocks thrown over 10 cm", self.moved() as f64, 6.0, ""),
             Check::at_most("chain joint separation", self.gap * 1e3, 1.0, "mm"),
-        ]
+        ];
+        checks.extend(self.landings.checks(8, 8));
+        checks
     }
 }

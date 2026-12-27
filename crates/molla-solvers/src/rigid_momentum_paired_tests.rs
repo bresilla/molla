@@ -1,6 +1,8 @@
 use super::*;
 use molla_core::BodyId;
-use molla_math::{Mat3, SpatialVector, Transform, Vec3};
+#[cfg(feature = "resource-counters")]
+use molla_math::SpatialVector;
+use molla_math::{Mat3, Transform, Vec3};
 use molla_sim::{BodyParams, ModelBuilder};
 
 #[test]
@@ -304,6 +306,7 @@ fn paired_momentum_articulated_response_matches_f64_transport() {
 }
 
 #[test]
+#[cfg(feature = "resource-counters")]
 #[ignore = "requires real GPU"]
 fn paired_momentum_preserves_sub_ulp_changes_and_failure_atomicity() {
     let engine = Engine::new_gpu().unwrap();

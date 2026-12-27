@@ -1,12 +1,12 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand, draw_tray};
+use crate::harness::sand::{GrainView, LAYERS, Sand, draw_tray};
 use molla_granular::{
     BodyId, Collider, DrivenWheel, GranularConfig, GranularMaterial, MaterialId, WheelReport,
 };
 
 pub const SPEC: Spec = Spec {
     name: "sand_wheel_braked",
-    about: "Wheel C of Agarwal et al. 2019 braked at their slip -0.3 under 130 N in medium sand, 2x slow motion.",
+    about: "A braked wheel rolls and slides through sand, shown at half speed.",
     look_for: "a rut behind the braked wheel and the sand it pushes ahead; half of a 0.4 m bin is simulated, mirrored at the wheel's mid-plane. At this slip the Agarwal lane gives torque 1.70 against 0.35 N m measured and 2.40 from the paper's MPM, sinkage 14.5 against 12.9 and 9.5 mm, and pull -31.9 against -38.7 and -32.5 N. The checks hold our torque and sinkage errors to the measured mean to those of the paper's MPM, with the load within 10%; the pull is shown and not checked. Torque and sinkage are as close to the experiment as the published simulation, the pull misses that by 0.6 N; a driven wheel pulls far too little in this model. None of the nine slips passes on all three; the table and the grid limits are in the granular chapter of the book.",
     view: View::Orbit {
         start: camera([0.3, 0.16, 0.0], 0.88, 3.5, 0.3),
@@ -163,7 +163,14 @@ impl Scene for WheelScene {
     fn draw(&self, canvas: &mut Canvas) {
         let (length, bin) = (f64::from(LENGTH), f64::from(HALF_BIN));
         draw_tray(canvas, (0.0, length), (0.0, bin), RIM, false, palette::TEAL);
-        self.sand.draw(canvas, f64::from(CELL), &LAYERS);
+        self.sand.draw_grains(
+            canvas,
+            GrainView {
+                colors: &LAYERS,
+                hidden: &[[1, 0]],
+                ..Default::default()
+            },
+        );
         let Some(c) = self.collider() else {
             return;
         };

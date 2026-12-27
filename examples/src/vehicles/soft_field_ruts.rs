@@ -300,11 +300,13 @@ impl Ruts {
         };
         let ring = [(0, 0), (nx - 1, 0), (nx - 1, nz - 1), (0, nz - 1)].map(|(i, k)| corner(i, k));
         let inside = 0.5 * (ring[0] + ring[2]) + Vec3::Y * 0.5 * BED;
-        for i in 0..4 {
-            let (a, b) = (ring[i], ring[(i + 1) % 4]);
-            let up = Vec3::Y * BED;
-            canvas.quad([a, b, b + up, a + up], inside, palette::STEEL);
-        }
+        let up = Vec3::Y * BED;
+        canvas.ground(|canvas| {
+            for i in 0..4 {
+                let (a, b) = (ring[i], ring[(i + 1) % 4]);
+                canvas.quad([a, b, b + up, a + up], inside, palette::STEEL);
+            }
+        });
     }
 }
 
@@ -350,8 +352,8 @@ impl Scene for Ruts {
         canvas.tile = Some(tile::VEHICLE);
         let pose = self.tractor.pose(&self.world);
         canvas.focus = Some(pose.position.with_y(0.3 + BED));
-        self.draw_field(canvas);
-        self.tractor.draw(&self.world, canvas, palette::LIME);
+        canvas.ground(|canvas| self.draw_field(canvas));
+        canvas.hero(|canvas| self.tractor.draw(&self.world, canvas, palette::LIME));
         self.raise_on_bed(canvas);
         let [v, _, w] = self.tractor.planar(&self.world);
         let [l, r] = self.sinkage();
@@ -377,6 +379,10 @@ impl Scene for Ruts {
             1e3 * self.driven_rut(),
             1e3 * self.rut_reference()
         ));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

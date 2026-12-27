@@ -71,6 +71,18 @@ substep count. Colliders and bodies act on grid nodes; `body_load(id)` is the
 mean wrench the medium exerted on a body over the last step, with torque
 about the collider centre.
 
+Grains pass through a solid thinner than about four cells: the grid holds
+them only at the nodes inside it, and a grain past its middle is let out on
+the far side. `thin_colliders()` lists the colliders and bodies under
+`HOLDING_CELLS` cells with their thickness in cells, and `set_colliders` and
+`add_body` warn about each of them once.
+
+Two bodies of sand that move towards each other stop about one cell apart,
+because both already share the grid nodes between them. The gap stays open as a
+crack, for instance where the two sides of a silo's funnel meet. Two blocks
+pressed together by gravity kept 1.0 to 1.2 cells at both 1 cm and 5 mm cells,
+so smaller cells make the gap smaller but do not close it.
+
 ## Sparse grid
 
 The grid stores only the 4x4x4 node blocks that particle stencils touch, so
@@ -108,6 +120,29 @@ Per exchange the proxy body takes the rigid body's pose and twist, the medium
 advances, and the proxy's mean load is added to the rigid body as a world
 wrench about its centre of mass for the same interval, then removed. The
 wrench goes through the persistent body force, not a host force callback.
+
+During an exchange the proxy also carries what the rest of the rigid world put
+on its body over the exchange before: the weight on its suspension, the engine
+torque, contacts with other bodies. Without it a light wheel under a heavy car
+is thrown up by the grains and put back at every exchange, which keeps the
+grains under it moving. In `make test-granular-coupling` a 0.2 kg wheel under
+a 7.8 kg sprung load rests like one body of 8 kg, with the grains below it
+moving at 0.03 mm/s, and the momentum a wheel and its load lose is the momentum
+the grains gain. Proxies are not held inside the domain box, so a vehicle can
+drive in over ground that only the rigid world knows. The `sand_drift` and
+`mud_stuck` examples drive whole cars this way.
+
+`mud_stuck` compares the torque the clay puts on the spinning rear wheels with
+two estimates. Slow wheels are taken as the drum a shear vane cuts out: the
+strength of the clay over the buried tread and sides. At full gas the torque
+that brings the mud between the lugs to the speed of the rim is added, density
+times tread width times lug height times speed squared times radius. That only
+a layer as high as the lugs is carried along is an assumption.
+Both estimates hold for a wheel pressed into clay all round. The slow one is a
+check, within 35 %. At full gas the wheels turn in the hollow they have cut, so
+that value is reported without a limit, as is the mass of mud thrown back, for
+which there is no measurement to compare with. The strength of the clay, 5 kPa,
+is chosen, not measured.
 
 ## Wheel on medium sand against Agarwal et al. 2019
 
@@ -252,6 +287,20 @@ of the wheel. The time step, the end wall, the slab width, the elastic
 stiffness, a whole-cell contact offset and the number of grains per cell
 each move pull by 1.5 N or less.
 
+How deep a body sinks depends on the cell size as long as the cells are coarse
+against it. A locked wheel 0.6 m across and 0.24 m wide that carries 150 kg on
+a 0.32 m bed of `dry_sand()` comes to rest at
+
+| cell | sinkage | cells across the tread |
+|---|---|---|
+| 5 cm | 110 mm | 4.8 |
+| 3.5 cm | 78 mm | 6.9 |
+| 2.5 cm | 78 mm | 9.6 |
+
+so the wheel needs about seven cells across its tread. In these runs a wheel
+held by its brake sinks like a locked one, and both stand still after about
+three seconds. A measured sinkage has not been compared with these.
+
 Errors grow with load. An earlier plane-strain lane, with the friction angle
 fitted on the slab to 21.75 deg, ran all nine slips at four loads. Mean
 absolute errors over the nine slips, against their MPM's (Table 5):
@@ -268,6 +317,34 @@ held at 80 N (5.1 against 4.61 mm) and ran away above 130 N (15.8 against
 13.33 mm at 150 N, 22.5 against 12.95 mm at 190 N): the measured sinkage
 stops growing above 130 N and the model's does not. The 3D bin of the lane
 above runs 130 N only.
+
+## Blade in dry sand against McKyes and Ali
+
+`sand_plough` drives an upright blade 30 cm wide through sand at 33 deg, 10 cm
+deep, with a blade friction coefficient of 0.4. The draught is compared with
+Reece's wedge equation and with the two side crescents that McKyes and Ali
+(1977) add to it. Both carry the weight of the sand piled up ahead of the blade.
+Means over four stretches of 0.3 m each, between 0.3 and 1.5 m of travel, at
+18 mm cells:
+
+| formula | friction angle | draught / formula |
+|---|---|---|
+| wide wedge, no crescents | 33 deg | 1.47 to 1.49 |
+| with crescents | 33 deg | 0.86 to 0.85 |
+| with crescents | 37.5 deg, plane strain | 0.63 |
+
+The draught lies 15 % below the lowest estimate with crescents and 37 % below
+the one at the plane-strain angle of our cone. The ratios stay the same while the
+pile grows, so the pile is not the reason. The mirror plane through the middle of
+the blade is exact for this symmetric problem, and the failure wedge ends about
+0.3 m ahead of the blade, short of the tray walls, 0.44 m beside it.
+
+The cause is not known. Two candidates remain:
+
+- Blade friction. The formula at 37.5 deg gives 46 % less when the sand uses only
+  half of the blade's friction.
+- Sand that loosens ahead of the blade. The formula is proportional to the
+  density, so this needs 15 to 37 % less density to explain the gap alone.
 
 ## Slot silo against Beverloo
 

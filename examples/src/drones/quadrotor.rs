@@ -1,3 +1,4 @@
+use super::drone_orchard::drone_asset;
 use crate::harness::prelude::*;
 use molla_sim::runtime::ColliderDesc;
 use molla_solvers::airflow::{
@@ -21,6 +22,8 @@ pub const SPEC: Spec = Spec {
 const START: Vec3 = Vec3::new(-1.8, 0.2, 0.6);
 const HOVER: Vec3 = Vec3::new(-1.8, 1.5, 0.6);
 const WAYPOINT: Vec3 = Vec3::new(0.9, 2.2, -0.4);
+/// From each target to the ball on its post, which stands beside the drone.
+const BESIDE: Vec3 = Vec3::new(0.0, 0.0, -0.9);
 const WIND: Vec3 = Vec3::new(1.0, 0.0, 0.4);
 const LIFTOFF: f64 = 0.3;
 const CRUISE: f64 = 3.3;
@@ -111,37 +114,18 @@ impl Scene for Flight {
                 0.35,
                 palette::mix(colour, palette::GRAPHITE, 0.5),
             );
-            canvas.cylinder(
-                target.with_y(0.0),
-                target - Vec3::Y * 0.3,
-                0.012,
-                palette::mix(colour, palette::GRAPHITE, 0.3),
-            );
-            canvas.ball(target, 0.06, colour);
+            let ball = target + BESIDE;
+            let post = palette::mix(colour, palette::GRAPHITE, 0.3);
+            canvas.cylinder(ball.with_y(0.0), ball.with_y(0.03), 0.12, post);
+            canvas.cylinder(ball.with_y(0.0), ball, 0.015, post);
+            canvas.ball(ball, 0.07, colour);
         }
         for pair in self.trail.windows(2) {
             canvas.capsule(pair[0], pair[1], 0.012, palette::AMBER);
         }
-        let Ok(pose) = self.drone.pose() else { return };
-        canvas.cuboid(pose, Vec3::new(0.22, 0.22, 0.2), palette::CORAL);
-        if let Ok(rotors) = self.drone.rotor_frames() {
-            for rotor in rotors {
-                let axis = rotor.rotation * Vec3::X;
-                canvas.capsule(pose.position, rotor.position, 0.03, palette::GRAPHITE);
-                canvas.cylinder(
-                    rotor.position - axis * 0.05,
-                    rotor.position + axis * 0.03,
-                    0.05,
-                    palette::STEEL,
-                );
-                canvas.cylinder(
-                    rotor.position + axis * 0.03,
-                    rotor.position + axis * 0.045,
-                    self.drone.config.rotor_radius,
-                    palette::mix(palette::IVORY, palette::STEEL, 0.4),
-                );
-            }
-        }
+        canvas
+            .triangles
+            .extend(drone_asset::flying(&self.drone, palette::CORAL));
         let at = self.position();
         let target = self.reference().map_or(Vec3::NAN, |r| r.position);
         canvas.text(format!("altitude         {:7.3} m", at.y));
@@ -149,12 +133,12 @@ impl Scene for Flight {
             "tracking error   {:7.1} mm",
             at.distance(target) * 1e3
         ));
-        canvas.text(format!(
-            "wind             ({:.1}, {:.1}, {:.1}) m/s",
-            WIND.x, WIND.y, WIND.z
-        ));
+        canvas.text(format!("wind             {:7.1} m/s", WIND.length()));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.drone.world.row_totals())
+    }
     fn sample(&self) -> Result<Sample> {
         let pose = self.drone.pose()?;
         let velocity = self.drone.velocity()?;

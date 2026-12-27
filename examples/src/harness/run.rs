@@ -2,12 +2,15 @@
 
 use super::checks::{Check, Monitor, Sample};
 use super::follow::{CameraPath, Operator};
-use super::framing::{Framing, Subject, Tally};
-use super::look::{self, Canvas, Studio};
+use super::framing::{Shot, Subject, Tally};
+use super::look::{self, Canvas, Caption, Moment, Studio};
 use super::{Result, Spec};
 use crate::render::draw::Camera;
 use crate::render::video_capture::{Capture, FPS};
 use eframe::egui;
+use molla_math::Vec3;
+use molla_solvers::RowTotals;
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +22,8 @@ use std::time::{Duration, Instant};
 /// scenes, counted from the moment the scene's build returns.
 pub const BUDGET: f64 = 300.0;
 
-/// Default wall-time budget of a scene's build (s), cold pipeline compiles included.
+/// Default budget of a scene's build (s): process CPU time, or wall time for GPU scenes, cold
+/// pipeline compiles included.
 pub const BUILD_BUDGET: f64 = 600.0;
 
 /// Default wall time a CPU-budgeted run may take, as a multiple of its budget, before it halts
@@ -56,9 +60,33 @@ pub struct Outcome {
     pub wall: f64,
     pub halted: Option<String>,
     pub checks: Vec<Check>,
+    /// Line about the constraint solves of a rigid world.
+    pub solves: Option<String>,
+    /// Samples for the left and the right ear.
+    pub sound: Vec<[f32; 2]>,
 }
 
 impl Outcome {
+    /// Writes the sound as a WAV file of 16 bits.
+    pub fn write_sound(&self, path: &Path) -> Result<()> {
+        let rate = crate::engines::sound::RATE;
+        let bytes = 4 * self.sound.len() as u32;
+        let mut file = b"RIFF".to_vec();
+        file.extend((36 + bytes).to_le_bytes());
+        file.extend(b"WAVEfmt ");
+        file.extend(16_u32.to_le_bytes());
+        file.extend([1_u16, 2].map(u16::to_le_bytes).concat());
+        file.extend([rate, 4 * rate].map(u32::to_le_bytes).concat());
+        file.extend([4_u16, 16].map(u16::to_le_bytes).concat());
+        file.extend(b"data");
+        file.extend(bytes.to_le_bytes());
+        for v in self.sound.iter().flatten() {
+            file.extend(((32767.0 * v) as i16).to_le_bytes());
+        }
+        std::fs::write(path, file)?;
+        Ok(())
+    }
+
     pub fn pass(&self) -> bool {
         self.checks.iter().all(Check::pass)
     }
@@ -97,8 +125,14 @@ impl Outcome {
         for check in &self.checks {
             println!("    {}", check.line());
         }
+        if let Some(solves) = &self.solves {
+            println!("    solver: {solves}");
+        }
     }
 }
+
+/// Video frames for which panels and values stay the same under an afterglow.
+const HELD: usize = 6;
 
 /// What the stepping thread reports to the run.
 enum Event {
@@ -107,9 +141,13 @@ enum Event {
         canvas: Option<Box<Canvas>>,
         sample: Sample,
         simulated: f64,
+        /// Simulated time shown in the picture, and whether the video frame is complete.
+        clock: f64,
+        last: bool,
     },
     Halted(String),
-    Checks(Vec<Check>),
+    /// Checks, constraint solves and the sound of the film.
+    Checks(Vec<Check>, Option<RowTotals>, Vec<[f32; 2]>),
     Failed(String),
 }
 
@@ -128,43 +166,78 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
         return;
     }
     let mut simulated = 0.0;
-    for i in 0..frames {
-        if i > 0 {
-            if stop.load(Ordering::Relaxed) {
-                return;
-            }
-            let dt = dt / scene.slowdown();
-            if let Err(error) = scene.step(dt) {
-                let reason = format!("step error at t = {simulated:.3} s: {error}");
-                let _ = tx.send(Event::Halted(reason));
-                break;
-            }
-            simulated += dt;
-        }
-        let sample = match scene.sample() {
-            Ok(sample) => sample,
-            Err(error) => {
-                let _ = tx.send(Event::Failed(error.to_string()));
-                return;
+    let mut ends = Vec::new();
+    let mut shown: Option<(Vec<String>, Vec<super::panel::Panel>)> = None;
+    'film: for i in 0..frames {
+        let (count, dt) = match i {
+            0 => (1, 0.0),
+            _ => {
+                let count = scene.moments().max(1);
+                (count, dt / scene.slowdown() / count as f64)
             }
         };
-        let canvas = draw.then(|| {
-            let mut canvas = Canvas::default();
-            scene.draw(&mut canvas);
-            Box::new(canvas)
-        });
-        if tx
-            .send(Event::Frame {
+        let mut clock = simulated;
+        let afterglow = scene.afterglow();
+        if afterglow <= 0.0 || i % HELD == 0 {
+            shown = None;
+        }
+        for index in 0..count {
+            if i > 0 {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                if let Err(error) = scene.step(dt) {
+                    let reason = format!("step error at t = {simulated:.3} s: {error}");
+                    let _ = tx.send(Event::Halted(reason));
+                    break 'film;
+                }
+                simulated += dt;
+            }
+            if index == 0 {
+                clock = simulated;
+            }
+            let sample = match scene.sample() {
+                Ok(sample) => sample,
+                Err(error) => {
+                    let _ = tx.send(Event::Failed(error.to_string()));
+                    return;
+                }
+            };
+            let moment = Moment { index, count };
+            let canvas = draw.then(|| {
+                let mut canvas = Canvas {
+                    moment,
+                    afterglow,
+                    repeats: shown.is_some(),
+                    ..Default::default()
+                };
+                scene.draw(&mut canvas);
+                if count > 1 || afterglow > 0.0 {
+                    let (hud, panels) =
+                        shown.get_or_insert_with(|| (canvas.hud.clone(), canvas.panels.clone()));
+                    canvas.hud = hud.clone();
+                    canvas.panels = panels.clone();
+                }
+                Box::new(canvas)
+            });
+            let event = Event::Frame {
                 canvas,
                 sample,
                 simulated,
-            })
-            .is_err()
-        {
-            return;
+                clock,
+                last: moment.last(),
+            };
+            if tx.send(event).is_err() {
+                return;
+            }
         }
+        ends.push(simulated);
     }
-    let _ = tx.send(Event::Checks(scene.checks()));
+    let _ = tx.send(Event::Checks(
+        scene.checks(),
+        scene.rows(),
+        scene.sound(&ends),
+    ));
 }
 
 /// The stepping thread of one run and the channel it reports on.
@@ -216,8 +289,9 @@ impl Drop for Stepper {
 /// missing frame. The budget counts process CPU time, so box load does not change the result;
 /// GPU scenes count wall time, which also covers their GPU waits. A CPU-budgeted run still halts
 /// after `spec.limits.backstop` budgets of wall.
-/// These clocks start when the scene's build returns; the build has its own wall-time budget,
-/// `spec.limits.build_budget`, and a build past it fails the run before the first frame.
+/// These clocks start when the scene's build returns; the build has its own budget,
+/// `spec.limits.build_budget`, on the same kind of clock, and a build past it fails the run
+/// before the first frame.
 /// However the run ends, it returns once the stepping thread has finished its frame and
 /// dropped the scene, waiting at most [`STOP_GRACE`].
 fn drive(
@@ -228,11 +302,6 @@ fn drive(
     draw: bool,
 ) -> Result<Outcome> {
     let launched = (Instant::now(), cpu_seconds());
-    let (clock, backstop) = if spec.gpu {
-        ("wall", budget)
-    } else {
-        ("CPU", spec.limits.backstop * budget)
-    };
     let since =
         |(start, cpu0): (Instant, f64)| (cpu_seconds() - cpu0, start.elapsed().as_secs_f64());
     let mut build: Option<(f64, f64)> = None;
@@ -256,34 +325,31 @@ fn drive(
     let mut shown = 0;
     let mut last: Option<Box<Canvas>> = None;
     let mut scene_checks = None;
+    let mut rows = None;
+    let mut sound = Vec::new();
     loop {
-        let (over, left) = match stepping {
-            None => {
-                let wall = since(launched).1;
-                let over = (wall >= spec.limits.build_budget).then(|| {
-                    format!(
-                        "build budget {:.0} s wall spent before the first frame",
-                        spec.limits.build_budget
-                    )
-                });
-                (over, spec.limits.build_budget - wall)
-            }
-            Some(from) => {
-                let (cpu, wall) = since(from);
-                let used = if spec.gpu { wall } else { cpu };
-                let limit = if used >= budget {
-                    Some(format!("{clock} budget {budget:.0} s"))
-                } else if wall >= backstop {
-                    Some(format!("wall backstop {backstop:.0} s"))
-                } else {
-                    None
-                };
-                let over = limit.map(|limit| format!("{limit} spent at t = {simulated:.3} s"));
-                (over, (budget - used).min(backstop - wall))
-            }
+        let (phase, budget, (cpu, wall)) = match stepping {
+            None => ("build ", spec.limits.build_budget, since(launched)),
+            Some(from) => ("", budget, since(from)),
         };
-        if over.is_some() {
-            halted = over;
+        let (clock, used, backstop) = if spec.gpu {
+            ("wall", wall, budget)
+        } else {
+            ("CPU", cpu, spec.limits.backstop * budget)
+        };
+        let limit = if used >= budget {
+            Some(format!("{clock} {phase}budget {budget:.0} s"))
+        } else if wall >= backstop {
+            Some(format!("wall {phase}backstop {backstop:.0} s"))
+        } else {
+            None
+        };
+        let left = (budget - used).min(backstop - wall);
+        if let Some(limit) = limit {
+            halted = Some(match stepping {
+                None => format!("{limit} spent before the first frame"),
+                Some(_) => format!("{limit} spent at t = {simulated:.3} s"),
+            });
             break;
         }
         match stepper
@@ -298,18 +364,20 @@ fn drive(
                 canvas,
                 sample,
                 simulated: time,
+                clock,
+                last: complete,
             }) => {
                 monitor.record(&sample);
                 simulated = time;
                 if let Some(canvas) = canvas {
-                    frame(canvas.duplicate(), shown as f64 * dt, simulated)?;
+                    frame(canvas.duplicate(), shown as f64 * dt, clock)?;
                     last = Some(canvas);
                 }
-                shown += 1;
+                shown += usize::from(complete);
             }
             Ok(Event::Halted(reason)) => halted = Some(reason),
-            Ok(Event::Checks(checks)) => {
-                scene_checks = Some(checks);
+            Ok(Event::Checks(checks, solved, track)) => {
+                (scene_checks, rows, sound) = (Some(checks), solved, track);
                 break;
             }
             Ok(Event::Failed(error)) => return Err(error.into()),
@@ -332,6 +400,7 @@ fn drive(
     if let (Some(reason), Some(last)) = (&halted, &last) {
         for i in shown..frames {
             let mut canvas = last.duplicate();
+            canvas.moment = Moment::default();
             canvas.text(format!("HALTED: {reason}"));
             frame(canvas, i as f64 * dt, simulated)?;
         }
@@ -351,6 +420,11 @@ fn drive(
         Some(scene_checks) => checks.extend(scene_checks),
         None => checks.push(Check::at_least("scene checks evaluated", 0.0, 1.0, "")),
     }
+    let solves = rows.filter(|rows| rows.steps > 0).map(|rows| {
+        let (held, line) = super::checks::solves(&rows);
+        checks.extend(held);
+        line
+    });
     Ok(Outcome {
         frames,
         seconds: simulated,
@@ -360,6 +434,8 @@ fn drive(
         wall,
         halted,
         checks,
+        solves,
+        sound,
     })
 }
 
@@ -374,39 +450,76 @@ fn setup(spec: &Spec, canvas: &Canvas, seconds: f64) -> Studio {
     Studio::for_view(&camera)
 }
 
-/// Render one frame of `spec` into `capture` and measure its framing.
+/// Render one frame into `capture` and measure its framing.
 fn render(
     capture: &mut Capture,
-    spec: &Spec,
+    caption: &mut Caption,
     camera: &Camera,
     canvas: Canvas,
     time: f64,
     setup: Studio,
     still: Option<&Path>,
-) -> Result<Framing> {
-    let subject = Subject::of(camera, &canvas);
-    let mut boxes = Vec::new();
-    let title = look::plain_title(spec.name);
+) -> Result<Option<Shot>> {
+    // The first moment stands for the framing of the whole video frame.
+    let first = canvas.moment.index == 0;
+    let subject = first.then(|| Subject::of(camera, &canvas));
+    let hero = first.then(|| Subject::hero(camera, &canvas)).flatten();
+    let sharp = RefCell::default();
+    let complete = canvas.moment.last().then_some(canvas.afterglow);
+    let [w, h] = [1920.0, 1080.0];
+    let texts = if canvas.panels.is_empty() {
+        egui::Rect::from_min_max(egui::pos2(w - 320.0, h - 60.0), egui::pos2(w, h))
+    } else {
+        egui::Rect::from_min_max(egui::pos2(0.5 * w, 0.0), egui::pos2(w, h))
+    };
     let mut canvas = Some(canvas);
-    capture.frame(
+    capture.expose(
         |ui| {
             let canvas = canvas.take().unwrap_or_default();
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show_inside(ui, |ui| {
-                    boxes = look::paint(ui, &title, spec.about, camera, canvas, time, setup);
+                    let mut boxes = look::paint(ui, caption, camera, canvas, time, setup);
+                    boxes.push(texts);
+                    sharp.replace(boxes);
                 });
         },
         still,
+        complete,
+        &sharp,
     )?;
-    Ok(subject.framing(&boxes))
+    let mut boxes = sharp.into_inner();
+    boxes.pop();
+    Ok(subject.map(|subject| Shot {
+        all: subject.framing(&boxes),
+        hero: hero.map(|hero| hero.framing(&boxes)),
+    }))
+}
+
+/// Camera while a video frame is exposed: it moves along with what it follows, nothing else.
+#[derive(Default)]
+struct Shutter(Option<(Camera, Option<Vec3>)>);
+
+impl Shutter {
+    /// Camera of a moment; the first of each frame takes the one of `next`.
+    fn camera(&mut self, canvas: &Canvas, next: impl FnOnce() -> Camera) -> Camera {
+        if let (Some((mut camera, from)), 1..) = (self.0, canvas.moment.index) {
+            if let (Some(from), Some(to)) = (from, canvas.focus) {
+                camera.target += to - from;
+            }
+            return camera;
+        }
+        let camera = next();
+        self.0 = Some((camera, canvas.focus));
+        camera
+    }
 }
 
 /// One drawn frame, its time in the video and the time its clock shows.
 type Drawn = (Canvas, f64, f64);
 
-/// Passes frames on in order. The first waits for the second and shows its panels when it has
-/// none itself, so the picture is split the same way from the start.
+/// Passes frames on in order. The first waits for the second, shows its panels when it has
+/// none itself and keeps room for its values, so the picture is laid out the same from the start.
 #[derive(Default)]
 struct Lead {
     first: Option<Drawn>,
@@ -424,10 +537,11 @@ impl Lead {
             self.first = Some(frame);
             return Ok(());
         }
-        if let Some(first) = &mut self.first
-            && first.0.panels.is_empty()
-        {
-            first.0.panels = frame.0.panels.clone();
+        if let Some((first, ..)) = &mut self.first {
+            if first.panels.is_empty() {
+                first.panels = frame.0.panels.clone();
+            }
+            first.reserve(frame.0.hud.clone());
         }
         self.finish(shoot)?;
         shoot(frame.0, frame.1, frame.2)
@@ -442,7 +556,63 @@ impl Lead {
     }
 }
 
-/// Record `spec` to `path`, the camera `zoom_out` times farther than the scene view, print how
+/// Sizes of the value panel over a recording, each with the time from which it held.
+#[derive(Default)]
+struct PanelSizes(Vec<(f64, [f32; 2])>);
+
+impl PanelSizes {
+    fn add(&mut self, time: f64, size: [f32; 2]) {
+        if self.0.last().is_none_or(|(_, last)| *last != size) {
+            self.0.push((time, size));
+        }
+    }
+
+    /// When and to what width and height the panel grew, if it did.
+    fn report(&self) -> Option<String> {
+        let times: Vec<String> = self
+            .0
+            .iter()
+            .skip(1)
+            .map(|(t, [w, h])| format!("at {t:.2} s to {w:.0} x {h:.0} px"))
+            .collect();
+        (!times.is_empty()).then(|| {
+            format!(
+                "VALUE PANEL grows {}; reserve its longest lines",
+                times.join(", ")
+            )
+        })
+    }
+}
+
+/// Lays the sound of a run under its film, which starts at the time `from`. Fails when the track
+/// is silent or the film ends up without one.
+fn lay_sound(path: &Path, outcome: &Outcome, from: f64) -> Result<()> {
+    let peak = outcome.sound.iter().flatten();
+    let peak = peak.fold(0.0_f32, |most, v| most.max(v.abs()));
+    if peak < 1e-3 {
+        return Err(format!("the sound of {} is silent", path.display()).into());
+    }
+    let (track, joined) = (path.with_extension("wav"), path.with_extension("sound.mp4"));
+    outcome.write_sound(&track)?;
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y", "-i"])
+        .arg(path)
+        .args(["-ss", &from.to_string(), "-i"])
+        .arg(&track)
+        .args(["-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac"])
+        .args(["-b:a", "160k", "-movflags", "+faststart"])
+        .arg(&joined)
+        .status()?;
+    std::fs::remove_file(track)?;
+    if !status.success() {
+        return Err(format!("no sound could be laid under {}", path.display()).into());
+    }
+    std::fs::rename(joined, path)?;
+    println!("    sound laid, peak {:.1} dB", 20.0 * peak.log10());
+    Ok(())
+}
+
+/// Record `spec` to `path` from the time `from` on, the camera `zoom_out` times farther than the scene view, print how
 /// much of the picture the subject fills, and write `path.txt` with the description and verify
 /// numbers.
 pub fn record(
@@ -450,21 +620,42 @@ pub fn record(
     path: &Path,
     seconds: f64,
     budget: f64,
+    from: f64,
     zoom_out: f64,
 ) -> Result<Outcome> {
     let mut capture = Capture::new_with_title(path, &format!("molla examples | {}", spec.name))?;
+    let mut caption = Caption::new(look::plain_title(spec.name), spec.about);
     let mut tally = Tally::default();
     let mut rendering = Duration::ZERO;
     let mut studio = None;
     let mut operator = Operator::default();
+    let mut sizes = PanelSizes::default();
     let mut path_seen = CameraPath::new(1.0 / f64::from(FPS));
+    let mut shutter = Shutter::default();
     let mut shoot = |canvas: Canvas, time: f64, clock: f64| -> Result<()> {
-        let camera = operator.camera(spec, &canvas, time, zoom_out);
-        path_seen.add(&camera);
+        if time < from {
+            return Ok(());
+        }
+        let camera = shutter.camera(&canvas, || {
+            let camera = operator.camera(spec, &canvas, time, zoom_out);
+            path_seen.add(&camera);
+            camera
+        });
         let setup = *studio.get_or_insert_with(|| setup(spec, &canvas, seconds));
         let start = Instant::now();
-        let framing = render(&mut capture, spec, &camera, canvas, clock, setup, None)?;
-        tally.add(time, framing);
+        let framing = render(
+            &mut capture,
+            &mut caption,
+            &camera,
+            canvas,
+            clock,
+            setup,
+            None,
+        )?;
+        if let Some(framing) = framing {
+            tally.add(time, framing);
+            sizes.add(time, caption.panel_size());
+        }
         rendering += start.elapsed();
         Ok(())
     };
@@ -487,16 +678,26 @@ pub fn record(
     );
     println!("    {}", tally.report());
     println!("    {}", path_seen.report());
+    if let Some(growth) = sizes.report() {
+        println!("    {growth}");
+    }
     std::fs::remove_file(path.with_extension("ffmpeg.log"))?;
+    if !outcome.sound.is_empty() {
+        lay_sound(path, &outcome, from)?;
+    }
     let numbers: Vec<String> = outcome.checks.iter().map(Check::short).collect();
     let halted = outcome
         .halted
         .as_ref()
         .map_or(String::new(), |reason| format!(" Halted: {reason}."));
+    let solves = outcome
+        .solves
+        .as_ref()
+        .map_or(String::new(), |line| format!(" Solver: {line}."));
     std::fs::write(
         path.with_extension("txt"),
         format!(
-            "{}\nLook for: {} Verify ({}): {}.{halted}\n",
+            "{}\nLook for: {} Verify ({}): {}.{halted}{solves}\n",
             spec.about,
             spec.look_for,
             if outcome.pass() { "PASS" } else { "FAIL" },
@@ -514,38 +715,104 @@ pub fn still(
     at: f64,
     budget: f64,
     zoom_out: f64,
-) -> Result<Framing> {
-    let mut last = None;
+) -> Result<Shot> {
+    let mut last: Vec<(Canvas, f64, Camera)> = Vec::new();
+    let mut before = Vec::new();
+    let mut shutter = Shutter::default();
     let mut operator = Operator::default();
     let keep = |canvas: Canvas, time: f64, clock: f64| {
-        let camera = operator.camera(spec, &canvas, time, zoom_out);
-        last = Some((canvas, clock, camera));
+        let camera = shutter.camera(&canvas, || operator.camera(spec, &canvas, time, zoom_out));
+        if canvas.moment.index == 0 {
+            before = std::mem::take(&mut last);
+        }
+        last.push((canvas, clock, camera));
         Ok(())
     };
     let outcome = drive(spec, at + 1.0 / f64::from(FPS), budget, keep, true)?;
     if let Some(reason) = outcome.halted {
         return Err(reason.into());
     }
-    let (canvas, clock, camera) = last.ok_or("the scene drew no frame")?;
-    let setup = setup(spec, &canvas, spec.seconds);
+    if last
+        .first()
+        .is_none_or(|(canvas, ..)| canvas.afterglow <= 0.0)
+    {
+        before.clear();
+    }
+    let (first, ..) = last.first().ok_or("the scene drew no frame")?;
+    let setup = setup(spec, first, spec.seconds);
     let mut capture = Capture::stills()?;
-    let framing = render(
-        &mut capture,
-        spec,
-        &camera,
-        canvas,
-        clock,
-        setup,
-        Some(path),
-    )?;
+    let mut caption = Caption::new(look::plain_title(spec.name), spec.about);
+    let mut framing = None;
+    let old = before.len();
+    for (i, (canvas, clock, camera)) in before.into_iter().chain(last).enumerate() {
+        let path = (i >= old && canvas.moment.last()).then_some(path);
+        let shot = render(
+            &mut capture,
+            &mut caption,
+            &camera,
+            canvas,
+            clock,
+            setup,
+            path,
+        )?;
+        framing = framing.or(shot);
+    }
     capture.finish()?;
-    Ok(framing)
+    framing.ok_or_else(|| "the scene drew no frame".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::harness::prelude::*;
+
+    #[test]
+    fn a_film_gets_its_sound_and_silence_is_an_error() {
+        let film = std::env::temp_dir().join(format!("molla_sound_{}.mp4", std::process::id()));
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"])
+            .args(["color=s=64x64:d=1", "-pix_fmt", "yuv420p"])
+            .arg(&film)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let run = |level: f32| Outcome {
+            frames: 30,
+            seconds: 1.0,
+            build_cpu: 0.0,
+            build_wall: 0.0,
+            cpu: 0.0,
+            wall: 0.0,
+            halted: None,
+            checks: Vec::new(),
+            solves: None,
+            sound: (0..48_000)
+                .map(|i| [level * (0.05 * i as f32).sin(); 2])
+                .collect(),
+        };
+        assert!(lay_sound(&film, &run(0.0), 0.0).is_err());
+        assert!(lay_sound(&film.with_extension("none"), &run(0.5), 0.0).is_err());
+        lay_sound(&film, &run(0.5), 0.0).unwrap();
+        let bytes = std::fs::read(&film).unwrap();
+        assert!(bytes.windows(4).any(|w| w == b"mp4a"));
+        std::fs::remove_file(film).unwrap();
+    }
+
+    #[test]
+    fn the_camera_moves_with_its_subject_during_an_exposure() {
+        let mut shutter = Shutter::default();
+        let start = crate::harness::camera([1.0, 0.0, 0.0], 5.0, 0.0, 0.0);
+        let mut seen = Vec::new();
+        for (index, x) in [(0, 1.0), (1, 1.5), (2, 2.0), (0, 2.5)] {
+            let canvas = Canvas {
+                focus: Some(Vec3::X * x),
+                moment: Moment { index, count: 3 },
+                ..Default::default()
+            };
+            seen.push(shutter.camera(&canvas, || start).target.x);
+        }
+        assert_eq!(seen, [1.0, 1.5, 2.0, 1.0]);
+    }
 
     /// Numbers of panels and times of the frames that come out for frames with `counts` panels.
     fn led(counts: &[usize]) -> Vec<(usize, f64)> {
@@ -564,6 +831,55 @@ mod tests {
         }
         lead.finish(&mut shoot).unwrap();
         out
+    }
+
+    /// The report on a film whose value panel shows these lines, one set a frame.
+    fn sizes_of(frames: &[&[&str]]) -> Option<String> {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+        let mut caption = Caption::new("Title", "What it shows");
+        let mut sizes = PanelSizes::default();
+        for (i, lines) in frames.iter().enumerate() {
+            let hud: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                look::overlay(ui.painter(), screen, &mut caption, &hud, &[], 0.0);
+            });
+            sizes.add(i as f64, caption.panel_size());
+        }
+        sizes.report()
+    }
+
+    #[test]
+    fn a_growing_value_panel_is_reported_with_its_times() {
+        let (short, long) = ("speed 1 m/s", "speed 1 m/s, far too long for the panel");
+        assert_eq!(sizes_of(&[&[short, long], &[short], &[long]]), None);
+        let report = sizes_of(&[&[short], &[short], &[long], &[short], &[short, short]]).unwrap();
+        assert!(
+            report.starts_with("VALUE PANEL grows at 2.00 s to "),
+            "{report}"
+        );
+        assert!(report.contains(", at 4.00 s to "), "{report}");
+        assert_eq!(report.matches(" px").count(), 2, "{report}");
+    }
+
+    #[test]
+    fn the_first_frame_keeps_room_for_the_values_of_the_second() {
+        let mut lead = Lead::default();
+        let mut room = Vec::new();
+        let mut shoot = |canvas: Canvas, _: f64, _: f64| {
+            room.push(canvas.reserved);
+            Ok(())
+        };
+        for hud in ["short", "a longer line"] {
+            let mut canvas = Canvas::default();
+            canvas.text(hud);
+            lead.pass((canvas, 0.0, 0.0), &mut shoot).unwrap();
+        }
+        assert_eq!(room, [vec![vec!["a longer line".to_string()]], vec![]]);
     }
 
     #[test]
@@ -721,6 +1037,38 @@ mod tests {
         ..GPU_SLOW_BUILD
     };
 
+    /// A build of 0.4 s of CPU time with half of that as its budget.
+    const BUSY_BUILD: Spec = Spec {
+        name: "busy build",
+        limits: Limits {
+            build_budget: 0.2,
+            ..PATIENT
+        },
+        ..SLOW_BUILD
+    };
+
+    /// A build that sleeps past its CPU budget without using it.
+    const SLEEPING_BUILD: Spec = Spec {
+        name: "sleeping build",
+        gpu: false,
+        limits: Limits {
+            build_budget: 0.2,
+            ..PATIENT
+        },
+        ..GPU_SLOW_BUILD
+    };
+
+    /// A sleeping build whose backstop is one budget of wall.
+    const BLOCKED_BUILD: Spec = Spec {
+        name: "blocked build",
+        limits: Limits {
+            build_budget: 0.2,
+            backstop: 1.0,
+            ..Limits::DEFAULT
+        },
+        ..SLEEPING_BUILD
+    };
+
     /// True in a child process that runs `test` alone, so no other test's CPU time lands in a
     /// budget; outside it, runs that child, asserts it passed and returns false.
     fn in_child(test: &str) -> bool {
@@ -747,8 +1095,8 @@ mod tests {
     }
 
     #[test]
-    fn builds_have_their_own_wall_budget() {
-        if !in_child("builds_have_their_own_wall_budget") {
+    fn builds_have_their_own_budget() {
+        if !in_child("builds_have_their_own_budget") {
             return;
         }
         let halted = |o: &Outcome| o.halted.clone().unwrap_or_default();
@@ -768,6 +1116,26 @@ mod tests {
         assert!(overdue.build_wall >= 0.2 && overdue.build_wall < 0.4);
         let named = |c: &&Check| c.line().contains("build finished in budget");
         assert!(overdue.checks.iter().find(named).is_some_and(|c| !c.pass()));
+    }
+
+    #[test]
+    fn build_budgets_count_cpu_time_and_gpu_builds_wall_time() {
+        if !in_child("build_budgets_count_cpu_time_and_gpu_builds_wall_time") {
+            return;
+        }
+        let run = |spec| {
+            let outcome = verify(spec, 1.0, BUDGET).unwrap();
+            (outcome.pass(), outcome.halted.unwrap_or_default())
+        };
+        assert_eq!(run(&SLEEPING_BUILD), (true, String::new()));
+        for (spec, limit) in [
+            (&BUSY_BUILD, "CPU build budget"),
+            (&BLOCKED_BUILD, "wall build backstop"),
+            (&OVERDUE_BUILD, "wall build budget"),
+        ] {
+            let (pass, halted) = run(spec);
+            assert!(!pass && halted.contains(limit), "{}: {halted}", spec.name);
+        }
     }
 
     #[test]

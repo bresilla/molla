@@ -380,7 +380,7 @@ impl Scene for ConvexPile {
     fn draw(&self, canvas: &mut Canvas) {
         for (i, (pose, half)) in bin_walls().into_iter().enumerate() {
             if i != 3 {
-                canvas.cuboid(pose, half, palette::mix(palette::SAND, palette::STEEL, 0.4));
+                canvas.cuboid(pose, half, palette::SKY);
             }
         }
         let front = BIN.z + WALL;
@@ -410,7 +410,7 @@ impl Scene for ConvexPile {
             }
         }
         canvas.text(format!(
-            "{} solids of {} convex pieces",
+            "{:2} solids of {:3} convex pieces",
             self.bodies.len(),
             self.pieces()
         ));
@@ -419,6 +419,10 @@ impl Scene for ConvexPile {
             "deepest overlap  {:7.3} mm",
             self.settled_overlap * 1e3
         ));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

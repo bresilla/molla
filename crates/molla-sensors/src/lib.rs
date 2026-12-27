@@ -142,6 +142,8 @@ pub use texture::{
     LidarReflectivity, ShapeTexture, Texture, TextureFilter, TexturePixels, TextureSampler,
     TextureWrap, luminance, primitive_uv, triangle_uv,
 };
+pub mod weather;
+pub use weather::{LaserOptics, LaserReturn, Polarization, Weather, WeatherLaser};
 #[cfg(feature = "gpu")]
 pub mod sensor_storage;
 #[cfg(feature = "gpu")]

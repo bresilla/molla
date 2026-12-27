@@ -13,7 +13,7 @@ pub const SPEC: Spec = Spec {
         start: camera([-0.04, 0.20, 0.04], 1.95, 0.60, 0.44),
         rate: 0.014,
     },
-    seconds: 20.0,
+    seconds: 24.5,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -32,19 +32,12 @@ const SQUEEZE: f64 = 12.0;
 const OPEN: f64 = 0.046;
 const LIFT: f64 = 0.17;
 /// Tool moves of one pick (s): above the box, down, close, up, over the bin, down, open, up.
-const TIMES: [f64; 8] = [0.72, 0.36, 0.20, 0.34, 0.86, 0.26, 0.14, 0.24];
+const TIMES: [f64; 8] = [1.60, 0.42, 0.20, 0.38, 1.50, 0.30, 0.16, 0.28];
 const FIRST: f64 = 0.15;
 /// Where along the belt the pads close (m).
 const PICK_X: f64 = 0.0;
 /// Colour of each box in arrival order, as a bin index, and its yaw on the belt.
-const BOXES: [(usize, f64); 6] = [
-    (1, 0.20),
-    (0, -0.25),
-    (2, 0.10),
-    (0, 0.30),
-    (1, -0.15),
-    (2, 0.22),
-];
+const BOXES: [(usize, f64); 5] = [(1, 0.20), (0, -0.25), (2, 0.10), (0, 0.30), (1, -0.15)];
 const BINS: [f64; 3] = [-0.34, 0.0, 0.34];
 const BIN_Z: f64 = -0.44;
 const BIN_HALF: Vec3 = Vec3::new(0.135, 0.055, 0.105);
@@ -368,6 +361,10 @@ impl Scene for Cell {
             "aim error       {:5.2} mm at worst",
             1e3 * self.aim
         ));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

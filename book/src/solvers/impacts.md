@@ -194,9 +194,9 @@ substep from the integrator's end state and are corrected by the resting rows
 (joints, limits, distance ties and contact friction), together with every
 other articulation. The impact's restitution is lost, and the contact gets no
 normal response on that substep: contact normals are springs, outside the
-resting rows. Each such substep, and each whose projection moves nothing, is
-counted in
-`RowSolveStats::stalled_impacts` (`RigidWorld::row_stats()`).
+resting rows. Each such substep is
+counted in `RowSolveStats::stalled_impacts` (`RigidWorld::row_stats()`), and the step does not
+count as converged. `stalled_moves` counts the substeps whose projection moves nothing.
 
 ## Stalls above `1e-4` on tall stacks
 

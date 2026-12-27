@@ -321,10 +321,324 @@ fn terrain_color(base: Color32, i: u32, j: u32, half: usize, p: &[Vec3; 3]) -> C
     Color32::from_rgb(s(base.r()), s(base.g()), s(base.b()))
 }
 
+/// Largest value of the concave `f` on the segment from `a` to `b`.
+fn deepest_on(a: Vec3, b: Vec3, f: impl Fn(Vec3) -> Real) -> Real {
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..40 {
+        let (m1, m2) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+        if f(a.lerp(b, m1)) < f(a.lerp(b, m2)) {
+            lo = m1;
+        } else {
+            hi = m2;
+        }
+    }
+    f(a.lerp(b, 0.5 * (lo + hi))).max(f(a)).max(f(b))
+}
+
+/// Distance from `p` to the closest point of triangle `t`.
+fn triangle_distance(p: Vec3, t: [Vec3; 3]) -> Real {
+    let [a, b, c] = t;
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return ap.length();
+    }
+    let bp = p - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return bp.length();
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return (p - (a + ab * (d1 / (d1 - d3)))).length();
+    }
+    let cp = p - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return cp.length();
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return (p - (a + ac * (d2 / (d2 - d6)))).length();
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (p - (b + (c - b) * w)).length();
+    }
+    let scale = 1.0 / (va + vb + vc);
+    (p - (a + ab * (vb * scale) + ac * (vc * scale))).length()
+}
+
+/// Distance from `p` to the closest point of the segment from `a` to `b`.
+fn segment_distance(p: Vec3, a: Vec3, b: Vec3) -> Real {
+    let ab = b - a;
+    let t = ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
+    (p - (a + ab * t)).length()
+}
+
+/// A piece's surface for overlap measurement, in body coordinates: the vertices and
+/// edges that, swept by `radius`, bound the shape, and the face planes of a box or hull.
+struct Surface {
+    points: Vec<Vec3>,
+    edges: Vec<[Vec3; 2]>,
+    radius: Real,
+    bound: Real,
+    planes: Vec<(Vec3, Real)>,
+}
+
+impl Surface {
+    fn new(geometry: &Geometry) -> Self {
+        let mut surface = Self {
+            points: Vec::new(),
+            edges: Vec::new(),
+            radius: 0.0,
+            bound: 0.0,
+            planes: Vec::new(),
+        };
+        match geometry {
+            Geometry::Sphere(r) => {
+                surface.points.push(Vec3::ZERO);
+                surface.radius = *r;
+            }
+            Geometry::Capsule(h, r) => {
+                surface.edges.push([Vec3::NEG_Y * *h, Vec3::Y * *h]);
+                surface.radius = *r;
+            }
+            Geometry::Box(half) => {
+                let corner = |k: usize| {
+                    let s = |bit: usize| if k >> bit & 1 == 1 { 1.0 } else { -1.0 };
+                    Vec3::new(s(0) * half.x, s(1) * half.y, s(2) * half.z)
+                };
+                surface.points = (0..8).map(corner).collect();
+                for (axis, extent) in [(Vec3::X, half.x), (Vec3::Y, half.y), (Vec3::Z, half.z)] {
+                    surface.planes.extend([(axis, extent), (-axis, extent)]);
+                }
+                for k in 0..8 {
+                    for bit in 0..3 {
+                        if k >> bit & 1 == 0 {
+                            surface.edges.push([corner(k), corner(k | 1 << bit)]);
+                        }
+                    }
+                }
+            }
+            Geometry::Cylinder(h, r) => {
+                let rim = |k: usize, y: Real| {
+                    let angle = TAU * k as Real / 96.0;
+                    Vec3::new(r * angle.cos(), y, r * angle.sin())
+                };
+                for k in 0..96 {
+                    surface.points.extend([rim(k, -*h), rim(k, *h)]);
+                    surface.edges.push([rim(k, -*h), rim(k, *h)]);
+                    for y in [-*h, *h] {
+                        surface.edges.push([rim(k, y), rim(k + 1, y)]);
+                    }
+                }
+            }
+            Geometry::Hull(vertices, faces) => {
+                surface.points = vertices.clone();
+                for f in faces {
+                    for k in 0..3 {
+                        let (i, j) = (f[k], f[(k + 1) % 3]);
+                        if i < j {
+                            surface
+                                .edges
+                                .push([vertices[i as usize], vertices[j as usize]]);
+                        }
+                    }
+                    let [a, b, c] = f.map(|i| vertices[i as usize]);
+                    let n = (b - a).cross(c - a).normalize();
+                    surface.planes.push((n, n.dot(a)));
+                }
+            }
+        }
+        surface.bound = surface
+            .points
+            .iter()
+            .chain(surface.edges.iter().flatten())
+            .map(|q| q.length())
+            .fold(0.0, Real::max)
+            + surface.radius;
+        surface
+    }
+}
+
+impl Geometry {
+    /// Signed distance from `p`, in body coordinates, to the surface. Exact inside, and
+    /// outside wherever it is below `reach`; past `reach` a hull reports a lower bound.
+    /// Convex in `p` for every shape when `reach` is infinite or zero.
+    fn signed_distance(&self, surface: &Surface, p: Vec3, reach: Real) -> Real {
+        match self {
+            Self::Sphere(r) => p.length() - r,
+            Self::Capsule(h, r) => (p - Vec3::new(0.0, p.y.clamp(-h, *h), 0.0)).length() - r,
+            Self::Cylinder(h, r) => {
+                let (dx, dy) = (Real::hypot(p.x, p.z) - r, p.y.abs() - h);
+                dx.max(dy).min(0.0) + Real::hypot(dx.max(0.0), dy.max(0.0))
+            }
+            Self::Box(half) => {
+                let q = p.abs() - *half;
+                q.max(Vec3::ZERO).length() + q.x.max(q.y).max(q.z).min(0.0)
+            }
+            Self::Hull(vertices, faces) => {
+                let plane = surface
+                    .planes
+                    .iter()
+                    .map(|(n, d)| n.dot(p) - d)
+                    .fold(Real::NEG_INFINITY, Real::max);
+                if plane <= 0.0 || plane >= reach {
+                    return plane;
+                }
+                faces
+                    .iter()
+                    .map(|f| triangle_distance(p, f.map(|i| vertices[i as usize])))
+                    .fold(Real::INFINITY, Real::min)
+            }
+        }
+    }
+}
+
+/// Depth of `p` swept by `radius` below the terrain surface under it.
+fn terrain_depth(grids: &[Heightfield; 2], p: Vec3, radius: Real) -> Option<Real> {
+    let field = &grids[usize::from(p.x >= 0.0)];
+    let (height, _) = field.height_and_normal(p.x, p.z)?;
+    if p.y - height > 2.0 * radius {
+        return None;
+    }
+    let reach = if p.y < height { height - p.y } else { radius };
+    let i = ((p.x - field.origin.x) / field.cell_size).floor() as i64;
+    let j = ((p.z - field.origin.z) / field.cell_size_z).floor() as i64;
+    let span = (reach / field.cell_size.min(field.cell_size_z)).ceil() as i64;
+    let mut nearest = Real::INFINITY;
+    for cj in (j - span).max(0)..=j + span {
+        for ci in (i - span).max(0)..=i + span {
+            for t in field
+                .cell_triangles(ci as u32, cj as u32)
+                .into_iter()
+                .flatten()
+            {
+                nearest = nearest.min(triangle_distance(p, t));
+            }
+        }
+    }
+    Some(radius + if p.y < height { nearest } else { -nearest })
+}
+
+/// Deepest overlap between `piece` at `pose` and the terrain: its vertices and core below
+/// the surface, and terrain edges inside it.
+fn terrain_overlap(grids: &[Heightfield; 2], piece: &Piece, pose: Transform) -> Real {
+    let surface = &piece.surface;
+    let mut deepest = Real::NEG_INFINITY;
+    let mut below = |p: Vec3| {
+        if let Some(depth) = terrain_depth(grids, pose.transform_point(p), surface.radius) {
+            deepest = deepest.max(depth);
+        }
+    };
+    surface.points.iter().for_each(|p| below(*p));
+    for [a, b] in &surface.edges {
+        if surface.radius > 0.0 {
+            (0..=32).for_each(|k| below(a.lerp(*b, k as Real / 32.0)));
+        }
+    }
+    let field = &grids[usize::from(pose.position.x >= 0.0)];
+    let reach = Vec3::splat(surface.bound);
+    let (lo, hi) = (
+        pose.position - reach - field.origin,
+        pose.position + reach - field.origin,
+    );
+    let cell = |x: Real, size: Real| (x / size).floor().max(0.0) as u32;
+    let inverse = pose.inverse();
+    let inside = |x: Vec3| -piece.geometry.signed_distance(surface, x, 0.0);
+    for j in cell(lo.z, field.cell_size_z)..=cell(hi.z, field.cell_size_z) {
+        for i in cell(lo.x, field.cell_size)..=cell(hi.x, field.cell_size) {
+            for [a, b, c] in field.cell_triangles(i, j).into_iter().flatten() {
+                for (p, q) in [(a, b), (b, c), (c, a)] {
+                    let (p, q) = (inverse.transform_point(p), inverse.transform_point(q));
+                    if segment_distance(Vec3::ZERO, p, q) < surface.bound {
+                        deepest = deepest.max(deepest_on(p, q, inside));
+                    }
+                }
+            }
+        }
+    }
+    deepest
+}
+
+/// Deepest overlap of `from` at `a` into `to` at `b`: its vertices and edges, swept by its
+/// radius, against the exact distance to the other surface.
+fn body_overlap(from: &Piece, a: Transform, to: &Piece, b: Transform) -> Real {
+    let local = b.inverse().compose(&a);
+    let radius = from.surface.radius;
+    let reach = if radius > 0.0 { Real::INFINITY } else { 0.0 };
+    let depth = |p: Vec3| radius - to.geometry.signed_distance(&to.surface, p, reach);
+    let near = to.surface.bound + radius;
+    let mut deepest = Real::NEG_INFINITY;
+    for p in &from.surface.points {
+        let p = local.transform_point(*p);
+        if p.length() < near {
+            deepest = deepest.max(depth(p));
+        }
+    }
+    for [p, q] in &from.surface.edges {
+        let (p, q) = (local.transform_point(*p), local.transform_point(*q));
+        if segment_distance(Vec3::ZERO, p, q) < near {
+            deepest = deepest.max(deepest_on(p, q, depth));
+        }
+    }
+    deepest
+}
+
+/// Exact penetration depth of two convex polytopes: the least overlap of their projections
+/// over the face normals of both and the cross products of their edge directions.
+fn polytope_depth(a: &Surface, ta: Transform, b: &Surface, tb: Transform) -> Real {
+    let world = |s: &Surface, t: Transform| -> (Vec<Vec3>, Vec<Vec3>) {
+        let points = s.points.iter().map(|&p| t.transform_point(p)).collect();
+        let edges = s
+            .edges
+            .iter()
+            .map(|[p, q]| t.rotation * (*q - *p))
+            .collect();
+        (points, edges)
+    };
+    let ((pa, ea), (pb, eb)) = (world(a, ta), world(b, tb));
+    let faces = (a.planes.iter().map(|(n, _)| ta.rotation * *n))
+        .chain(b.planes.iter().map(|(n, _)| tb.rotation * *n));
+    let crossed = ea.iter().flat_map(|u| eb.iter().map(move |v| u.cross(*v)));
+    let span = |points: &[Vec3], d: Vec3| {
+        points
+            .iter()
+            .map(|p| p.dot(d))
+            .fold((Real::INFINITY, Real::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            })
+    };
+    faces
+        .chain(crossed)
+        .filter(|axis| axis.length() > 1e-12)
+        .map(|axis| {
+            let d = axis.normalize();
+            let ((la, ha), (lb, hb)) = (span(&pa, d), span(&pb, d));
+            (ha - lb).min(hb - la)
+        })
+        .fold(Real::INFINITY, Real::min)
+}
+
+/// Deepest overlap of two pieces: the exact penetration depth when both are polytopes and
+/// overlap, otherwise the deepest point of either surface inside the other.
+fn pair_overlap(a: &Piece, ta: Transform, b: &Piece, tb: Transform) -> Real {
+    let points = body_overlap(a, ta, b, tb).max(body_overlap(b, tb, a, ta));
+    let polytope = |s: &Surface| !s.planes.is_empty() && s.radius == 0.0;
+    if points > 0.0 && polytope(&a.surface) && polytope(&b.surface) {
+        polytope_depth(&a.surface, ta, &b.surface, tb)
+    } else {
+        points
+    }
+}
+
 struct Piece {
     body: usize,
     shape: u32,
     geometry: Geometry,
+    surface: Surface,
     color: Color32,
 }
 
@@ -333,7 +647,6 @@ struct Pour {
     pieces: Vec<Piece>,
     terrain: Vec<([Vec3; 3], Color32)>,
     grids: [Heightfield; 2],
-    terrain_shapes: [u32; 2],
     current: State,
     next: State,
     control: Control,
@@ -413,6 +726,7 @@ fn build() -> Result<Box<dyn Scene>> {
                 pieces.push(Piece {
                     body: body.index(),
                     shape,
+                    surface: Surface::new(&geometry),
                     geometry,
                     color: palette::mix(kind.color(), Color32::BLACK, rng.range(-0.08, 0.18)),
                 });
@@ -431,7 +745,6 @@ fn build() -> Result<Box<dyn Scene>> {
         pieces,
         terrain,
         grids: [mesh_grid, field],
-        terrain_shapes: [mesh_shape.0, field_shape.0],
         current,
         next,
         control,
@@ -455,20 +768,26 @@ impl Pour {
             .map(|(h, _)| h)
     }
 
-    fn is_terrain(&self, shape: u32) -> bool {
-        self.terrain_shapes.contains(&shape)
-    }
-
-    /// Deepest surface overlap of the current contacts: terrain pairs, body pairs.
+    /// Deepest overlap of the current poses, measured from the shapes' own surfaces
+    /// rather than from the contacts: terrain pairs, body pairs.
     fn overlaps(&self) -> Result<(Real, Real)> {
-        let (a, b) = (self.contacts.a_shape.host()?, self.contacts.b_shape.host()?);
-        let mut deepest = (0.0, 0.0);
-        for c in 0..self.contacts.count as usize {
-            let overlap = -self.contacts.dist.get(c).copied().unwrap_or(0.0);
-            if self.is_terrain(a[c]) || self.is_terrain(b[c]) {
-                deepest.0 = Real::max(deepest.0, overlap);
-            } else {
-                deepest.1 = Real::max(deepest.1, overlap);
+        let poses = self.current.body_q.host()?;
+        let mut deepest: (Real, Real) = (0.0, 0.0);
+        for piece in &self.pieces {
+            let pose = poses[piece.body];
+            let low = self.ground(pose.position).is_some_and(|h| {
+                pose.position.y - piece.surface.bound - h < 2.0 * piece.surface.radius
+            });
+            if low {
+                deepest.0 = deepest.0.max(terrain_overlap(&self.grids, piece, pose));
+            }
+        }
+        for (i, a) in self.pieces.iter().enumerate() {
+            for b in &self.pieces[i + 1..] {
+                let (ta, tb) = (poses[a.body], poses[b.body]);
+                if (ta.position - tb.position).length() < a.surface.bound + b.surface.bound {
+                    deepest.1 = deepest.1.max(pair_overlap(a, ta, b, tb));
+                }
             }
         }
         Ok(deepest)
@@ -482,10 +801,30 @@ impl Pour {
             .unwrap_or_default()
     }
 
+    /// Bodies whose centre has left the footprint of both terrains.
+    fn over_edge(&self) -> usize {
+        let poses = self.poses();
+        self.pieces
+            .iter()
+            .filter(|p| {
+                poses
+                    .get(p.body)
+                    .is_some_and(|q| self.ground(q.position).is_none())
+            })
+            .count()
+    }
+
+    /// Fastest linear speed of the bodies over either terrain.
     fn top_speed(&self) -> Real {
+        let poses = self.poses();
         self.current.body_qd.host().map_or(Real::NAN, |qd| {
             self.pieces
                 .iter()
+                .filter(|p| {
+                    poses
+                        .get(p.body)
+                        .is_some_and(|q| self.ground(q.position).is_some())
+                })
                 .map(|p| qd[p.body].linear.length())
                 .fold(0.0, Real::max)
         })
@@ -637,6 +976,7 @@ impl Scene for Pour {
             "contacts       {active:5} active {speculative:5} speculative"
         ));
         canvas.text(format!("top speed      {:8.3} m/s", self.top_speed()));
+        canvas.text(format!("over the edge  {:5} bodies", self.over_edge()));
         canvas.text(format!(
             "deepest overlap {:7.2} mm terrain {:6.2} mm body",
             self.deepest_terrain * 1e3,
@@ -667,12 +1007,6 @@ impl Scene for Pour {
     }
 
     fn checks(&self) -> Vec<Check> {
-        let poses = self.poses();
-        let off = self
-            .pieces
-            .iter()
-            .filter(|p| self.ground(poses[p.body].position).is_none())
-            .count();
         vec![
             Check::at_most(
                 "deepest terrain overlap",
@@ -682,8 +1016,170 @@ impl Scene for Pour {
             ),
             Check::at_most("deepest body overlap", self.deepest_body * 1e3, 10.0, "mm"),
             Check::at_most("centres below the terrain", self.sunk as f64, 0.0, ""),
-            Check::at_most("bodies off the terrain", off as f64, 0.0, ""),
             Check::at_most("top speed over the last 2 s", self.rest_speed, 0.1, "m/s"),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn piece(geometry: Geometry) -> Piece {
+        Piece {
+            body: 0,
+            shape: 0,
+            surface: Surface::new(&geometry),
+            geometry,
+            color: Color32::WHITE,
+        }
+    }
+
+    fn cube_hull(half: Real) -> Geometry {
+        let corners: Vec<Vec3> = (0..8)
+            .map(|k| {
+                let s = |bit: usize| if k >> bit & 1 == 1 { half } else { -half };
+                Vec3::new(s(0), s(1), s(2))
+            })
+            .collect();
+        let hull = convex_hull(&corners);
+        Geometry::Hull(hull.vertices, hull.faces)
+    }
+
+    /// Flat terrain at height zero over x and z in [-1, 1], its sample at the origin raised
+    /// by `spike`.
+    fn flat(spike: Real) -> [Heightfield; 2] {
+        let mut heights = vec![0.0; 21 * 21];
+        heights[10 * 21 + 10] = spike;
+        let field = Heightfield {
+            nx: 21,
+            nz: 21,
+            cell_size: 0.1,
+            cell_size_z: 0.1,
+            origin: Vec3::new(-1.0, 0.0, -1.0),
+            heights,
+        };
+        [field.clone(), field]
+    }
+
+    fn close(a: Real, b: Real) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn triangle_distance_covers_face_edge_and_vertex() {
+        let t = [Vec3::ZERO, Vec3::X, Vec3::Z];
+        assert!(close(triangle_distance(Vec3::new(0.2, 0.5, 0.2), t), 0.5));
+        assert!(close(triangle_distance(Vec3::new(0.5, 0.0, -0.3), t), 0.3));
+        assert!(close(triangle_distance(Vec3::new(2.0, 0.0, 0.0), t), 1.0));
+        assert!(close(
+            triangle_distance(Vec3::new(1.0, 0.0, 1.0), t),
+            0.5_f64.sqrt()
+        ));
+    }
+
+    #[test]
+    fn signed_distance_is_exact_inside_and_near_every_shape() {
+        let at = |g: Geometry, p: Vec3, reach: Real| g.signed_distance(&Surface::new(&g), p, reach);
+        let corner = (0.02_f64).sqrt();
+        assert!(close(
+            at(
+                Geometry::Box(Vec3::new(0.1, 0.2, 0.3)),
+                Vec3::new(0.05, 0.0, 0.0),
+                0.0
+            ),
+            -0.05
+        ));
+        assert!(close(
+            at(
+                Geometry::Box(Vec3::new(0.1, 0.2, 0.3)),
+                Vec3::new(0.2, 0.3, 0.0),
+                0.0
+            ),
+            corner
+        ));
+        assert!(close(
+            at(Geometry::Sphere(0.1), Vec3::new(0.04, 0.0, 0.0), 0.0),
+            -0.06
+        ));
+        assert!(close(
+            at(Geometry::Capsule(0.2, 0.1), Vec3::new(0.03, 0.15, 0.0), 0.0),
+            -0.07
+        ));
+        assert!(close(
+            at(Geometry::Capsule(0.2, 0.1), Vec3::new(0.0, 0.35, 0.0), 0.0),
+            0.05
+        ));
+        assert!(close(
+            at(
+                Geometry::Cylinder(0.2, 0.1),
+                Vec3::new(0.0, 0.15, 0.08),
+                0.0
+            ),
+            -0.02
+        ));
+        assert!(close(
+            at(Geometry::Cylinder(0.2, 0.1), Vec3::new(0.2, 0.3, 0.0), 0.0),
+            corner
+        ));
+        assert!(close(
+            at(cube_hull(0.1), Vec3::new(0.06, 0.0, 0.0), 0.0),
+            -0.04
+        ));
+        assert!(close(
+            at(cube_hull(0.1), Vec3::new(0.2, 0.2, 0.0), Real::INFINITY),
+            corner
+        ));
+        assert!(close(
+            at(cube_hull(0.1), Vec3::new(0.2, 0.2, 0.0), 0.0),
+            0.1
+        ));
+    }
+
+    #[test]
+    fn body_overlap_measures_a_sunk_face_and_crossed_edges() {
+        let cube = piece(Geometry::Box(Vec3::splat(0.1)));
+        let shifted = Transform::from_translation(Vec3::new(0.197, 0.05, 0.03));
+        assert!(close(
+            body_overlap(&cube, Transform::IDENTITY, &cube, shifted),
+            0.003
+        ));
+        let hull = piece(cube_hull(0.1));
+        assert!(close(
+            body_overlap(&cube, Transform::IDENTITY, &hull, shifted),
+            0.003
+        ));
+        let ridge = Transform::new(Vec3::ZERO, Quat::from_rotation_z(0.25 * PI));
+        let crossed = Transform::new(
+            Vec3::new(0.0, 0.2 * 2.0_f64.sqrt() - 0.004, 0.0),
+            Quat::from_rotation_x(0.25 * PI),
+        );
+        let depth = body_overlap(&cube, ridge, &cube, crossed);
+        assert!(close(depth, 0.004 / 2.0_f64.sqrt()), "{depth}");
+        let depth = pair_overlap(&cube, ridge, &hull, crossed);
+        assert!(close(depth, 0.004), "{depth}");
+        let depth = pair_overlap(&cube, Transform::IDENTITY, &hull, shifted);
+        assert!(close(depth, 0.003), "{depth}");
+        let ball = piece(Geometry::Sphere(0.1));
+        let near_edge = Transform::from_translation(Vec3::new(0.17, 0.17, 0.0));
+        let depth = body_overlap(&ball, near_edge, &hull, Transform::IDENTITY);
+        assert!(close(depth, 0.1 - 0.07 * 2.0_f64.sqrt()), "{depth}");
+    }
+
+    #[test]
+    fn terrain_overlap_finds_sunk_points_and_a_spike_inside() {
+        let ground = flat(0.0);
+        let ball = piece(Geometry::Sphere(0.1));
+        let sunk = Transform::from_translation(Vec3::new(0.03, 0.096, 0.02));
+        assert!(close(terrain_overlap(&ground, &ball, sunk), 0.004));
+        let cube = piece(Geometry::Box(Vec3::splat(0.1)));
+        let edge_down = Transform::new(
+            Vec3::new(0.03, 0.1 * 2.0_f64.sqrt() - 0.003, 0.02),
+            Quat::from_rotation_z(0.25 * PI),
+        );
+        assert!(close(terrain_overlap(&ground, &cube, edge_down), 0.003));
+        let resting = Transform::from_translation(Vec3::new(0.05, 0.101, 0.05));
+        let depth = terrain_overlap(&flat(0.005), &cube, resting);
+        assert!(close(depth, 0.004), "{depth}");
     }
 }

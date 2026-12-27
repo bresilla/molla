@@ -12,7 +12,7 @@ mod orchard_sim;
 mod orchard_spray;
 
 use crate::harness::follow::CameraPath;
-use crate::harness::look::{overlay, palette, plain_title};
+use crate::harness::look::{Caption, overlay, palette, plain_title};
 use crate::render::{draw, studio, video_capture};
 use crate::trees::{apple_tree_model, apple_tree_sim, branch_draw, leafy_draw, leafy_model};
 
@@ -42,10 +42,19 @@ fn paint(ui: &mut egui::Ui, world: &Orchard, view: &mut draw::Camera, waves: boo
     if world.spray.is_some() {
         foliage.extend(ag_drone::mesh(&world.drone));
         foliage.extend(leaf_focus::beads(world, view));
+        foliage.extend(orchard_spray::streaks(world, view));
     } else {
         foliage.extend(drone_asset::mesh(&world.drone, palette::CORAL));
     }
-    branch_draw::paint_cinematic_leaves(ui, &world.tree.model, view, camera(), foliage, leaves);
+    branch_draw::paint_cinematic_leaves(
+        ui,
+        &world.tree.model,
+        view,
+        camera(),
+        foliage,
+        leaves,
+        Some(palette::CORAL),
+    );
     if let Some(spray) = &world.spray {
         let points: Vec<_> = spray
             .parcels
@@ -92,14 +101,15 @@ fn boxes(painter: &egui::Painter, rect: egui::Rect, world: &Orchard, close: bool
         if let Some(spray) = &world.spray {
             let wet = spray.wet_litres.iter().filter(|l| **l > 0.0).count();
             values.push(format!("wet leaves          {wet:6}"));
+            values.push("spray drawn larger than life".into());
         }
     }
     overlay(
         painter,
         rect,
-        &plain_title(name),
-        about,
+        &mut Caption::new(plain_title(name), about),
         &values,
+        &[],
         world.time(),
     );
 }
@@ -506,6 +516,9 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
     }
     world.coupling = !args.iter().any(|a| a == "--no-coupling");
     world.motors = !args.iter().any(|a| a == "--motors-off");
+    if settled && world.motors && world.spray.is_some() {
+        world.run_up(&engine)?;
+    }
     if let Some(path) = value("--verify") {
         if seconds < 4.0 {
             return Err("verification needs at least four seconds".into());

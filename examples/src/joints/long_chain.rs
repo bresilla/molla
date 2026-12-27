@@ -3,15 +3,14 @@ use crate::harness::prelude::*;
 use molla_compute::Engine;
 use molla_sim::joint_control::JointAxis;
 use std::sync::Arc;
-use std::time::Instant;
 
 pub const SPEC: Spec = Spec {
     name: "long_chain",
-    about: "A 32-link chain falls and swings freely, simulated on the GPU; each joint bends at most 26 degrees.",
+    about: "A chain of 32 links falls and swings. No joint bends past 26 degrees.",
     look_for: "the chain falls from a diagonal, whips and folds in 3D, every joint stops at its limit, \
                and it swings down to hang below the pivot; links stay joined throughout.",
     view: View::Orbit {
-        start: camera([-1.4, 2.6, -0.6], 5.3, -0.54, 0.12),
+        start: camera([-1.9, 2.65, -0.6], 6.6, -0.54, 0.12),
         rate: 0.05,
     },
     seconds: 12.0,
@@ -33,7 +32,6 @@ struct LongChain {
     world: RigidWorld,
     links: Vec<BodyHandle>,
     joints: Vec<JointHandle>,
-    build_seconds: f64,
     max_separation: f64,
     overshoot: f64,
     widest: f64,
@@ -46,7 +44,6 @@ fn link_inertia() -> Vec3 {
 }
 
 fn build() -> Result<Box<dyn Scene>> {
-    let started = Instant::now();
     let mut host = RigidWorld::new()?;
     let along = Vec3::new(1.0, 0.0, 0.6).normalize();
     let rotation = Quat::from_rotation_arc(Vec3::Y, along);
@@ -84,7 +81,6 @@ fn build() -> Result<Box<dyn Scene>> {
         world,
         links,
         joints,
-        build_seconds: started.elapsed().as_secs_f64(),
         max_separation: 0.0,
         overshoot: 0.0,
         widest: 0.0,
@@ -98,7 +94,7 @@ impl LongChain {
             .scene
             .body_pose(link)
             .unwrap_or(Transform::IDENTITY);
-        let half = pose.rotation * Vec3::Y * (0.5 * PITCH - RADIUS);
+        let half = pose.rotation * Vec3::Y * (0.5 * PITCH);
         (pose.position - half, pose.position + half)
     }
 
@@ -132,24 +128,24 @@ impl Scene for LongChain {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        canvas.ball(PIVOT, 2.0 * RADIUS, palette::STEEL);
+        super::draw_post(canvas, PIVOT, palette::SKY, palette::CORAL);
         for (i, &link) in self.links.iter().enumerate() {
             let (a, b) = self.ends(link);
-            let shade = palette::mix(palette::TEAL, palette::AMBER, i as f64 / (LINKS - 1) as f64);
-            canvas.capsule(a, b, RADIUS, shade);
+            super::draw_link(canvas, i, a, b, [palette::VIOLET, palette::AMBER]);
         }
         canvas.text(format!(
-            "GPU world build          {:8.2} s",
-            self.build_seconds
+            "widest bend so far  {:5.1} deg   limit {:.1}",
+            self.widest.to_degrees(),
+            LIMIT.to_degrees()
         ));
         canvas.text(format!(
-            "widest joint so far      {:8.3} rad (limit {LIMIT})",
-            self.widest
+            "joints open at most {:5.3} mm",
+            self.max_separation * 1e3
         ));
-        canvas.text(format!(
-            "max joint separation     {:8.2e} m",
-            self.max_separation
-        ));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

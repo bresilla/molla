@@ -557,10 +557,12 @@ impl Scene for Stacking {
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::VEHICLE);
         self.draw_tractor(canvas);
-        self.draw_loader(canvas);
-        for k in 0..3 {
-            self.draw_bale(canvas, k);
-        }
+        canvas.hero(|canvas| {
+            self.draw_loader(canvas);
+            for k in 0..3 {
+                self.draw_bale(canvas, k);
+            }
+        });
         let samples = self.world.wheels.samples(&self.world.scene);
         let axle = |range: std::ops::Range<usize>| -> f64 {
             self.tractor.vehicle.wheels[range]
@@ -570,7 +572,7 @@ impl Scene for Stacking {
                 .sum()
         };
         canvas.text(format!(
-            "bales in the clamp  {}     clamp force {:4.1} kN a side",
+            "bales in clamp   {:6}      force each side {:4.1} kN",
             self.carried().len(),
             if JOB[self.stage].shut {
                 SQUEEZE / 1e3
@@ -579,19 +581,21 @@ impl Scene for Stacking {
             }
         ));
         canvas.text(format!(
-            "front axle load   {:5.1} kN   rear axle load {:5.1} kN",
+            "front axle load  {:6.1} kN   rear axle load {:5.1} kN",
             axle(0..2) / 1e3,
             axle(2..4) / 1e3
         ));
-        for (k, name) in ["one bale up ", "two bales up"].into_iter().enumerate() {
+        for (k, name) in ["front, one bale ", "front, two bales"]
+            .into_iter()
+            .enumerate()
+        {
             let [measured, wanted, count] = self.loads[k];
-            if count > 0.0 {
-                canvas.text(format!(
-                    "{name}      {:5.1} kN on the front axle   moment balance {:5.1} kN",
-                    measured / count / 1e3,
-                    wanted / count / 1e3
-                ));
-            }
+            let mean = |sum: f64| (count > 0.0).then(|| sum / count / 1e3);
+            canvas.text(format!(
+                "{name} {} kN   by moments     {} kN",
+                reading(mean(measured), 6, 1),
+                reading(mean(wanted), 5, 1)
+            ));
         }
         let middle = 0.5 * (self.tractor.pose(&self.world).position.x + BALES[1]);
         canvas.focus = Some(Vec3::new(middle, 1.25, 0.0));
@@ -600,6 +604,10 @@ impl Scene for Stacking {
             yaw: view.yaw - 0.012 * self.time,
             ..view
         });
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

@@ -826,6 +826,7 @@ fn exported_position_gaps_survive_large_rates_and_zero_depth_onsets() {
     use molla_sim::runtime::{BodyDesc, DistanceLimits, JointDesc, RigidScene};
     use molla_sim::{BodyParams, JointType, MassProperties};
     let engine = Engine::new_gpu().unwrap();
+    let software = engine.adapter_info().unwrap().is_software;
     let device = engine.device().unwrap();
     let queue = engine.queue().unwrap();
     for speed in [0., 1e8] {
@@ -920,7 +921,18 @@ fn exported_position_gaps_survive_large_rates_and_zero_depth_onsets() {
                 let bias = bytemuck::pod_read_unaligned::<ScalarConstraintRow>(&snapshot[7]);
                 let expected_gap = 1.0001_f32 - 1.;
                 assert_eq!(bias.endpoints[2..], [2, 1]);
-                assert_eq!(bias.velocity, [-expected_gap, 0., 0., 0.]);
+                let distance = 1.0001_f32 as f64;
+                let unit = (f32::EPSILON / 2.0) as f64;
+                let unfused = unit * (1.0 + distance * distance) / (1.0 + distance)
+                    + 3.0 * unit * expected_gap as f64;
+                let limit = if software { unfused } else { 0.0 };
+                let error = (bias.velocity[0] + expected_gap) as f64;
+                assert!(
+                    error.abs() <= limit && bias.velocity[1..] == [0.; 3],
+                    "velocity {:?} expected {} limit {limit:e}",
+                    bias.velocity,
+                    -expected_gap
+                );
                 let displacement = floats(&snapshot[1]);
                 assert!((displacement[0] + expected_gap).abs() < 1e-8);
                 assert!((displacement[1] - depth).abs() < 1e-8);

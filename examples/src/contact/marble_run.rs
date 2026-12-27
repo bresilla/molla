@@ -8,7 +8,7 @@ pub const SPEC: Spec = Spec {
     about: "Marbles roll through a loop and two banked turns. Behind, three start too low for their loop.",
     look_for: "fast marbles stay on the loop and ride the banks; slow ones drop off it at the angle rolling theory with limited friction gives.",
     view: View::Orbit {
-        start: camera([-0.3, 0.55, 0.75], 6.4, -0.12, 0.42),
+        start: camera([-0.42, 0.57, 0.75], 5.7, -0.12, 0.42),
         rate: 0.02,
     },
     seconds: 12.0,
@@ -479,11 +479,11 @@ impl Scene for MarbleRun {
                     Quat::from_rotation_arc(Vec3::Y, gate.up),
                 ),
                 Vec3::new(0.09, 0.09, 0.1),
-                palette::GRAPHITE,
+                palette::ROSE,
             );
         }
         for (pose, half) in tray_walls(self.tray) {
-            canvas.cuboid(pose, half, palette::STEEL);
+            canvas.cuboid(pose, half, palette::AMBER);
         }
         for (k, m) in self.marbles.iter().enumerate() {
             let pose = self
@@ -505,28 +505,29 @@ impl Scene for MarbleRun {
         canvas.text(format!(
             "released at {RELEASE:5.3} m   loop needs {LIMIT:5.3} m"
         ));
-        if let Some(v) = self.marbles.iter().rev().find_map(|m| m.top_speed) {
-            canvas.text(format!(
-                "at the top  {v:5.3} m/s   closed form {:5.3}",
-                top_speed(),
-            ));
-        }
-        for m in self
-            .marbles
-            .iter()
-            .rev()
-            .filter(|m| m.fall_angle.is_some())
-            .take(1)
-        {
-            if let Some(a) = m.fall_angle {
-                canvas.text(format!(
-                    "from {:5.3} m drops off at {:5.1} deg   theory {:5.1}",
-                    m.release,
-                    a.to_degrees(),
-                    leaving_angle(m.release, FRICTION).to_degrees()
-                ));
-            }
-        }
+        let speed = self.marbles.iter().rev().find_map(|m| m.top_speed);
+        canvas.text(format!(
+            "at the top  {} m/s   closed form {:5.3}",
+            reading(speed, 5, 3),
+            top_speed(),
+        ));
+        let drop = |release: f64, angle: f64, theory: f64| {
+            format!("from {release:5.3} m drops off at {angle:5.1} deg   theory {theory:5.1}")
+        };
+        canvas.reserve([drop(0.0, 0.0, 0.0)]);
+        let fallen = self.marbles.iter().rev().find(|m| m.fall_angle.is_some());
+        canvas.text(match fallen {
+            Some(m) => drop(
+                m.release,
+                m.fall_angle.unwrap_or(f64::NAN).to_degrees(),
+                leaving_angle(m.release, FRICTION).to_degrees(),
+            ),
+            None => "none has dropped off yet".to_string(),
+        });
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {
