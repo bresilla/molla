@@ -272,6 +272,7 @@ struct DfsphPipelines {
     body_hold: wgpu::ComputePipeline,
     body_respond: wgpu::ComputePipeline,
     body_clear: wgpu::ComputePipeline,
+    body_give: wgpu::ComputePipeline,
     body_share_clear: wgpu::ComputePipeline,
     body_share: wgpu::ComputePipeline,
     body_factor: wgpu::ComputePipeline,
@@ -446,6 +447,7 @@ impl SphSimulation {
             body_hold: mk("body_hold"),
             body_respond: mk("body_respond"),
             body_clear: mk("body_clear"),
+            body_give: mk("body_give"),
             body_share_clear: mk("body_share_clear"),
             body_share: mk("dfsph_body_share"),
             body_factor: mk("dfsph_body_factor"),
@@ -1302,12 +1304,16 @@ impl SphSimulation {
         }
     }
 
-    /// The divergence solve with the bodies on their velocities and the
-    /// non-pressure forces, each body's load from both summed.
+    /// The divergence solve, each body giving way to its pressure on the
+    /// free body's response, and the non-pressure forces, each body's load
+    /// from both summed.
     fn encode_held(&self, pass: &mut wgpu::ComputePass<'_>, g: Groups, s: DfsphSettings) {
         let p = &self.dfsph;
         self.encode_density(pass, g);
         run(pass, &p.factor, g.fluid);
+        run(pass, &p.body_share_clear, SHARE_GROUPS);
+        run(pass, &p.body_share, g.fluid);
+        run(pass, &p.body_factor, g.fluid);
         run(pass, &p.body_sample_change, g.samples);
         if s.divergence_solve {
             run(pass, &p.divergence_init, g.fluid);
@@ -1319,6 +1325,7 @@ impl SphSimulation {
                     &p.check_divergence,
                 ],
                 s.max_divergence_iterations.max(1),
+                true,
             );
             run(pass, &p.accel_divergence, g.fluid);
             run(pass, &p.reaction_divergence, g.boundary);
@@ -1329,9 +1336,6 @@ impl SphSimulation {
         run(pass, &self.pipe_forces, g.particles);
         run(pass, &p.body_sum, g.bodies);
         run(pass, &p.kick, g.fluid);
-        run(pass, &p.body_share_clear, SHARE_GROUPS);
-        run(pass, &p.body_share, g.fluid);
-        run(pass, &p.body_factor, g.fluid);
     }
 
     /// `iterations` density iterations, each body moving on its predicted
@@ -1738,6 +1742,7 @@ impl SphSimulation {
                     &p.check_divergence,
                 ],
                 s.max_divergence_iterations.max(1),
+                false,
             );
             run(pass, &p.accel_divergence, g.fluid);
             run(pass, &p.reaction_divergence, g.boundary);
@@ -1750,6 +1755,7 @@ impl SphSimulation {
             pass,
             [&p.accel_density, &p.density_update, &p.check_density],
             s.max_iterations,
+            false,
         );
         run(pass, &p.accel_density, g.fluid);
         run(pass, &p.reaction_density, g.boundary);
@@ -1758,19 +1764,29 @@ impl SphSimulation {
     }
 
     /// Up to `iterations` Jacobi sweeps, each a pressure acceleration over
-    /// the fluid, the pressure update and the convergence check.
+    /// the fluid, the pressure update and the convergence check; `giving`
+    /// moves each coupled body on its free response to the divergence
+    /// solve's pressure before the update.
     fn encode_solve(
         &self,
         pass: &mut wgpu::ComputePass<'_>,
         [accel, update, check]: [&wgpu::ComputePipeline; 3],
         iterations: u32,
+        giving: bool,
     ) {
+        let p = &self.dfsph;
         pass.set_bind_group(3, &self.bg_dfsph_ctrl, &[]);
-        run(pass, &self.dfsph.begin, 1);
+        run(pass, &p.begin, 1);
         for _ in 0..iterations {
             pass.set_bind_group(3, &self.bg_dfsph, &[]);
             pass.set_pipeline(accel);
             pass.dispatch_workgroups_indirect(&self.d_ctrl, 0);
+            if giving {
+                indirect(pass, &p.body_probe_divergence, &self.d_ctrl, ARGS_SAMPLES);
+                indirect(pass, &p.body_sum, &self.d_ctrl, ARGS_BODIES);
+                indirect(pass, &p.body_give, &self.d_ctrl, ARGS_BODIES);
+                indirect(pass, &p.body_sample_change, &self.d_ctrl, ARGS_SAMPLES);
+            }
             pass.set_pipeline(update);
             pass.dispatch_workgroups_indirect(&self.d_ctrl, 0);
             pass.set_bind_group(3, &self.bg_dfsph_ctrl, &[]);

@@ -993,6 +993,18 @@ fn dfsph_body_factor(@builtin(global_invocation_id) gid: vec3<u32>) {
     d_factor[i] = select(0.0, 1.0 / whole, whole > DFSPH_EPS);
 }
 
+// Each body's velocity change on its free response to the load summed on
+// it, which is cleared for the next sum.
+@compute @workgroup_size(1, 1, 1)
+fn body_give(@builtin(workgroup_id) w: vec3<u32>) {
+    let k = w.x;
+    let b = b_body[k];
+    b_body[k].dv = vec4<f32>(b.inverse_mass.x * b.force.xyz * u.dt, 0.0);
+    b_body[k].dw = vec4<f32>(b.inverse_inertia * b.torque.xyz * u.dt, 0.0);
+    b_body[k].force = vec4<f32>(0.0);
+    b_body[k].torque = vec4<f32>(0.0);
+}
+
 @compute @workgroup_size(1, 1, 1)
 fn body_clear(@builtin(workgroup_id) w: vec3<u32>) {
     b_body[w.x].force = vec4<f32>(0.0);
