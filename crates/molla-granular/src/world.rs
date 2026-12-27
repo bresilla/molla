@@ -18,7 +18,7 @@ use crate::emitter::{Emitter, EmitterState, box_lattice, nozzle_layer};
 use crate::grid::{BlockGrid, GridUsage, grown_capacity};
 use crate::material::{GranularMaterial, YieldSurface};
 use crate::sdf::{GpuSdfHead, SdfGrid, SdfId};
-use crate::{MAX_TAG, MaterialId, Particle};
+use crate::{GrainStrain, MAX_TAG, MaterialId, Particle};
 
 const WG: u32 = 128;
 const MAX_MATERIALS: usize = 16;
@@ -86,7 +86,7 @@ impl GpuMaterial {
                 m.cohesion,
                 m.tensile_strength,
                 f32::from(u8::from(m.yield_surface == YieldSurface::DruckerPrager)),
-                0.0,
+                m.tear_strain.map_or(0.0, |q| 1.0 / q),
             ],
         }
     }
@@ -1659,6 +1659,33 @@ impl GranularWorld {
                 material: MaterialId(s[i][7] as u32),
                 tag: x[i][3] as u32,
                 id: id[i],
+            })
+            .collect())
+    }
+
+    /// Blocking readback of what each particle has been strained by, in the order of
+    /// [`GranularWorld::read_particles`].
+    pub fn read_strain(&self) -> Result<Vec<GrainStrain>> {
+        if self.count == 0 {
+            return Ok(Vec::new());
+        }
+        let n = u64::from(self.count);
+        let set = &self.sets[self.current];
+        let s = self.read_buffer(&set.s, n * 32)?;
+        let v = self.read_buffer(&set.v, n * 16)?;
+        let f = self.read_buffer(&set.f, n * 48)?;
+        let s: &[[f32; 8]] = bytemuck::cast_slice(&s);
+        let v: &[[f32; 4]] = bytemuck::cast_slice(&v);
+        let f: &[[[f32; 4]; 3]] = bytemuck::cast_slice(&f);
+        let volume = |f: &[[f32; 4]; 3]| {
+            let [a, b, c] = f.map(|c| Vec3::new(c[0], c[1], c[2]));
+            a.dot(b.cross(c))
+        };
+        Ok((0..self.count as usize)
+            .map(|i| GrainStrain {
+                plastic: s[i][3],
+                gain: v[i][3],
+                volume: volume(&f[i]),
             })
             .collect())
     }

@@ -24,6 +24,13 @@ until they touch again. Cohesion shifts the cone into tension, matched to
 Mohr-Coulomb in triaxial compression, and a cap on the mean stress bounds how
 hard damp sand can be pulled apart.
 
+`tear_strain` lets firm soil crumble where it is cut. Cohesion and tensile
+strength fall in a straight line with the plastic strain of a point and are gone
+at that strain; friction stays. The strain in a shear band depends on the cell
+size, so for the same soil on another grid set `tear_strain` to the slip that
+breaks the bond divided by the cell size. With `None`, the default, cohesion is
+constant.
+
 `YieldSurface::MohrCoulomb` returns onto the Mohr-Coulomb pyramid instead,
 with the face and edge returns of de Souza Neto, Peric and Owen
 (Computational Methods for Plasticity, 2008, ch. 8) at zero dilatancy. A
@@ -115,6 +122,19 @@ let mut coupling = GranularCoupling::new(&rigid, &mut sand, links, 8)?;
 coupling.step(&mut rigid, &mut sand, 1.0 / 60.0)?;
 let load = coupling.load(0);
 ```
+
+An engine, a drive or a controller that has to answer the medium within the step
+goes into `step_with`. The closure moves the rigid world over one exchange, with
+the load of the medium already on the bodies, and may take smaller steps:
+
+```rust,ignore
+coupling.step_with(&mut rigid, &mut sand, dt, |world, h| {
+    let torque = drive.torque(world, h);
+    world.step_with_forces(h, |_, _| false, |_, _, _, wrenches| wheel.push(torque, wrenches))
+})?;
+```
+
+It fails when the closure moves the world by another time than the exchange.
 
 Per exchange the proxy body takes the rigid body's pose and twist, the medium
 advances, and the proxy's mean load is added to the rigid body as a world

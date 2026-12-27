@@ -281,6 +281,52 @@ mod tests {
         Cone::new(&GranularMaterial::dry_sand(), 33.0)
     }
 
+    /// Shear a sample under constant pressure and return its shear stress over the friction part
+    /// of the cone, at the start of flow and after plastic strain `far`.
+    fn sheared(tear_strain: Option<f32>, far: f32) -> [f32; 2] {
+        let m = GranularMaterial {
+            cohesion: 12e3,
+            tensile_strength: 4e3,
+            youngs: 15e6,
+            tear_strain,
+            ..GranularMaterial::dry_sand()
+        };
+        let (mu, lambda) = m.lame();
+        let squeeze = -20e3 / (lambda + 2.0 * mu / 3.0) / 3.0;
+        let (mut eps, mut q, mut first) = (Vec3::splat(squeeze), 0.0, None);
+        let ratio = |eps: Vec3| {
+            let dev = 2.0 * mu * (eps - Vec3::splat((eps.x + eps.y + eps.z) / 3.0)).length();
+            dev / (drucker_prager_alpha(m.friction_angle) * 60e3)
+        };
+        while q < far {
+            eps += Vec3::new(1.0, 0.0, -1.0) * 2e-4;
+            let sigma = Vec3::new(eps.x.exp(), eps.y.exp(), eps.z.exp());
+            let done = project(sigma, 0.0, Cone::new(&m.torn(q), m.friction_angle));
+            eps = done.log_strain;
+            q += done.plastic;
+            if q > 0.0 && first.is_none() {
+                first = Some(ratio(eps));
+            }
+        }
+        [first.unwrap(), ratio(eps)]
+    }
+
+    #[test]
+    fn soil_sheared_to_twice_its_tear_strain_keeps_only_friction() {
+        let k = drucker_prager_intercept(33.0, 12e3) / (drucker_prager_alpha(33.0) * 60e3);
+        let [start, end] = sheared(Some(0.3), 0.6);
+        assert!(
+            (start / (1.0 + k) - 1.0).abs() < 0.01,
+            "{start} of {}",
+            1.0 + k
+        );
+        assert!((end - 1.0).abs() < 1e-3, "{end}");
+        let [_, half] = sheared(Some(0.3), 0.15);
+        assert!((half - 1.0 - 0.5 * k).abs() < 0.01 * k, "{half}");
+        let [_, whole] = sheared(None, 0.6);
+        assert!((whole / (1.0 + k) - 1.0).abs() < 1e-3, "{whole}");
+    }
+
     fn damp() -> Cone {
         Cone::new(&GranularMaterial::damp_sand(), 33.0)
     }
