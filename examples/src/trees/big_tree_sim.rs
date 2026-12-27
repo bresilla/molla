@@ -4,9 +4,9 @@ use super::big_tree_model::{BigTree, Dice};
 use crate::harness::Result;
 use crate::harness::look::{Canvas, palette};
 use molla_compute::Engine;
-use molla_math::Vec3;
+use molla_math::{Transform, Vec3};
 use molla_solvers::strands::{CellLoad, ExplicitConfig, ExplicitState, GpuExplicitStrands};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub const G: f64 = 9.81;
 const AIR: f64 = 1.2;
@@ -63,6 +63,23 @@ pub struct TreeSim {
 /// Drag coefficient of a crown on its silhouette in still air. It streamlines: 0.22 at 20 m/s.
 fn streamlined(speed: f64) -> f64 {
     0.7 * (speed / 4.7).max(1.0).powf(-0.8)
+}
+
+/// Distance between the segments `+-u` about the origin and `gap +- v`.
+fn axis_distance(gap: Vec3, u: Vec3, v: Vec3) -> f64 {
+    let unit = |x: f64| x.clamp(-1.0, 1.0);
+    let onto = |p: Vec3, axis: Vec3| unit(p.dot(axis) / axis.length_squared().max(1e-12));
+    let from_v = |t: f64| (gap + v * t - u * onto(gap + v * t, u)).length();
+    let from_u = |s: f64| (u * s - gap - v * onto(u * s - gap, v)).length();
+    let ends = [from_v(-1.0), from_v(1.0), from_u(-1.0), from_u(1.0)];
+    let least = ends.into_iter().fold(f64::INFINITY, f64::min);
+    let (uu, vv, uv) = (u.dot(u), v.dot(v), u.dot(v));
+    let determinant = uu * vv - uv * uv;
+    if determinant <= 1e-9 * uu * vv {
+        return least;
+    }
+    let s = (gap.dot(u) * vv - gap.dot(v) * uv) / determinant;
+    least.min(from_u(unit(s)))
 }
 
 impl TreeSim {
@@ -284,6 +301,47 @@ impl TreeSim {
         pieces
     }
 
+    /// Deepest that a cell of `a` presses into one of `b` beyond their distance at rest (m).
+    pub fn overlap(&self, a: &[usize], b: &[usize]) -> f64 {
+        let cells = self.tree.model.fibers();
+        let round = |i: usize| {
+            let v = cells[i].shape.vertices();
+            let radius = 0.75_f64.sqrt() * v[0].truncate().length().min(v[6].truncate().length());
+            (radius, (v[6].z - radius).max(0.0))
+        };
+        let depth = |i: usize, j: usize, poses: [Transform; 2]| {
+            let ((r, h), (q, k)) = (round(i), round(j));
+            let axes = [
+                poses[0].rotation * Vec3::Z * h,
+                poses[1].rotation * Vec3::Z * k,
+            ];
+            r + q - axis_distance(poses[1].position - poses[0].position, axes[0], axes[1])
+        };
+        let reach = |i: usize| cells[i].shape.vertices()[6].z;
+        let size = 2.0 * a.iter().chain(b).map(|&i| reach(i)).fold(0.01, f64::max);
+        let at = |i: usize| self.state.motions[i].pose.position;
+        let slot = |p: Vec3| [p.x, p.y, p.z].map(|x| (x / size).floor() as i64);
+        let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+        for &j in b {
+            grid.entry(slot(at(j))).or_default().push(j);
+        }
+        let mut worst = 0.0_f64;
+        for &i in a {
+            let [x, y, z] = slot(at(i));
+            for k in 0..27 {
+                let near = [x + k % 3 - 1, y + k / 3 % 3 - 1, z + k / 9 - 1];
+                for &j in grid.get(&near).into_iter().flatten() {
+                    let now = depth(i, j, [i, j].map(|c| self.state.motions[c].pose));
+                    if now > worst {
+                        let rest = depth(i, j, [i, j].map(|c| cells[c].rest));
+                        worst = worst.max(now - rest.max(0.0));
+                    }
+                }
+            }
+        }
+        worst
+    }
+
     /// Lowest point of the rounded cells (m).
     pub fn lowest(&self) -> f64 {
         let cells = self.tree.model.fibers().iter().zip(&self.state.motions);
@@ -409,6 +467,32 @@ impl TreeSim {
                 leaf.index,
                 [leaf.position, leaf.direction, leaf.normal],
                 canvas,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distance_of_two_axes_matches_a_fine_search() {
+        let mut dice = Dice::new(3);
+        for _ in 0..200 {
+            let mut any = || Vec3::from_array([0; 3].map(|_| dice.within(-1.0, 1.0)));
+            let (gap, u, v) = (any() * 1.5, any(), any());
+            let steps = (0..=200).map(|i| f64::from(i) / 100.0 - 1.0);
+            let points = steps
+                .clone()
+                .flat_map(|s| steps.clone().map(move |t| (s, t)));
+            let found = points
+                .map(|(s, t)| (gap + v * t - u * s).length())
+                .fold(f64::INFINITY, f64::min);
+            let exact = axis_distance(gap, u, v);
+            assert!(
+                exact <= found + 1e-9 && found < exact + 0.02,
+                "{exact} {found}"
             );
         }
     }

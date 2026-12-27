@@ -8,7 +8,7 @@ use std::cell::RefCell;
 pub const SPEC: Spec = Spec {
     name: "tree_felling",
     about: "Notched and sawn, a big tree tips over its hinge and breaks up as it hits the ground.",
-    look_for: "the saw working in from the back until only a narrow hinge of fibres is left in front of it; the tree tipping over the hinge into the notch, the hinge tearing when the notch closes, and the branches breaking under the falling stem.",
+    look_for: "the saw working in from the back until only a narrow hinge of fibres is left in front of it; the tree tipping over the hinge into the notch, the hinge tearing when the notch closes, and the branches breaking under the falling stem. The yellow slivers at the torn ends are drawn on; where the fibres tear and how the pieces move is computed.",
     view: View::Fixed(camera([0.0, 0.9, 0.0], 3.6, -0.5, 0.10)),
     seconds: 14.0,
     limits: Limits {

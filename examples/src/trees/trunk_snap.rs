@@ -9,9 +9,9 @@ use std::f64::consts::PI;
 pub const SPEC: Spec = Spec {
     name: "trunk_snap",
     about: "A stretched rope bends a thick trunk until its fibres let go one by one and it splinters.",
-    look_for: "the trunk bending towards the rope; the first fibres letting go on the stretched side, then long slivers splitting off along the grain as the break runs through; the crown goes over and leaves a stump of pale splinters.",
+    look_for: "the trunk bending towards the rope; the first fibres letting go on the stretched side, then long slivers splitting off along the grain as the break runs through; the crown goes over and leaves a stump of yellow splinters. The yellow slivers at the torn ends are drawn on; where the fibres tear and how the pieces move is computed.",
     view: View::Fixed(camera([0.2, 2.3, 0.0], 6.8, -0.75, 0.05)),
-    seconds: 16.0,
+    seconds: 17.0,
     limits: Limits {
         budget: 2400.0,
         ..Limits::DEFAULT
@@ -34,9 +34,9 @@ const SHAPE: TreeShape = TreeShape {
     lean: 0.0,
     cut: None,
 };
-/// Height of the rope on the stem, and of the winch far away (m).
+/// Height of the rope on the stem, and of the winch far away at the ground (m).
 const CABLE: f64 = 4.3;
-const WINCH: Vec3 = Vec3::new(30.0, 0.6, 0.0);
+const WINCH: Vec3 = Vec3::new(30.0, 0.03, 0.0);
 /// Stiffness and damping of the rope (N/m, N s/m), and the speed of the winch (m/s).
 const CABLE_STIFFNESS: f64 = 1.5e5;
 const CABLE_DAMPING: f64 = 4.0e3;
@@ -47,6 +47,8 @@ const SLOW: f64 = 10.0;
 /// Torn strands that start the slow motion, and those that stop the winch.
 const RUNNING: usize = 20;
 const THROUGH: usize = 450;
+/// Least mass of the broken-off upper trunk (kg).
+const UPPER: f64 = 300.0;
 
 struct Snap {
     sim: TreeSim,
@@ -64,6 +66,11 @@ struct Snap {
     failure: Option<[f64; 2]>,
     winds: bool,
     top_speed: f64,
+    /// Deepest that the upper trunk pressed into the stump once broken off (m).
+    overlap: f64,
+    /// Fastest fall of the upper trunk so far (m/s), and when it had landed (s).
+    fall: f64,
+    landed: Option<f64>,
     lowest: f64,
     film: RefCell<(Film, f64)>,
     clock: f64,
@@ -96,6 +103,9 @@ fn build() -> Result<Box<dyn Scene>> {
         failure: None,
         winds: true,
         top_speed: 0.0,
+        overlap: 0.0,
+        fall: 0.0,
+        landed: None,
         lowest: 0.0,
         film: RefCell::default(),
         clock: 0.0,
@@ -185,14 +195,29 @@ impl Scene for Snap {
         }
         self.top_speed = self.top_speed.max(self.sim.speeds()[0]);
         self.lowest = self.lowest.min(self.sim.lowest());
+        let pieces = self.sim.pieces();
+        let stump = pieces.iter().find(|p| p.rooted);
+        let upper = pieces.iter().find(|p| !p.rooted).filter(|p| p.mass > UPPER);
+        if let (Some(stump), Some(upper)) = (stump, upper) {
+            self.overlap = self
+                .overlap
+                .max(self.sim.overlap(&upper.cells, &stump.cells));
+            let down = -upper.velocity.y;
+            self.fall = self.fall.max(down);
+            if self.landed.is_none() && self.fall > 1.0 && down < 0.2 {
+                self.landed = Some(self.sim.time);
+            }
+        }
         if std::env::var_os("TREE_LOG").is_some() {
             let [fast, mean] = self.sim.speeds();
             eprintln!(
-                "t {:.4} pull {:.1} kN torn {} fast {fast:.2} mean {mean:.4} low {:.4} full {} hold {:.3?} failure {:?}",
+                "t {:.4} pull {:.1} kN torn {} fast {fast:.2} mean {mean:.4} low {:.4} overlap {:.4} landed {:?} full {} hold {:.3?} failure {:?}",
                 self.sim.time,
                 self.pull / 1e3,
                 self.sim.torn_fibres(),
                 self.lowest,
+                self.overlap,
+                self.landed,
                 self.sim.state.fullest,
                 self.hold.to_array(),
                 self.failure
@@ -206,7 +231,8 @@ impl Scene for Snap {
         self.draw_cable(canvas);
         let slow = self.slowdown();
         let (number, wanted) = match self.began {
-            Some(t) if self.sim.time > t + 0.5 => (2, camera([3.0, 2.9, 0.0], 15.0, -0.75, 0.10)),
+            _ if self.landed.is_some() => (3, camera([3.8, 1.6, 0.0], 15.0, -0.75, 0.12)),
+            Some(t) if self.sim.time > t + 0.55 => (2, camera([0.7, 1.4, 0.0], 5.0, -0.9, 0.08)),
             _ if self.failure.is_some() => (1, camera([0.05, 1.25, 0.0], 3.2, -1.0, 0.06)),
             _ => (0, camera([0.2, 2.3, 0.0], 6.8, -0.75, 0.05)),
         };
@@ -218,8 +244,7 @@ impl Scene for Snap {
             "pull of the rope     000 kN",
             "stress at first tear 00 MPa",
             "torn fibres      000 of 000",
-            "violet:     pulled hardest",
-            "slow motion            x 10",
+            "violet: pulled hardest   slow motion x10",
         ]);
         canvas.text(format!("pull of the rope   {:5.0} kN", self.pull / 1e3));
         canvas.text(match self.failure {
@@ -234,10 +259,12 @@ impl Scene for Snap {
             self.sim.torn_strands(),
             SHAPE.strands
         ));
-        canvas.text("violet:     pulled hardest");
-        if slow > 1.0 {
-            canvas.text(format!("slow motion            x{slow:3.0}"));
-        }
+        let slow = if slow > 1.0 {
+            format!("   slow motion x{slow:.0}")
+        } else {
+            String::new()
+        };
+        canvas.text(format!("violet: pulled hardest{slow}"));
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -259,8 +286,15 @@ impl Scene for Snap {
                 "MPa",
             ),
             Check::at_least("strands torn", 100.0 * torn, 90.0, "%"),
-            Check::at_most("fastest cell", self.top_speed, 60.0, "m/s"),
+            Check::at_most("fastest cell during the break", self.top_speed, 60.0, "m/s"),
+            Check::at_most(
+                "overlap of trunk and stump",
+                1e3 * self.overlap,
+                1e3 * 0.25 * SHAPE.pitch,
+                "mm",
+            ),
             Check::at_most("mean speed at the end", self.sim.speeds()[1], 0.05, "m/s"),
+            Check::at_most("fastest cell at the end", self.sim.speeds()[0], 0.1, "m/s"),
         ]
     }
 }

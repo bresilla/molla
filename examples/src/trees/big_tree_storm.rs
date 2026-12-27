@@ -9,7 +9,7 @@ use std::f64::consts::TAU;
 pub const SPEC: Spec = Spec {
     name: "big_tree_storm",
     about: "A rising storm bends a big tree until its wood tears and whole limbs come down.",
-    look_for: "the crown bowing further in each of four gusts, until wood tears along its fibres at a fork and a limb folds over, hangs by a strip and comes down; the pale splintered stubs are left behind. The tree is made of 420 strands of green beech, each running from the root to the tip of a twig, cut into 22 cm cells and joined to each other along the grain. The crown folds together in strong wind, so its drag grows slower than the square of the wind speed, as measured on real trees. Forests break at about 42 m/s (Virot and others, 2016), and so should the big limbs here.",
+    look_for: "the crown bowing further in each of four gusts, until wood tears along its fibres at a fork and a limb folds over, hangs by a strip and comes down; yellow splintered stubs are left behind. The tree is made of 420 strands of green beech, each running from the root to the tip of a twig, cut into 22 cm cells and joined to each other along the grain. The crown folds together in strong wind, so its drag grows slower than the square of the wind speed, as measured on real trees. Forests break at about 42 m/s (Virot and others, 2016), and so should the big limbs here. The yellow slivers at the torn ends are drawn on; where the fibres tear and how the pieces move is computed.",
     view: View::Fixed(camera([1.2, 10.3, 0.0], 31.0, 0.5, 0.05)),
     seconds: 24.0,
     limits: Limits {
@@ -211,18 +211,18 @@ impl Scene for Storm {
         canvas.reserve([
             "wind at 10 m   00.0 m/s",
             "torn fibres       0000",
-            "limbs down          00",
-            "slow motion         x6",
+            "limbs down          00   slow motion x6",
         ]);
         canvas.text(format!(
             "wind at 10 m   {:4.1} m/s",
             mean_wind(self.sim.time)
         ));
         canvas.text(format!("torn fibres    {:7}", self.sim.torn_fibres()));
-        canvas.text(format!("limbs down     {:7}", self.limbs));
-        if self.close_up().is_some() {
-            canvas.text(format!("slow motion         x{SLOW:.0}"));
-        }
+        let slow = match self.close_up() {
+            Some(_) => format!("   slow motion x{SLOW:.0}"),
+            None => String::new(),
+        };
+        canvas.text(format!("limbs down     {:7}{slow}", self.limbs));
     }
 
     fn sample(&self) -> Result<Sample> {
