@@ -74,7 +74,7 @@ fn build() -> Result<Box<dyn Scene>> {
         coupling: Coupling::Converter(converter()),
         ..car_driveline()
     };
-    let engine = line.engine.clone();
+    let engine = line.engine.curve().ok_or("no torque curve")?.clone();
     car.vehicle = car
         .vehicle
         .clone()
@@ -143,6 +143,7 @@ impl Scene for Converter {
         for _ in 0..SUBSTEPS {
             let input = self.input();
             self.car.vehicle.step(&mut self.world, input, h)?;
+            self.car.track_forces(&self.world, h);
             self.time += h;
         }
         if let Some((engine, turbine, _, multiplied)) = self.shafts() {
@@ -162,8 +163,8 @@ impl Scene for Converter {
         let pose = self.car.pose(&self.world);
         let at = pose.position;
         canvas.focus = Some((at + pose.rotation * Vec3::X * 0.8).with_y(0.35));
-        self.car.draw(&self.world, canvas, palette::SKY);
-        self.car.draw_forces(&self.world, canvas, 1.0 / 2500.0);
+        canvas.hero(|canvas| self.car.draw(&self.world, canvas, palette::SKY));
+        self.car.draw_forces(canvas, 1.0 / 2500.0);
         let stalled = self.time < STALL[1];
         let phase = if stalled {
             "stall test: brakes on, full throttle"

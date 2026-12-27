@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand};
+use crate::harness::sand::{GrainView, LAYERS, Sand};
 use molla_granular::measure::deposit_front;
 use molla_granular::{GranularConfig, GranularMaterial, MaterialId};
 
@@ -88,7 +88,14 @@ impl Scene for Collapse {
             Vec3::new(0.215, 0.5 * h + 0.01, 0.003),
             palette::mix(palette::STEEL, palette::SKY, 0.35),
         );
-        self.sand.draw(canvas, f64::from(CELL), &LAYERS);
+        self.sand.draw_grains(
+            canvas,
+            GrainView {
+                colors: &LAYERS,
+                hidden: &[[1, 0]],
+                ..Default::default()
+            },
+        );
         canvas.text(format!("runout / width {:6.2}", self.runout()));
         canvas.text(format!("expected       {:6.2}", lube()));
     }

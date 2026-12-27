@@ -9,9 +9,9 @@ use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::vehicle::{SteerJoint, SteeringMotor, Vehicle, VehicleInput, VehicleWheel};
 use molla_solvers::wheel_forces::{FrictionGrid, WheelDesc};
 use molla_vehicle::{
-    Abs, BrushTire, Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox,
-    Hydrostatic, MagicFormula, MfCoefficients, Output, Pto, TireModel, TireSlip, TorqueConverter,
-    TorqueCurve,
+    Abs, BrushTire, Clutch, Coupling, DiffNode, Differential, Driveline, Engine, EngineModel, Gear,
+    Gearbox, Hydrostatic, MagicFormula, MfCoefficients, Output, Pto, TireModel, TireSlip,
+    TorqueConverter, TorqueCurve,
 };
 
 const G: Real = 9.81;
@@ -248,7 +248,7 @@ fn engine(peak: Real, idle: Real, redline: Real) -> Engine {
 
 fn car_driveline(rear: Differential) -> Driveline {
     Driveline {
-        engine: engine(300.0, 90.0, 650.0),
+        engine: engine(300.0, 90.0, 650.0).into(),
         coupling: Coupling::Clutch(Clutch {
             stiffness: 60.0,
             capacity: 600.0,
@@ -690,7 +690,7 @@ fn tractor_driveline(four_wheel: bool) -> Driveline {
         rear
     };
     Driveline {
-        engine: engine(700.0, 80.0, 250.0),
+        engine: engine(700.0, 80.0, 250.0).into(),
         coupling: Coupling::Clutch(Clutch {
             stiffness: 400.0,
             capacity: 1400.0,
@@ -827,13 +827,13 @@ fn clutch_torque_holds_steady_pulling_a_braked_trailer() {
         brake_torque: 0.0,
     };
     let mut driveline = tractor_driveline(true);
-    driveline.engine = Engine {
+    driveline.engine = EngineModel::Curve(Engine {
         curve: TorqueCurve::new(vec![[0.0, 400.0], [130.0, 800.0], [240.0, 650.0]]).unwrap(),
         inertia: 1.2,
         idle: 85.0,
         redline: 240.0,
         drag: 0.4,
-    };
+    });
     driveline.coupling = Coupling::Clutch(Clutch {
         stiffness: 400.0,
         capacity: 1600.0,
@@ -973,7 +973,7 @@ fn braked_converter_car_stalls_where_the_engine_meets_the_impeller() {
         coupling: Coupling::Converter(converter),
         ..car_driveline(Differential::Open)
     };
-    let engine = line.engine.clone();
+    let engine = line.engine.curve().unwrap().clone();
     let ratio = line.gearbox.ratio(Gear::Forward(1)) * line.gearbox.efficiency;
     let mut spec = car_spec();
     spec.brake_torque = 8000.0;
@@ -1031,7 +1031,7 @@ fn parked_tractor_pto_droops_the_engine_to_its_implement_load() {
         pto: Some(pto),
         ..tractor_driveline(false)
     };
-    let engine = line.engine.clone();
+    let engine = line.engine.curve().unwrap().clone();
     let mut car = build(tractor_spec());
     let at = car.world.scene.body_pose(car.chassis).unwrap().position - Vec3::X * 1.6;
     let (jh, jf) = (40.0, 8.0);
@@ -1169,7 +1169,7 @@ fn braked_hydrostatic_tractor_holds_its_relief_torque() {
         coupling: Coupling::Hydrostatic(hst),
         ..tractor_driveline(false)
     };
-    let engine = line.engine.clone();
+    let engine = line.engine.curve().unwrap().clone();
     let ratio = line.gearbox.ratio(Gear::Forward(1)) * line.gearbox.efficiency;
     let mut spec = tractor_spec();
     spec.brake_torque = 2e4;
@@ -1198,7 +1198,7 @@ fn braked_hydrostatic_tractor_holds_its_relief_torque() {
         }
     }
     let stall = 0.5 * (lo + hi);
-    let state = car.vehicle.powertrain.as_ref().unwrap().state;
+    let state = &car.vehicle.powertrain.as_ref().unwrap().state;
     let r = car.vehicle.readout();
     let drive = r[2].drive_torque + r[3].drive_torque;
     let want = ratio * hst.motor * hst.relief;

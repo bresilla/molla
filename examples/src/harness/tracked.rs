@@ -13,7 +13,8 @@ use molla_solvers::track_forces::TrackDesc;
 use molla_solvers::tracked::{SteeringDrive, TrackedVehicle};
 use molla_vehicle::track::{TrackMaterial, TrackMotor};
 use molla_vehicle::{
-    Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, TorqueCurve,
+    Clutch, Coupling, DiffNode, Differential, Driveline, Engine, EngineModel, Gear, Gearbox,
+    TorqueCurve,
 };
 
 pub const G: f64 = 9.81;
@@ -73,14 +74,14 @@ impl TrackedSpec {
 /// Dozer driveline: governed diesel, clutch, three forward gears and an open differential.
 pub fn dozer_driveline() -> Driveline {
     Driveline {
-        engine: Engine {
+        engine: EngineModel::Curve(Engine {
             curve: TorqueCurve::new(vec![[0.0, 400.0], [130.0, 800.0], [240.0, 650.0]])
                 .expect("valid torque curve"),
             inertia: 1.2,
             idle: 85.0,
             redline: 240.0,
             drag: 0.4,
-        },
+        }),
         coupling: Coupling::Clutch(Clutch {
             stiffness: 400.0,
             capacity: 1600.0,

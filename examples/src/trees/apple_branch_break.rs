@@ -13,8 +13,8 @@ pub const SPEC: Spec = Spec {
     name: "apple_branch_break",
     about: "A growing pull bends an apple limb down and away from the trunk until its wood fails.",
     look_for: "the limb bending out under the rising load (amber arrow); from half a second before the snap, 4x slow motion: the joint fails (coral burst), the broken piece (amber) drops clear of the canopy while the camera draws back to show the whole tree and the piece on the floor.",
-    view: View::Fixed(CLOSE),
-    seconds: 11.0,
+    view: View::Fixed(WHOLE),
+    seconds: 8.0,
     limits: Limits::DEFAULT,
     gpu: true,
     build,
@@ -22,7 +22,11 @@ pub const SPEC: Spec = Spec {
 
 /// View of the loaded limb, and the view of the whole tree and the fallen piece.
 const CLOSE: Camera = camera([-0.17, 1.85, 0.0], 2.6, std::f64::consts::PI + 0.3, 0.12);
-const WHOLE: Camera = camera([-0.85, 1.35, 0.0], 4.2, CLOSE.yaw, CLOSE.pitch);
+const WHOLE: Camera = camera([-0.85, 1.25, 0.0], 4.7, CLOSE.yaw, CLOSE.pitch);
+/// Time the whole tree is shown at first (s).
+const OPENING: f64 = 0.8;
+/// Simulated time the checks need; the part after the video runs without a picture (s).
+const CALM: f64 = 8.35;
 /// Slow-motion factor, and how long before the snap it starts (s).
 const SLOW: f64 = 4.0;
 const LEAD: f64 = 0.5;
@@ -78,6 +82,9 @@ struct BranchBreak {
     slow_from: f64,
     /// Centre of the fracture faces on the piece at the snap.
     snap_point: Option<Vec3>,
+    /// Time of the video, and the tree in its last picture.
+    video: f64,
+    last_tree: Option<StrandModel>,
     film: Film,
     camera: Camera,
 }
@@ -116,8 +123,10 @@ impl BranchBreak {
             swing: Vec::new(),
             slow_from: f64::INFINITY,
             snap_point: None,
+            video: 0.0,
+            last_tree: None,
             film: Film::default(),
-            camera: CLOSE,
+            camera: WHOLE,
         })
     }
 
@@ -136,16 +145,17 @@ impl BranchBreak {
         Ok(self.break_time.unwrap_or(f64::INFINITY))
     }
 
-    /// Move the camera on by `dt` of video: on the loaded limb until it snaps, then back to
-    /// the whole tree.
+    /// Move the camera on by `dt` of video: from the whole tree to the loaded limb until it
+    /// snaps, then back to the whole tree.
     fn shoot(&mut self, dt: f64) {
         let limb = self.tree.model.fiber(self.loaded);
         let (number, wanted) = match limb {
+            _ if self.tree.time < OPENING => (0, WHOLE),
             Some(limb) if self.break_time.is_none() => {
                 let target = limb.center() + Vec3::Y * 0.1;
-                (0, Camera { target, ..CLOSE })
+                (1, Camera { target, ..CLOSE })
             }
-            _ => (1, WHOLE),
+            _ => (2, WHOLE),
         };
         self.camera = self.film.step(number, wanted, dt);
     }
@@ -282,15 +292,9 @@ impl BranchBreak {
     fn fall_acceleration(&self) -> (f64, f64) {
         fall_fit(&self.fall, self.tree.config.air_damping)
     }
-}
 
-impl Scene for BranchBreak {
-    fn slowdown(&self) -> f64 {
-        if self.slow() { SLOW } else { 1.0 }
-    }
-
-    fn step(&mut self, dt: f64) -> Result<()> {
-        let video = dt * self.slowdown();
+    /// Moves the tree and the load on by `dt` and records the fall and the swing.
+    fn advance(&mut self, dt: f64) -> Result<()> {
         if self.phase == Phase::Settling && self.tree.time + 1e-9 >= SETTLE {
             self.start_load();
         }
@@ -318,14 +322,32 @@ impl Scene for BranchBreak {
         if self.break_time.is_some() {
             self.swing.push((self.tree.time, self.rooted_speed()));
         }
+        Ok(())
+    }
+}
+
+impl Scene for BranchBreak {
+    fn slowdown(&self) -> f64 {
+        if self.slow() { SLOW } else { 1.0 }
+    }
+
+    fn step(&mut self, dt: f64) -> Result<()> {
+        let video = dt * self.slowdown();
+        self.advance(dt)?;
         self.shoot(video);
+        self.video += video;
+        if self.video > SPEC.seconds - 1.5 * video && self.last_tree.is_none() {
+            self.last_tree = Some(self.tree.model.clone());
+            while self.tree.time < CALM {
+                self.advance(1.0 / 30.0)?;
+            }
+        }
         Ok(())
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        canvas
-            .triangles
-            .extend(branch_draw::wood(&self.tree.model, false));
+        let model = self.last_tree.as_ref().unwrap_or(&self.tree.model);
+        canvas.triangles.extend(branch_draw::wood(model, false));
         canvas.camera = Some(self.camera);
         let since = self.break_time.map_or(f64::NAN, |t| self.tree.time - t);
         if let Some(point) = self.snap_point.filter(|_| since < BURST) {

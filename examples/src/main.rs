@@ -16,6 +16,7 @@ mod cloth;
 mod contact;
 mod control;
 mod drones;
+mod engines;
 mod fluids;
 mod gradients;
 mod harness;
@@ -48,6 +49,8 @@ struct Options {
     seconds: Option<f64>,
     budget: Option<f64>,
     video: Option<String>,
+    /// WAV path for the sound of a verified scene.
+    sound: Option<String>,
     /// PNG path of a still.
     image: Option<String>,
     /// Scene time of a still (s).
@@ -65,6 +68,7 @@ impl Options {
             seconds: None,
             budget: None,
             video: None,
+            sound: None,
             image: None,
             at: None,
             zoom_out: None,
@@ -82,6 +86,7 @@ impl Options {
                 "--seconds" => options.seconds = Some(value()?.parse()?),
                 "--budget" => options.budget = Some(value()?.parse()?),
                 "--video" => options.video = Some(value()?),
+                "--sound" => options.sound = Some(value()?),
                 "--image" => options.image = Some(value()?),
                 "--at" => options.at = Some(value()?.parse()?),
                 "--zoom-out" => options.zoom_out = Some(value()?.parse()?),
@@ -137,6 +142,7 @@ fn list(options: &Options) -> Result<()> {
         } else {
             let mut notes = String::new();
             if let Some(spec) = entry.scene() {
+                notes.push_str(&format!(" [{} s]", spec.seconds));
                 if spec.gpu {
                     notes.push_str(" [gpu]");
                 }
@@ -170,6 +176,9 @@ fn verify(options: &Options) -> Result<()> {
                 match harness::run::verify(spec, options.length(spec), options.budget(spec)) {
                     Ok(outcome) => {
                         outcome.print(entry.name());
+                        if let Some(path) = &options.sound {
+                            outcome.write_sound(Path::new(path))?;
+                        }
                         outcome.pass()
                     }
                     Err(error) => {

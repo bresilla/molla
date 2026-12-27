@@ -3,8 +3,8 @@ use crate::harness::car::{self, Machine, MachineSpec, SkidMarks};
 use crate::harness::prelude::*;
 use molla_solvers::vehicle::VehicleInput;
 use molla_vehicle::{
-    BrushTire, Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, Output,
-    TireModel, TorqueCurve,
+    BrushTire, Clutch, Coupling, DiffNode, Differential, Driveline, Engine, EngineModel, Gear,
+    Gearbox, Output, TireModel, TorqueCurve,
 };
 use std::sync::Arc;
 
@@ -84,14 +84,14 @@ fn trailer_spec() -> MachineSpec {
 pub fn tractor_driveline() -> Driveline {
     let axle = |l, r| Output::Diff(Box::new(DiffNode::axle(Differential::Locked, l, r)));
     Driveline {
-        engine: Engine {
+        engine: EngineModel::Curve(Engine {
             curve: TorqueCurve::new(vec![[0.0, 400.0], [130.0, 800.0], [240.0, 650.0]])
                 .expect("torque curve"),
             inertia: 1.2,
             idle: 85.0,
             redline: 240.0,
             drag: 0.4,
-        },
+        }),
         coupling: Coupling::Clutch(Clutch {
             stiffness: 400.0,
             capacity: 1600.0,
@@ -205,6 +205,8 @@ impl Scene for Pull {
                 |_, _| false,
                 |_, state, h, wrenches| tractor.drive(state, h, wrenches),
             )?;
+            self.tractor.track_forces(&self.world, h);
+            self.trailer.track_forces(&self.world, h);
             if let Some(power) = &self.tractor.vehicle.powertrain {
                 self.clutch.push(power.state.clutch_torque);
             }
@@ -230,10 +232,10 @@ impl Scene for Pull {
         let at = self.tractor.pose(&self.world).position;
         canvas.focus = Some(at.with_y(0.1) - Vec3::X * 1.8);
         self.marks.draw(canvas, 0.3);
-        self.tractor.draw(&self.world, canvas, palette::LIME);
-        self.trailer.draw(&self.world, canvas, palette::SKY);
-        self.tractor.draw_forces(&self.world, canvas, 1.0 / 6000.0);
-        self.trailer.draw_forces(&self.world, canvas, 1.0 / 6000.0);
+        canvas.hero(|canvas| self.tractor.draw(&self.world, canvas, palette::LIME));
+        canvas.hero(|canvas| self.trailer.draw(&self.world, canvas, palette::SKY));
+        self.tractor.draw_forces(canvas, 1.0 / 6000.0);
+        self.trailer.draw_forces(canvas, 1.0 / 6000.0);
         if let (Ok((hitch, _)), Ok((eye, _))) = (
             rigid::joint_anchors(&self.world, self.hitch),
             rigid::joint_anchors(&self.world, self.eye),

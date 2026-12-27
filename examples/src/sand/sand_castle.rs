@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{Sand, draw_tray};
+use crate::harness::sand::{DAMP, DRY, GrainView, Sand, draw_tray};
 use molla_granular::{GranularConfig, GranularMaterial, MaterialId};
 
 pub const SPEC: Spec = Spec {
@@ -7,7 +7,7 @@ pub const SPEC: Spec = Spec {
     about: "Two identical sand castles are released at once: dry sand on the left, damp sand on the right.",
     look_for: "the dry castle slumps into a low heap while the damp castle keeps its keep, towers and crenels standing.",
     view: View::Orbit {
-        start: camera([0.0, 0.035, 0.0], 0.7, 0.1, 0.38),
+        start: camera([-0.015, 0.03, 0.0], 0.58, 0.1, 0.4),
         rate: 0.04,
     },
     seconds: 8.0,
@@ -28,12 +28,7 @@ const SPIRE_TOP: f32 = 0.12;
 const STILL: f64 = 0.8;
 const SLOW_FOR: f64 = 4.0;
 const SLOW: f64 = 8.0;
-const COLORS: [Color32; 4] = [
-    Color32::from_rgb(230, 201, 148),
-    Color32::from_rgb(214, 181, 128),
-    Color32::from_rgb(143, 110, 74),
-    Color32::from_rgb(125, 94, 61),
-];
+const COLORS: [Color32; 4] = [DRY[0], DRY[1], DAMP[0], DAMP[1]];
 
 /// Non-overlapping boxes `(min, max, tag)` of a castle centred on `cx`.
 fn castle(cx: f32) -> Vec<([f32; 3], [f32; 3], u32)> {
@@ -184,13 +179,20 @@ impl Scene for Castles {
     fn draw(&self, canvas: &mut Canvas) {
         draw_tray(
             canvas,
-            (-0.31, 0.31),
-            (-0.145, 0.145),
+            (-0.305, 0.25),
+            (-0.135, 0.135),
             0.012,
             false,
             palette::TEAL,
         );
-        self.sand.draw(canvas, f64::from(CELL), &COLORS);
+        self.sand.draw_grains(
+            canvas,
+            GrainView {
+                colors: &COLORS,
+                hidden: &[[1, 0]],
+                ..Default::default()
+            },
+        );
         for (k, name) in ["dry ", "damp"].iter().enumerate() {
             canvas.text(format!(
                 "{name} top {:5.1} mm of {:5.1}  footprint {:5.1} mm of {:5.1}",

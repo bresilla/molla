@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{GrainView, Sand, UMBER, about_z, cone_slope, seeds, slope};
+use crate::harness::sand::{GrainView, LAYERS, Sand, about_z, cone_slope, seeds, slope};
 use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, SdfGrid};
 use std::f64::consts::TAU;
 
@@ -314,10 +314,9 @@ impl Scene for Drum {
         self.sand.draw_grains(
             canvas,
             GrainView {
-                eye: SPEC.view.eye(self.clock),
-                colors: &[palette::SAND, UMBER],
+                colors: &LAYERS,
                 hidden: &[[2, 0]],
-                mirror: false,
+                ..Default::default()
             },
         );
         let pace = if self.slowdown() < 1.0 {

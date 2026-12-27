@@ -8,7 +8,7 @@ pub const SPEC: Spec = Spec {
     about: "A 15 kg robot runs up and leaps two gaps; amber dots are the plan, teal is the flight.",
     look_for: "the robot sits back and crouches, pushes off with all four feet, flies \
                along the amber dots and lands on the marked pads; the second gap is wider than the robot is long.",
-    view: View::Fixed(camera([-1.0, 0.45, 0.0], 1.90, 0.50, 0.16)),
+    view: View::Fixed(camera([-1.4, 0.50, 0.0], 2.10, 0.50, 0.16)),
     seconds: 12.5,
     limits: Limits::DEFAULT,
     gpu: false,
@@ -70,6 +70,10 @@ const FEEL: f64 = 0.35;
 const REST: f64 = 0.45;
 /// Load that counts as a landing (N).
 const TOUCH: f64 = 4.0;
+/// Trunk centre ahead of the centre of mass at rest (m).
+const TRUNK: f64 = 0.0206;
+/// Aim of the camera ahead of the trunk centre and over the top of the block (m).
+const AIM: Vec3 = Vec3::new(0.15, 0.30, 0.0);
 
 /// The blocks of the course, the second gap wider by [`TOO_WIDE`] when `WIDE`.
 fn blocks<const WIDE: bool>() -> [Block; 3] {
@@ -229,6 +233,8 @@ struct Leaper {
     flights: Vec<Flight>,
     next: usize,
     stage: Stage,
+    /// Start time and path of the camera aim over the present leap.
+    glide: Option<(f64, Path)>,
 }
 
 fn plan() -> Plan {
@@ -267,6 +273,7 @@ fn course<const WIDE: bool>() -> Result<Leaper> {
         tolls: [Toll::default(); 2],
         next: 0,
         stage: Stage::Stand { until: STAND },
+        glide: None,
     })
 }
 
@@ -467,6 +474,7 @@ impl Leaper {
                 };
                 if s >= body.span + 0.05 {
                     self.next += 1;
+                    self.glide = None;
                     self.robot.stand()?;
                     self.robot.reference.x = self.middle();
                     self.robot.reference.z = 0.0;
@@ -499,7 +507,34 @@ impl Leaper {
             ),
             tilt: Path::new(self.pitch()?, rest, CROUCH),
         };
+        self.glide = Some((self.robot.time, self.glide_over()));
         Ok(())
+    }
+
+    /// Even path of the trunk centre over the block tops, from here to rest after the leap.
+    fn glide_over(&self) -> Path {
+        let leap = self.leaps[self.next];
+        let [here, there] = [self.next, self.next + 1].map(|i| self.blocks[i].2);
+        let from = Vec3::new(self.robot.trunk_pose().position.x, here, 0.0);
+        let to = Vec3::new(leap.mark.x + 2.0 * TRUNK + READY.x + AHEAD, there, 0.0);
+        Path::new(
+            [from, Vec3::X * CREEP, Vec3::ZERO],
+            [to, Vec3::ZERO, Vec3::ZERO],
+            CROUCH + PUSH + leap.flight + LANDING,
+        )
+    }
+
+    /// Number and place of what the camera looks at: the walking robot, or the glide of a leap.
+    fn aim(&self) -> (u32, Vec3) {
+        let walk = 2 * self.next as u32;
+        let (subject, at) = match self.glide {
+            Some((since, path)) => (walk + 1, path.at(self.robot.time - since)[0]),
+            None => {
+                let x = self.robot.trunk_pose().position.x;
+                (walk, Vec3::new(x, self.blocks[self.next].2, 0.0))
+            }
+        };
+        (subject, at + AIM)
     }
 
     /// Body path from the present state to the planned take-off.
@@ -628,7 +663,7 @@ impl Scene for Leaper {
             for leg in &self.robot.plan.legs {
                 let floor = leap.mark.y - ARRIVE - self.robot.height;
                 let pad = Vec3::new(
-                    leap.mark.x + leg.points[1].x + 0.0206 + READY.x,
+                    leap.mark.x + leg.points[1].x + TRUNK + READY.x,
                     floor,
                     leg.points[3].z,
                 );
@@ -640,10 +675,12 @@ impl Scene for Leaper {
                 canvas.polyline(&flight.trace, 0.005, palette::TEAL);
             }
         }
-        quadruped_walk::draw_trunk(canvas, self.robot.trunk_pose());
-        for i in 0..self.robot.legs.len() {
-            quadruped_walk::draw_leg(canvas, &self.robot, i);
-        }
+        canvas.hero(|canvas| {
+            quadruped_walk::draw_trunk(canvas, self.robot.trunk_pose());
+            for i in 0..self.robot.legs.len() {
+                quadruped_walk::draw_leg(canvas, &self.robot, i);
+            }
+        });
         for leg in &self.robot.legs {
             if leg.standing && leg.force.y > 1.0 {
                 kit::arrow(
@@ -656,8 +693,8 @@ impl Scene for Leaper {
                 );
             }
         }
-        let at = self.robot.trunk_pose().position;
-        canvas.focus = Some(Vec3::new(at.x + 0.10, at.y - 0.07, 0.0));
+        let (subject, aim) = self.aim();
+        (canvas.subject, canvas.focus) = (subject, Some(aim));
         let i = self.next.min(self.leaps.len() - 1);
         let b = self.blocks;
         canvas.text(format!(
@@ -769,6 +806,8 @@ impl Scene for Leaper {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::harness::follow::{CameraPath, Operator};
+    use eframe::egui::{Pos2, Rect, pos2};
 
     /// Names of the checks that fail at the end of the scene.
     fn failures(mut scene: Leaper) -> Vec<String> {
@@ -795,6 +834,53 @@ mod tests {
         let failed = failures(scene);
         let name = "peak demanded torque / motor limit";
         assert!(failed.iter().any(|f| f == name), "{failed:?}");
+    }
+
+    /// Corners of the trunk with its sensor, and the joints and feet of all legs.
+    fn outline(scene: &Leaper) -> Vec<Vec3> {
+        let trunk = scene.robot.trunk_pose();
+        let corners = (0..8).map(|i| {
+            let side = |bit: usize, low: f64, high: f64| if i & bit == 0 { low } else { high };
+            let corner = Vec3::new(
+                side(1, -0.36, 0.36),
+                side(2, -0.06, 0.15),
+                side(4, -0.09, 0.09),
+            );
+            trunk.transform_point(corner)
+        });
+        corners
+            .chain((0..4).flat_map(|leg| scene.robot.points(leg)))
+            .collect()
+    }
+
+    #[test]
+    fn the_camera_glides_and_keeps_the_robot_in_the_picture() {
+        let picture = Rect::from_min_max(Pos2::ZERO, pos2(1920.0, 1080.0));
+        let texts = [
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(895.0, 140.0)),
+            Rect::from_min_max(pos2(0.0, 895.0), pos2(1020.0, 1080.0)),
+            Rect::from_min_max(pos2(1615.0, 990.0), pos2(1920.0, 1080.0)),
+        ];
+        let mut scene = course::<false>().unwrap();
+        let (mut operator, mut path) = (Operator::default(), CameraPath::new(1.0 / 30.0));
+        for frame in 0..(30.0 * SPEC.seconds) as usize {
+            let time = frame as f64 / 30.0;
+            let mut canvas = Canvas::default();
+            scene.draw(&mut canvas);
+            let camera = operator.camera(&SPEC, &canvas, time, 1.0);
+            path.add(&camera);
+            for p in outline(&scene) {
+                let (at, _) = camera.project(p, picture);
+                assert!(picture.shrink(30.0).contains(at), "{at:?} at {time:.2} s");
+                assert!(
+                    !texts.iter().any(|t| t.expand(30.0).contains(at)),
+                    "{at:?} at {time:.2} s"
+                );
+            }
+            scene.step(1.0 / 30.0).unwrap();
+        }
+        assert!(!path.report().contains("WARNING"), "{}", path.report());
+        println!("{}", path.report());
     }
 
     #[test]

@@ -13,6 +13,7 @@
 //! `Scene::checks` returns the scene's own invariants. `molla-examples verify` runs every
 //! scene for its full length and fails on any failed check.
 
+pub mod buggy;
 pub mod car;
 pub mod checks;
 pub mod cloud;
@@ -94,14 +95,6 @@ impl View {
             },
         }
     }
-
-    /// Eye position at `seconds`.
-    pub fn eye(&self, seconds: f64) -> molla_math::Vec3 {
-        let c = self.at(seconds);
-        let (sin, cos) = c.yaw.sin_cos();
-        let (rise, flat) = c.pitch.sin_cos();
-        c.target + molla_math::Vec3::new(sin * flat, rise, cos * flat) * c.distance
-    }
 }
 
 /// Camera looking at `target` from `distance`, yaw and pitch in radians.
@@ -121,6 +114,21 @@ pub trait Scene {
     /// How many times slower than real time the next video frame runs.
     fn slowdown(&self) -> f64 {
         1.0
+    }
+    /// Number of moments the next video frame averages, so that fast parts blur as in a real
+    /// film. The scene steps and draws once for each; panels and values stay those of the first.
+    fn moments(&self) -> usize {
+        1
+    }
+    /// Weight of the last video frame in the next one, from 0 to 1. It evens out light that
+    /// changes from frame to frame; panels and values then change only a few times a second.
+    fn afterglow(&self) -> f64 {
+        0.0
+    }
+    /// Sound of the film whose frames end at these simulated times, 48000 samples a second for
+    /// the left and the right ear.
+    fn sound(&self, _frames: &[f64]) -> Vec<[f32; 2]> {
+        Vec::new()
     }
     /// Add the current state's geometry and HUD lines.
     fn draw(&self, canvas: &mut Canvas);
@@ -202,7 +210,7 @@ mod tests {
         }
         let mut canvas = Canvas::default();
         scene.draw(&mut canvas);
-        if canvas.triangles.is_empty() {
+        if canvas.triangles.is_empty() && canvas.grains.is_empty() {
             return Err("draws nothing".into());
         }
         if scene.checks().is_empty() {

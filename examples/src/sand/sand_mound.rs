@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{Sand, draw_tray};
+use crate::harness::sand::{DAMP, DRY, GrainView, Sand, draw_tray};
 use molla_granular::{
     Body, BodyId, Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId,
 };
@@ -10,7 +10,7 @@ pub const SPEC: Spec = Spec {
     about: "Steel balls are driven through a dry and a damp mound of sand, cut open to show the inside.",
     look_for: "both balls bore down to the floor; the dry crater flank stands near 38 deg, and the damp flank more than 15 deg steeper. The bore is a short ring of sand that arches like a small pit wall, so it stands steeper than the free 31 deg heap (38 deg at 3 mm cells, 35.5 at 2 mm).",
     view: View::Orbit {
-        start: camera([-0.005, 0.045, 0.06], 0.57, 3.15, 0.42),
+        start: camera([-0.12, 0.04, 0.05], 0.42, 3.69, 0.33),
         rate: 0.02,
     },
     seconds: 10.4,
@@ -40,12 +40,7 @@ const SETTLED: usize = 30;
 /// Frames a flank is averaged over: the line through its slices jumps by a few tenths of a
 /// degree from one frame to the next, as the slices near the top are only a few grains wide.
 const AVERAGED: usize = 3;
-const COLORS: [Color32; 4] = [
-    Color32::from_rgb(230, 201, 148),
-    Color32::from_rgb(184, 143, 97),
-    Color32::from_rgb(143, 110, 74),
-    Color32::from_rgb(102, 74, 48),
-];
+const COLORS: [Color32; 4] = [DRY[0], DRY[1], DAMP[0], DAMP[1]];
 
 /// Jittered lattice points of spacing `s` inside the half cone at `cx`.
 fn mound(cx: f32, s: f32) -> Vec<[f32; 3]> {
@@ -276,29 +271,35 @@ impl Scene for Mounds {
             true,
             palette::AMBER,
         );
-        self.sand.draw(canvas, f64::from(CELL), &COLORS);
+        self.sand.draw_grains(
+            canvas,
+            GrainView {
+                colors: &COLORS,
+                hidden: &[[1, 0]],
+                ..Default::default()
+            },
+        );
         for (k, name) in ["dry ", "damp"].iter().enumerate() {
+            let (mut deep, mut flank) = ("  -".to_owned(), "  -".to_owned());
             if let Some(c) = self.ball(k) {
                 canvas.ball(
                     Vec3::from(c.position.map(f64::from)),
                     f64::from(BALL),
                     palette::cycle(3 * (k + 1)),
                 );
-                let deep = 1e3 * self.bore(k);
+                deep = format!("{:3.0}", (1e3 * self.bore(k)).max(0.0));
                 if f64::from(c.position[1] - BALL) < 0.002 {
-                    canvas.text(format!(
-                        "{name}  ball {deep:3.0} mm deep   flank {:3.0} deg",
-                        self.flank(k)
-                    ));
-                } else {
-                    canvas.text(format!("{name}  ball {:3.0} mm deep", deep.max(0.0)));
+                    flank = format!("{:3.0}", self.flank(k));
                 }
             }
+            canvas.text(format!("{name}  ball {deep} mm deep   flank {flank} deg"));
         }
         let slow = self.slowdown();
-        if slow > 1.0 {
-            canvas.text(format!("slow motion x{slow}"));
-        }
+        canvas.text(if slow > 1.0 {
+            format!("slow motion x{slow}")
+        } else {
+            "real time".to_owned()
+        });
     }
 
     fn sample(&self) -> Result<Sample> {

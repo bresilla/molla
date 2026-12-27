@@ -229,7 +229,7 @@ impl Run {
             .vehicle
             .powertrain
             .as_ref()
-            .map_or(0.0, |p| p.state.engine_speed / p.driveline.engine.redline)
+            .map_or(0.0, |p| p.state.engine_speed / p.driveline.engine.redline())
     }
 }
 
@@ -259,6 +259,7 @@ impl Scene for Split {
             )?;
             self.time += h;
             for run in &mut self.runs {
+                run.car.track_forces(&self.world, h);
                 let v = run.car.velocity(&self.world).linear.x;
                 let heading = run.heading(&self.world);
                 for ((slot, yaw), at) in run.speeds.iter_mut().zip(&mut run.yaws).zip(WINDOW) {
@@ -310,8 +311,8 @@ impl Scene for Split {
         }
         self.marks.draw(canvas, 0.18);
         for run in &self.runs {
-            run.car.draw(&self.world, canvas, run.colour);
-            run.car.draw_forces(&self.world, canvas, 1.0 / 2000.0);
+            canvas.hero(|canvas| run.car.draw(&self.world, canvas, run.colour));
+            run.car.draw_forces(canvas, 1.0 / 2000.0);
         }
         canvas.text(format!(
             "blue strips are ice with grip {ICE}, the bare tiles grip {ASPHALT}"

@@ -237,10 +237,13 @@ fn build() -> Result<Box<dyn Scene>> {
         labels,
         previous: None,
         boxes: Vec::new(),
-        time: 0.0,
+        time: -1.0 / 30.0,
         panels: Vec::new(),
         stats: Stats::default(),
     };
+    // The picture before the first one gives the first one its motion.
+    scene.sense()?;
+    scene.time = 0.0;
     scene.sense()?;
     Ok(Box::new(scene))
 }
@@ -550,7 +553,7 @@ impl Scene for Annotated {
         let s = &self.stats;
         canvas.text("solid box: what shows, dashed box: the whole object");
         canvas.text(format!(
-            "crate behind the wall: {:.1} % hidden, 50 % by its place",
+            "for a second, fixed camera the wall hides {:.1} % of the crate",
             100.0 * s.hidden_ratio
         ));
         canvas.text(format!(

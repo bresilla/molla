@@ -406,7 +406,7 @@ impl Scene for Crossing {
         canvas.relief = true;
         let at = self.carrier.pose(&self.world).position;
         self.draw_course(canvas, at);
-        self.draw_carrier(canvas);
+        canvas.hero(|canvas| self.draw_carrier(canvas));
         let (pitch, roll) = self.angles();
         let speed = self.carrier.planar(&self.world)[0];
         let torque: f64 = self

@@ -47,6 +47,8 @@ const OUT: f64 = 0.036;
 /// Return springs of the two flexion joints: stiffness (N m/rad) and rest angle (rad).
 const SPRING: [(f64, f64); 2] = [(0.35, -1.1), (0.12, -0.3)];
 const SLACK: f64 = 2.0;
+/// Time the colour of a cable takes to follow its tension (s).
+const FADE: f64 = 0.25;
 const TENSION_LIMIT: f64 = 90.0;
 /// Tip stiffness (N/m), damping (N s/m) and grip force per finger (N).
 const STIFF: f64 = 600.0;
@@ -283,6 +285,8 @@ struct Hand {
     cables: Cables,
     rest: Vec<f64>,
     tension: Vec<f64>,
+    /// Tension the cable colours show, smoothed over [`FADE`] (N).
+    shown: Vec<f64>,
     time: f64,
     heading: f64,
     turned: f64,
@@ -365,6 +369,7 @@ fn build() -> Result<Box<dyn Scene>> {
         cables,
         rest,
         tension: vec![0.0; count],
+        shown: vec![0.0; count],
         time: 0.0,
         heading: 0.0,
         turned: 0.0,
@@ -534,6 +539,9 @@ impl Scene for Hand {
     fn step(&mut self, dt: f64) -> Result<()> {
         for _ in 0..(dt / DT).round() as usize {
             self.drive()?;
+            for (shown, now) in self.shown.iter_mut().zip(&self.tension) {
+                *shown += (now - *shown) * DT / FADE;
+            }
             self.world.step(DT)?;
             self.time += DT;
             let pose = self.drum_pose();
@@ -793,7 +801,7 @@ impl Hand {
             let Ok(path) = tendon_kinematics(&self.cables.model, &self.cables.state, id) else {
                 continue;
             };
-            let load = (self.tension[k] / 45.0).clamp(0.0, 1.0);
+            let load = (self.shown[k] / 25.0).clamp(0.0, 1.0);
             let color = palette::mix(palette::SKY, palette::AMBER, load);
             let first = canvas.triangles.len();
             for line in &path.branches {
@@ -817,10 +825,8 @@ impl Hand {
                     canvas.cylinder(point(s), point(e), 0.0022, color);
                 }
             }
-            if load > 0.25 {
-                for t in &mut canvas.triangles[first..] {
-                    t.material = kit::GLOW;
-                }
+            for t in &mut canvas.triangles[first..] {
+                t.material = kit::GLOW;
             }
         }
     }

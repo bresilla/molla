@@ -676,7 +676,7 @@ impl Scene for Course {
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::VEHICLE);
         self.draw_track(canvas);
-        self.draw_car(canvas);
+        canvas.hero(|canvas| self.draw_car(canvas));
         let squeeze = self.compression().map(|s| s * 1e3);
         canvas.text(format!(
             "springs pressed in (mm)   front {:+4.0} {:+4.0}   rear {:+4.0} {:+4.0}",

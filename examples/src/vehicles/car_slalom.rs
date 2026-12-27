@@ -2,8 +2,8 @@ use crate::harness::car::{self, Machine, MachineSpec, SkidMarks};
 use crate::harness::prelude::*;
 use molla_solvers::vehicle::VehicleInput;
 use molla_vehicle::{
-    Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, MagicFormula,
-    MfCoefficients, TireModel, TorqueCurve,
+    Clutch, Coupling, DiffNode, Differential, Driveline, Engine, EngineModel, Gear, Gearbox,
+    MagicFormula, MfCoefficients, TireModel, TorqueCurve,
 };
 use std::sync::Arc;
 
@@ -62,14 +62,14 @@ pub fn car_spec(tyre: car::Tyre) -> MachineSpec {
 
 pub fn car_driveline() -> Driveline {
     Driveline {
-        engine: Engine {
+        engine: EngineModel::Curve(Engine {
             curve: TorqueCurve::new(vec![[0.0, 150.0], [325.0, 300.0], [650.0, 240.0]])
                 .expect("torque curve"),
             inertia: 0.25,
             idle: 90.0,
             redline: 650.0,
             drag: 0.08,
-        },
+        }),
         coupling: Coupling::Clutch(Clutch {
             stiffness: 60.0,
             capacity: 600.0,
@@ -176,6 +176,7 @@ impl Scene for Slalom {
         for _ in 0..SUBSTEPS {
             let input = self.control();
             self.car.vehicle.step(&mut self.world, input, h)?;
+            self.car.track_forces(&self.world, h);
             self.time += h;
         }
         self.marks.record(&self.world, 0.07);
@@ -215,8 +216,8 @@ impl Scene for Slalom {
             })
             .collect();
         car::paint_line(canvas, &path, 0.12, palette::SKY);
-        self.car.draw(&self.world, canvas, palette::CORAL);
-        self.car.draw_forces(&self.world, canvas, 1.0 / 2500.0);
+        canvas.hero(|canvas| self.car.draw(&self.world, canvas, palette::CORAL));
+        self.car.draw_forces(canvas, 1.0 / 2500.0);
         let v = self.car.velocity(&self.world);
         let speed = v.linear.with_y(0.0).length();
         canvas.text(format!(

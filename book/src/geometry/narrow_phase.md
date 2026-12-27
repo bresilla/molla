@@ -200,3 +200,16 @@ sphere pair, and the whole sub-ulp depth for the other two. WGSL has no
 qualifier that stops a compiler from simplifying `(a + b) - a`, so the
 residue path is only exact on drivers that keep the atomic round trip in
 `plane_round` as a rounding barrier.
+
+## Known limit: host contacts for hulls, meshes and heightfields
+
+The resident GPU narrow phase only handles the kinds listed in
+`Model::shape_geom_kind`: sphere, plane, box, capsule, cylinder, cone and
+ellipsoid. `ModelBuilder` gives ConvexHull, TriMesh, Heightfield, Sdf and
+RoundCylinder the kind `0xff`, and the GPU kernels skip those shapes.
+A GPU rigid world that contains a hull, mesh, heightfield or round cylinder
+therefore detects its contacts on the CPU every step. `upload_host_contacts`
+(`rigid_contacts_gpu.rs`) packs them into the GPU buffers, and the later
+stages run on the GPU. These are the full CPU manifolds, so a hull resting
+on a face keeps up to four points. What it costs is a host narrow phase and
+an upload every step.
