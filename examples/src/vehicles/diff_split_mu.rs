@@ -229,7 +229,7 @@ impl Run {
             .vehicle
             .powertrain
             .as_ref()
-            .map_or(0.0, |p| p.state.engine_speed / p.driveline.engine.redline)
+            .map_or(0.0, |p| p.state.engine_speed / p.driveline.engine.redline())
     }
 }
 

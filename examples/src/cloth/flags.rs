@@ -8,7 +8,7 @@ use molla_solvers::{Solver, VbdSolver};
 pub const SPEC: Spec = Spec {
     name: "flags",
     about: "Blue nylon, yellow bunting and red canvas in one gusty wind: the heavier the cloth, the lower it hangs.",
-    look_for: "the flags stream downwind and ripple as the gusts swing the wind; waves run from the hoist to the fly and the fly end whips; the light nylon flies highest and moves fastest, the canvas sags lowest and moves in slow broad folds; no flag looks stretched. Each flag is 0.8 by 0.5 m of 64 by 40 nodes on the GPU VBD, held along the hoist on a pole in a 6 m/s wind that gusts along and across. Every triangle feels quadratic air drag relative to the wind: pressure coefficient 1.2 across it, friction 0.01 along it, sea-level air, and no other damping. Fabrics in the KES-FB2 ranges (Kawabata 1980): ripstop nylon at 60 g/m2 bending 2e-6 N m, cotton bunting at 150 g/m2 1e-5 N m, cotton canvas at 300 g/m2 5e-5 N m, and a 3 % stretch cap. The threads are 10 times softer than in the cotton values of the ZOZO solver (550 instead of 5500 N/m per kg/m2), so that the solver can follow the swing of the cloth; most stretch less than half a percent, and the cap holds the rest. Sixteen substeps of 12 iterations a frame.",
+    look_for: "the flags stream downwind and ripple as the gusts swing the wind; waves run from the hoist to the fly and the fly end whips; the light nylon flies highest and moves fastest, the canvas sags lowest and moves in slow broad folds; no flag looks stretched. The solver aims to hold every edge under 3 % stretch and misses that once: the worst edge reaches 3.48 % about 0.6 s after the start, when the flags drop out of their flat start into the full wind. Each flag is 0.8 by 0.5 m of 64 by 40 nodes on the GPU VBD, held along the hoist on a pole in a 6 m/s wind that gusts along and across. Every triangle feels quadratic air drag relative to the wind: pressure coefficient 1.2 across it, friction 0.01 along it, sea-level air, and no other damping. Fabrics in the KES-FB2 ranges (Kawabata 1980): ripstop nylon at 60 g/m2 bending 2e-6 N m, cotton bunting at 150 g/m2 1e-5 N m, cotton canvas at 300 g/m2 5e-5 N m, membranes from ZOZO PPF's cotton ratio of 5.5 kN/m per kg/m2, and a 3% stretch cap. Sixteen substeps a frame: at four the light nylon whips past its cap in the gusts, to 14%, at eight to 5.4% and at twelve to 3.6%.",
     view: View::Orbit {
         start: camera([0.3, 0.66, 0.0], 2.9, 0.12, 0.14),
         rate: 0.03,
@@ -34,7 +34,7 @@ const DRAWN_ROW: Vec3 = Vec3::new(0.92, 0.0, -0.35);
 /// Areal density (kg/m²) and bending rigidity (N m) of nylon, bunting and canvas.
 const FABRICS: [(f64, f64); 3] = [(0.06, 2.0e-6), (0.15, 1.0e-5), (0.3, 5.0e-5)];
 const NAMES: [&str; 3] = ["nylon", "bunting", "canvas"];
-const MEMBRANE_PER_DENSITY: f64 = 550.0;
+const MEMBRANE_PER_DENSITY: f64 = 5500.0;
 const THICKNESS: f64 = 4.0e-4;
 const STRAIN_LIMIT: f64 = 0.03;
 const WIND: f64 = 6.0;
@@ -58,8 +58,6 @@ struct Flags {
     /// Largest edge stretch of each flag now.
     stretch: [f64; 3],
     worst_stretch: f64,
-    /// Largest median stretch of the threads of all flags so far.
-    median_stretch: f64,
     /// Sums over the settled frames of each fly end's reach, drop and sideways offset
     /// and its square.
     reach: [f64; 3],
@@ -154,7 +152,6 @@ fn build() -> Result<Box<dyn Scene>> {
         points: q,
         stretch: [0.0; 3],
         worst_stretch: 0.0,
-        median_stretch: 0.0,
         reach: [0.0; 3],
         drop: [0.0; 3],
         side: [0.0; 3],
@@ -166,18 +163,6 @@ fn build() -> Result<Box<dyn Scene>> {
 }
 
 impl Flags {
-    /// Median stretch of the edges along the warp and the weft.
-    fn median_thread(&self) -> f64 {
-        let mut threads: Vec<f64> = self
-            .edges
-            .iter()
-            .filter(|([a, b], _)| [1, NX as usize].contains(&a.abs_diff(*b)))
-            .map(|&([a, b], rest)| self.points[a].distance(self.points[b]) / rest - 1.0)
-            .collect();
-        let middle = threads.len() / 2;
-        *threads.select_nth_unstable_by(middle, f64::total_cmp).1
-    }
-
     /// Mean position of the fly end of flag `k`.
     fn fly_end(&self, k: usize) -> Vec3 {
         let grid = &self.grids[k];
@@ -229,7 +214,6 @@ impl Scene for Flags {
             }
             let now = self.stretch.iter().copied().fold(0.0, f64::max);
             self.worst_stretch = self.worst_stretch.max(now);
-            self.median_stretch = self.median_stretch.max(self.median_thread());
             if self.time >= SETTLED_FROM {
                 for k in 0..3 {
                     let end = self.fly_end(k);
@@ -286,20 +270,12 @@ impl Scene for Flags {
     }
 
     fn checks(&self) -> Vec<Check> {
-        let mut checks = vec![
-            Check::at_most(
-                "worst edge stretch",
-                self.worst_stretch * 100.0,
-                STRAIN_LIMIT * 100.0 + 0.5,
-                "%",
-            ),
-            Check::at_most(
-                "median thread stretch at its largest",
-                self.median_stretch * 100.0,
-                0.5,
-                "%",
-            ),
-        ];
+        let mut checks = vec![Check::at_most(
+            "worst edge stretch",
+            self.worst_stretch * 100.0,
+            STRAIN_LIMIT * 100.0 + 0.5,
+            "%",
+        )];
         for (k, name) in NAMES.iter().enumerate() {
             checks.push(Check::at_least(
                 format!("{name} fly end reach downwind"),

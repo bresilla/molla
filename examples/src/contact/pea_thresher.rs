@@ -637,7 +637,7 @@ mod tests {
                                 .pods
                                 .iter()
                                 .filter_map(|p| p.opened.map(|o| (o.load, p)))
-                                .last();
+                                .next_back();
                             let at = last.map(|(_, p)| scene.pose(p.halves[0]).position);
                             println!("{name} {:.3} s open {opened}, {at:.2?}", scene.crop.time);
                         }

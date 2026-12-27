@@ -71,6 +71,12 @@ substep count. Colliders and bodies act on grid nodes; `body_load(id)` is the
 mean wrench the medium exerted on a body over the last step, with torque
 about the collider centre.
 
+Grains pass through a solid thinner than about four cells: the grid holds
+them only at the nodes inside it, and a grain past its middle is let out on
+the far side. `thin_colliders()` lists the colliders and bodies under
+`HOLDING_CELLS` cells with their thickness in cells, and `set_colliders` and
+`add_body` warn about each of them once.
+
 ## Sparse grid
 
 The grid stores only the 4x4x4 node blocks that particle stencils touch, so
@@ -108,6 +114,17 @@ Per exchange the proxy body takes the rigid body's pose and twist, the medium
 advances, and the proxy's mean load is added to the rigid body as a world
 wrench about its centre of mass for the same interval, then removed. The
 wrench goes through the persistent body force, not a host force callback.
+
+During an exchange the proxy also carries what the rest of the rigid world put
+on its body over the exchange before: the weight on its suspension, the engine
+torque, contacts with other bodies. Without it a light wheel under a heavy car
+is thrown up by the grains and put back at every exchange, which keeps the
+grains under it moving. In `make test-granular-coupling` a 0.2 kg wheel under
+a 7.8 kg sprung load rests like one body of 8 kg, with the grains below it
+moving at 0.03 mm/s, and the momentum a wheel and its load lose is the momentum
+the grains gain. Proxies are not held inside the domain box, so a vehicle can
+drive in over ground that only the rigid world knows. The `sand_drift` and
+`mud_stuck` examples drive whole cars this way.
 
 ## Wheel on medium sand against Agarwal et al. 2019
 

@@ -57,6 +57,7 @@ struct Collider {
 struct Body {
     // 1 / mass, then 1 on free linear axes
     inv_mass: vec4<f32>,
+    // principal moments, then 1 when the domain faces do not hold the body
     inertia: vec4<f32>,
     free_angular: vec4<f32>,
     force: vec4<f32>,
@@ -661,7 +662,7 @@ fn body_update(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w = col.angular.xyz + quat_rotate(q, l / b.inertia.xyz) * b.free_angular.xyz;
     var x = col.position_kind.xyz + v * P.dt;
     let kind = u32(col.position_kind.w + 0.5);
-    if kind != 0u {
+    if kind != 0u && b.inertia.w < 0.5 {
         let e = shape_extent(kind, col.dims.xyz, q);
         let free = b.inv_mass.yzw;
         for (var a = 0; a < 3; a++) {

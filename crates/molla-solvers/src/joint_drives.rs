@@ -238,6 +238,33 @@ pub(crate) fn couplings(
     rows
 }
 
+/// True when a drive or brake, solved at the DOF rate `before`, does not keep its state at the
+/// rate `after`: a held one passes an end of its bounds, or one at an end comes back inside.
+pub(crate) fn crosses(effort: &JointEffort, before: Real, after: Real) -> bool {
+    let change = after - before;
+    let outside = |torque: Real, [low, high]: [Real; 2]| torque < low || torque > high;
+    let returns = |law: DriveLaw, torque: Real| {
+        let free = law.gain * (law.target - after);
+        (torque >= law.bounds[1] && free < law.bounds[1])
+            || (torque <= law.bounds[0] && free > law.bounds[0])
+    };
+    let drive = effort.drive - effort.drive_gain * change;
+    let brake = effort.brake - effort.brake_gain * change;
+    if let Some((law, sum)) = pair_laws(effort) {
+        return outside(drive, law.bounds)
+            || outside(drive + brake, sum.bounds)
+            || (effort.drive_gain == 0.0 || effort.brake_gain == 0.0) && change != 0.0;
+    }
+    [
+        (effort.drive_law, drive, effort.drive),
+        (effort.brake_law, brake, effort.brake),
+    ]
+    .into_iter()
+    .any(|(law, torque, solved)| {
+        law.is_some_and(|law| outside(torque, law.bounds) || returns(law, solved))
+    })
+}
+
 /// Moves each bounded-sum pair's drive between its law and the end of its box
 /// it holds at the solved DOF rates `after`; true when any pair moved.
 pub(crate) fn settle(
@@ -464,4 +491,49 @@ pub(crate) fn solve(
         return Err(Error::Solver("non-finite joint drive reaction".into()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn law(gain: Real, target: Real, bound: Real) -> DriveLaw {
+        DriveLaw {
+            gain,
+            target,
+            bounds: [-bound, bound],
+        }
+    }
+
+    #[test]
+    fn a_single_drive_crosses_where_its_law_meets_its_bound() {
+        let mut effort = JointEffort {
+            drive: 4.0,
+            drive_gain: 2.0,
+            drive_law: Some(law(2.0, 3.0, 5.0)),
+            ..JointEffort::default()
+        };
+        // The law is 4 at the rate 1 and meets the bound of 5 at 0.5.
+        assert!(!crosses(&effort, 1.0, 0.6));
+        assert!(crosses(&effort, 1.0, 0.4));
+        effort.drive = 5.0;
+        effort.drive_gain = 0.0;
+        assert!(!crosses(&effort, 0.2, 0.4));
+        assert!(crosses(&effort, 0.2, 0.6));
+    }
+
+    #[test]
+    fn a_drive_and_brake_cross_where_their_sum_meets_its_bound() {
+        let effort = JointEffort {
+            drive: 4.0,
+            brake: -1.0,
+            drive_gain: 2.0,
+            brake_gain: 1.0,
+            drive_law: Some(law(2.0, 3.0, 50.0)),
+            brake_law: Some(law(1.0, 0.0, 6.0)),
+        };
+        // The sum falls by 3 for each unit of rate, from 3 at the rate 1.
+        assert!(!crosses(&effort, 1.0, 0.1));
+        assert!(crosses(&effort, 1.0, -0.1));
+    }
 }

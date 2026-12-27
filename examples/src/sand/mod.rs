@@ -4,6 +4,7 @@ pub mod grain_trailer;
 pub mod hourglass;
 pub mod mixing_drum;
 pub mod sand_avalanche;
+pub mod sand_drift;
 pub mod sand_excavator;
 pub mod sand_plough;
 pub mod sand_castle;
@@ -42,6 +43,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&sand_mound::SPEC),
     Entry::Scene(&sand_stamp::SPEC),
     Entry::Scene(&sand_field::SPEC),
+    Entry::Scene(&sand_drift::SPEC),
     Entry::Scene(&hourglass::SPEC),
     Entry::Scene(&mixing_drum::SPEC),
     Entry::Scene(&sand_avalanche::SPEC),

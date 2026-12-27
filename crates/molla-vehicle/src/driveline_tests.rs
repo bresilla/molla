@@ -16,6 +16,18 @@ fn engine(peak: Real) -> Engine {
     }
 }
 
+fn curve(line: &Driveline) -> &Engine {
+    line.engine.curve().unwrap()
+}
+
+fn curve_mut(line: &mut Driveline) -> &mut Engine {
+    match &mut line.engine {
+        EngineModel::Curve(engine) => engine,
+        #[cfg(feature = "combustion")]
+        EngineModel::Cylinders(_) => panic!("not a torque curve"),
+    }
+}
+
 fn gearbox() -> Gearbox {
     Gearbox {
         forward: vec![3.5, 2.1, 1.4, 1.0, 0.8],
@@ -30,7 +42,7 @@ fn gearbox() -> Gearbox {
 
 fn driveline(diff: DiffNode) -> Driveline {
     Driveline {
-        engine: engine(250.0),
+        engine: engine(250.0).into(),
         coupling: Coupling::Clutch(Clutch {
             stiffness: 50.0,
             capacity: 400.0,
@@ -83,7 +95,7 @@ fn idle_governor_holds_a_declutched_engine_near_idle() {
             line.step(&mut state, 0.0, &wheels, None, 1e-3, &mut torques);
         }
         assert_eq!(torques, [0.0, 0.0]);
-        let idle = line.engine.idle;
+        let idle = curve(&line).idle;
         assert!(
             (state.engine_speed - idle).abs() < 0.1 * idle,
             "from {start} rad/s the engine settled at {}",
@@ -186,10 +198,10 @@ fn centre_differential_share_reaches_each_axle() {
 #[test]
 fn stiff_clutch_locks_up_without_overshoot_at_large_steps() {
     let mut line = driveline(DiffNode::axle(Differential::Locked, 0, 1));
-    line.engine.curve = TorqueCurve::new(vec![[0.0, 0.0]]).unwrap();
-    line.engine.drag = 0.0;
-    line.engine.idle = 1e-3;
-    line.engine.redline = 1e4;
+    curve_mut(&mut line).curve = TorqueCurve::new(vec![[0.0, 0.0]]).unwrap();
+    curve_mut(&mut line).drag = 0.0;
+    curve_mut(&mut line).idle = 1e-3;
+    curve_mut(&mut line).redline = 1e4;
     line.coupling = Coupling::Clutch(Clutch {
         stiffness: 1e9,
         capacity: 1e9,
@@ -202,8 +214,8 @@ fn stiff_clutch_locks_up_without_overshoot_at_large_steps() {
     let mut wheels = [shaft(0.0, 1.5, 0.0); 2];
     let ratio = line.gearbox.ratio(Gear::Forward(1));
     let carrier_inertia = 3.0;
-    let momentum = line.engine.inertia * state.engine_speed;
-    let locked = momentum / (line.engine.inertia * ratio + carrier_inertia / ratio);
+    let momentum = curve(&line).inertia * state.engine_speed;
+    let locked = momentum / (curve(&line).inertia * ratio + carrier_inertia / ratio);
     for _ in 0..20 {
         let mut torques = [0.0; 2];
         line.step(&mut state, 0.0, &wheels, None, dt, &mut torques);
@@ -247,7 +259,7 @@ fn full_throttle_launch_shifts_up_through_every_gear_once() {
     assert_eq!(gears, vec![1, 2, 3, 4, 5], "shift sequence");
     assert!(speed > 40.0, "top speed {speed}");
     assert!(
-        peak_engine < line.engine.redline * 1.02,
+        peak_engine < curve(&line).redline * 1.02,
         "engine {peak_engine}"
     );
 }
@@ -357,7 +369,7 @@ fn cruise(line: &Driveline, gear: Gear, drag: Real, pto: Real) -> [Real; 2] {
     let engine = |w: Real| {
         let t = ratio * w;
         bisect(100.0, 640.0, |e| {
-            line.engine.torque(e, 1.0) - c.torques(e, t)[0] - locked(c, e, t) - pto * e
+            curve(line).torque(e, 1.0) - c.torques(e, t)[0] - locked(c, e, t) - pto * e
         })
     };
     let w = bisect(1.0, 640.0 / ratio, |w| {
@@ -378,7 +390,7 @@ fn held_converter_stalls_where_the_engine_meets_the_impeller() {
         line.step(&mut state, 1.0, &wheels, None, 1e-3, &mut torques);
     }
     let c0 = 4.7e-3;
-    let stall = bisect(100.0, 640.0, |e| line.engine.torque(e, 1.0) - c0 * e * e);
+    let stall = bisect(100.0, 640.0, |e| curve(&line).torque(e, 1.0) - c0 * e * e);
     let want = line.gearbox.ratio(Gear::Forward(1)) * 0.95 * 2.0 * c0 * stall * stall;
     let drive = torques[0] + torques[1];
     eprintln!(
@@ -468,7 +480,7 @@ fn overrunning_turbine_brakes_a_closed_throttle_engine() {
             unreachable!()
         };
         let engine = bisect(200.0, 299.9, |e| {
-            line.engine.torque(e, 0.0) - c.torques(e, turbine)[0] - locked(c, e, turbine)
+            curve(&line).torque(e, 0.0) - c.torques(e, turbine)[0] - locked(c, e, turbine)
         });
         let lock = locked(c, engine, turbine);
         let want = line.gearbox.ratio(gear) * 0.95 * (c.torques(engine, turbine)[1] + lock);
@@ -568,12 +580,12 @@ fn neutral_leaves_the_crank_free_of_either_coupling() {
         state.engine_speed = 300.0;
         let wheels = [shaft(0.0, 1.0, 0.0); 2];
         let mut torques = [0.0; 2];
-        let crank = line.engine.torque(300.0, 1.0);
+        let crank = curve(&line).torque(300.0, 1.0);
         line.step(&mut state, 1.0, &wheels, None, 1e-3, &mut torques);
         assert_eq!((state.clutch_torque, torques), (0.0, [0.0; 2]));
         assert_eq!(
             state.engine_speed,
-            300.0 + 1e-3 * crank / line.engine.inertia
+            300.0 + 1e-3 * crank / curve(&line).inertia
         );
     }
 }
@@ -640,7 +652,7 @@ fn pto_droops_the_engine_to_the_balance_with_its_load() {
     let mut wheels = [shaft(0.0, 1.0, 0.0); 2];
     let speed = spin_pto(&line, &mut state, &mut wheels, 0.0, 1.0, c);
     let g = pto_gain(&p, c);
-    let engine = bisect(100.0, 600.0, |e| line.engine.torque(e, 1.0) - g * e);
+    let engine = bisect(100.0, 600.0, |e| curve(&line).torque(e, 1.0) - g * e);
     let torque = p.ratio * p.efficiency * g * engine;
     eprintln!(
         "pto droop: engine {} vs {engine}, shaft torque {} vs {torque}, shaft {speed}",
@@ -666,7 +678,7 @@ fn slipping_pto_clutch_carries_its_engaged_capacity() {
         let mut wheels = [shaft(0.0, 1.0, 0.0); 2];
         let speed = spin_pto(&line, &mut state, &mut wheels, 0.0, engagement, c);
         let held = engagement * p.capacity;
-        let engine = bisect(350.0, 650.0, |e| line.engine.torque(e, 1.0) - held);
+        let engine = bisect(350.0, 650.0, |e| curve(&line).torque(e, 1.0) - held);
         let torque = p.ratio * p.efficiency * held;
         eprintln!(
             "pto slip at {engagement}: engine {} vs {engine}, shaft torque {} vs {torque}",
@@ -690,7 +702,7 @@ fn pto_and_wheels_share_the_crank_through_either_coupling() {
     let main = 1.0 / (1.0 / 50.0 + ratio * ratio * eta / (2.0 * drag));
     let g = pto_gain(&p, c);
     let engine = bisect(160.0, 600.0, |e| {
-        line.engine.torque(e, 1.0) - (main + g) * e
+        curve(&line).torque(e, 1.0) - (main + g) * e
     });
     let wheel = ratio * eta * main * engine / (2.0 * drag);
     eprintln!(
@@ -713,7 +725,7 @@ fn pto_and_wheels_share_the_crank_through_either_coupling() {
     let mut wheels = [shaft(0.0, 1.0, 0.0); 2];
     spin_pto(&line, &mut state, &mut wheels, drag, 1.0, 200.0);
     let engine = bisect(160.0, 600.0, |e| {
-        line.engine.torque(e, 1.0) - slipping.capacity - main * e
+        curve(&line).torque(e, 1.0) - slipping.capacity - main * e
     });
     let wheel = ratio * eta * main * engine / (2.0 * drag);
     eprintln!(
@@ -743,7 +755,7 @@ fn pto_step_is_the_backward_euler_step_of_crank_and_shaft() {
     let p = pto_spec();
     let line = with_pto(driveline(DiffNode::axle(Differential::Open, 0, 1)), p);
     let wheels = [shaft(0.0, 1.0, 0.0); 2];
-    let (dt, je, jp, load) = (0.01, line.engine.inertia, 2.0, -40.0);
+    let (dt, je, jp, load) = (0.01, curve(&line).inertia, 2.0, -40.0);
     let cases = [
         (1.0, 300.0, 85.0),
         (0.4, 250.0, 70.0),
@@ -758,7 +770,7 @@ fn pto_step_is_the_backward_euler_step_of_crank_and_shaft() {
             engagement,
             shaft: shaft(spin, jp, load),
         };
-        let crank = line.engine.torque(start, 1.0);
+        let crank = curve(&line).torque(start, 1.0);
         line.step(&mut state, 1.0, &wheels, Some(drive), dt, &mut [0.0; 2]);
         let engagement = engagement.min(1.0);
         let (k, r, eta) = (engagement * p.stiffness, p.ratio, p.efficiency);
@@ -799,13 +811,13 @@ fn idle_pto_leaves_the_engine_alone_and_bad_ptos_are_refused() {
         shaft: shaft(20.0, 2.0, -10.0),
     };
     let mut a = DrivelineState::idling(&line.engine, Gear::Forward(2), false);
-    let mut b = a;
+    let mut b = a.clone();
     let (mut ta, mut tb) = ([0.0; 2], [0.0; 2]);
     for _ in 0..50 {
         line.step(&mut a, 0.6, &wheels, Some(drive), 1e-3, &mut ta);
         plain.step(&mut b, 0.6, &wheels, Some(drive), 1e-3, &mut tb);
     }
-    assert_eq!((a, ta), (b, tb));
+    assert_eq!((&a, ta), (&b, tb));
     assert_eq!(a.pto_torque, 0.0);
     assert!(line.validate(2).is_ok());
     for bad in [
@@ -851,7 +863,7 @@ fn hydrostatic(h: Hydrostatic) -> Driveline {
 fn hydrostatic_loop_pressure_rises_at_its_leakage_time_constant() {
     let h = hydro();
     let mut line = hydrostatic(h);
-    line.engine.inertia = 1e12;
+    curve_mut(&mut line).inertia = 1e12;
     let mut state = DrivelineState::idling(&line.engine, Gear::Forward(1), false);
     state.engine_speed = 100.0;
     state.stroke = 0.1;
@@ -885,7 +897,7 @@ fn held_hydrostatic_drive_takes_the_relief_torque() {
         line.step(&mut state, 1.0, &wheels, None, 1e-3, &mut torques);
     }
     let engine = bisect(350.0, 650.0, |e| {
-        line.engine.torque(e, 1.0) - h.pump * h.relief
+        curve(&line).torque(e, 1.0) - h.pump * h.relief
     });
     let want = line.gearbox.ratio(gear) * line.gearbox.efficiency * h.motor * h.relief;
     let drive = torques[0] + torques[1];
@@ -914,7 +926,7 @@ fn hydrostatic_drives_to_the_balance_of_pump_motor_leakage_and_road_load() {
         let loop_gain = 1.0 / (h.leakage + eta * motor * motor / (2.0 * drag));
         let shaft_gain = pto.map_or(0.0, |p| pto_gain(&p, 8.0));
         let engine = bisect(100.0, 650.0, |e| {
-            line.engine.torque(e, 1.0) - (pump * pump * loop_gain + shaft_gain) * e
+            curve(&line).torque(e, 1.0) - (pump * pump * loop_gain + shaft_gain) * e
         });
         let pressure = pump * engine * loop_gain;
         let wheel = eta * motor * pressure / (2.0 * drag);
@@ -972,3 +984,7 @@ fn hydrostatic_is_validated_clamps_its_stroke_and_idles_in_neutral() {
     let (_, pressure, torques) = run(Gear::Neutral, 1.0);
     assert_eq!((pressure, torques), (0.0, [0.0; 2]));
 }
+
+#[cfg(feature = "combustion")]
+#[path = "combustion_tests.rs"]
+mod combustion;
