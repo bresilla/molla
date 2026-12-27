@@ -8,10 +8,10 @@ use std::f64::consts::PI;
 
 pub const SPEC: Spec = Spec {
     name: "ultrasonic_barn",
-    about: "A farm robot drives down a barn aisle by ultrasound and stops 1 m from the gate.",
-    look_for: "each cone ends at its first clear echo, or at 4 m with none; the left sensor reads the stall wall at 2.3 m, with gaps where the wall echo is too weak as posts pass; the pictures on the right show each stall post as an arc that sweeps in and out; the front range falls until the robot halts 1 m short of the wooden gate; a cow stands behind the gate.",
+    about: "Four 32 degree ultrasound cones scan a barn; the front one stops the robot.",
+    look_for: "each cone ends at its first clear echo, or at 4 m with none; the left sensor reads the stall wall at 2.3 m, with gaps where the wall echo is too weak as posts pass; the pictures on the right show the echoes from 0 to 4 m, newest on top, with each stall post as an arc that sweeps in and out; the front range falls until the robot halts 1 m short of the wooden gate; a cow stands behind the gate.",
     view: View::Orbit {
-        start: camera([5.6, 0.6, 0.0], 17.0, -0.6, 0.85),
+        start: camera([4.0, 0.6, 0.0], 17.0, -0.6, 0.85),
         rate: 0.01,
     },
     seconds: 14.0,
@@ -25,7 +25,7 @@ const CRUISE: f64 = 0.7;
 const STOP: f64 = 1.0;
 const SENSOR_YAWS: [f64; 4] = [0.0, 0.6, -0.6, 0.5 * PI];
 const SENSOR_NAMES: [&str; 4] = ["front", "front-left", "front-right", "left"];
-const HISTORY: usize = 140;
+const HISTORY: usize = 200;
 const BINS: usize = 200;
 
 struct UltrasonicBarn {
@@ -228,6 +228,8 @@ impl Scene for UltrasonicBarn {
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::ROBOT);
+        let along = self.robot_pose().position.x;
+        canvas.focus = Some(Vec3::new(4.0 + 0.25 * along, 0.6, 0.0));
         let colours = &self.colours;
         rigid::draw_colliders(&self.world, canvas, |body| {
             colours.iter().find(|c| c.0 == body).map(|c| c.1)
@@ -259,7 +261,7 @@ impl Scene for UltrasonicBarn {
                 values[r * BINS..(r + 1) * BINS].copy_from_slice(row);
             }
             canvas.panel(Panel::scalar(
-                format!("{}: echoes, 0 to 4 m, newest on top", SENSOR_NAMES[i]),
+                format!("{}, 0 to 4 m", SENSOR_NAMES[i]),
                 BINS,
                 HISTORY,
                 &values,
@@ -279,10 +281,6 @@ impl Scene for UltrasonicBarn {
             read(1),
             read(2),
             read(3)
-        ));
-        canvas.text(format!(
-            "each sensor hears a cone {:.0} degrees wide",
-            self.sensors[0].spec().beam.width[0].to_degrees(),
         ));
         match self.stopped_gap {
             Some(g) => canvas.text(format!("stopped {g:.2} m from the gate")),
