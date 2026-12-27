@@ -441,12 +441,23 @@ pub fn phase(teeth: usize, axis: Vec3, toward: Vec3, gap: bool) -> f64 {
     d.y.atan2(d.x) + if gap { PI / teeth as f64 } else { 0.0 }
 }
 
-/// Collider of the convex `parts` on `body`, frictionless, touching only its own `group`.
+/// Frictionless teeth: see [`rough_teeth`].
 pub fn teeth(
     world: &mut RigidWorld,
     body: BodyHandle,
     parts: &[Vec<Vec3>],
     group: u32,
+) -> Result<()> {
+    rough_teeth(world, body, parts, group, 0.0)
+}
+
+/// Collider of the convex `parts` on `body`, touching only its own `group`.
+pub fn rough_teeth(
+    world: &mut RigidWorld,
+    body: BodyHandle,
+    parts: &[Vec<Vec3>],
+    group: u32,
+    friction: f64,
 ) -> Result<()> {
     let mut desc = ColliderDesc::new(ColliderGeometry::ConvexParts(parts.to_vec()));
     desc.parent = Some(body);
@@ -454,7 +465,7 @@ pub fn teeth(
     desc.filter = group;
     desc.contact_material.stiffness = STIFFNESS;
     desc.contact_material.damping = DAMPING;
-    desc.contact_material.friction = Some(FrictionCoefficients::uniform(0.0));
+    desc.contact_material.friction = Some(FrictionCoefficients::uniform(friction));
     desc.contact_material.friction_combine = CoefficientCombineRule::Max;
     world.scene.insert_collider(desc)?;
     Ok(())
