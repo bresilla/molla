@@ -1,4 +1,5 @@
 use super::*;
+use crate::shaft_line::{ShaftLine, ShaftStage, StageKind};
 
 fn engine(peak: Real) -> Engine {
     Engine {
@@ -1013,6 +1014,50 @@ fn pto_holds_without_loss_and_loses_in_both_directions() {
         let got = turn(spin, slip);
         assert!((got - share).abs() < 1e-6, "{got} for {share}");
     }
+}
+
+#[test]
+fn pto_clutch_and_shaft_line_are_solved_as_one() {
+    let stage = |kind, stiffness| ShaftStage {
+        kind,
+        efficiency: 0.97,
+        inertia: 0.05,
+        stiffness,
+        damping: 5.0,
+    };
+    let shafts = ShaftLine::new(vec![
+        stage(StageKind::Gear { ratio: 1.35 }, 1e6),
+        stage(StageKind::Chain { ratio: 1.8 }, 2e4),
+    ])
+    .unwrap();
+    let p = Pto {
+        stiffness: 4000.0,
+        capacity: 5000.0,
+        ..pto_spec()
+    };
+    let line = with_pto(driveline(DiffNode::axle(Differential::Open, 0, 1)), p);
+    let wheels = [shaft(0.0, 1.0, 0.0); 2];
+    let mut state = DrivelineState::idling(&line.engine, Gear::Neutral, false);
+    let mut turning = shafts.turning(state.engine_speed / p.ratio);
+    let mut tool = shaft(turning[1].speed[1], 6.0, 0.0);
+    let dt = 1.0 / 240.0;
+    for _ in 0..240 * 20 {
+        tool.load = -30.0 * tool.speed;
+        let drive = PtoDrive {
+            engagement: 1.0,
+            shaft: shafts.as_shaft(&turning, &tool, dt),
+        };
+        line.step(&mut state, 1.0, &wheels, Some(drive), dt, &mut [0.0; 2]);
+        let torque = shafts.step(&mut turning, state.pto_torque, &tool, dt);
+        tool.speed += dt * (torque + tool.load) / tool.inertia;
+        assert!(state.engine_speed.is_finite() && tool.speed.abs() < 1e3);
+    }
+    let whole = p.ratio * 1.35 * 1.8;
+    let share = p.efficiency * 0.97 * 0.97;
+    let gain = 1.0 / (1.0 / p.stiffness + whole * whole * share / 30.0);
+    let engine = bisect(100.0, 600.0, |e| curve(&line).torque(e, 1.0) - gain * e);
+    assert!((state.engine_speed / engine - 1.0).abs() < 1e-6);
+    assert!((tool.speed / (whole * share * gain * engine / 30.0) - 1.0).abs() < 1e-6);
 }
 
 #[test]
