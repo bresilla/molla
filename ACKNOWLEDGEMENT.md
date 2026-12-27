@@ -863,6 +863,8 @@ and Two-Way Rigid Body Coupling_. ACM Transactions on Graphics 37(4).**
 The momentum the grid loses at a body is given to the body. Molla passes it on
 once per exchange to a body of a jointed machine, and hands the load of the
 joints back to the body the grains see.
+Thin blades follow its transfer that keeps the two faces of a body apart; the mean
+arm of the cut nodes and the hold half a cell above the face are Molla's own.
 
 **Yoshida, K. and Ishigami, G. (2004). _Steering Characteristics of a Rigid
 Wheel for Exploration on Loose Soil_. Proc. IEEE/RSJ IROS, 3995–4000.**

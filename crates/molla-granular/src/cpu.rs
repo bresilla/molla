@@ -14,6 +14,7 @@ use crate::plasticity::{
     Cone, hencky_kirchhoff, kirchhoff_tensor, project, returned_gradient, svd3,
 };
 use crate::sdf::SdfGrid;
+use crate::thin::{Blade, Sides, cut, cut_arms, mark};
 
 /// Host-side material point state.
 #[derive(Clone, Copy, Debug)]
@@ -26,6 +27,8 @@ pub struct CpuParticle {
     pub volume_correction: f32,
     pub plastic: f32,
     pub material: u32,
+    /// Thin blades within reach and the face of each the grain is on.
+    pub sides: Sides,
     pub tag: u32,
     pub id: u32,
 }
@@ -45,6 +48,10 @@ pub struct CpuGranular {
     pub edge: Vec<CpuParticle>,
     /// Impulse the medium gave each collider in the last substep, N s.
     pub impulses: Vec<Vec3>,
+    /// Angular impulse about the world origin the medium gave each thin blade in the last substep.
+    pub turns: Vec<Vec3>,
+    /// Grains put back on the face of a thin blade in all substeps so far.
+    pub returned: u64,
     /// Impulse the medium gave the resting ground in the last substep, N s.
     pub held_impulse: Vec3,
     grid: Vec<[f32; 4]>,
@@ -102,6 +109,8 @@ impl CpuGranular {
             held: None,
             edge: Vec::new(),
             impulses: Vec::new(),
+            turns: Vec::new(),
+            returned: 0,
             held_impulse: Vec3::ZERO,
             config,
             materials: vec![material],
@@ -126,6 +135,7 @@ impl CpuGranular {
                 volume_correction: 0.0,
                 plastic: 0.0,
                 material: 0,
+                sides: Sides::default(),
                 tag: 0,
                 id: self.particles.len() as u32,
             });
@@ -143,6 +153,7 @@ impl CpuGranular {
             volume_correction: g.volume_gain,
             plastic: g.plastic,
             material: g.material,
+            sides: Sides::default(),
             tag: g.tag,
             id: g.id,
         }
@@ -165,7 +176,17 @@ impl CpuGranular {
         self.grid.resize(dims[0] * dims[1] * dims[2], [0.0; 4]);
         self.impulses.clear();
         self.impulses.resize(self.colliders.len(), Vec3::ZERO);
+        self.turns.clear();
+        self.turns.resize(self.colliders.len(), Vec3::ZERO);
         self.held_impulse = Vec3::ZERO;
+        let at = |t: f32| -> Vec<Blade> {
+            let all = self.colliders.iter().enumerate();
+            all.filter_map(|(i, c)| Blade::at(i, c, t)).collect()
+        };
+        let (blades, moved_blades) = (at(time), at(time + dt));
+        for p in self.particles.iter_mut().chain(&mut self.edge) {
+            p.sides = mark(&blades, p.sides, p.x, dx);
+        }
 
         for p in self.particles.iter().chain(&self.edge) {
             let mass = self.materials[p.material as usize].density * volume;
@@ -180,6 +201,9 @@ impl CpuGranular {
                     for k in 0..3 {
                         let weight = w[i].x * w[j].y * w[k].z;
                         let dpos = (Vec3::new(i as f32, j as f32, k as f32) - fx) * dx;
+                        if !p.sides.is_empty() && cut(&blades, p.sides, p.x + dpos).is_some() {
+                            continue;
+                        }
                         let m = weight * (p.v * mass + affine * dpos);
                         let n = self.node([b.x + i as i32, b.y + j as i32, b.z + k as i32]);
                         let g = &mut self.grid[n];
@@ -217,6 +241,9 @@ impl CpuGranular {
                 }
             }
             for (col, impulse) in self.colliders.iter().zip(&mut self.impulses) {
+                if col.thin {
+                    continue;
+                }
                 let mut moved = *col;
                 moved.position =
                     (Vec3::from(col.position) + Vec3::from(col.linear_velocity) * time).to_array();
@@ -230,6 +257,16 @@ impl CpuGranular {
                 let before = v;
                 v = vb + friction_project(v - vb, n, col.friction);
                 *impulse += mass * (before - v);
+            }
+            for b in &blades {
+                let Some(n) = b.holds(x, 0.5 * dx) else {
+                    continue;
+                };
+                let before = v;
+                let vb = b.velocity_at(x);
+                v = vb + friction_project(v - vb, n, b.friction());
+                self.impulses[b.index] += mass * (before - v);
+                self.turns[b.index] += x.cross(mass * (before - v));
             }
             if self.held.as_ref().is_some_and(|h| h.holds(x)) {
                 self.held_impulse += mass * v;
@@ -245,6 +282,9 @@ impl CpuGranular {
             let fx = xp - base;
             let w = bspline(fx);
             let b = base.as_ivec3();
+            let mass = self.materials[p.material as usize].density * volume;
+            let push = p.tau * (-dt * volume * 4.0 * inv_dx * inv_dx / mass);
+            let arms = cut_arms(&blades, p.sides, p.x, w, fx, dx);
             let mut vel = Vec3::ZERO;
             let mut bm = Mat3::ZERO;
             for i in 0..3 {
@@ -253,7 +293,26 @@ impl CpuGranular {
                         let weight = w[i].x * w[j].y * w[k].z;
                         let dpos = (Vec3::new(i as f32, j as f32, k as f32) - fx) * dx;
                         let n = self.node([b.x + i as i32, b.y + j as i32, b.z + k as i32]);
-                        let g = Vec3::from_slice(&self.grid[n][..3]) * weight;
+                        let blade = if p.sides.is_empty() {
+                            None
+                        } else {
+                            cut(&blades, p.sides, p.x + dpos)
+                        };
+                        let v = if let Some((b, side)) = blade {
+                            let arm = arms.iter().find(|a| a.0 == b.index).map_or(dpos, |a| a.1);
+                            let free = p.v + p.c * dpos + push * arm + dt * Vec3::from(cfg.gravity);
+                            let vb = b.velocity_at(p.x + dpos);
+                            let held =
+                                vb + friction_project(free - vb, b.normal(side), b.friction());
+                            let blow = weight * mass * (free - held);
+                            self.impulses[b.index] += blow;
+                            self.turns[b.index] += (p.x + dpos).cross(blow)
+                                + weight * mass * dpos.cross(push * (dpos - arm));
+                            held
+                        } else {
+                            Vec3::from_slice(&self.grid[n][..3])
+                        };
+                        let g = v * weight;
                         vel += g;
                         bm += Mat3::from_cols(g * dpos.x, g * dpos.y, g * dpos.z);
                     }
@@ -261,6 +320,16 @@ impl CpuGranular {
             }
             let c = bm * (4.0 * inv_dx * inv_dx);
             let mut x = p.x + dt * vel;
+            for (b, after) in blades.iter().zip(&moved_blades) {
+                let Some(side) = p.sides.of(b.index) else {
+                    continue;
+                };
+                if let Some(face) = b.put_back(after, side, p.x, x) {
+                    self.turns[b.index] -= mass * (face - x).cross(vel);
+                    x = face;
+                    self.returned += 1;
+                }
+            }
             for a in 0..3 {
                 if x[a] < cfg.domain_min[a] {
                     x[a] = cfg.domain_min[a];
@@ -291,6 +360,7 @@ impl CpuGranular {
                 volume_correction: pr.volume_correction,
                 plastic: p.plastic + pr.plastic,
                 material: p.material,
+                sides: p.sides,
                 tag: p.tag,
                 id: p.id,
             };
