@@ -118,6 +118,20 @@ A smooth plate at rest is the test that shows a faulty contact. With a friction 
 0.5 the grains stood still wherever they were and every force was right, while on a
 smooth plate they gathered against the face.
 
+### Volume drift and gaps
+
+The volume that the grains record drifts from the space they take where a tool stirs
+the sand for long. An upright board four cells thick, pushed through dry sand at
+1.4 m/s on the reference solver, leaves the sand 1 to 4 cells ahead of it denser than
+the grains record. Far ahead of the board the two agree within 0.3 %.
+
+| travel, cells | recorded volume over space taken, mean | highest |
+|---|---|---|
+| 1 to 20 | 1.001 | 1.022 |
+| 21 to 40 | 1.026 | 1.055 |
+
+The cause is open, and so is whether the drift levels off on a longer way.
+
 Two bodies of sand that move towards each other stop about one cell apart,
 because both already share the grid nodes between them. The gap stays open as a
 crack, for instance where the two sides of a silo's funnel meet. Two blocks
