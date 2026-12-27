@@ -4,7 +4,7 @@ use super::panel::{self, Panel};
 use super::tone;
 use crate::render::draw::{Camera, Surface, Triangle};
 pub use crate::render::studio::tile;
-use crate::render::studio::{self, Floor, Grain};
+use crate::render::studio::{self, Floor, Grain, LeafInstance};
 use eframe::egui::{self, Align2, Color32, FontId};
 use molla_math::{Quat, Transform, Vec3};
 use std::f64::consts::{PI, TAU};
@@ -158,6 +158,8 @@ pub struct Canvas {
     pub triangles: Vec<Triangle>,
     /// Round grains, drawn as instances.
     pub grains: Vec<Grain>,
+    /// Leaves, drawn as instances.
+    pub leaves: Vec<LeafInstance>,
     pub hud: Vec<String>,
     pub panels: Vec<Panel>,
     /// What the camera looks at in place of the target of the scene view; it follows smoothly.
@@ -281,6 +283,7 @@ impl Canvas {
             notes: self.notes.clone(),
             heroes: self.heroes.clone(),
             grains: self.grains.clone(),
+            leaves: self.leaves.clone(),
             grain_notes: self.grain_notes.clone(),
             grain_heroes: self.grain_heroes.clone(),
             reserved: self.reserved.clone(),
@@ -918,6 +921,7 @@ pub fn paint(
         camera,
         view,
         canvas.triangles,
+        canvas.leaves,
         canvas.grains,
         setup.sun,
         Some(floor),

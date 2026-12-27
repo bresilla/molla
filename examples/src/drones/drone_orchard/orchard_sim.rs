@@ -11,9 +11,7 @@ use molla_solvers::{
         AirConfig, AirForces, AirState, CylinderDrag, Diagnostics, FlightReference, FlightSegment,
         GpuAir, Grid, MotionLimits, Quadrotor, QuadrotorConfig,
     },
-    attachments::{
-        Anchor, Attachment, BladeFrame, Config, GpuAttachments, LeafBody, Particle, Petiole,
-    },
+    attachments::{Anchor, Attachment, BladeFrame, Config, GpuAttachments, Particle},
     strands::GpuStrands,
 };
 
@@ -24,18 +22,10 @@ pub const DOWNWASH_LEVEL: f64 = 60.0;
 pub const DRONE_MASS_KG: f64 = 2.0 + (8.0 - 2.0) * DOWNWASH_LEVEL / 100.0;
 /// Abscission strength scale; reproduces the previous mission shed count with petiole leaves.
 pub const LEAF_STRENGTH_SCALE: f64 = 1.25;
-/// Range of petiole bending frequencies of attached leaves, in hertz.
-pub const PETIOLE_BENDING_HZ: [f64; 2] = [2.5, 4.0];
 /// Abscission strength scale while the unloaded model settles into its loaded pose.
 const SETTLING_STRENGTH_SCALE: f64 = 1e9;
 /// Longest settling time before initialization fails, in seconds.
 const SETTLING_LIMIT_S: f64 = 24.0;
-/// Fraction of the isolated-plate air force on a leaf inside the canopy.
-pub const PETIOLE_SHELTERING: f64 = 0.3;
-/// Petiole bending-to-torsion stiffness ratio EI/GJ.
-pub const PETIOLE_TWIST_TO_BEND: f64 = 4.0;
-/// Structural damping of the petiole as a fraction of critical.
-pub const PETIOLE_DAMPING_RATIO: f64 = 0.12;
 pub const EXTERIOR_WAKE_LENGTH: f64 = 3.0;
 pub const TURBULENCE_STRENGTH: f64 = 2.2;
 pub const FLIGHT_SECONDS: f64 = 78.0;
@@ -50,34 +40,7 @@ fn hold_leaves(canopy: &mut leafy_model::Canopy) {
         .zip(&mut canopy.attachments)
         .enumerate()
     {
-        let direction = leaf.released_direction.normalize();
-        let normal =
-            (leaf.released_normal - direction * leaf.released_normal.dot(direction)).normalize();
-        let body = LeafBody {
-            frame: BladeFrame {
-                direction,
-                normal,
-                angular_velocity: Vec3::ZERO,
-            },
-            length: leaf.length,
-            width: leaf.length * 0.6,
-            area: a.mass * (8.0 + 5.0 * random(i, 1901)),
-            camber: leaf.length * (0.03 + 0.05 * random(i, 1902)),
-        };
-        let [low, high] = PETIOLE_BENDING_HZ;
-        a.petiole = Some(Petiole {
-            sheltering: PETIOLE_SHELTERING,
-            ..Petiole::from_frequency(
-                a.mass,
-                body,
-                leaf.offset.length() - 0.5 * leaf.length,
-                low + (high - low) * random(i, 1903),
-                PETIOLE_TWIST_TO_BEND,
-                PETIOLE_DAMPING_RATIO,
-            )
-        });
-        p.position += Config::default().gravity * (a.mass / a.stiffness);
-        p.leaf = Some(body);
+        leafy_model::hold_leaf(i, leaf, a, p);
     }
 }
 
@@ -524,8 +487,13 @@ impl Orchard {
             )?;
         } else {
             let still = vec![Vec3::ZERO; self.particles.len()];
-            self.attachments
-                .step_spatial_blades(engine, &anchors, leaf_config, &still, &blade_frames)?;
+            self.attachments.step_spatial_blades(
+                engine,
+                &anchors,
+                leaf_config,
+                &still,
+                &blade_frames,
+            )?;
         }
         let next = self.attachments.snapshot(engine)?;
         if flying {
@@ -1190,4 +1158,3 @@ mod tests {
         assert_eq!(baseline, stronger);
     }
 }
-
