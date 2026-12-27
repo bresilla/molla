@@ -1704,6 +1704,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "molla-electric"
+version = "0.0.1"
+dependencies = [
+ "molla-math",
+]
+
+[[package]]
 name = "molla-examples"
 version = "0.0.1"
 dependencies = [
@@ -1900,6 +1907,7 @@ name = "molla-vehicle"
 version = "0.0.1"
 dependencies = [
  "molla-combustion",
+ "molla-electric",
  "molla-math",
 ]
 
