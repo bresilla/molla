@@ -76,6 +76,7 @@
 - [CRBA / RNEA / Jacobian](./sim/spatial_kernels.md)
 - [Analysis queries](./sim/analysis.md)
 - [Inverse kinematics](./sim/ik.md)
+- [Saved states and sleeping parts](./sim/saved_states.md)
 
 ---
 

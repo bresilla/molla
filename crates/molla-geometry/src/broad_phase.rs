@@ -105,6 +105,8 @@ pub struct BroadPhase {
     long_statics: Vec<u32>,
     /// Shapes on bodies, sorted by `aabbs[i].min[axis]` each call.
     moving: Vec<u32>,
+    /// Axis the next sorting of the static shapes takes instead of choosing one.
+    resumed_axis: Option<usize>,
 }
 
 /// The longest static shape along the sweep axis, metres, of each class;
@@ -119,6 +121,18 @@ impl BroadPhase {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The sweep axis in use; it decides the order of the pairs.
+    pub(crate) fn sweep_axis(&self) -> Option<usize> {
+        self.resumed_axis
+            .or(self.cached.is_some().then_some(self.axis))
+    }
+
+    /// Sort the static shapes anew at the next call, along `axis` if there is one.
+    pub(crate) fn resume_sweep_axis(&mut self, axis: Option<usize>) {
+        self.cached = None;
+        self.resumed_axis = axis;
     }
 
     /// Sweep-and-prune pair generation. Output appears in `out`,
@@ -195,7 +209,9 @@ impl BroadPhase {
                     self.finite_idx.push(i as u32);
                 }
             }
-            let axis = best_sweep_axis(&self.aabbs, &self.finite_idx, &mut self.centres);
+            let axis = self.resumed_axis.take().unwrap_or_else(|| {
+                best_sweep_axis(&self.aabbs, &self.finite_idx, &mut self.centres)
+            });
             self.statics = STATIC_CLASSES.iter().map(|_| (0.0, Vec::new())).collect();
             self.long_statics.clear();
             for &k in &self.finite_idx {
