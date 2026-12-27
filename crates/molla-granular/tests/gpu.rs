@@ -126,8 +126,8 @@ fn varied_gpu_matches_cpu_reference_through_impact() {
 }
 
 /// Grains that carry a code of a material without spread move exactly as grains without one. The
-/// block fits one workgroup: with more, the order in which the card adds their shares changes the
-/// last bits from run to run.
+/// grains stay in one block of the grid: the shares of others are added in no fixed order, which
+/// changes the last bits from run to run.
 #[test]
 #[ignore = "needs a GPU"]
 fn no_spread_leaves_every_bit() {
@@ -142,15 +142,26 @@ fn no_spread_leaves_every_bit() {
         };
         let mut world = GranularWorld::new(&engine, cfg, material).unwrap();
         let mut grains = CpuGranular::new(cfg, material);
-        grains.spawn_box([0.08, 0.01, 0.1], [0.13, 0.06, 0.15], [0.0; 3]);
-        assert_eq!(grains.particles.len(), 125);
+        // Middle of a block of four cells, with a plate in it to land on.
+        let block = cfg.grid_origin().map(|o| o + 12.0 * cfg.cell_size);
+        let [low, high] = [1.0, 3.0].map(|c| block.map(|b| b + c * cfg.cell_size));
+        grains.spawn_box(low, high, [0.0; 3]);
+        assert_eq!(grains.particles.len(), 64);
+        let plate = [block[0], block[1] + 0.6 * cfg.cell_size, block[2]];
+        world
+            .set_colliders(&[Collider::new(ColliderShape::HalfSpace, plate).with_friction(0.5)])
+            .unwrap();
         let points: Vec<[f32; 3]> = grains.particles.iter().map(|p| p.x.to_array()).collect();
         world
-            .spawn(&points, [0.4, -0.2, 0.0], MaterialId(0), 0)
+            .spawn(&points, [0.05, -0.4, 0.02], MaterialId(0), 0)
             .unwrap();
-        world.step_substeps(2e-4, 600).unwrap();
+        world.step_substeps(2e-4, 300).unwrap();
         let mut out = world.read_particles().unwrap();
         out.sort_by_key(|p| p.id);
+        for p in &out {
+            let inside = (0..3).all(|a| (0.0..0.08).contains(&(p.position[a] - block[a])));
+            assert!(inside, "a grain left its block: {p:?}");
+        }
         out
     };
     let none = Variation {
