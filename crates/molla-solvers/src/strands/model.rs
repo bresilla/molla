@@ -186,6 +186,9 @@ pub struct Bond {
     pub patch: Option<BondPatch>,
     /// Lost load-bearing fraction; one removes the connection entirely.
     pub damage: Real,
+    /// Energy that tearing the whole connection takes (J). When set, the connection softens with its
+    /// opening instead of with time, and `BondMaterial::damage_rate` is not used.
+    pub fracture_energy: Option<Real>,
 }
 
 impl Bond {
@@ -211,6 +214,7 @@ impl Bond {
             material,
             damage: 0.0,
             patch: None,
+            fracture_energy: None,
             rest_offset: a.rest.rotation.conjugate()
                 * (b.rest.transform_point(anchors[1]) - a.rest.transform_point(anchors[0])),
             rest_rotation: (a.rest.rotation.conjugate() * b.rest.rotation).normalize(),
@@ -219,6 +223,57 @@ impl Bond {
 
     pub fn intact(&self) -> bool {
         self.damage < 1.0
+    }
+
+    /// Makes tearing the connection take `energy` in joules, whatever its length and the time step.
+    ///
+    /// The load falls in a straight line from the limit to zero, and the area under load over opening is
+    /// `energy`. A connection that already stores more than that at its limit is refused: it has to be
+    /// shorter.
+    pub fn with_fracture_energy(mut self, energy: Real) -> Result<Self> {
+        let m = self.material;
+        let stored = (m.force_limit * m.force_limit * m.translation)
+            .max_element()
+            .max((m.torque_limit * m.torque_limit * m.rotation).max_element())
+            * 0.5;
+        if !energy.is_finite() || energy <= stored {
+            return Err(invalid(
+                "fracture energy below the elastic energy at the limit",
+            ));
+        }
+        self.fracture_energy = Some(energy);
+        Ok(self)
+    }
+
+    /// Damage after a step of `dt` under `force` and `torque`, and the energy torn away in it (J; zero
+    /// for connections without a fracture energy).
+    pub fn damage_after(&self, force: Vec3, torque: Vec3, dt: Real) -> (Real, Real) {
+        let m = self.material;
+        let section = (1.0 - self.damage).max(1e-6);
+        let (force, torque) = (force / section, torque / section);
+        let load = (force / m.force_limit)
+            .length()
+            .max((torque / m.torque_limit).length());
+        let Some(energy) = self.fracture_energy else {
+            let grown = self.damage + dt * m.damage_rate * (load - 1.0).max(0.0);
+            return (grown.min(1.0), 0.0);
+        };
+        // `load` is the opening over the one at the limit, since `section` is taken out of it.
+        if load <= 1.0 {
+            return (self.damage, 0.0);
+        }
+        let stored = 0.5
+            * ((force * force * m.translation).element_sum()
+                + (torque * torque * m.rotation).element_sum())
+            / (load * load);
+        let end = (energy / stored).max(1.0);
+        let damage = if load >= end {
+            1.0
+        } else {
+            (1.0 - (end - load) / (load * (end - 1.0))).max(self.damage)
+        };
+        let spent = |d: Real| energy * d / (1.0 + (1.0 - d) * (end - 1.0));
+        (damage, spent(damage) - spent(self.damage))
     }
 
     pub fn with_patch(mut self, patch: BondPatch) -> Result<Self> {
@@ -346,6 +401,9 @@ impl StrandModel {
                 || (bond.rest_rotation.length_squared() - 1.0).abs() > 1e-10
                 || !bond.damage.is_finite()
                 || !(0.0..=1.0).contains(&bond.damage)
+                || bond
+                    .fracture_energy
+                    .is_some_and(|e| !e.is_finite() || e <= 0.0)
             {
                 return Err(invalid("invalid bond"));
             }

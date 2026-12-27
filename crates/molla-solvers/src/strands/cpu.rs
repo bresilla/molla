@@ -217,6 +217,8 @@ pub struct StepReport {
     pub broken_bonds: Vec<u64>,
     pub bond_loads: Vec<(u64, Vec3, Vec3)>,
     pub elastic_energy: Real,
+    /// Energy torn away by joints with a fracture energy (J).
+    pub fracture_energy: Real,
 }
 
 pub(super) fn rotate(fiber: &mut Fiber, delta: Vec3, center: Vec3) {
@@ -504,16 +506,12 @@ pub(super) fn step_inner(
         let torque =
             Vec3::new(lambdas[j][3], lambdas[j][4], lambdas[j][5]) / (config.dt * config.dt);
         report.bond_loads.push((bond.id, force, torque));
-        let section = (1.0 - bond.damage).max(1e-6);
-        let utilization = (force / (bond.material.force_limit * section))
-            .length()
-            .max((torque / (bond.material.torque_limit * section)).length());
-        if !force.is_finite() || !torque.is_finite() || !utilization.is_finite() {
+        let (damage, spent) = bond.damage_after(force, torque, config.dt);
+        if !force.is_finite() || !torque.is_finite() || !damage.is_finite() || !spent.is_finite() {
             return Err(invalid("bond loading overflow"));
         }
-        bond.damage = (bond.damage
-            + config.dt * bond.material.damage_rate * (utilization - 1.0).max(0.0))
-        .min(1.0);
+        bond.damage = damage;
+        report.fracture_energy += spent;
         if !bond.intact() {
             report.broken_bonds.push(bond.id);
             continue;

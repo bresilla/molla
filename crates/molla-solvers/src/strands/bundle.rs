@@ -248,4 +248,27 @@ impl BundleDesc {
             strands,
         })
     }
+
+    /// Bundle whose joints take a published energy to tear: `across` joules for a square metre of
+    /// cross-section, `along` for a square metre between two strands.
+    pub fn build_tough(self, across: Real, along: Real) -> Result<FiberBundle> {
+        let mut bundle = self.build()?;
+        let ends = self.strand_ends();
+        let mut bonds = Vec::new();
+        for (index, bond) in bundle.model.bonds().iter().enumerate() {
+            let energy = if index < ends {
+                across * bond.material.force_limit.z / self.tensile_strength
+            } else {
+                along * bond.material.force_limit.z / (self.shear_strength * self.interface_ratio)
+            };
+            bonds.push(bond.clone().with_fracture_energy(energy)?);
+        }
+        bundle.model = StrandModel::new(bundle.model.fibers().to_vec(), bonds)?;
+        Ok(bundle)
+    }
+
+    /// Number of joints between two pieces of one strand; they come before the ones between strands.
+    fn strand_ends(&self) -> usize {
+        (3 * self.rings * (self.rings + 1) + 1) * (self.segments - 1)
+    }
 }
