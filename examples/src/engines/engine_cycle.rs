@@ -578,6 +578,10 @@ impl Scene for EngineCycle {
         canvas.text(format!("power {:3.1} kW", 1e-3 * torque * speed));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.world) && self.state.stored().is_finite(),

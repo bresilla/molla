@@ -200,14 +200,14 @@ impl DieselPto {
     fn gas(&self) -> Result<&EngineState> {
         match &self.state.engine {
             EngineRun::Cylinders(state) => Ok(state),
-            EngineRun::Curve => Err("the engine has no cylinders".into()),
+            _ => Err("the engine has no cylinders".into()),
         }
     }
 
     fn gas_mut(&mut self) -> Result<&mut EngineState> {
         match &mut self.state.engine {
             EngineRun::Cylinders(state) => Ok(state),
-            EngineRun::Curve => Err("the engine has no cylinders".into()),
+            _ => Err("the engine has no cylinders".into()),
         }
     }
 
@@ -636,6 +636,10 @@ impl Scene for DieselPto {
                 1e-3 * self.load * PTO.ratio * PTO.efficiency * self.shaft
             )
         });
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

@@ -379,6 +379,10 @@ impl Scene for SensorArm {
         canvas.panel(self.graphs());
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.world),

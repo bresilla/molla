@@ -1157,7 +1157,7 @@ clean:
 GRANULAR_ICD ?= /run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
 GRANULAR_RUN ?= $(if $(wildcard $(GRANULAR_ICD)),env VK_ICD_FILENAMES=$(GRANULAR_ICD) LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:/run/opengl-driver/lib,$(RUN_WITH))
 GRANULAR_VIDEO_DIR ?= target/granular
-.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-rest test-granular-sparse test-granular-field test-granular-agarwal test-granular-coupling test-granular-mirror bench-granular capture-sand-mound capture-sand-stamp verify-granular-video
+.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-rest test-granular-sparse test-granular-field test-granular-agarwal test-granular-coupling test-granular-mirror test-granular-ground bench-granular capture-sand-mound capture-sand-stamp verify-granular-video
 test-granular:
 	@$(CARGO) test -p molla-granular $(A)
 
@@ -1228,6 +1228,12 @@ test-granular-coupling:
 
 test-granular-mirror:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test mirror -- --ignored --nocapture --test-threads=1 $(A)
+
+# Ground that is grains only near a disturber, on the host solver: rest and
+# waking (living), and the border under a growing load (A=plate, minutes).
+test-granular-ground:
+	@$(CARGO) test --release -p molla-granular --test ground_living -- --include-ignored --nocapture --test-threads=4 $(A)
+	@$(CARGO) test --release -p molla-granular --test ground_border -- --include-ignored --nocapture --test-threads=1 $(A)
 
 bench-granular:
 	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_bench -- $(A)

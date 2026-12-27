@@ -257,6 +257,12 @@ impl Radar {
         &self.spec
     }
 
+    /// Fill the air with `medium`, such as rain that starts, and keep the noise stream and the
+    /// surfaces that the radar has seen so far.
+    pub fn set_medium(&mut self, medium: Medium) {
+        self.spec.medium = medium;
+    }
+
     pub fn grid(&self) -> &BeamGrid {
         &self.grid
     }

@@ -229,6 +229,7 @@ impl FuelToWheels {
                 e.inertia(self.gas().map_or(0.0, |g| g.angle))
             }
             molla_vehicle::EngineModel::Curve(e) => e.inertia,
+            molla_vehicle::EngineModel::Electric(e) => e.motor.inertia,
         })
     }
 
@@ -618,6 +619,10 @@ impl Scene for FuelToWheels {
             "engine {:4.0} rpm",
             self.engine_speed() * 60.0 / TAU
         ));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

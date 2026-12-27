@@ -1,18 +1,19 @@
 use crate::harness::prelude::*;
+use crate::harness::soft::Fabric;
 use molla_core::WorldId;
 use molla_math::GRAVITY;
-use molla_sim::{Contacts, Control, Model, ModelBuilder, State};
+use molla_sim::{ClothGrid, ClothMeshId, Contacts, Control, Model, ModelBuilder, State};
 use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "cloth_swing",
-    about: "Two ribbons swing from level. The plain solver loses the swing of the blue one; the yellow one is corrected.",
-    look_for: "in slow motion x2, the blue ribbon swings lower each time and its whip dies out, because the plain time step quietly takes energy away; the yellow one, corrected after every small step, keeps whipping up past level. The panel shows how much of its swing energy each ribbon has lost, counting motion, height and stretch. Each ribbon is 60 cm by 8 cm of 24 by 2 nodes at 10 g on 1 kN/m springs, hinged at one end and let go level, on the CPU VBD at 8 substeps of 20 iterations, with no air. The blue one runs plain implicit Euler. The yellow one sets the speed of its nodes after every substep to the kinetic energy that the work of the forces leaves, and carries on what one correction may not reach. It measures that work along straight paths, so it still loses about 1 % of its swing energy a second.",
+    about: "Two equal ribbons swing. The usual calculation swallows the blue one's energy; the yellow one keeps most of its own.",
+    look_for: "the blue ribbon swings lower each time and its whip dies out, because the plain time step quietly takes energy away; the yellow one, corrected after every small step, keeps whipping up past level. The panel shows how much of its swing energy each ribbon has lost, counting motion, height and stretch. Each ribbon is 60 cm by 8 cm of 40 by 6 nodes, 120 g on 1 kN/m springs, hinged along one end and let go level, on the CPU VBD at 8 substeps of 80 iterations, with no air. The blue one runs plain implicit Euler. The yellow one sets the speed of its nodes after every substep to the kinetic energy that the work of the forces leaves, and carries on what one correction may not reach. It measures that work along straight paths, so it still loses about 1 % of its swing energy a second.",
     view: View::Orbit {
-        start: camera([0.0, 0.46, 0.0], 1.75, 0.6, 0.3),
+        start: camera([0.0, 0.46, 0.0], 1.54, 0.6, 0.3),
         rate: 0.015,
     },
-    seconds: 24.0,
+    seconds: 10.0,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -20,15 +21,15 @@ pub const SPEC: Spec = Spec {
 
 const LENGTH: f64 = 0.6;
 const WIDTH: f64 = 0.08;
-const NX: u32 = 24;
-const MASS: f64 = 0.01;
+const NX: u32 = 40;
+const NY: u32 = 6;
+/// Mass (kg) of a node.
+const MASS: f64 = 0.12 / (NX * NY) as f64;
 const COMPLIANCE: f64 = 1.0e-3;
 const HINGE: f64 = 1.0;
 const APART: f64 = 0.3;
 /// Height of the hinges in the picture; no force depends on it.
 const DRAWN_HINGE: f64 = 0.7;
-/// How many times slower than real time the film runs.
-const SLOW: f64 = 2.0;
 const FRAME_DT: f64 = 1.0 / 60.0;
 const SUBSTEPS: usize = 8;
 
@@ -47,7 +48,7 @@ struct ClothSwing {
     control: Control,
     contacts: Contacts,
     ribbons: [Ribbon; 2],
-    triangles: Vec<[usize; 3]>,
+    grid: ClothGrid,
     start: f64,
     drop: f64,
 }
@@ -57,7 +58,7 @@ fn ribbon(model: &Model, projection: bool) -> Result<Ribbon> {
         state: model.state()?,
         next: model.state()?,
         solver: VbdSolver::new_cpu()
-            .with_iterations(20)
+            .with_iterations(80)
             .with_substeps(SUBSTEPS)
             .with_energy_projection(projection),
         worst_loss: 0.0,
@@ -73,30 +74,30 @@ fn build() -> Result<Box<dyn Scene>> {
         Vec3::X * LENGTH,
         Vec3::Z * WIDTH,
         NX,
-        2,
+        NY,
         MASS,
         0.004,
         COMPLIANCE,
         1.5,
         WorldId(0),
     );
-    b.pin_particle(first);
-    b.pin_particle(first + NX);
-    let model = b.build()?;
-    let mut triangles = Vec::new();
-    for i in 0..NX as usize - 1 {
-        let (a, c) = (first as usize + i, first as usize + NX as usize + i);
-        triangles.push([a, a + 1, c + 1]);
-        triangles.push([a, c + 1, c]);
+    for j in 0..NY {
+        b.pin_particle(first + j * NX);
     }
+    let model = b.build()?;
     let ribbons = [ribbon(&model, false)?, ribbon(&model, true)?];
     let start = energy(&model, &ribbons[0].state)?;
-    let free = f64::from(NX) * 2.0 - 2.0;
+    let free = f64::from((NX - 1) * NY);
     Ok(Box::new(ClothSwing {
         control: model.control(),
         contacts: Contacts::with_capacity(1),
         ribbons,
-        triangles,
+        grid: ClothGrid {
+            mesh: ClothMeshId(0),
+            first,
+            nx: NX,
+            ny: NY,
+        },
         start,
         drop: free * MASS * GRAVITY * LENGTH / 2.0,
         model,
@@ -159,10 +160,6 @@ impl Scene for ClothSwing {
         Ok(())
     }
 
-    fn slowdown(&self) -> f64 {
-        SLOW
-    }
-
     fn draw(&self, canvas: &mut Canvas) {
         let colours = [palette::SKY, palette::AMBER];
         let names = ["blue ribbon", "yellow ribbon"];
@@ -174,14 +171,21 @@ impl Scene for ClothSwing {
                 .host()
                 .map(|q| q.iter().map(|p| *p + shift).collect())
                 .unwrap_or_default();
-            canvas.fabric(&points, &self.triangles, colours[k]);
+            let look = Fabric {
+                refine: 3,
+                thickness: 0.002,
+                colour: &|_, v, _| {
+                    let hem = v.min(1.0 - v) < 0.08;
+                    if hem { palette::IVORY } else { colours[k] }
+                },
+            };
+            canvas.cloth_grid(&self.grid, &points, &look);
             canvas.text(format!(
                 "{:13}  lost {:5.1} % of its swing energy",
                 names[k],
                 self.loss(ribbon) * 100.0
             ));
         }
-        canvas.text(format!("slow motion x{SLOW}"));
         let posts = [-1.0, 1.0].map(|side| Vec3::new(0.0, DRAWN_HINGE, side * (APART + 0.03)));
         canvas.capsule(posts[0], posts[1], 0.008, palette::VIOLET);
         for post in posts {

@@ -189,6 +189,7 @@ pub struct Raycaster {
     mesh_hit_normal: Buffer<Vec3>,
     readback: Option<ReadbackRing>,
     view_mask: u32,
+    counting: bool,
 }
 
 /// How an owned-scene query treats the shared hierarchy before tracing.
@@ -341,6 +342,7 @@ impl Raycaster {
             mesh_hit_normal,
             readback: None,
             view_mask: u32::MAX,
+            counting: false,
         })
     }
 
@@ -640,6 +642,7 @@ impl Raycaster {
             refresh_bounds = true;
         }
         let view_mask = self.view_mask;
+        let counting = self.counting;
         let mut never = u32::MAX;
         let until_rebuild = if refit == Refit::FollowUp {
             &mut never
@@ -659,6 +662,7 @@ impl Raycaster {
             refresh_bounds,
             until_rebuild,
             view_mask,
+            counting,
         )?;
         self.query_stats.scene_preparations += prepared;
         self.query_stats.refit_preparations += refit_prepared;
@@ -1191,6 +1195,25 @@ impl Raycaster {
             max_distance,
         )?;
         self.collect_hits(engine, &scene.model, origins.len())
+    }
+
+    /// Bounding boxes and shapes that each ray is tested against on its way through the hierarchy.
+    /// They tell what a query costs whatever else the device is doing. It counts as one query for
+    /// the rebuild interval; deformables and particle clouds are not supported.
+    pub fn count_scene_tests(
+        &mut self,
+        engine: &Engine,
+        scene: &SensorScene,
+        state: &State,
+        origins: &[Vec3],
+        directions: &[Vec3],
+        max_distance: Real,
+    ) -> Result<Vec<[u32; 2]>> {
+        self.counting = true;
+        let hits = self.cast_scene(engine, scene, state, origins, directions, max_distance);
+        self.counting = false;
+        let pair = |hit: RayHit| [hit.point.x as u32, hit.point.y as u32];
+        Ok(hits?.into_iter().map(pair).collect())
     }
 
     fn collect_hits(&mut self, engine: &Engine, model: &Model, n: usize) -> Result<Vec<RayHit>> {

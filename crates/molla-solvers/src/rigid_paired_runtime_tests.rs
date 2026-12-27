@@ -18,7 +18,7 @@ fn paired_runtime_rejects_unsupported_scene_before_gpu_work() {
 #[test]
 #[ignore = "requires real GPU"]
 fn paired_runtime_commits_sub_ulp_force_and_host_edits() {
-    let engine = Arc::new(Engine::new_gpu().unwrap());
+    let engine = Arc::new(Engine::new_gpu_with_features(wgpu::Features::SHADER_F64).unwrap());
     assert!(!engine.adapter_info().unwrap().is_software);
     let mut scene = RigidScene::new().unwrap();
     scene.set_gravity(Vec3::ZERO).unwrap();
@@ -86,7 +86,7 @@ fn paired_runtime_commits_sub_ulp_force_and_host_edits() {
 #[test]
 #[ignore = "requires real GPU"]
 fn paired_runtime_transmits_child_force_through_fixed_joint() {
-    let engine = Arc::new(Engine::new_gpu().unwrap());
+    let engine = Arc::new(Engine::new_gpu_with_features(wgpu::Features::SHADER_F64).unwrap());
     assert!(!engine.adapter_info().unwrap().is_software);
     let mut scene = RigidScene::new().unwrap();
     scene.set_gravity(Vec3::ZERO).unwrap();
@@ -245,7 +245,7 @@ fn scene_momentum(scene: &RigidScene) -> SpatialVector {
 #[ignore = "requires real GPU"]
 fn paired_six_body_tractor_drives_and_rolls_back() {
     use crate::tractor_fixture::build_tractor_scene;
-    let engine = Arc::new(Engine::new_gpu().unwrap());
+    let engine = Arc::new(Engine::new_gpu_with_features(wgpu::Features::SHADER_F64).unwrap());
     assert!(!engine.adapter_info().unwrap().is_software);
     let configure = || {
         let (mut scene, handles) = build_tractor_scene().unwrap();

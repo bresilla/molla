@@ -59,15 +59,24 @@ pub struct RowSolveStats {
     pub solves: usize,
     pub passes: usize,
     pub newton_iterations: usize,
+    /// Solves that had an exact row, which `residual` measures.
+    pub exact: usize,
+    /// Estimated distance of the rates from the solution of all rows, soft ones included, in the
+    /// norm of the kinetic energy and over the size of the solve's cost.
+    pub newton_error: Real,
     /// Largest target violation of an exact row over that row's own scale.
     pub residual: Real,
-    /// Every solve met the tolerance or stalled within the accepted residual.
+    /// The exact rows of every solve met the tolerance or stalled within the accepted residual;
+    /// `newton_error` covers the soft rows.
     pub converged: bool,
     /// Solves whose passes stopped on a stalled residual.
     pub stalled: usize,
     /// Steps of angularly limited Ball and D6 joints whose end rate turns
     /// more than half a turn over the step.
     pub aliased: usize,
+    /// Contact groups whose last round of friction caps still moved a binding cap by more than
+    /// 0.1 % of the largest.
+    pub unsettled_caps: usize,
     /// Substeps in which an impact was left to the resting rows, or its position
     /// projection moved nothing, because the response did not converge.
     pub stalled_impacts: usize,
@@ -86,10 +95,13 @@ impl Default for RowSolveStats {
             solves: 0,
             passes: 0,
             newton_iterations: 0,
+            exact: 0,
+            newton_error: 0.0,
             residual: 0.0,
             converged: true,
             stalled: 0,
             aliased: 0,
+            unsettled_caps: 0,
             stalled_impacts: 0,
             scaled_stops: 0,
             drastic_stop_scalings: 0,
@@ -98,15 +110,51 @@ impl Default for RowSolveStats {
     }
 }
 
+/// Sums of [`RowSolveStats`] over the CPU steps since the last reset.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RowTotals {
+    pub steps: u64,
+    /// Steps with a solve that did not converge.
+    pub unconverged: u64,
+    pub solves: u64,
+    /// Solves that had an exact row; `residual` says nothing when there are none.
+    pub exact: u64,
+    /// Largest residual of an exact row.
+    pub residual: Real,
+    /// Largest `newton_error` of a solve.
+    pub newton_error: Real,
+}
+
+impl RowTotals {
+    /// Softening of the exact rows over their mass response: about the residual after one round.
+    pub const SOFTENING: Real = if HARDNESS < DISK_HARDNESS {
+        HARDNESS
+    } else {
+        DISK_HARDNESS
+    };
+
+    pub(crate) fn add(&mut self, step: RowSolveStats) {
+        self.steps += 1;
+        self.unconverged += u64::from(!step.converged);
+        self.solves += step.solves as u64;
+        self.exact += step.exact as u64;
+        self.residual = self.residual.max(step.residual);
+        self.newton_error = self.newton_error.max(step.newton_error);
+    }
+}
+
 impl RowSolveStats {
     pub(crate) fn absorb(&mut self, other: Self) {
         self.solves += other.solves;
         self.passes += other.passes;
         self.newton_iterations += other.newton_iterations;
+        self.exact += other.exact;
+        self.newton_error = self.newton_error.max(other.newton_error);
         self.residual = self.residual.max(other.residual);
         self.converged &= other.converged;
         self.stalled += other.stalled;
         self.aliased += other.aliased;
+        self.unsettled_caps += other.unsettled_caps;
         self.stalled_impacts += other.stalled_impacts;
         self.scaled_stops += other.scaled_stops;
         self.drastic_stop_scalings += other.drastic_stop_scalings;
@@ -832,6 +880,8 @@ impl Rows {
                 solves: 1,
                 passes: exact.passes,
                 newton_iterations: exact.newton_iterations,
+                exact: usize::from(hard.contains(&true)),
+                newton_error: (out.stats.decrement / out.stats.cost.abs().max(1.0)).sqrt(),
                 residual: exact.residual,
                 converged: exact.converged,
                 stalled: usize::from(exact.stalled),

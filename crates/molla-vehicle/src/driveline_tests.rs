@@ -25,6 +25,8 @@ fn curve_mut(line: &mut Driveline) -> &mut Engine {
         EngineModel::Curve(engine) => engine,
         #[cfg(feature = "combustion")]
         EngineModel::Cylinders(_) => panic!("not a torque curve"),
+        #[cfg(feature = "electric")]
+        EngineModel::Electric(_) => panic!("not a torque curve"),
     }
 }
 
@@ -1169,6 +1171,10 @@ fn hydrostatic_is_validated_clamps_its_stroke_and_idles_in_neutral() {
     let (_, pressure, torques) = run(Gear::Neutral, 1.0);
     assert_eq!((pressure, torques), (0.0, [0.0; 2]));
 }
+
+#[cfg(feature = "electric")]
+#[path = "electric_tests.rs"]
+mod electric;
 
 #[cfg(feature = "combustion")]
 #[path = "combustion_tests.rs"]

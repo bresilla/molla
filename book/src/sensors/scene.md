@@ -495,6 +495,22 @@ and empty queries do not advance it. The standalone `SceneAcceleration` diagnost
 does not reorder: its borrowed CPU topology remains valid. Only the private query-owned
 hierarchy uses GPU leaf permutations, which are not exposed through that diagnostic view.
 
+`Raycaster::count_scene_tests` returns the boxes and shapes that each ray is tested against, a measure of
+query cost that does not depend on what else the device is doing. In the `raycast_storm` example (3164 solids
+on rings that turn at different speeds, 12 s, two queries per frame; ignored test `tests_per_ray_over_time`)
+the mean boxes per ray are:
+
+| Hierarchy | start | 6 s | 12 s | mean |
+|---|---|---|---|---|
+| initial tree, refit only | 47.9 | 69.2 | 87.3 | 69.6 |
+| reordered once, then refit | 67.8 | 100.2 | 148.4 | 104.6 |
+| reordered every 64 queries (default) | 67.8 | 74.7 | 77.7 | 74.7 |
+| reordered every query | 67.8 | 73.7 | 79.3 | 75.1 |
+| above 125 % of the best cost | 67.8 | 78.8 | 75.5 | 85.1 |
+
+The default keeps the cost steady, and reordering more often gains nothing here. The initial median tree is
+better than a fresh Morton order, so the first reorder costs more boxes than it saves.
+
 ### GPU quality-triggered rebuilding
 
 Set `quality_ratio_percent: Some(125)` to check for a cost increase above 25 percent
