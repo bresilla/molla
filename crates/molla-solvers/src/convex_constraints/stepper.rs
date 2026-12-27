@@ -78,8 +78,35 @@ impl BodyWeights {
     }
 }
 
+/// Share of its limit a motor may pass before it is held.
+const DRIVE_SLACK: Real = 1.0e-9;
+
+/// Motor of one dof in a step.
+#[derive(Clone, Copy, Debug)]
+struct Drive {
+    /// Force at zero acceleration and its fall per unit of acceleration.
+    force: Real,
+    slope: Real,
+    bounds: [Real; 2],
+    /// Limit the motor is held at, once its law went past it.
+    held: Option<Real>,
+}
+
+impl Drive {
+    const IDLE: Self = Self {
+        force: 0.0,
+        slope: 0.0,
+        bounds: [Real::NEG_INFINITY, Real::INFINITY],
+        held: None,
+    };
+
+    fn at(&self, acceleration: Real) -> Real {
+        self.force - self.slope * acceleration
+    }
+}
+
 /// Rigid-body step in generalized coordinates with one convex constraint
-/// solve per step: contacts with pyramidal or elliptic cones (condim 1/3/4/6),
+/// solve per step, repeated with the motors held that went past their limit: contacts with pyramidal or elliptic cones (condim 1/3/4/6),
 /// joint limits and compliance bounds, equality constraints, PD drives and
 /// joint damping integrated implicitly.
 #[derive(Debug)]
@@ -95,6 +122,7 @@ pub struct ConvexConstraintSolver {
     qfrc_smooth: Vec<Real>,
     qacc_smooth: Vec<Real>,
     implicit: Vec<Real>,
+    drives: Vec<Drive>,
     contact_blocks: Vec<(u32, u32)>,
     frame: [Vec<(usize, Real)>; 6],
     weights: BodyWeights,
@@ -115,6 +143,7 @@ impl ConvexConstraintSolver {
             qfrc_smooth: Vec::new(),
             qacc_smooth: Vec::new(),
             implicit: Vec::new(),
+            drives: Vec::new(),
             contact_blocks: Vec::new(),
             frame: Default::default(),
             weights: BodyWeights::default(),
@@ -158,6 +187,27 @@ impl ConvexConstraintSolver {
     #[must_use]
     pub fn smooth_acceleration(&self) -> &[Real] {
         &self.qacc_smooth
+    }
+
+    /// Force of the motor on tree dof `k` at the end of the last step.
+    #[must_use]
+    pub fn drive_force(&self, k: usize) -> Option<Real> {
+        Some(self.drives.get(k)?.at(*self.solution.qacc.get(k)?))
+    }
+
+    /// Hold the motors whose law went past their limit in the last solve.
+    fn hold_drives(&mut self) -> bool {
+        let mut any = false;
+        for (drive, &a) in self.drives.iter_mut().zip(&self.solution.qacc) {
+            let force = drive.at(a);
+            let [lo, hi] = drive.bounds;
+            let slack = DRIVE_SLACK * lo.abs().max(hi.abs());
+            if drive.held.is_none() && (force > hi + slack || force < lo - slack) {
+                drive.held = Some(if force > hi { hi } else { lo });
+                any = true;
+            }
+        }
+        any
     }
 
     /// Forget the previous accelerations used to warm-start the next solve.
@@ -288,8 +338,25 @@ impl ConvexConstraintSolver {
                 ikp = 0.0;
                 total = tau + get(feed, d);
             }
+            let mut gain = ikd + dt * ikp;
+            let fed = get(feed, d);
+            let mut bounds = [-cap, cap];
+            if limit.is_finite() && limit >= 0.0 {
+                bounds = bounds.map(|b| b.clamp(-limit - fed, limit - fed));
+            }
+            let held = self.drives[k].held;
+            if let Some(force) = held {
+                total = force + fed;
+                gain = 0.0;
+            }
+            self.drives[k] = Drive {
+                force: total - fed,
+                slope: dt * gain,
+                bounds,
+                held,
+            };
             self.qfrc_smooth[k] += total;
-            self.implicit[k] += ikd + dt * ikp;
+            self.implicit[k] += gain;
         }
         Ok(())
     }
@@ -740,47 +807,59 @@ impl crate::Solver for ConvexConstraintSolver {
         mb.mass_matrix(model, &mut self.mass)?;
         mb.bias(model, state_out, control, &mut self.bias)?;
         let q = state_out.joint_q.host()?.to_vec();
-        self.actuation(model, control, &mb, &q, dt)?;
-        for k in 0..nv {
-            self.qfrc_smooth[k] -= self.bias[k];
-            if self.implicit[k] != 0.0 {
-                self.mass.add(k, k, dt * self.implicit[k]);
-            }
-        }
-        self.mass.factor()?;
-        self.qacc_smooth.clone_from(&self.qfrc_smooth);
-        self.mass.solve(&mut self.qacc_smooth);
-
-        self.rows.reset(nv, self.config.cone);
-        self.weights.reset(mb.body_mode.len());
-        self.contact_blocks.clear();
-        self.contact_rows(model, contacts, &mb)?;
-        self.joint_rows(model, &mb, &q)?;
+        self.drives.clear();
+        self.drives.resize(nv, Drive::IDLE);
         let mut map = vec![-1i32; model.joint_dof_total];
         for (k, src) in mb.dof_source.iter().enumerate() {
             if let DofSource::Joint { dof, .. } = *src {
                 map[dof as usize] = k as i32;
             }
         }
-        self.equality_rows(model, &mb, &q, &map)?;
-        self.rows.prepare(
-            &self.mass,
-            &mb.qvel,
-            dt,
-            self.config.impratio,
-            &mut self.work,
-        )?;
-        let warm = (self.warm.len() == nv).then_some(self.warm.as_slice());
-        solve_with_scratch(
-            &self.config,
-            &self.mass,
-            &self.rows,
-            &self.qacc_smooth,
-            &self.qfrc_smooth,
-            warm,
-            &mut self.solution,
-            &mut self.scratch,
-        )?;
+        loop {
+            self.actuation(model, control, &mb, &q, dt)?;
+            for k in 0..nv {
+                self.qfrc_smooth[k] -= self.bias[k];
+                if self.implicit[k] != 0.0 {
+                    self.mass.add(k, k, dt * self.implicit[k]);
+                }
+            }
+            self.mass.factor()?;
+            self.qacc_smooth.clone_from(&self.qfrc_smooth);
+            self.mass.solve(&mut self.qacc_smooth);
+
+            self.rows.reset(nv, self.config.cone);
+            self.weights.reset(mb.body_mode.len());
+            self.contact_blocks.clear();
+            self.contact_rows(model, contacts, &mb)?;
+            self.joint_rows(model, &mb, &q)?;
+            self.equality_rows(model, &mb, &q, &map)?;
+            self.rows.prepare(
+                &self.mass,
+                &mb.qvel,
+                dt,
+                self.config.impratio,
+                &mut self.work,
+            )?;
+            let warm = (self.warm.len() == nv).then_some(self.warm.as_slice());
+            solve_with_scratch(
+                &self.config,
+                &self.mass,
+                &self.rows,
+                &self.qacc_smooth,
+                &self.qfrc_smooth,
+                warm,
+                &mut self.solution,
+                &mut self.scratch,
+            )?;
+            if !self.hold_drives() {
+                break;
+            }
+            for k in 0..nv {
+                if self.implicit[k] != 0.0 {
+                    self.mass.add(k, k, -dt * self.implicit[k]);
+                }
+            }
+        }
         self.warm.clone_from(&self.solution.qacc);
         self.integrate(model, &mb, dt, state_out)
     }
