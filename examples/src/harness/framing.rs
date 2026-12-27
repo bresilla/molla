@@ -77,7 +77,7 @@ impl Subject {
         parts: &[Range<usize>],
         balls: &[Range<usize>],
     ) -> Self {
-        let share = if canvas.panels.is_empty() { 1.0 } else { 0.5 };
+        let share = canvas.view_share();
         let view = Rect::from_min_max(pos2(0.0, 0.0), pos2(WIDTH as f32 * share, HEIGHT as f32));
         let [columns, rows] = CELLS.map(|n| n * SPAN);
         let mut subject = Self {

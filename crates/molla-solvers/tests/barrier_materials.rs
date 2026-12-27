@@ -18,6 +18,7 @@ fn model_authored_materials_match_direct_shell_from_deformed_state() {
             }
             let rest = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z];
             let mut builder = ModelBuilder::new();
+            builder.set_world_gravity(WorldId(0), Vec3::ZERO);
             for p in &rest[..n + 1] {
                 builder.add_particle(*p, 1.0, 0.01, WorldId(0));
             }
@@ -33,10 +34,7 @@ fn model_authored_materials_match_direct_shell_from_deformed_state() {
             let model = builder.build().unwrap();
             let mut input = model.state().unwrap();
             input.particle_q.host_mut().unwrap()[1].x = 1.2;
-            let params = BarrierParams {
-                gravity: Vec3::ZERO,
-                ..Default::default()
-            };
+            let params = BarrierParams::default();
             let mut direct = BarrierShell::new(
                 input.particle_q.host().unwrap().to_vec(),
                 vec![1.0; n + 1],
@@ -45,6 +43,7 @@ fn model_authored_materials_match_direct_shell_from_deformed_state() {
                 params,
             )
             .unwrap()
+            .with_gravity(Vec3::ZERO)
             .with_elastic_elements(model.elastic_elements().as_slice().to_vec())
             .unwrap()
             .with_triangles(model.elastic_elements().triangles().to_vec());
@@ -85,19 +84,11 @@ fn models() -> [ElasticModel; 4] {
 }
 fn shell(x: Vec<Vec3>, element: ElasticElement) -> BarrierShell {
     let n = x.len();
-    BarrierShell::new(
-        x,
-        vec![0.05; n],
-        vec![],
-        vec![],
-        BarrierParams {
-            gravity: Vec3::ZERO,
-            ..Default::default()
-        },
-    )
-    .unwrap()
-    .with_elastic_elements(vec![element])
-    .unwrap()
+    BarrierShell::new(x, vec![0.05; n], vec![], vec![], BarrierParams::default())
+        .unwrap()
+        .with_gravity(Vec3::ZERO)
+        .with_elastic_elements(vec![element])
+        .unwrap()
 }
 
 #[test]

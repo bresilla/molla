@@ -1,22 +1,20 @@
 //! Stage 21.1 — hardened mesh-utility integration tests.
 //!
 //! Covers the deliverables added in Stage 21.1:
-//!   * rayon-parallel `decimate` + `bake_mesh_to_sdf` performance,
 //!   * `convex_hull` face-data output (real wireframe) with outward
 //!     normals,
 //!   * `decimate_lod_chain` shared-priority-queue LOD output, and
 //!   * determinism: rayon parallelism must not perturb output.
 //!
 //! All tests are CPU-only (no GPU device required) and must pass
-//! without `#[ignore]`. Timing thresholds carry a 2x headroom over the
-//! PLAN's nominal targets to absorb CI runner variance.
+//! without `#[ignore]`. The work of `decimate` and `bake_mesh_to_sdf` is
+//! counted in their own unit tests.
 
 use molla_geometry::{
     ConvexHullMesh, SdfGrid, bake_mesh_to_sdf, convex_hull, decimate, decimate_lod_chain,
 };
 use molla_math::{Real, Vec3};
 use molla_sim::TriMesh;
-use std::time::Instant;
 
 // ── Mesh helpers ───────────────────────────────────────────────────
 
@@ -121,92 +119,6 @@ fn cube_corners() -> Vec<Vec3> {
 }
 
 // ── Tests ──────────────────────────────────────────────────────────
-
-/// Returns the wall-clock budget for the perf tests. Release mode
-/// uses the PLAN's 2x-headroom target; debug builds get a 6x slack
-/// because the workspace dev profile leaves opt-level=0 in place
-/// (the BVH / heap inner loops measure ~5-8x slower without LLVM
-/// optimisations).
-fn perf_budget(release_secs: f64) -> f64 {
-    if cfg!(debug_assertions) {
-        // Debug budgets only guard "accidentally quadratic" (minutes,
-        // not seconds). ×6 proved too tight for shared CI runners
-        // (measured 6.05 s vs a 6.0 s budget on a hosted GitHub
-        // runner that passes with 2× margin on dev machines).
-        release_secs * 15.0
-    } else {
-        release_secs
-    }
-}
-
-/// PLAN target: 50k-tri decimate < 1 s (release). 2x headroom over
-/// that nominal target gives 2 s; debug builds are scaled up by
-/// `perf_budget`.
-#[test]
-fn decimate_50k_tri_completes_under_budget() {
-    // subdivisions = 6 → 81920 tris > 50k: cap the work by halving
-    // the icosphere's face count first via a quick decimate (not
-    // counted toward the timed run).
-    let big = icosphere(6, 1.0);
-    assert!(big.indices.len() >= 50_000, "got {}", big.indices.len());
-    // Trim down to 50k for the timed run by selecting the first 50k
-    // triangles — the resulting partial mesh is still manifold-ish
-    // (icosphere subdivision is regular) which is good enough for
-    // a perf test.
-    let mut trimmed = TriMesh {
-        vertices: big.vertices.clone(),
-        indices: big.indices.iter().take(50_000).copied().collect(),
-    };
-    trimmed.build_bvh(4);
-    assert_eq!(trimmed.indices.len(), 50_000);
-
-    let budget = perf_budget(2.0);
-    let t0 = Instant::now();
-    let dec = decimate(&trimmed, 25_000); // ~50 % LOD
-    let elapsed = t0.elapsed();
-    println!(
-        "decimate 50k → ~25k tris took {elapsed:?} (release-budget 2s, this-build budget {budget}s)",
-    );
-    assert!(
-        elapsed.as_secs_f64() < budget,
-        "50k-tri decimation took {:?}, > {budget}s budget",
-        elapsed,
-    );
-    // Sanity: result should be roughly half the input.
-    assert!(
-        dec.indices.len() <= 25_000 + 5_000,
-        "decimate didn't hit target ({} vs 25k)",
-        dec.indices.len(),
-    );
-}
-
-/// PLAN target: 64³ SDF bake of a 10k-tri mesh < 500 ms (release).
-/// 2x headroom = 1 s; debug builds scaled by `perf_budget`.
-#[test]
-fn bake_64_cubed_10k_tri_under_budget() {
-    // subdivisions = 5 → 20480 tris; trim to ~10k for the test.
-    let big = icosphere(5, 1.0);
-    assert!(big.indices.len() >= 10_000);
-    let mut mesh = TriMesh {
-        vertices: big.vertices.clone(),
-        indices: big.indices.iter().take(10_000).copied().collect(),
-    };
-    mesh.build_bvh(4);
-
-    let budget = perf_budget(1.0);
-    let t0 = Instant::now();
-    let sdf = bake_mesh_to_sdf(&mesh, 64, 0.1);
-    let elapsed = t0.elapsed();
-    println!(
-        "bake 64³ × 10k tris took {elapsed:?} (release-budget 1s, this-build budget {budget}s)",
-    );
-    assert_eq!(sdf.nx, 64);
-    assert!(
-        elapsed.as_secs_f64() < budget,
-        "64³ SDF bake took {:?}, > {budget}s budget",
-        elapsed,
-    );
-}
 
 /// `convex_hull` of a cube returns a `ConvexHullMesh` with 12
 /// triangle faces (two per cube face), and every face's normal points

@@ -511,7 +511,10 @@ impl SoftVtContactKernel {
                 (&self.pipe_record, self.pair_capacity),
             ],
         );
-        self.encode(&groups, &[(&self.pipe_restitute, 1)]);
+        // One invocation walks every pair in order.
+        if model.soft_surfaces.iter().any(|s| s.restitution > 0.0) {
+            self.encode(&groups, &[(&self.pipe_restitute, 1)]);
+        }
         let words = self.read_words(&[
             (&self.load_count, self.particle_count + self.edge_count),
             (&self.slot_count, self.particle_count),

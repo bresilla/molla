@@ -130,8 +130,9 @@ impl BarrierShell {
         }
     }
 
-    /// Whether a collision edge crosses a triangle or a vertex lies on one at `x`.
-    pub(super) fn has_intersections_at(&self, x: &[Vec3]) -> bool {
+    /// First collision edge that crosses a triangle at `x`, or vertex that lies on one, given as
+    /// an edge with equal ends.
+    pub(super) fn crossing_at(&self, x: &[Vec3]) -> Option<([u32; 2], [u32; 3])> {
         let bvh = self.shell_bvh(x);
         let scale = x
             .iter()
@@ -165,7 +166,7 @@ impl BarrierShell {
                         [t.contains(&e[0]), t.contains(&e[1])],
                     )
                 {
-                    return true;
+                    return Some((e, *t));
                 }
             }
         }
@@ -183,11 +184,11 @@ impl BarrierShell {
                 let inside =
                     p.cmple(hi + Vec3::splat(eps)).all() && p.cmpge(lo - Vec3::splat(eps)).all();
                 if inside && validation::segment_triangle(p, p, a, b, c, [false; 2]) {
-                    return true;
+                    return Some(([i as u32; 2], t));
                 }
             }
         }
-        false
+        None
     }
 }
 
@@ -342,13 +343,13 @@ mod tests {
     fn crossings_are_found_through_the_bvh() {
         let shell = folded_shell();
         let x = shell.positions.clone();
-        assert!(!shell.has_intersections_at(&x));
+        assert!(shell.crossing_at(&x).is_none());
         let mut crossed = x.clone();
         let tip = shell.positions.len() - 10;
         let lone = shell.positions.len() - 1;
         crossed[tip].y = -0.01;
         assert!(
-            shell.has_intersections_at(&crossed),
+            shell.crossing_at(&crossed).is_some(),
             "yarn through the sheet"
         );
         let mut touching = x.clone();
@@ -356,7 +357,7 @@ mod tests {
         touching[lone] =
             (x[target[0] as usize] + x[target[1] as usize] + x[target[2] as usize]) / 3.0;
         assert!(
-            shell.has_intersections_at(&touching),
+            shell.crossing_at(&touching).is_some(),
             "a lone particle on a triangle"
         );
     }

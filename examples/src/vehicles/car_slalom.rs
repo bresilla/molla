@@ -50,6 +50,7 @@ pub fn car_spec(tyre: car::Tyre) -> MachineSpec {
         wheel_mass: 20.0,
         wheel_inertia: 1.0,
         radius: 0.31,
+        front_radius: None,
         width: 0.21,
         wheelbase: 2.6,
         com_ahead: 1.5,

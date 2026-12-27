@@ -18,6 +18,7 @@ fn scene(shrink: [f64; 2]) -> (Model, ElasticElement) {
         )
         .unwrap();
     let mut b = ModelBuilder::new();
+    b.set_world_gravity(WorldId(0), Vec3::ZERO);
     for p in model.initial_particle_q.host().unwrap() {
         b.add_particle(*p, 1.0, 0.01, WorldId(0));
     }
@@ -28,6 +29,7 @@ fn scene(shrink: [f64; 2]) -> (Model, ElasticElement) {
 fn free_scene() -> (Model, ElasticElement) {
     let rest = [Vec3::Y, Vec3::Y + Vec3::X, Vec3::Y * 2.0];
     let mut b = ModelBuilder::new();
+    b.set_world_gravity(WorldId(0), Vec3::ZERO);
     for p in rest {
         b.add_particle(p, 1.0, 0.01, WorldId(0));
     }
@@ -53,7 +55,6 @@ fn momentum(state: &State) -> Vec3 {
 /// Largest principal stretch over 20 steps of the kicked membrane.
 fn peak_stretch(m: &Model, e: &ElasticElement) -> f64 {
     let mut solver = BarrierSolver::new();
-    solver.params.gravity = Vec3::ZERO;
     let mut input = kick(m);
     let mut output = m.state().unwrap();
     let mut peak = 0.0f64;
@@ -98,7 +99,6 @@ fn public_cpu_solver_caps_principal_shear_and_preserves_rejected_output() {
         let (m, e) = scene(shrink);
         let limit = e.strain_limit().unwrap();
         let mut solver = BarrierSolver::new();
-        solver.params.gravity = Vec3::ZERO;
         let mut input = kick(&m);
         let mut output = m.state().unwrap();
         let start = momentum(&input);
@@ -180,7 +180,6 @@ fn public_gpu_principal_caps_match_cpu_with_shrink_and_external_edits() {
     for shrink in [[1.0; 2], [0.8, 0.9]] {
         let (m, e) = scene(shrink);
         let mut gpu = BarrierSolver::new_gpu(&engine).unwrap();
-        gpu.params.gravity = Vec3::ZERO;
         gpu.params.max_newton_iters = 12;
         let mut cpu = BarrierSolver::new().with_params(gpu.params);
         let (mut a, mut b) = (kick(&m), m.state().unwrap());

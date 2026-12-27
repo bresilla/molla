@@ -64,9 +64,9 @@ pub struct Limits {
     /// Budget of stepping one run (s), process CPU time or wall time for GPU scenes, counted
     /// after the build returns.
     pub budget: f64,
-    /// Wall-time budget of the build (s).
+    /// Budget of the build (s), process CPU time or wall time for GPU scenes.
     pub build_budget: f64,
-    /// Wall time a CPU-budgeted run may take, as a multiple of `budget`, before it halts with
+    /// Wall time a CPU-budgeted run or build may take, as a multiple of its budget, before it halts with
     /// CPU time to spare. GPU scenes ignore it.
     pub backstop: f64,
 }

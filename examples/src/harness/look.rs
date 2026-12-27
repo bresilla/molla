@@ -160,6 +160,8 @@ pub struct Canvas {
     pub grains: Vec<Grain>,
     pub hud: Vec<String>,
     pub panels: Vec<Panel>,
+    /// Share of the picture's width that the panels take, in place of one half.
+    pub side: Option<f32>,
     /// What the camera looks at in place of the target of the scene view; it follows smoothly.
     pub focus: Option<Vec3>,
     /// Number of what `focus` belongs to: a new one passes the camera over to it smoothly.
@@ -245,7 +247,8 @@ impl Canvas {
         self.grain_heroes.push(first_grain..self.grains.len());
     }
 
-    /// Show `panel` beside the 3-D view; with any panel the view takes the left half.
+    /// Show `panel` beside the 3-D view; with any panel the view takes the left half, or what
+    /// `side` leaves of the width.
     pub fn panel(&mut self, panel: Panel) {
         self.panels.push(panel);
     }
@@ -254,6 +257,15 @@ impl Canvas {
     pub fn panel_with(&mut self, make: impl FnOnce() -> Panel) {
         if !self.repeats {
             self.panel(make());
+        }
+    }
+
+    /// Share of the picture's width that the 3-D view takes.
+    pub fn view_share(&self) -> f32 {
+        if self.panels.is_empty() {
+            1.0
+        } else {
+            1.0 - self.side.unwrap_or(0.5)
         }
     }
 
@@ -272,6 +284,7 @@ impl Canvas {
                 .collect(),
             hud: self.hud.clone(),
             panels: self.panels.clone(),
+            side: self.side,
             focus: self.focus,
             subject: self.subject,
             locked: self.locked,
@@ -560,7 +573,7 @@ const ACRONYMS: [(&str, &str); 20] = [
 ];
 
 /// Titles in plain words of scenes whose names do not say what is shown.
-const TITLES: [(&str, &str); 116] = [
+const TITLES: [(&str, &str); 119] = [
     ("ag_spray", "Orchard spraying"),
     ("arm_fleet", "Ten thousand robot arms"),
     ("arm_ik", "Arm tracing a figure eight"),
@@ -587,6 +600,7 @@ const TITLES: [(&str, &str); 116] = [
     ("cloth_swing", "Two swinging ribbons"),
     ("cloth_table", "Tablecloth on a turning table"),
     ("collision_pour", "Pouring mixed shapes"),
+    ("cone_variator", "Gear change without steps"),
     ("convex_pile", "Pile of odd shapes"),
     ("cord_fringe", "A fringe of 90 cords"),
     ("dam_break_boxes", "Dam break with crates"),
@@ -609,6 +623,7 @@ const TITLES: [(&str, &str); 116] = [
     ("gripper_pick", "Gripper that holds by friction"),
     ("gyro_tops", "Spinning tops"),
     ("hexapod_terrain", "Six-legged robot on rough ground"),
+    ("humanoid_hills", "200 humanoids learn to walk"),
     ("ik_arm", "Arm reaching four targets"),
     ("ilqr_arm", "7-joint arm reach"),
     ("ilqr_cartpole", "Cartpole swing-up"),
@@ -670,6 +685,7 @@ const TITLES: [(&str, &str); 116] = [
     ("tracked_obstacles", "Tracked carrier on an obstacle course"),
     ("tracked_skid_steer", "Tracked dozer"),
     ("tractor_hst", "Tractor driven by oil"),
+    ("tractor_plough", "Tractor ploughs up a hill"),
     ("tractor_pto", "Tractor with a mower"),
     ("truck_trailer", "Truck with a trailer"),
     ("ultrasonic_barn", "Ultrasonic sensors in a barn"),
@@ -898,7 +914,7 @@ pub fn paint(
     let (view, panels) = if canvas.panels.is_empty() {
         (rect, None)
     } else {
-        let split = rect.left() + rect.width() * 0.5;
+        let split = rect.left() + rect.width() * canvas.view_share();
         let (view, mut right) = rect.split_left_right_at_x(split);
         painter.rect_filled(right, 0.0, tone::SIDE);
         right.min.y += 24.0;
