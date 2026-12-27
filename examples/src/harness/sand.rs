@@ -5,7 +5,9 @@ use super::Result;
 use super::look::{Canvas, palette};
 use crate::render::studio::Grain;
 use eframe::egui::Color32;
-use molla_granular::{GranularConfig, GranularMaterial, GranularWorld, Particle};
+use molla_granular::{
+    GranularConfig, GranularMaterial, GranularWorld, MaterialId, Particle, Variation,
+};
 use molla_math::{Transform, Vec3};
 use std::ops::Range;
 
@@ -22,6 +24,14 @@ pub const DAMP: [Color32; 2] = [
     Color32::from_rgb(138, 95, 58),
 ];
 
+/// `material` with the scatter of natural ground, unless it brings its own.
+fn natural(material: GranularMaterial, seed: u32) -> GranularMaterial {
+    GranularMaterial {
+        variation: material.variation.or(Some(Variation::natural(seed))),
+        ..material
+    }
+}
+
 /// A granular world and the grains of its last frame.
 pub struct Sand {
     pub world: GranularWorld,
@@ -31,11 +41,16 @@ pub struct Sand {
 impl Sand {
     pub fn new(config: GranularConfig, material: GranularMaterial) -> Result<Self> {
         let engine = super::gpu::cached(molla_granular::engine()?)?;
-        let world = GranularWorld::new(&engine, config, material)?;
+        let world = GranularWorld::new(&engine, config, natural(material, 0))?;
         Ok(Self {
             world,
             grains: Vec::new(),
         })
+    }
+
+    pub fn add_material(&mut self, material: GranularMaterial) -> Result<MaterialId> {
+        let seed = self.world.materials().len() as u32;
+        Ok(self.world.add_material(natural(material, seed))?)
     }
 
     /// Advance one frame and read the grains back.
@@ -164,6 +179,7 @@ pub fn seeds(
                         material: molla_granular::MaterialId(0),
                         tag,
                         id: 0,
+                        variation: 0,
                     });
                 }
             }
@@ -937,6 +953,7 @@ mod tests {
                     material: molla_granular::MaterialId(0),
                     tag: 0,
                     id,
+                    variation: 0,
                 })
                 .collect()
         };

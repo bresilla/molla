@@ -27,6 +27,10 @@ const KNUCKLE_MASS: f64 = 3.0;
 const BELLY: (Vec3, Vec3) = (Vec3::new(-0.05, 0.0, 0.0), Vec3::new(1.25, 0.2, 0.5));
 /// Bounce frequency of the body on its springs (Hz) and share of critical damping.
 const RIDE: (f64, f64) = (1.6, 0.35);
+/// Torque on each driven wheel per missing speed near the one asked for (N m s/rad).
+const GOVERNOR: f64 = 400.0;
+/// Pitches of the tread around a wheel, for where the wheels start.
+const LUGS: f64 = 10.0;
 const RUBBER_FRICTION: f32 = 0.7;
 /// Longest time between two exchanges of load and motion with the grains (s).
 const EXCHANGE: f64 = 2.0e-3;
@@ -222,6 +226,9 @@ impl Car {
                 JointType::Fixed
             };
             let turn = rigid::joint(world, Some(strut), carrier, kind, hub, Vec3::Y)?;
+            // Wheels never stand in step.
+            let ahead = (0.6 * wheels.len() as f64).fract() * TAU / LUGS;
+            let pose = Transform::new(hub, Quat::from_rotation_z(ahead));
             let round = WHEEL_MASS * RADIUS * RADIUS;
             let body = rigid::body(world, pose, WHEEL_MASS, round * Vec3::new(0.4, 0.4, 0.7))?;
             let mut tread = ColliderDesc::new(ColliderGeometry::Cylinder {
@@ -305,9 +312,16 @@ impl Car {
         Ok(())
     }
 
-    /// Hands the driver's wishes to the engine, brakes and steering.
+    /// Hands the driver's wishes to the engine, brakes and steering. Open differentials give every
+    /// driven wheel the same torque and hold only the mean of their speeds.
     pub fn drive(&self, world: &mut RigidWorld, pedals: Pedals) -> Result<()> {
-        let count = 2 * self.build.driven.iter().filter(|&&d| d).count();
+        let driven = self
+            .wheels
+            .iter()
+            .filter(|w| self.build.driven[usize::from(!w.front)]);
+        let rates: Vec<f64> = driven.map(|w| self.spin(world, w)).collect();
+        let count = rates.len() as f64;
+        let mean = rates.iter().sum::<f64>() / count.max(1.0);
         for w in &self.wheels {
             let end = usize::from(!w.front);
             let brake = pedals.brake[end];
@@ -320,11 +334,14 @@ impl Car {
                     ..Default::default()
                 }
             } else if let (Some(speed), true) = (pedals.gas, self.build.driven[end]) {
+                let short = speed / RADIUS - mean;
+                let torque = self.build.engine.pull(mean) / count;
                 JointMotor {
                     mode: JointTargetMode::Velocity,
-                    target_velocity: speed / RADIUS,
-                    damping: 400.0,
-                    max_force: self.build.engine.pull(rate) / count as f64,
+                    // Out of reach, so that the limit is the torque.
+                    target_velocity: rate + short.signum() * 1e4,
+                    damping: GOVERNOR,
+                    max_force: torque.min(GOVERNOR * short.abs()),
                     ..Default::default()
                 }
             } else {
@@ -606,11 +623,8 @@ mod tests {
         ratio: 16.0,
     };
 
-    /// A car in free space with full gas: each driven wheel speeds up by its share of the engine's
-    /// torque times the gear ratio, from standstill and above the speed of full power.
-    #[test]
-    fn driven_wheels_get_the_torque_of_the_engine() {
-        let build = Build {
+    fn free() -> Build {
+        Build {
             mass: 500.0,
             centre: Vec3::ZERO,
             cargo: None,
@@ -620,7 +634,14 @@ mod tests {
             ride: 0.16,
             travel: [-0.12, 0.1],
             paint: Color32::WHITE,
-        };
+        }
+    }
+
+    /// A car in free space with full gas: each driven wheel speeds up by its share of the engine's
+    /// torque times the gear ratio, from standstill and above the speed of full power.
+    #[test]
+    fn driven_wheels_get_the_torque_of_the_engine() {
+        let build = free();
         for (rate, torque) in [(0.0, 960.0), (100.0, 300.0)] {
             let mut world = RigidWorld::new().unwrap();
             world.scene.set_gravity(Vec3::ZERO).unwrap();
@@ -643,6 +664,32 @@ mod tests {
             println!("at {rate} rad/s: {given:.1} N m on a driven wheel, engine gives {torque}");
             assert!((given / torque - 1.0).abs() < 0.05, "{given} of {torque}");
             assert!((spin(0, &world) - before[0]).abs() < 0.01 * torque * h / inertia);
+        }
+    }
+
+    /// Rear wheels at different speeds with the engine near the speed asked for: both get the same
+    /// torque, and it follows the mean.
+    #[test]
+    fn the_differential_shares_the_torque_and_lets_speeds_differ() {
+        let mut world = RigidWorld::new().unwrap();
+        world.scene.set_gravity(Vec3::ZERO).unwrap();
+        let car = Car::new(&mut world, free(), Vec3::Y * 5.0).unwrap();
+        for (w, rate) in car.wheels[2..].iter().zip([4.0, 14.0]) {
+            let turning = SpatialVector::new(Vec3::ZERO, Vec3::Z * -rate);
+            world.scene.set_body_velocity(w.body, turning).unwrap();
+        }
+        let gas = Pedals {
+            gas: Some(10.0 * RADIUS),
+            ..Default::default()
+        };
+        car.drive(&mut world, gas).unwrap();
+        let h = 1e-3;
+        world.step(h).unwrap();
+        let inertia = 0.7 * WHEEL_MASS * RADIUS * RADIUS;
+        for (w, rate) in car.wheels[2..].iter().zip([4.0, 14.0]) {
+            let given = inertia * (car.spin(&world, w) - rate) / h;
+            println!("{given:.1} N m on the wheel at {rate} rad/s");
+            assert!((given / GOVERNOR - 1.0).abs() < 0.05, "{given}");
         }
     }
 }
