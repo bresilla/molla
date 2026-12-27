@@ -102,24 +102,21 @@ impl BarrierShell {
         }
     }
 
-    pub(super) fn air_hessian_mul(&self, x: &[Vec3], h: Real, v: &[Vec3], y: &mut [Vec3]) {
-        for face in &self.air_faces {
-            let u = face.velocity(x, h, self.air.wind);
-            let [a, b, c] = face.ids.map(|i| v[i as usize]);
-            let moved = face.rate(&self.air, u, a + b + c) * (h / 9.0);
-            for i in face.ids {
-                y[i as usize] += moved;
-            }
-        }
-    }
-
-    pub(super) fn air_blocks(&self, x: &[Vec3], h: Real, blocks: &mut [Mat3]) {
+    /// Passes the blocks of the drag's Hessian at `x` to `give`.
+    pub(super) fn visit_air(
+        &self,
+        x: &[Vec3],
+        h: Real,
+        give: &mut impl FnMut(u32, u32, &dyn Fn() -> Mat3),
+    ) {
         for face in &self.air_faces {
             let u = face.velocity(x, h, self.air.wind);
             let column = |axis: Vec3| face.rate(&self.air, u, axis) * (h / 9.0);
             let block = Mat3::from_cols(column(Vec3::X), column(Vec3::Y), column(Vec3::Z));
-            for i in face.ids {
-                blocks[i as usize] += block;
+            for r in face.ids {
+                for c in face.ids {
+                    give(r, c, &|| block);
+                }
             }
         }
     }

@@ -8,7 +8,9 @@ use molla_math::{
     constitutive::{ElasticMaterial, ElasticModel},
 };
 use molla_sim::{Contacts, ElasticElement, ModelBuilder};
-use molla_solvers::barrier_contact::{BarrierParams, BarrierShell, BarrierSpring};
+use molla_solvers::barrier_contact::{
+    BarrierFriction, BarrierObstacle, BarrierParams, BarrierShell, BarrierSpring, BarrierTet,
+};
 use molla_solvers::{BarrierSolver, Solver};
 
 /// Triangulated `n`×`n` patch in the plane y = `y`, with its springs and triangles.
@@ -177,6 +179,55 @@ fn the_energy_curves_as_the_unprojected_hessian() {
         (second - curvature).abs() < 1.0e-4 * curvature.abs(),
         "energy curves {second:e} against {curvature:e}"
     );
+}
+
+/// The Hessian of a patch gripped between a pinned patch and a plane, slipping in the stick well
+/// and past it, with a volume spring near its rest volume, matches central differences of the
+/// gradient.
+#[test]
+fn the_hessian_of_gripped_layers_matches_differences_of_the_gradient() {
+    let (shell, top) = two_layers();
+    let mut shell = shell
+        .with_friction(BarrierFriction::uniform(0.4))
+        .unwrap()
+        .with_tets(vec![BarrierTet {
+            ids: [0, 1, 5, top as u32 + 8],
+            kv: 1.0e16,
+        }]);
+    shell.obstacles = vec![BarrierObstacle::HalfSpace {
+        n: -Vec3::Y,
+        offset: -1.2e-3,
+    }];
+    let h = 1.0 / 240.0;
+    shell.rebuild_friction_lag(h);
+    let well = shell.params.friction_epsv * h;
+    let mut x = shell.positions.clone();
+    for (i, p) in x[..top].iter_mut().enumerate() {
+        *p += Vec3::new(0.6, 0.0, 0.8) * (well * [0.3, 1.5, 3.0][i % 3]);
+    }
+    let v = direction(&shell);
+    let mut product = vec![Vec3::ZERO; x.len()];
+    shell
+        .fd_probe_hessian_mul_unprojected(&x, h, &v, &mut product)
+        .unwrap();
+    let step = 1.0e-9;
+    let shifted = |sign: Real| -> Vec<Vec3> {
+        let moved: Vec<Vec3> = x
+            .iter()
+            .zip(&v)
+            .map(|(p, d)| *p + *d * (sign * step))
+            .collect();
+        let mut g = vec![Vec3::ZERO; x.len()];
+        shell.fd_probe_gradient(&moved, &x, h, &mut g);
+        g
+    };
+    let (up, down) = (shifted(1.0), shifted(-1.0));
+    let scale = product[..top].iter().map(|p| p.length()).sum::<Real>() / top as Real;
+    let worst = (0..top)
+        .map(|i| ((up[i] - down[i]) / (2.0 * step) - product[i]).length())
+        .fold(0.0, Real::max);
+    eprintln!("gripped layers: worst {worst:.3e} of {scale:.3e}");
+    assert!(worst < 1.0e-5 * scale, "off by {worst:e} of {scale:e}");
 }
 
 /// A free 6 x 6 patch of 1 kPa membranes and springs pressed to 90% of its width, with a

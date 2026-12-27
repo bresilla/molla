@@ -282,7 +282,8 @@ bounds strain with the cubic barrier and a conservative stretch rate.
 
 CPU f64 oracle: `molla_solvers::barrier_contact::BarrierShell`
 (`new` → `with_triangles` / `with_tets` / `pin_vertices`, `step`,
-invariants `min_gap` / `max_strain`). GPU f32:
+invariants `min_gap` / `max_strain`). The step's own `min_gap` looks for self gaps
+within 3 d̂ only and is infinite when nothing is nearer. GPU f32:
 `molla_kernels::BarrierNewtonGpu` (`new` / `new_with_mesh` /
 `new_full`), host-driven Newton over device gradient/Hessian/PCG/TOI
 with 4-byte scalar readbacks and the f32 convergence freeze.
