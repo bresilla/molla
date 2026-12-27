@@ -199,3 +199,22 @@ fn the_flux_follows_a_pedal_with_the_time_of_the_controller() {
     // 1 - 1/e, and the aim moves by a few percent while the voltage of the battery settles.
     assert!((share - 0.632).abs() < 0.03, "{share}");
 }
+
+#[test]
+fn a_sudden_pedal_counts_the_same_in_one_long_step() {
+    // A caller at 30 Hz: the step is far longer than the flux needs to follow.
+    let mut drive = drive();
+    drive.battery = Battery::new(Cell::energy_21700(), 160, 14);
+    let mean = |steps: usize| {
+        let mut state = drive.resting(0.7, 298.15);
+        let dt = 1.0 / 30.0 / steps as f64;
+        let torque: f64 = (0..steps)
+            .map(|_| drive.advance(&mut state, 0.5, 200.0, dt).torque)
+            .sum();
+        torque / steps as f64
+    };
+    let (fine, coarse) = (mean(1000), mean(1));
+    println!("mean torque {fine:.3} N m in 1000 steps, {coarse:.3} N m in one");
+    // One step without smaller ones inside would miss a tenth.
+    assert!((coarse / fine - 1.0).abs() < 0.01);
+}
