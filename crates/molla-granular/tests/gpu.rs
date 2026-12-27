@@ -6,7 +6,7 @@ use molla_compute::Engine;
 use molla_granular::cpu::CpuGranular;
 use molla_granular::{
     Body, Collider, ColliderShape, Emitter, GranularConfig, GranularMaterial, GranularWorld,
-    MaterialId, Particle, SdfGrid,
+    MaterialId, Particle, SdfGrid, Variation,
 };
 
 fn engine() -> Engine {
@@ -42,6 +42,7 @@ fn impact_parity(engine: &Engine, material: GranularMaterial) -> Vec<[f32; 3]> {
             material: MaterialId(0),
             tag: i as u32,
             id: 0,
+            variation: 0,
         })
         .collect();
     let mut gpu = GranularWorld::new(engine, cfg, material).unwrap();
@@ -61,6 +62,12 @@ fn impact_parity(engine: &Engine, material: GranularMaterial) -> Vec<[f32; 3]> {
     assert!(
         out.iter().all(|p| p.id == p.tag),
         "spawn ids did not follow their particles through reordering"
+    );
+    assert!(
+        out.iter()
+            .zip(&cpu.particles)
+            .all(|(g, c)| g.variation == c.variation),
+        "a grain lost its variation"
     );
 
     let mut worst_x = 0.0f32;
@@ -91,6 +98,70 @@ fn impact_parity(engine: &Engine, material: GranularMaterial) -> Vec<[f32; 3]> {
 #[ignore = "needs a GPU"]
 fn gpu_matches_cpu_reference_through_impact() {
     impact_parity(&engine(), GranularMaterial::dry_sand());
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn varied_gpu_matches_cpu_reference_through_impact() {
+    let engine = engine();
+    let varied = GranularMaterial {
+        cohesion: 3000.0,
+        tensile_strength: 1500.0,
+        variation: Some(Variation {
+            length: 0.05,
+            ..Variation::natural(3)
+        }),
+        ..GranularMaterial::damp_sand()
+    };
+    let ends = impact_parity(&engine, varied);
+    let plain = GranularMaterial {
+        variation: None,
+        ..varied
+    };
+    let same = impact_parity(&engine, plain);
+    let moved = ends.iter().zip(&same).map(|(a, b)| distance(*a, *b));
+    let moved = moved.fold(0.0f32, f32::max);
+    println!("the variation moves a grain by up to {moved:.2e} m");
+    assert!(moved > 1e-3);
+}
+
+/// Grains that carry a code of a material without spread move exactly as grains without one.
+#[test]
+#[ignore = "needs a GPU"]
+fn no_spread_leaves_every_bit() {
+    let engine = engine();
+    let run = |variation: Option<Variation>| {
+        let mut cfg = GranularConfig::new([0.0; 3], [0.3, 0.25, 0.3]);
+        cfg.cell_size = 0.02;
+        cfg.max_particles = 4096;
+        let material = GranularMaterial {
+            variation,
+            ..GranularMaterial::damp_sand()
+        };
+        let mut world = GranularWorld::new(&engine, cfg, material).unwrap();
+        let mut grains = CpuGranular::new(cfg, material);
+        grains.spawn_box([0.08, 0.03, 0.1], [0.18, 0.13, 0.2], [0.0; 3]);
+        let points: Vec<[f32; 3]> = grains.particles.iter().map(|p| p.x.to_array()).collect();
+        world
+            .spawn(&points, [0.4, -0.2, 0.0], MaterialId(0), 0)
+            .unwrap();
+        world.step_substeps(2e-4, 600).unwrap();
+        let mut out = world.read_particles().unwrap();
+        out.sort_by_key(|p| p.id);
+        out
+    };
+    let none = Variation {
+        cohesion: 0.0,
+        friction: 0.0,
+        density: 0.0,
+        ..Variation::natural(1)
+    };
+    let (plain, coded) = (run(None), run(Some(none)));
+    assert!(plain.iter().all(|p| p.variation == 0) && coded.iter().all(|p| p.variation != 0));
+    for (a, b) in plain.iter().zip(&coded) {
+        assert_eq!(a.position.map(f32::to_bits), b.position.map(f32::to_bits));
+        assert_eq!(a.velocity.map(f32::to_bits), b.velocity.map(f32::to_bits));
+    }
 }
 
 #[test]

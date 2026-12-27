@@ -41,6 +41,8 @@ struct Material {
     hardening: vec4<f32>,
     // cohesion, tensile strength (Pa), 1 for the Drucker-Prager cone else Mohr-Coulomb, unused
     cohesion: vec4<f32>,
+    // spread of ln cohesion, of the friction angle and of the density, unused
+    spread: vec4<f32>,
 }
 
 struct Collider {
@@ -105,6 +107,18 @@ struct SdfHead {
 @group(3) @binding(5) var<storage, read_write> qf: array<mat3x3<f32>>;
 @group(3) @binding(6) var<storage, read_write> qs: array<vec4<f32>>;
 @group(3) @binding(7) var<storage, read_write> qid: array<u32>;
+
+// The w of the second stress row holds the material plus 256 times the variation code of the grain.
+fn material_of(word: f32) -> Material {
+    return materials[u32(word) & 0xffu];
+}
+
+// Standard deviates of a variation code, two bytes with 128 for zero; code 0 is no variation.
+fn deviates(word: f32) -> vec2<f32> {
+    let code = u32(word) >> 8u;
+    if code == 0u { return vec2<f32>(0.0); }
+    return (vec2<f32>(f32(code & 0xffu), f32(code >> 8u)) - 128.0) * (3.0 / 127.0);
+}
 
 fn thread_index(gid: vec3<u32>, nwg: vec3<u32>) -> u32 {
     return gid.x + gid.y * nwg.x * WG;
@@ -309,8 +323,9 @@ fn p2g(
     var affine = mat3x3<f32>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
     if live {
         let s1 = ps[2u * p + 1u];
-        let mat = materials[u32(s1.w)];
+        let mat = material_of(s1.w);
         mass = mat.elastic.z * P.particle_volume;
+        if s1.w >= 256.0 { mass *= 1.0 + mat.spread.z * deviates(s1.w).y; }
         xp = (px[p].xyz - P.origin) * P.inv_dx;
         let tau = symmetric(ps[2u * p], s1);
         affine = tau * (-P.dt * P.particle_volume * 4.0 * P.inv_dx * P.inv_dx) + pc[p] * mass;
@@ -904,7 +919,7 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     let f_trial = (ident + P.dt * cmat) * pf[p];
 
     let material = ps[2u * p + 1u].w;
-    let mat = materials[u32(material)];
+    let mat = material_of(material);
     let mu = mat.elastic.x;
     let lambda = mat.elastic.y;
     let s0 = ps[2u * p];
@@ -913,9 +928,17 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
         let h = mat.hardening;
         phi = h.x + (h.y * s0.w - h.w) * exp(-h.z * s0.w);
     }
+    var hold = mat.cohesion;
+    if material >= 256.0 {
+        let z = deviates(material);
+        let spread = mat.spread.x;
+        let more = exp(spread * z.x - 0.5 * spread * spread);
+        hold = vec4<f32>(hold.xy * more, hold.zw);
+        phi *= 1.0 + mat.spread.y * z.y;
+    }
     let svd = svd3(f_trial);
     let strain = log(max(abs(svd.s), vec3<f32>(1e-4)));
-    let pr = project(strain, pv[p].w, mu, lambda, cone_of(phi, mat.cohesion));
+    let pr = project(strain, pv[p].w, mu, lambda, cone_of(phi, hold));
     let f_new = returned_gradient(f_trial, svd, strain, pr.eps);
     let td = vec3<f32>(lambda * (pr.eps.x + pr.eps.y + pr.eps.z)) + 2.0 * mu * pr.eps;
     let tau = svd.u * mat3x3<f32>(

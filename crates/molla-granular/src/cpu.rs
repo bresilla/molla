@@ -24,6 +24,8 @@ pub struct CpuParticle {
     pub volume_correction: f32,
     pub plastic: f32,
     pub material: u32,
+    /// Code of its material's variation, zero for none.
+    pub variation: u16,
 }
 
 /// Reference solver with the same transfers, boundaries and return mapping as the GPU world.
@@ -94,6 +96,9 @@ impl CpuGranular {
                 volume_correction: 0.0,
                 plastic: 0.0,
                 material: 0,
+                variation: self.materials[0]
+                    .variation
+                    .map_or(0, |v| v.code_at(x.as_dvec3().to_array())),
             });
         }
     }
@@ -113,7 +118,10 @@ impl CpuGranular {
         self.grid.clear();
 
         for p in &self.particles {
-            let mass = self.materials[p.material as usize].density * volume;
+            let mass = self.materials[p.material as usize]
+                .varied(p.variation)
+                .density
+                * volume;
             let xp = (p.x - origin) * inv_dx;
             let base = (xp - Vec3::splat(0.5)).floor();
             let fx = xp - base;
@@ -214,7 +222,7 @@ impl CpuGranular {
                 }
             }
             let f_trial = (Mat3::IDENTITY + dt * c) * p.f;
-            let m = self.materials[p.material as usize];
+            let m = self.materials[p.material as usize].varied(p.variation);
             let (mu, lambda) = m.lame();
             let phi = m
                 .hardening
@@ -233,6 +241,7 @@ impl CpuGranular {
                 volume_correction: pr.volume_correction,
                 plastic: p.plastic + pr.plastic,
                 material: p.material,
+                variation: p.variation,
             };
         }
     }

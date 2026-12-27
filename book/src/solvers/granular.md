@@ -50,6 +50,32 @@ any other span with an error naming the nearest valid ones. Particles are
 clamped to the domain box, so a mirror plane off the nodes would put the
 grid's symmetry plane and the particles' plane apart.
 
+## Natural variation
+
+Real soil is never the same in two places. With `GranularMaterial::variation`
+every grain carries two standard deviates: one scales cohesion and tensile
+strength (lognormal, with the mean kept), the other the friction angle and
+the density together. `Variation` holds their coefficients of variation, the
+scale of fluctuation `d` over which neighbours resemble each other, with a
+correlation of `exp(-pi r^2 / d^2)` at a distance `r`, the share of the
+variance each grain has for itself, and a seed. The deviates follow from the
+seed and from the place where a grain is created, and travel with it.
+
+The smooth field is the part that matters. A share of the grain's own averages
+out over the grains that act together: over a 10 cm cube of 125 grains it
+leaves 9 % of its scatter, the field of `Variation::natural` most of it.
+
+`Variation::natural` lies within the ranges Phoon and Kulhawy collect. Its
+length of 20 cm is chosen for pits of a few metres: they find 0.1 to 2 m with
+depth in cone soundings, and tens of metres along the ground.
+
+The code of a grain takes no memory of its own. It fills the upper 16 of the
+24 whole bits of the `f32` that names the material. Code 0 is a grain without
+variation and gives the results of the plain material bit for bit. That is
+the default; the sand of the examples has it on. `sand_plough` calculates half
+of its bed and draws the other half as its mirror image, so there both sides
+still match.
+
 ## Stepping
 
 ```rust,ignore
