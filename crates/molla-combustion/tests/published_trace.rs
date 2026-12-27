@@ -1,6 +1,11 @@
 //! A four-cylinder petrol engine against its published cylinder pressure trace
 //! and full-load ratings: bore 79 mm, stroke 81.4 mm, rod 3.37 crank radii,
 //! compression ratio 11, 1500 rpm, 30 N·m, spark 26 degrees before the top.
+//!
+//! The published pressure is accurate to 0.15 bar and the figure is read to 0.2 bar.
+//! The model lies outside of that at light load: peak 7 %, expansion 19 % and
+//! torque 29 % high. The limits below are no measure of agreement, they guard
+//! against change.
 
 use molla_combustion::*;
 
