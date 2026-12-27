@@ -331,7 +331,7 @@ impl TractorPlough {
     fn gas(&self) -> Result<&EngineState> {
         match &self.train()?.state.engine {
             EngineRun::Cylinders(state) => Ok(state),
-            EngineRun::Curve => Err("the engine has no cylinders".into()),
+            _ => Err("the engine has no cylinders".into()),
         }
     }
 
@@ -405,7 +405,8 @@ impl TractorPlough {
     }
 
     /// Work of the wheels on the ground, split into slip and rolling, and the loads and pulls of
-    /// a steady stretch beside their sums by hand.
+    /// a steady stretch beside their sums by hand. While the gears change, torque and
+    /// speed move within a step and the powers miss each other by up to 0.1 kW for a moment.
     fn account(&mut self, h: f64, soil: [(Vec3, Vec3); 3]) -> Result<()> {
         let at = self.tractor.pose(&self.world).position.x - spec().com_ahead;
         let [along, up] = frame(at);
@@ -417,16 +418,19 @@ impl TractorPlough {
             // Turning over the ground, unlike the turning in its bearing while the tractor pitches.
             let spin = -twist.angular.z;
             self.passed.wheels += h * readout[i].drive_torque * readout[i].spin;
+            // Each force acted where the hub was then, not where it is after the step.
+            let mut left = h;
             for s in self.world.wheels.samples(&self.world.scene) {
                 if s.wheel != wheel.body {
                     continue;
                 }
                 let o = &s.output;
                 let grip = o.force - o.normal * o.force.dot(o.normal);
-                let whole = -o.torque_about(hub).dot(-Vec3::Z) * spin;
+                let whole = -o.torque_about(hub - twist.linear * left).dot(-Vec3::Z) * spin;
                 let rolled = (o.rolling_moment * spin).abs();
                 self.passed.rolling += s.dt * rolled;
                 self.passed.slip += s.dt * (whole - rolled - grip.dot(twist.linear));
+                left -= s.dt;
                 self.passed.bounce += s.dt * (o.force - grip).dot(twist.linear);
                 loads[i] += o.fz * s.dt / h;
                 rolling += o.rolling_moment.abs() * s.dt / h;
@@ -1094,9 +1098,9 @@ impl Scene for TractorPlough {
                 "%",
             ),
             Check::at_most(
-                "plough + climb + rolling + slip + motion / wheels",
+                "plough + climb + rolling + slip + motion / wheels (guard)",
                 percent(plough + climbed + rolling + slip + moved, wheels),
-                1.0,
+                0.1,
                 "%",
             ),
             Check::at_most(
