@@ -8,6 +8,7 @@ pub mod engine_rotary;
 pub mod fuel_to_wheels;
 pub mod pace;
 pub mod sound;
+pub mod tractor_plough;
 
 use crate::catalog::Entry;
 
@@ -17,4 +18,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&engine_layouts::SPEC),
     Entry::Scene(&diesel_pto::SPEC),
     Entry::Scene(&fuel_to_wheels::SPEC),
+    Entry::Scene(&tractor_plough::SPEC),
 ];
