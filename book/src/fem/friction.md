@@ -296,6 +296,38 @@ round 8 was:
 | p90        | \\( 1.5 \times 10^{-6} \\)                      |
 | Max        | \\( 7.0 \times 10^{-5} \\)                      |
 
+#### Known limit: robots on several feet with high friction
+
+A robot standing on several feet often does not settle in 8 rounds. The
+caps change which feet slip, and that changes the caps again, so some
+islands jump between two answers. The step then uses the last one.
+
+A probe drew 6000 random robots for each friction value: a floating body,
+six legs of three driven hinges, five feet on the ground, joint motors near
+their limits. It runs the same rounds in 64-bit arithmetic, outside the
+library. The torque of each motor stays fixed during the rounds, as on the
+GPU. The number is the change of a foot's velocity between the last two
+rounds, for the foot that changes most, whichever direction it moves in. Caps
+count as not settled when one still moves by more than \\( 10^{-5} \\) of the
+largest.
+
+| Friction | Caps not settled | Foot off by more than 2 mm/s | More than 1 cm/s | Worst |
+|----------|------------------|------------------------------|------------------|----------|
+| 0.3      | 21 %             | 0.4 %                        | 0.03 %           | 0.013 m/s |
+| 0.6      | 58 %             | 6.3 %                        | 1.8 %            | 0.87 m/s |
+| 1.0      | 70 %             | 22.9 %                       | 11.8 %           | 1.1 m/s |
+
+Without motors the third column is 0.2, 3.8 and 15.9 %. With 16 rounds
+instead of 8, and the torques fixed, it is 0.02, 1.1 and 9.6 %, so more
+rounds help but do not remove the problem.
+
+This is speed left over in one step, not the distance a foot slides. Later
+steps can cancel it or add to it, and how far a standing foot really moves
+is not measured yet. The robots are drawn at random, with slopes and loads
+that vary widely; a particular robot can do better or worse. On the CPU,
+`row_stats().unsettled_caps` counts the islands whose caps still moved by more
+than \\( 10^{-3} \\) of the largest.
+
 ## Why this is non-trivial
 
 Three reasons it isn't a simple copy-paste from particles:
