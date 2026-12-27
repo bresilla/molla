@@ -229,6 +229,7 @@ impl FuelToWheels {
                 e.inertia(self.gas().map_or(0.0, |g| g.angle))
             }
             molla_vehicle::EngineModel::Curve(e) => e.inertia,
+            molla_vehicle::EngineModel::Electric(e) => e.motor.inertia,
         })
     }
 

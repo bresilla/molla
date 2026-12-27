@@ -331,7 +331,7 @@ impl TractorPlough {
     fn gas(&self) -> Result<&EngineState> {
         match &self.train()?.state.engine {
             EngineRun::Cylinders(state) => Ok(state),
-            EngineRun::Curve => Err("the engine has no cylinders".into()),
+            _ => Err("the engine has no cylinders".into()),
         }
     }
 
