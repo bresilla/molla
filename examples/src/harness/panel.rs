@@ -28,6 +28,9 @@ pub struct Panel {
     pub labels: Vec<Label>,
 }
 
+/// Usual size of labels (px).
+pub const LETTERS: f32 = 16.0;
+
 impl Panel {
     pub fn new(
         title: impl Into<String>,
