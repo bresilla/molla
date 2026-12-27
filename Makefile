@@ -304,7 +304,7 @@ GPU_GAPS := gpu_slipping_drive_leaves_a_stronger_motor_its_speed gpu_limited_mot
 #   make test-gpu P=molla-geometry T=gjk_gpu A=--nocapture
 #   make test-gpu P=molla-fem T=fem_ns_gpu RELEASE=1 A='--skip gpu_ns_perf...'
 test-gpu:
-	@$(RUN_WITH) $(CARGO) test $(REL) -p $(P) --features $(GPU_FEATURES) --test $(T) -- --ignored $(addprefix --skip ,$(GPU_GAPS)) $(A)
+	@GAPS='$(GPU_GAPS)' T='$(T)' bash scripts/test-gpu.sh $(RUN_WITH) $(CARGO) test $(REL) -p $(P) --features $(GPU_FEATURES) --test $(T) -- --ignored $(A)
 
 # Every ignored test of the workspace, discovered from the test binaries, one process each;
 # results in target/ignored/results.tsv. Options in scripts/test-ignored.sh:
