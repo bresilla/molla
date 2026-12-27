@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use molla_core::{Error, Result};
+use molla_core::{Error, Pack, Result, Unpack};
 use molla_math::{Real, SpatialVector};
 use molla_sim::State;
 use molla_sim::joint_control::JointAxis;
 use molla_sim::runtime::{BodyActivationStamp, BodyHandle, RigidScene};
 
 use super::RigidWorld;
+use super::saved::Order;
 use crate::rigid_islands::RigidIsland;
 use crate::wheel_forces::WheelForces;
 
@@ -374,4 +375,75 @@ fn driven_bodies(scene: &RigidScene) -> Result<BTreeSet<BodyHandle>> {
         }
     }
     Ok(bodies)
+}
+
+impl Settling {
+    /// How long each group has been quiet, and the loads it rests on.
+    pub(super) fn save(&self, order: &Order, pack: &mut Pack) {
+        order.put_loads(pack, &self.applied);
+        pack.whole(self.windows.len() as u64);
+        for window in self.windows.values() {
+            let island = &window.island;
+            order.put_bodies(pack, island.bodies.iter());
+            order.put_bodies(pack, island.boundaries.iter());
+            pack.whole(island.articulations.len() as u64);
+            for &articulation in &island.articulations {
+                pack.whole(articulation as u64);
+            }
+            pack.reals(&[window.elapsed]);
+            order.put_loads(pack, &window.rest);
+            order.put_bodies(pack, window.watched.keys());
+        }
+    }
+
+    /// Take the windows of [`Self::save`] as running in `scene`; the settings stay.
+    pub(super) fn restore(
+        &mut self,
+        scene: &RigidScene,
+        wheels: &WheelForces,
+        order: &Order,
+        unpack: &mut Unpack<'_>,
+    ) -> Result<()> {
+        self.applied = order.loads(unpack)?;
+        self.windows.clear();
+        for _ in 0..unpack.whole()? {
+            let bodies = order.bodies(unpack)?;
+            let boundaries = order.bodies(unpack)?;
+            let articulations = (0..unpack.whole()?)
+                .map(|_| Ok(unpack.whole()? as usize))
+                .collect::<Result<Vec<_>>>()?;
+            let [elapsed] = unpack.reals()?;
+            let rest = order.loads(unpack)?;
+            let watched = watched(scene, order.bodies(unpack)?);
+            let root = *bodies
+                .first()
+                .ok_or_else(|| Error::Solver("saved quiet group without bodies".into()))?;
+            self.windows.insert(
+                root,
+                QuietWindow {
+                    island: RigidIsland {
+                        bodies,
+                        articulations,
+                        boundaries,
+                    },
+                    elapsed,
+                    rest,
+                    watched,
+                    wheels: wheels.activation_stamp(),
+                },
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The present stamps of `bodies`: a later edit of one of them shows as a difference.
+pub(super) fn watched(
+    scene: &RigidScene,
+    bodies: Vec<BodyHandle>,
+) -> BTreeMap<BodyHandle, BodyActivationStamp> {
+    bodies
+        .into_iter()
+        .filter_map(|body| Some((body, scene.activation_stamp(body)?)))
+        .collect()
 }
