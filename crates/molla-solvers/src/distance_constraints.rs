@@ -108,7 +108,8 @@ pub(crate) struct Row {
     pub bound: DistanceBound,
     pub direction: Vec3,
     pub ends: Vec<(usize, SpatialVector)>,
-    pub direct: Option<(usize, Real)>,
+    /// Coefficients the row puts directly on generalized rates, by dof.
+    pub direct: Vec<(usize, Real)>,
     pub target: Real,
     pub rate: Real,
     pub feedback: Option<Feedback>,
@@ -241,7 +242,7 @@ fn radial_rows(
                 bound,
                 direction,
                 ends,
-                direct: None,
+                direct: Vec::new(),
                 target,
                 rate,
                 feedback: None,
@@ -405,7 +406,7 @@ pub(crate) fn prepare(
                 },
                 direction,
                 ends,
-                direct: None,
+                direct: Vec::new(),
                 target: cone.error / (scale * dt),
                 feedback: None,
                 velocity_only: false,
@@ -598,7 +599,7 @@ pub(crate) fn scalar_rows_with_prediction(
                             },
                             direction: Vec3::ZERO,
                             ends,
-                            direct: None,
+                            direct: Vec::new(),
                             target: shift - error / dt,
                             rate,
                             feedback: None,
@@ -621,7 +622,7 @@ pub(crate) fn scalar_rows_with_prediction(
                             bound: DistanceBound::Minimum,
                             direction: Vec3::ZERO,
                             ends: Vec::new(),
-                            direct: Some((dof, sign)),
+                            direct: vec![(dof, sign)],
                             target: sign * (bound - q) / dt,
                             rate: sign * input.joint_qd.host()?[dof],
                             feedback: None,
@@ -664,7 +665,7 @@ pub(crate) fn scalar_rows_with_prediction(
                         },
                         direction: Vec3::ZERO,
                         ends: Vec::new(),
-                        direct: Some((dof, sign)),
+                        direct: vec![(dof, sign)],
                         target: -cap,
                         rate: sign * input.joint_qd.host()?[dof],
                         feedback: None,
@@ -715,10 +716,12 @@ pub(crate) fn apply_selected(
             let mut projection = Projection::new(art, first, n);
             for (r, row) in rows.iter().enumerate() {
                 let owned = |body: usize| children[begin..end].contains(&(body as i32));
-                let direct = row
+                let direct: Vec<_> = row
                     .direct
-                    .filter(|(dof, _)| (first..first + n).contains(dof));
-                if direct.is_none() && !row.ends.iter().any(|(body, _)| owned(*body)) {
+                    .iter()
+                    .filter(|(dof, _)| (first..first + n).contains(dof))
+                    .collect();
+                if direct.is_empty() && !row.ends.iter().any(|(body, _)| owned(*body)) {
                     continue;
                 }
                 for &(body, wrench) in &row.ends {
@@ -735,7 +738,7 @@ pub(crate) fn apply_selected(
                             + j[5 * n + c] * wrench.angular.z;
                     }
                 }
-                if let Some((dof, sign)) = direct {
+                for &&(dof, sign) in &direct {
                     projection.row_mut(r)[dof - first] = sign;
                 }
             }

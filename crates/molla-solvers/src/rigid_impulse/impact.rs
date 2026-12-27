@@ -16,8 +16,8 @@ const STILL: Real = 1e-12;
 pub struct ImpactRow {
     pub ends: Vec<(BodyId, SpatialVector)>,
     pub velocity_bias: Real,
-    /// Optional generalized velocity coefficient, added to the body-wrench row.
-    pub direct: Option<(usize, Real)>,
+    /// Generalized velocity coefficients by dof, added to the body-wrench row.
+    pub direct: Vec<(usize, Real)>,
 }
 
 /// A contact frame with normal pointing from the first endpoint to the second.
@@ -248,7 +248,8 @@ fn respond(
         if !row.velocity_bias.is_finite()
             || row
                 .direct
-                .is_some_and(|(dof, sign)| dof >= model.joint_dof_total || !sign.is_finite())
+                .iter()
+                .any(|&(dof, sign)| dof >= model.joint_dof_total || !sign.is_finite())
             || row.ends.iter().any(|(body, w)| {
                 body.index() >= model.body_count || !w.linear.is_finite() || !w.angular.is_finite()
             })
@@ -261,7 +262,7 @@ fn respond(
         let mut velocities = Vec::with_capacity(rows.len());
         for row in &rows {
             let mut velocity = row.velocity_bias;
-            if let Some((dof, sign)) = row.direct {
+            for &(dof, sign) in &row.direct {
                 velocity += sign * rates[dof];
             }
             for &(body, wrench) in &row.ends {
@@ -388,7 +389,8 @@ fn respond(
                     .any(|(body, _)| owners[body.index()] == Some(art))
                     || rows[r]
                         .direct
-                        .is_some_and(|(dof, _)| (first..first + n).contains(&dof))
+                        .iter()
+                        .any(|(dof, _)| (first..first + n).contains(dof))
             })
             .collect();
         if n == 0 || touching.is_empty() {
@@ -397,10 +399,10 @@ fn respond(
         let mut projected = vec![vec![0.; n]; touching.len()];
         for (p, &r) in touching.iter().enumerate() {
             let row = &rows[r];
-            if let Some((dof, sign)) = row.direct
-                && (first..first + n).contains(&dof)
-            {
-                projected[p][dof - first] += sign;
+            for &(dof, sign) in &row.direct {
+                if (first..first + n).contains(&dof) {
+                    projected[p][dof - first] += sign;
+                }
             }
             for &(body, wrench) in &row.ends {
                 if owners[body.index()] != Some(art) {

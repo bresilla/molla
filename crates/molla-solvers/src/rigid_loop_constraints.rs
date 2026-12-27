@@ -293,7 +293,7 @@ fn axis_rows(
                         .iter()
                         .map(|&(body, wrench)| (body, wrench.scale(sign)))
                         .collect(),
-                    direct: None,
+                    direct: Vec::new(),
                     target: -cap,
                     rate: rate * sign,
                     feedback: None,
@@ -318,7 +318,7 @@ fn axis_rows(
                     .iter()
                     .map(|&(body, wrench)| (body, wrench.scale(sign)))
                     .collect(),
-                direct: None,
+                direct: Vec::new(),
                 target: sign * (value - position) / dt,
                 rate: rate * sign,
                 feedback: None,
@@ -407,7 +407,7 @@ fn axis_rows(
                 bound: DistanceBound::Inactive,
                 direction,
                 ends: ends.clone(),
-                direct: None,
+                direct: Vec::new(),
                 target,
                 rate,
                 velocity_only: false,

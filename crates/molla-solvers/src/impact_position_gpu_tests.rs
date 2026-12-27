@@ -646,7 +646,7 @@ fn normal_row(model: &Model, state: &State, c: ImpactContact, depth: f64) -> Imp
                 })
             })
             .collect(),
-        direct: None,
+        direct: Vec::new(),
         velocity_bias: -depth,
     }
 }
@@ -673,7 +673,7 @@ fn onset_position_displacements_match_cpu_articulated_scalar_oracle() {
             (BodyId(0), SpatialVector::new(-Vec3::X, Vec3::ZERO)),
             (BodyId(2), SpatialVector::new(Vec3::X, Vec3::ZERO)),
         ],
-        direct: None,
+        direct: Vec::new(),
         velocity_bias: -0.003,
     };
     let jacobian = projection(&model, &state, &scalar);

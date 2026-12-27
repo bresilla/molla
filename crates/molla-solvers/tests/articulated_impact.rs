@@ -394,7 +394,7 @@ fn scalar_joint_row_couples_to_contact_and_failures_leave_state_unchanged() {
     let b = body(&mut scene, 1., Vec3::ZERO, -Vec3::X, BodyKind::Dynamic);
     let id = scene.body_index(b).unwrap();
     let row = ImpactRow {
-        direct: None,
+        direct: Vec::new(),
         ends: vec![(id, SpatialVector::new(Vec3::new(1., 1., 0.), Vec3::ZERO))],
         velocity_bias: 0.,
     };
@@ -423,7 +423,7 @@ fn scalar_joint_row_couples_to_contact_and_failures_leave_state_unchanged() {
             0.5,
         ),
         ImpactConstraint::Bilateral(ImpactRow {
-            direct: None,
+            direct: Vec::new(),
             ends: Vec::new(),
             velocity_bias: 1.,
         }),
@@ -649,7 +649,7 @@ fn nonnegative_scalar_response_and_late_failure_are_transactional() {
     let id = scene.body_index(b).unwrap();
     let impact = contact([None, Some(id)], Vec3::ZERO, Vec3::X, 0.5);
     let row = ImpactRow {
-        direct: None,
+        direct: Vec::new(),
         ends: vec![(id, SpatialVector::new(Vec3::Y, Vec3::ZERO))],
         velocity_bias: 0.,
     };
@@ -667,7 +667,7 @@ fn nonnegative_scalar_response_and_late_failure_are_transactional() {
     let mut state = scene.state().clone_host().unwrap();
     let before = state.clone_host().unwrap();
     let impossible = ImpactConstraint::Bilateral(ImpactRow {
-        direct: None,
+        direct: Vec::new(),
         ends: Vec::new(),
         velocity_bias: 1.,
     });

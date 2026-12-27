@@ -108,10 +108,10 @@ pub(crate) fn scale_feedback(
                         + jacobian[5 * n + c] * wrench.angular.z;
                 }
             }
-            if let Some((dof, sign)) = row.direct
-                && (first..first + n).contains(&dof)
-            {
-                projected[r][dof - first] = sign;
+            for &(dof, sign) in &row.direct {
+                if (first..first + n).contains(&dof) {
+                    projected[r][dof - first] = sign;
+                }
             }
         }
         response.add_gram(art, n, &projected, &mut gram)?;

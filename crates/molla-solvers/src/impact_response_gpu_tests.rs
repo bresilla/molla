@@ -346,7 +346,7 @@ fn articulated_impact_cases(select_predicted: bool) {
             ),
         ],
         velocity_bias: -0.15,
-        direct: None,
+        direct: Vec::new(),
     };
     let jacobian = projection(&model, &state, &scalar);
     let scalar_velocity = scalar.velocity_bias

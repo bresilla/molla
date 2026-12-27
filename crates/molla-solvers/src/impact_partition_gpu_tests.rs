@@ -131,7 +131,7 @@ fn partitioned_response(bounded: bool) {
         .collect();
     let scalar_cpu = ImpactRow {
         ends: vec![(BodyId(0), SpatialVector::new(Vec3::Z, Vec3::ZERO))],
-        direct: None,
+        direct: Vec::new(),
         velocity_bias: -0.15,
     };
     let mut expected = state.clone_host().unwrap();

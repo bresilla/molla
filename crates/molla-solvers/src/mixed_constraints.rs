@@ -296,13 +296,14 @@ fn apply_iteration(
     scalars.retain(|row| {
         row.joint.is_some()
             || row.velocity_only
-            || row
-                .direct
-                .is_none_or(|(dof, sign)| (sign * predicted[dof] - row.target) * dt <= STOP_REACH)
+            || match row.direct[..] {
+                [(dof, sign)] => (sign * predicted[dof] - row.target) * dt <= STOP_REACH,
+                _ => true,
+            }
     });
     let dof_owners = scalars
         .iter()
-        .any(|row| row.direct.is_some())
+        .any(|row| !row.direct.is_empty())
         .then(|| dof_articulations(starts, offsets, &arts, model.joint_dof_total));
     let (owners, contacts) = contact_friction::prepare(model, input, forces, dt)?;
     let contacts: Vec<_> = contacts
@@ -334,7 +335,7 @@ fn apply_iteration(
                 .iter()
                 .filter_map(|(body, _)| owners[*body])
                 .collect();
-            if let Some((dof, _)) = row.direct {
+            for &(dof, _) in &row.direct {
                 members.extend(
                     dof_owners
                         .as_ref()
@@ -508,17 +509,19 @@ fn apply_iteration(
                 }
                 for (s, &id) in scalar_ids.iter().enumerate() {
                     let row = &scalars[id];
-                    let direct = row
+                    let direct: Vec<_> = row
                         .direct
-                        .filter(|(dof, _)| (first..first + n).contains(dof));
-                    if direct.is_none()
+                        .iter()
+                        .filter(|(dof, _)| (first..first + n).contains(dof))
+                        .collect();
+                    if direct.is_empty()
                         && !row.ends.iter().any(|(body, _)| owners[*body] == Some(art))
                     {
                         continue;
                     }
                     let coef = projection.row_mut(scalar_start + s);
                     project(response, &owners, art, &row.ends, coef)?;
-                    if let Some((dof, sign)) = direct {
+                    for &&(dof, sign) in &direct {
                         coef[dof - first] = sign;
                     }
                 }
@@ -631,7 +634,7 @@ fn apply_iteration(
         if row.velocity_only
             && row.bound == DistanceBound::Equality
             && row.target == 0.
-            && let Some((dof, sign)) = row.direct
+            && let [(dof, sign)] = row.direct[..]
         {
             let rate = rates[dof] * sign;
             let roundoff = 64. * Real::EPSILON * (1. + predicted[dof].abs());

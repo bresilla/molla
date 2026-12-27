@@ -602,7 +602,7 @@ impl ImpactCache {
                     .iter()
                     .map(|&(b, w)| (BodyId::from_index(b), w))
                     .collect(),
-                direct: scalar.direct,
+                direct: scalar.direct.clone(),
                 velocity_bias: -scalar.target,
             };
             constraints.push(if let Some(feedback) = scalar.feedback {
