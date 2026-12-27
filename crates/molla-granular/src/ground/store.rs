@@ -111,6 +111,7 @@ impl KeptTile {
 pub struct TileStore {
     tiles: BTreeMap<TileKey, KeptTile>,
     bytes: u64,
+    grains: usize,
     limit: u64,
 }
 
@@ -120,6 +121,7 @@ impl TileStore {
         Self {
             tiles: BTreeMap::new(),
             bytes: 0,
+            grains: 0,
             limit,
         }
     }
@@ -135,7 +137,9 @@ impl TileStore {
                 self.limit
             )));
         }
+        self.take(key);
         self.bytes = bytes;
+        self.grains += tile.len();
         self.tiles.insert(key, tile);
         Ok(())
     }
@@ -143,6 +147,7 @@ impl TileStore {
     pub fn take(&mut self, key: TileKey) -> Option<KeptTile> {
         let tile = self.tiles.remove(&key)?;
         self.bytes -= tile.bytes();
+        self.grains -= tile.len();
         Some(tile)
     }
 
@@ -152,6 +157,11 @@ impl TileStore {
 
     pub fn iter(&self) -> impl Iterator<Item = (TileKey, &KeptTile)> {
         self.tiles.iter().map(|(k, t)| (*k, t))
+    }
+
+    /// Grains of all tiles at rest.
+    pub fn grains(&self) -> usize {
+        self.grains
     }
 
     pub fn bytes(&self) -> u64 {

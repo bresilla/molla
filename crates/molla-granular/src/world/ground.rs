@@ -319,13 +319,34 @@ impl GrainHost for GranularWorld {
             .collect())
     }
 
-    fn take(&mut self, owners: &Owners, tiles: &[TileKey]) -> Result<Vec<Grain>> {
+    fn moving(&self) -> usize {
+        (self.count - self.ground.frozen) as usize
+    }
+
+    fn take(&mut self, owners: &Owners, tiles: &[TileKey]) -> Result<Vec<Vec<Grain>>> {
         self.write_ground(Some(owners), tiles);
-        let (_, size, _) = self.tile_window(owners.side);
-        let range = self.split_leaving(size[0] * size[1])?;
+        let (first, size, _) = self.tile_window(owners.side);
+        let window = size[0] * size[1];
+        let range = self.split_leaving(window)?;
+        let bytes = (window * TILE_WORDS * 4) as u64;
+        let raw = self.read_range(&self.ground.tiles, 0, bytes)?;
+        let counts: &[u32] = bytemuck::cast_slice(&raw);
         let mut grains = self.read_grains(range)?;
-        grains.sort_unstable_by_key(|g| g.id);
-        Ok(grains)
+        let mut out = Vec::with_capacity(tiles.len());
+        for k in tiles {
+            let (i, j) = (k.x - first[0], k.z - first[1]);
+            let inside = i >= 0 && j >= 0 && (i as usize) < size[0] && (j as usize) < size[1];
+            let n = if inside && !grains.is_empty() {
+                counts[TILE_WORDS * (j as usize * size[0] + i as usize)] as usize
+            } else {
+                0
+            };
+            let later = grains.split_off(n.min(grains.len()));
+            let mut tile = std::mem::replace(&mut grains, later);
+            tile.sort_unstable_by_key(|g| g.id);
+            out.push(tile);
+        }
+        Ok(out)
     }
 
     fn set_border(&mut self, solid: HeldGround, edge: &[Grain]) -> Result<()> {

@@ -4,9 +4,11 @@
 //! Run with `make test-granular-ground`.
 
 use glam::Vec3;
+use molla_core::Result;
 use molla_granular::cpu::CpuGranular;
 use molla_granular::ground::{
-    Disturber, GivenGround, GivenSurface, GrainHost, GroundLayer, Living, LivingConfig, TileKey,
+    Activity, Disturber, GivenGround, GivenSurface, Grain, GrainHost, GroundLayer, HeldGround,
+    Living, LivingConfig, Owners, TileKey,
 };
 use molla_granular::{GranularConfig, GranularMaterial, MaterialId};
 
@@ -196,7 +198,8 @@ fn a_full_store_keeps_the_grains_in_the_solver() {
     }
     let mut failed = false;
     for _ in 0..200 {
-        failed |= living.rest(&mut sim, &[], DT).is_err();
+        living.rest(&mut sim, &[], DT).unwrap();
+        failed |= living.is_full();
     }
     assert!(failed);
     assert_eq!(sim.particles.len(), n);
@@ -282,4 +285,151 @@ fn grains_that_move_at_a_side_or_spill_over_it_wake_the_neighbour() {
     let (living, mut sim) = start();
     sim.particles[0].x.x = 0.12 + CELL;
     assert_eq!(after((living, sim)), [own, next]);
+}
+
+/// Solver that hands grains over with a fault.
+struct Faulty {
+    sim: CpuGranular,
+    fault: Fault,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Fault {
+    /// The grain nearest to this x lies a rounding error before it.
+    Rounds(f32),
+    /// One grain of the tiles taken is missing.
+    Loses,
+}
+
+impl GrainHost for Faulty {
+    fn materials(&self) -> &[GranularMaterial] {
+        self.sim.materials()
+    }
+
+    fn add(&mut self, grains: &[Grain]) -> Result<()> {
+        self.sim.add(grains)
+    }
+
+    fn activity(&mut self, owners: &Owners, strip: f32) -> Result<Vec<(TileKey, Activity)>> {
+        self.sim.activity(owners, strip)
+    }
+
+    fn moving(&self) -> usize {
+        self.sim.moving()
+    }
+
+    fn take(&mut self, owners: &Owners, tiles: &[TileKey]) -> Result<Vec<Vec<Grain>>> {
+        let mut out = self.sim.take(owners, tiles)?;
+        match self.fault {
+            Fault::Rounds(x) => {
+                let past = |g: &Grain| (g.position.x - x).abs();
+                let all = out.iter_mut().flatten();
+                let near = all.min_by(|a, b| past(a).total_cmp(&past(b)));
+                near.unwrap().position.x = x - 1.0e-6;
+            }
+            Fault::Loses => {
+                out[0].pop().unwrap();
+            }
+        }
+        Ok(out)
+    }
+
+    fn set_border(&mut self, solid: HeldGround, edge: &[Grain]) -> Result<()> {
+        self.sim.set_border(solid, edge)
+    }
+}
+
+#[test]
+#[ignore = "runs in release"]
+fn a_grain_on_the_side_of_a_tile_rests_with_it() {
+    let sand = GranularMaterial::dry_sand();
+    let mut living = Living::new(ground(), &[sand]).unwrap();
+    let side = living.config().ground.side() as f32;
+    let mut sim = Faulty {
+        sim: solver(),
+        fault: Fault::Rounds(side),
+    };
+    let per_tile = living.config().ground.grains_per_tile();
+    // both tiles wake, then the tool stays over the first alone
+    living
+        .wake(
+            &mut sim,
+            &[tool(0.5 * side, 0.06, 0.0), tool(1.5 * side, 0.06, 0.0)],
+        )
+        .unwrap();
+    let next = TileKey { z: 0, x: 1 };
+    assert!(living.is_awake(next));
+    for step in 0.. {
+        sim.sim.substep(DT, 0.0);
+        living
+            .rest(&mut sim, &[tool(0.5 * side, 0.06, 0.0)], DT)
+            .unwrap();
+        if !living.is_awake(next) {
+            break;
+        }
+        assert!(step < 4000, "the tile does not come to rest");
+    }
+    assert!(living.is_awake(TileKey { z: 0, x: 0 }));
+    let held: usize = living.store().iter().map(|(_, t)| t.len()).sum();
+    let tiles = living.store().iter().count() + living.awake().count();
+    assert_eq!(held + sim.sim.particles.len(), tiles * per_tile);
+}
+
+#[test]
+#[ignore = "runs in release"]
+fn a_missing_grain_is_an_error() {
+    let sand = [GranularMaterial::dry_sand()];
+    let quiet = |fault: Option<Fault>| {
+        let mut living = Living::new(ground(), &sand).unwrap();
+        let mut sim = Faulty {
+            sim: solver(),
+            fault: fault.unwrap_or(Fault::Loses),
+        };
+        living.wake(&mut sim, &[tool(0.06, 0.06, 0.0)]).unwrap();
+        if fault.is_none() {
+            // lost while it moves, not while it is handed over
+            sim.sim.particles.pop().unwrap();
+        }
+        for _ in 0..4000 {
+            sim.sim.substep(DT, 0.0);
+            living.rest(&mut sim, &[], DT)?;
+            if living.awake().next().is_none() {
+                break;
+            }
+        }
+        Ok::<_, molla_core::Error>(())
+    };
+    for fault in [Some(Fault::Loses), None] {
+        let e = quiet(fault).unwrap_err().to_string();
+        assert!(e.contains("grains"), "{e}");
+    }
+}
+
+#[test]
+#[ignore = "runs in release"]
+fn a_store_that_fills_up_keeps_the_grains_of_later_tiles() {
+    let sand = GranularMaterial::dry_sand();
+    let mut config = ground();
+    config.untouched = 0.0;
+    let per_tile = config.ground.grains_per_tile();
+    config.memory_limit = 40 * per_tile as u64;
+    let mut living = Living::new(config, &[sand]).unwrap();
+    let mut sim = solver();
+    living.wake(&mut sim, &[tool(0.0, 0.0, 0.0)]).unwrap();
+    let tiles = living.awake().count();
+    assert!(tiles >= 4);
+    let full = (0..4000).any(|_| {
+        sim.substep(DT, 0.0);
+        living.rest(&mut sim, &[], DT).unwrap();
+        living.is_full()
+    });
+    assert!(full, "the store has room for all tiles");
+    let held: usize = living.store().iter().map(|(_, t)| t.len()).sum();
+    assert_eq!(held + sim.particles.len(), tiles * per_tile);
+    // the run goes on with those grains
+    for _ in 0..200 {
+        sim.substep(DT, 0.0);
+        living.rest(&mut sim, &[], DT).unwrap();
+    }
+    assert_eq!(living.store().grains(), held);
 }
