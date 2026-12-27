@@ -9,6 +9,7 @@ use crate::render::draw::Camera;
 use crate::render::video_capture::{Capture, FPS};
 use eframe::egui;
 use molla_math::Vec3;
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -197,10 +198,13 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
             };
             let moment = Moment { index, count };
             let canvas = draw.then(|| {
-                let mut canvas = Canvas::default();
+                let mut canvas = Canvas {
+                    moment,
+                    afterglow,
+                    repeats: shown.is_some(),
+                    ..Default::default()
+                };
                 scene.draw(&mut canvas);
-                canvas.moment = moment;
-                canvas.afterglow = afterglow;
                 if count > 1 || afterglow > 0.0 {
                     let (hud, panels) =
                         shown.get_or_insert_with(|| (canvas.hud.clone(), canvas.panels.clone()));
@@ -446,10 +450,12 @@ fn render(
     time: f64,
     setup: Studio,
     still: Option<&Path>,
-) -> Result<Shot> {
-    let subject = Subject::of(camera, &canvas);
-    let hero = Subject::hero(camera, &canvas);
-    let mut boxes = Vec::new();
+) -> Result<Option<Shot>> {
+    // The first moment stands for the framing of the whole video frame.
+    let first = canvas.moment.index == 0;
+    let subject = first.then(|| Subject::of(camera, &canvas));
+    let hero = first.then(|| Subject::hero(camera, &canvas)).flatten();
+    let sharp = RefCell::default();
     let complete = canvas.moment.last().then_some(canvas.afterglow);
     let [w, h] = [1920.0, 1080.0];
     let texts = if canvas.panels.is_empty() {
@@ -464,17 +470,21 @@ fn render(
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show_inside(ui, |ui| {
-                    boxes = look::paint(ui, caption, camera, canvas, time, setup);
+                    let mut boxes = look::paint(ui, caption, camera, canvas, time, setup);
+                    boxes.push(texts);
+                    sharp.replace(boxes);
                 });
         },
         still,
         complete,
+        &sharp,
     )?;
-    capture.keep_sharp(boxes.iter().copied().chain([texts]).collect());
-    Ok(Shot {
+    let mut boxes = sharp.into_inner();
+    boxes.pop();
+    Ok(subject.map(|subject| Shot {
         all: subject.framing(&boxes),
         hero: hero.map(|hero| hero.framing(&boxes)),
-    })
+    }))
 }
 
 /// Camera while a video frame is exposed: it moves along with what it follows, nothing else.
@@ -565,7 +575,7 @@ impl PanelSizes {
     }
 }
 
-/// Record `spec` to `path`, the camera `zoom_out` times farther than the scene view, print how
+/// Record `spec` to `path` from the time `from` on, the camera `zoom_out` times farther than the scene view, print how
 /// much of the picture the subject fills, and write `path.txt` with the description and verify
 /// numbers.
 pub fn record(
@@ -573,6 +583,7 @@ pub fn record(
     path: &Path,
     seconds: f64,
     budget: f64,
+    from: f64,
     zoom_out: f64,
 ) -> Result<Outcome> {
     let mut capture = Capture::new_with_title(path, &format!("molla examples | {}", spec.name))?;
@@ -585,7 +596,9 @@ pub fn record(
     let mut path_seen = CameraPath::new(1.0 / f64::from(FPS));
     let mut shutter = Shutter::default();
     let mut shoot = |canvas: Canvas, time: f64, clock: f64| -> Result<()> {
-        let moment = canvas.moment;
+        if time < from {
+            return Ok(());
+        }
         let camera = shutter.camera(&canvas, || {
             let camera = operator.camera(spec, &canvas, time, zoom_out);
             path_seen.add(&camera);
@@ -602,7 +615,7 @@ pub fn record(
             setup,
             None,
         )?;
-        if moment.index == 0 {
+        if let Some(framing) = framing {
             tally.add(time, framing);
             sizes.add(time, caption.panel_size());
         }
@@ -698,7 +711,7 @@ pub fn still(
             setup,
             path,
         )?;
-        framing.get_or_insert(shot);
+        framing = framing.or(shot);
     }
     capture.finish()?;
     framing.ok_or_else(|| "the scene drew no frame".into())
