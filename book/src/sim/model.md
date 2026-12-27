@@ -280,6 +280,7 @@ pub struct Contacts {
     pub restitution:        Buffer<Real>,
 
     pub impacting: Vec<bool>,        // taken by an impact in this substep
+    pub resting: Vec<bool>,          // touched before, not taken by an impact
 
     // CSR per-body indexing (built after each broad+narrow pass)
     pub body_contact_offsets: Buffer<u32>,    // length body_count + 1
@@ -294,7 +295,9 @@ sized to `capacity` and only `0..count` is meaningful.
 takes in this substep ([Rigid impacts](../solvers/impacts.md#onset)). No
 contact force acts on them until the impact has set their speed. The CPU
 step of `RigidWorld` fills it. The collision pipeline empties it, and an
-empty vector means that no contact is marked.
+empty vector means that no contact is marked. `resting` is its counterpart: it
+marks contacts whose pair touched in the previous substep and that no impact
+takes. They carry load [from depth zero on](../solvers/impacts.md#contacts-at-depth-zero).
 
 The CSR `body_contact_offsets` + `body_contact_indices` is the
 per-body index built so the XPBD GPU kernel can dispatch one thread

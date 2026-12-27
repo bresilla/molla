@@ -37,6 +37,15 @@ pub struct ContactForce {
     /// The force is the one a force law outside the contact solve applies
     /// (track belts), and the contact solve skips this contact.
     pub law_owned: bool,
+    /// The contact solve gives this contact rows although its depth is zero.
+    pub(crate) resting: bool,
+}
+
+impl ContactForce {
+    /// Whether the contact solve carries this contact.
+    pub(crate) fn solved(&self) -> bool {
+        (self.normal_force > 0.0 || self.resting) && !self.law_owned
+    }
 }
 
 /// Add spring, compression damping and regularized Coulomb friction to body wrenches.
@@ -190,8 +199,9 @@ fn eval_contacts(
         let inactive = shapes.iter().flatten().any(|&s| {
             shape_flags[s] & ShapeFlags::SENSOR != 0 || shape_flags[s] & ShapeFlags::COLLIDES == 0
         });
-        let active =
-            !inactive && bodies[0] != bodies[1] && depth[c] > 0.0 && dynamic.iter().any(|&d| d);
+        let able = !inactive && bodies[0] != bodies[1] && dynamic.iter().any(|&d| d);
+        let active = able && depth[c] > 0.0;
+        let resting = able && depth[c] == 0.0 && contacts.resting.get(c).is_some_and(|&r| r);
         let law = contacts.law_force.get(c).copied().flatten();
         let mut normal_force = 0.0;
         let mut force = Vec3::ZERO;
@@ -252,6 +262,7 @@ fn eval_contacts(
             force_on_b: force,
             acted: active && (law.is_some() || force.length_squared() > 0.0),
             law_owned: law.is_some(),
+            resting,
         });
     }
     for reading in &readings {

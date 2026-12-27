@@ -63,6 +63,9 @@ pub struct Contacts {
     /// Rows an impact of the substep takes, so that no contact force acts on
     /// them. Empty when there is none.
     pub impacting: Vec<bool>,
+    /// Rows whose pair touched in the previous substep and that no impact takes,
+    /// which carry load from zero depth on. Empty when there is none.
+    pub resting: Vec<bool>,
 
     /// CSR offsets into `body_contact_indices`, length `body_count + 1`.
     /// Body `i` owns entries `body_contact_indices[offsets[i]..offsets[i+1]]`.
@@ -112,6 +115,7 @@ impl Contacts {
             id: Vec::new(),
             law_force: Vec::new(),
             impacting: Vec::new(),
+            resting: Vec::new(),
             body_contact_offsets: Buffer::from_vec(Vec::new(), StorageReadWrite),
             body_contact_indices: Buffer::from_vec(Vec::new(), StorageReadWrite),
         }
@@ -125,6 +129,7 @@ impl Contacts {
         self.id.clear();
         self.law_force.clear();
         self.impacting.clear();
+        self.resting.clear();
     }
 
     /// Allocate device buffers and upload host data. Re-uploads every

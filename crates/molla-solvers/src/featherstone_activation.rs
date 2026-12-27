@@ -138,6 +138,7 @@ impl ActiveSet {
             }) {
                 reading.acted = false;
                 reading.normal_force = 0.0;
+                reading.resting = false;
                 reading.force_on_b = Vec3::ZERO;
             }
         }

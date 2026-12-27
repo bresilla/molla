@@ -87,7 +87,10 @@ impl Contact {
 /// `None` when the pair's normals differ.
 fn planes(readings: &[ContactForce]) -> BTreeMap<[Option<ShapeId>; 2], Option<Real>> {
     let mut sums: BTreeMap<_, Option<(Vec3, Real, usize)>> = BTreeMap::new();
-    for reading in readings.iter().filter(|r| r.normal_force > 0.0) {
+    for reading in readings
+        .iter()
+        .filter(|r| r.normal_force > 0.0 || r.resting)
+    {
         let entry = sums
             .entry(reading.colliders)
             .or_insert(Some((reading.normal, 0.0, 0)));
@@ -144,7 +147,7 @@ pub(crate) fn prepare(
     let touches: Vec<_> = readings
         .iter()
         .map(|reading| {
-            (reading.normal_force > 0.0 && !reading.law_owned).then(|| Touch {
+            reading.solved().then(|| Touch {
                 colliders: reading.colliders.map(|shape| shape.map(|s| s.index())),
                 bodies: reading.bodies.map(|body| body.map(|b| b.index())),
                 point: at(reading),
@@ -154,7 +157,7 @@ pub(crate) fn prepare(
         .collect();
     let held = contact_drift::surfaces(model, input, &touches)?;
     for (index, reading) in readings.iter().enumerate() {
-        if reading.normal_force <= 0.0 || reading.law_owned {
+        if !reading.solved() {
             continue;
         }
         let point = at(reading);
@@ -430,7 +433,7 @@ pub(crate) fn apply(
     readings: &mut [ContactForce],
     efforts: &mut [JointEffort],
 ) -> Result<Option<RowSolveStats>> {
-    if !readings.iter().any(|r| r.normal_force > 0.0) {
+    if !readings.iter().any(ContactForce::solved) {
         return Ok(None);
     }
     let (body_art, groups) = prepare(model, input, readings, dt)?;

@@ -781,3 +781,27 @@ fn a_drive_held_leg_keeps_its_length_through_a_landing() {
         "body still moving at {fastest} after the landing"
     );
 }
+
+#[test]
+fn a_point_that_stays_at_zero_depth_meets_its_spring() {
+    let (mut world, body, _) = fixture(0.);
+    world.solver.substeps = 1;
+    world
+        .scene
+        .set_body_pose(body, Transform::from_translation(Vec3::Y * 0.5))
+        .unwrap();
+    world
+        .scene
+        .set_body_velocity(body, SpatialVector::ZERO)
+        .unwrap();
+    let (k, h, g) = (1e4, 0.001, 10.);
+    world.step(h).unwrap();
+    assert_eq!(world.scene.body_velocity(body).unwrap().linear.y, 0.);
+    world.scene.set_gravity(-Vec3::Y * g).unwrap();
+    world.step(h).unwrap();
+    let rate = world.scene.body_velocity(body).unwrap().linear.y;
+    assert!(
+        (rate + g * h / (1. + k * h * h)).abs() < 1e-12,
+        "{rate} m/s"
+    );
+}

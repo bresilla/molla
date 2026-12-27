@@ -1217,6 +1217,7 @@ impl RuntimeContacts {
                     force_on_b: force,
                     acted: force.length_squared() > 0.0,
                     law_owned: false,
+                    resting: false,
                 });
             }
         }

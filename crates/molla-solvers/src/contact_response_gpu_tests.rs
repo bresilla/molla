@@ -184,6 +184,7 @@ fn contact_row(
         force_on_b: normal * 20.0,
         acted: true,
         law_owned: false,
+        resting: false,
     };
     (row, reading)
 }

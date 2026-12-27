@@ -371,3 +371,24 @@ fn impact_reactions_break_a_joint_and_continue_without_repeating_the_episode() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires GPU; run via make test-primitives-restitution-gpu"]
+fn a_point_that_stays_at_zero_depth_meets_its_spring_on_the_card() {
+    let engine = Arc::new(Engine::new_gpu().unwrap());
+    let (mut scene, body) = scene(0., Vec3::ZERO);
+    scene
+        .set_body_pose(body, Transform::from_translation(Vec3::Y * 0.5))
+        .unwrap();
+    let mut cpu = RigidWorld::from_scene(scene.fork().unwrap()).unwrap();
+    let mut gpu = gpu(scene, &engine);
+    let [a, b] = [&mut cpu, &mut gpu].map(|world| {
+        world.solver.substeps = 1;
+        world.step(0.001).unwrap();
+        world.scene.set_gravity(-Vec3::Y * 10.).unwrap();
+        world.step(0.001).unwrap();
+        world.scene.body_velocity(body).unwrap().linear.y
+    });
+    assert!(a > -0.00999, "the CPU left the spring out: {a} m/s");
+    assert!((a - b).abs() < 1e-7, "{a} m/s on the cpu, {b} on the card");
+}
