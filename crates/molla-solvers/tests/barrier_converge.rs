@@ -230,6 +230,34 @@ fn the_hessian_of_gripped_layers_matches_differences_of_the_gradient() {
     assert!(worst < 1.0e-5 * scale, "off by {worst:e} of {scale:e}");
 }
 
+/// A shell that has already stepped moves as a fresh one in the same state after a spring is
+/// tied to another vertex, and after a vertex is pinned.
+#[test]
+fn a_changed_mesh_steps_as_a_fresh_shell() {
+    let h = 1.0 / 240.0;
+    let retie = |shell: &mut BarrierShell| {
+        let a = shell.positions[shell.springs[3].a as usize];
+        shell.springs[3].b = 12;
+        shell.springs[3].rest = a.distance(shell.positions[12]);
+    };
+    let pin = |shell: &mut BarrierShell| shell.pin_vertices(&[24]);
+    let changes: [&dyn Fn(&mut BarrierShell); 2] = [&retie, &pin];
+    for change in changes {
+        let (mut used, _) = two_layers();
+        used.step(h).unwrap();
+        let (mut fresh, _) = two_layers();
+        fresh.positions = used.positions.clone();
+        fresh.velocities = used.velocities.clone();
+        let before = used.positions[0];
+        for shell in [&mut used, &mut fresh] {
+            change(shell);
+            shell.step(h).unwrap();
+        }
+        assert!(used.positions[0].distance(before) > 1.0e-6);
+        assert_eq!(used.positions, fresh.positions);
+    }
+}
+
 /// A free 6 x 6 patch of 1 kPa membranes and springs pressed to 90% of its width, with a
 /// 1 mm out-of-plane ripple.
 fn pressed_patch() -> BarrierShell {
