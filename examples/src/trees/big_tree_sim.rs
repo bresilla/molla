@@ -222,13 +222,13 @@ impl TreeSim {
         }
     }
 
-    /// Let the tree sag under its weight for `seconds` before the scene starts, stopped now and
-    /// then so that it does not swing.
-    pub fn settle(&mut self, seconds: f64) -> Result<()> {
+    /// Let the tree sag under its weight and a steady `wind` for `seconds` before the scene starts, stopped
+    /// now and then so that it does not swing.
+    pub fn settle(&mut self, seconds: f64, wind: Vec3) -> Result<()> {
         let pause = 0.2;
         self.update = 0.04;
         for _ in 0..(seconds / pause).round() as usize {
-            self.step(pause, &|_, _| Vec3::ZERO, &|_, _| Vec3::ZERO)?;
+            self.step(pause, &|_, _| wind, &|_, _| Vec3::ZERO)?;
             self.solver.halt(&self.engine)?;
         }
         self.state = self.solver.read(&self.engine)?;
@@ -240,29 +240,8 @@ impl TreeSim {
 
     /// Saw through the bonds with these indices.
     pub fn sever(&mut self, bonds: &[usize]) -> Result<()> {
+        self.skin.sawn.extend(bonds.iter().map(|&b| b as u32));
         Ok(self.solver.sever(&self.engine, bonds)?)
-    }
-
-    pub fn mass(&self) -> f64 {
-        self.masses.iter().sum()
-    }
-
-    /// Centre of mass (m).
-    pub fn centre(&self) -> Vec3 {
-        let motions = self.state.motions.iter().zip(&self.masses);
-        motions.map(|(m, w)| m.pose.position * *w).sum::<Vec3>() / self.mass()
-    }
-
-    /// Kinetic energy (J).
-    pub fn motion_energy(&self) -> f64 {
-        let motions = self.state.motions.iter().zip(&self.masses);
-        let slide = motions.map(|(m, w)| 0.5 * w * m.linear_velocity.length_squared());
-        let cells = self.tree.model.fibers().iter().zip(&self.state.motions);
-        let spin = cells.map(|(c, m)| {
-            let w = m.pose.rotation.conjugate() * m.angular_velocity;
-            0.5 * w.dot(c.mass.inertia * w)
-        });
-        slide.sum::<f64>() + spin.sum::<f64>()
     }
 
     /// Pieces of wood, the heaviest first.
@@ -373,6 +352,27 @@ impl TreeSim {
         [speed.fold(0.0, f64::max), mean / total]
     }
 
+    /// The fastest cell: speed, height, bond count left, thickness and mass, for the log.
+    pub fn fastest(&self) -> String {
+        let speed = |i: usize| self.state.motions[i].linear_velocity.length();
+        let i = (0..self.masses.len())
+            .max_by(|&a, &b| speed(a).total_cmp(&speed(b)))
+            .unwrap_or(0);
+        let bonds = self.tree.model.bonds().iter().zip(&self.state.damage);
+        let held = bonds
+            .filter(|(b, d)| **d < 1.0 && b.fibers.contains(&(i as u64)))
+            .count();
+        let m = &self.state.motions[i];
+        format!(
+            "cell {i} v {:.1?} at {:.2?} bonds {held} branch {:.3} mass {:.3} spin {:.0}",
+            m.linear_velocity.to_array(),
+            m.pose.position.to_array(),
+            self.tree.seats[i].radius,
+            self.masses[i],
+            m.angular_velocity.length()
+        )
+    }
+
     /// Fraction of the end-to-end bonds that have torn, as a count.
     pub fn torn_fibres(&self) -> usize {
         let torn = |d: &&f64| **d >= 1.0;
@@ -450,6 +450,8 @@ impl TreeSim {
     }
 
     pub fn draw(&self, canvas: &mut Canvas) {
+        let count = 80_000 + 6 * self.tree.shoots.len() + 4 * self.tree.leaves.len();
+        canvas.triangles.reserve(count);
         let (tree, motions) = (&self.tree, &self.state.motions);
         let pull = self.show_pull.then(|| self.pull());
         canvas.hero(|c| {

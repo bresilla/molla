@@ -5,6 +5,7 @@ use crate::render::draw::{Surface, Triangle};
 use eframe::egui::Color32;
 use molla_geometry::convex_cut::RigidCellMotion;
 use molla_math::Vec3;
+use std::collections::HashSet;
 use std::f64::consts::TAU;
 
 const OUTSIDE: Color32 = palette::CORAL;
@@ -23,6 +24,8 @@ pub struct TreeSkin {
     bark: Vec<[bool; 6]>,
     /// Sides whose neighbour stands off a little, so that they can be seen through the gap.
     seam: Vec<[bool; 6]>,
+    /// Bonds cut by a saw, which leaves flat ends.
+    pub sawn: HashSet<u32>,
 }
 
 /// Colour of torn wood, a little lighter or darker from strand to strand.
@@ -86,6 +89,7 @@ impl TreeSkin {
                 .map(|c| c.map(|share| share < 0.45))
                 .collect(),
             seam: tight.iter().map(|t| t.map(|share| share < 0.9)).collect(),
+            sawn: HashSet::new(),
         }
     }
 
@@ -138,8 +142,11 @@ impl TreeSkin {
                     });
                     (own + turned).normalize_or(own)
                 });
-                for k in (0..6).filter(|&k| open[k]) {
-                    let ids = [k, (k + 1) % 6, (k + 1) % 6 + 6, k + 6];
+                // A lone strand is thin enough for three broad sides.
+                let wide = if seat.outward == Vec3::ZERO { 2 } else { 1 };
+                for k in (0..6).step_by(wide).filter(|&k| open[k]) {
+                    let next = (k + wide) % 6;
+                    let ids = [k, next, next + 6, k + 6];
                     let ring = ids.map(|v| shape[v].with_z(0.0).normalize_or_zero());
                     let bark = self.bark[i][k] || !self.sides[i][k].iter().any(|&b| torn(b));
                     let normals: [Vec3; 4] = std::array::from_fn(|c| {
@@ -172,7 +179,8 @@ impl TreeSkin {
                 }
                 for end in 0..2 {
                     if broken[end] {
-                        self.splinter(i, end, &corner, pale, self.ends[i][end].is_some(), canvas);
+                        let rough = self.ends[i][end].is_some_and(|b| !self.sawn.contains(&b));
+                        self.splinter(i, end, &corner, pale, rough, canvas);
                     }
                 }
             }

@@ -38,6 +38,8 @@ pub struct TreeShape {
     /// Angle between a side branch and its parent (rad).
     pub spread: f64,
     pub leaves_per_cell: usize,
+    /// Mass of the leaves and of the twigs thinner than a strand (kg).
+    pub burden: f64,
     pub seed: u64,
     /// Lean of the stem towards x (rad).
     pub lean: f64,
@@ -52,8 +54,9 @@ pub struct FellingCut {
     pub step: f64,
     /// Edges of the hinge towards the notch and the saw, from the middle of the stem (m).
     pub hinge: [f64; 2],
-    /// Opening angle of the notch (rad).
+    /// Opening angle of the notch (rad) and width of the cut along its slope (m).
     pub opening: f64,
+    pub kerf: f64,
 }
 
 /// Where a cell sits in the stem or branch it belongs to, at rest.
@@ -350,21 +353,23 @@ impl Growth<'_> {
 }
 
 impl FellingCut {
-    /// Interrupt the strands in the notch and end cells in the plane of the saw.
+    /// Open the slope of the notch, and end cells on its floor and in the plane of the back cut.
     fn apply(&self, paths: &mut Vec<Vec<Station>>) {
         let level = |path: &[Station], y: f64| {
             let i = path.partition_point(|s| s.point.y < y).max(1);
             let ends = [path[i - 1].point.y, path[i].point.y];
             (i, station(&path[i - 1..=i], &ends, y))
         };
+        let near = |s: &Station, t: &Station| s.point.distance(t.point) < 0.02;
         let mut tops = Vec::new();
         for path in paths.iter_mut() {
-            let (i, foot) = level(path, self.height);
-            let deep = foot.point.x - self.hinge[0];
+            let (i, mut floor) = level(path, self.height);
+            let deep = floor.point.x - self.hinge[0];
+            floor.joint = true;
             if deep > 0.0 {
-                let gap = (deep * self.opening.tan()).max(0.008);
+                let gap = (deep * self.opening.tan()).max(0.04);
                 let (j, head) = level(path, self.height + gap);
-                let near = |s: &Station, t: &Station| s.point.distance(t.point) < 0.02;
+                let (_, foot) = level(path, self.height + gap - self.kerf);
                 let mut top = path.split_off(j);
                 if near(&top[0], &head) {
                     top.remove(0);
@@ -372,11 +377,8 @@ impl FellingCut {
                 top.insert(0, head);
                 tops.push(top);
                 path.truncate(i);
-                if near(&path[path.len() - 1], &foot) {
-                    path.pop();
-                }
-                path.push(foot);
-            } else if foot.point.x < self.hinge[1] {
+                path.extend([floor, foot]);
+            } else if floor.point.x < self.hinge[1] {
                 let (i, mut at) = level(path, self.height + self.step);
                 at.joint = true;
                 path.insert(i, at);
@@ -461,6 +463,15 @@ impl TreeShape {
                 arcs
             })
             .collect();
+        // Leaves and thin twigs hang evenly along the lone strands at the rim of the crown.
+        let lone = |s: &Station| s.bundle < 0.6 * self.pitch;
+        let rim: f64 = paths
+            .iter()
+            .flat_map(|path| path.windows(2))
+            .filter(|p| lone(&p[1]))
+            .map(|p| p[0].point.distance(p[1].point))
+            .sum();
+        let burden = self.burden / rim;
         let desc = WeaveDesc {
             paths: paths
                 .iter()
@@ -471,6 +482,7 @@ impl TreeShape {
                             corner: s.corner,
                             radius: s.radius,
                             joint: s.joint,
+                            carried: if lone(s) { burden } else { 0.0 },
                         })
                         .collect()
                 })
