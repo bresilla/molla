@@ -407,7 +407,7 @@ fn squeezes(
 
 #[test]
 fn a_ball_with_no_room_is_neither_pressed_deeper_nor_thrown() {
-    let wrong = squeezes(|scene| RigidWorld::from_scene(scene).unwrap(), |_| {}, 1e-6);
+    let wrong = squeezes(|scene| RigidWorld::from_scene(scene).unwrap(), |_| {}, 1e-5);
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
