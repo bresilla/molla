@@ -24,7 +24,12 @@ pub struct Panel {
     pub height: usize,
     pub pixels: Vec<Color32>,
     pub labels: Vec<Label>,
+    /// Size of the labels in the picture (px).
+    pub letters: f32,
 }
+
+/// Usual size of labels (px).
+pub const LETTERS: f32 = 16.0;
 
 impl Panel {
     pub fn new(
@@ -40,6 +45,7 @@ impl Panel {
             height,
             pixels,
             labels: Vec::new(),
+            letters: LETTERS,
         }
     }
 
@@ -236,7 +242,7 @@ pub fn paint(ui: &egui::Ui, painter: &egui::Painter, panels: &[Panel], area: Rec
                 top + egui::vec2(label.x, label.y) * scale,
                 Align2::LEFT_TOP,
                 &label.text,
-                FontId::monospace(16.0),
+                FontId::monospace(panel.letters),
                 label.colour,
             );
         }

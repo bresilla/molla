@@ -160,6 +160,8 @@ pub struct Canvas {
     pub grains: Vec<Grain>,
     pub hud: Vec<String>,
     pub panels: Vec<Panel>,
+    /// Share of the picture's width that the panels take, in place of one half.
+    pub side: Option<f32>,
     /// What the camera looks at in place of the target of the scene view; it follows smoothly.
     pub focus: Option<Vec3>,
     /// Number of what `focus` belongs to: a new one passes the camera over to it smoothly.
@@ -218,9 +220,19 @@ impl Canvas {
         self.grain_heroes.push(first_grain..self.grains.len());
     }
 
-    /// Show `panel` beside the 3-D view; with any panel the view takes the left half.
+    /// Show `panel` beside the 3-D view; with any panel the view takes the left half, or what
+    /// `side` leaves of the width.
     pub fn panel(&mut self, panel: Panel) {
         self.panels.push(panel);
+    }
+
+    /// Share of the picture's width that the 3-D view takes.
+    pub fn view_share(&self) -> f32 {
+        if self.panels.is_empty() {
+            1.0
+        } else {
+            1.0 - self.side.unwrap_or(0.5)
+        }
     }
 
     /// Field-by-field copy of the frame.
@@ -238,6 +250,7 @@ impl Canvas {
                 .collect(),
             hud: self.hud.clone(),
             panels: self.panels.clone(),
+            side: self.side,
             focus: self.focus,
             subject: self.subject,
             camera: self.camera,
@@ -851,7 +864,7 @@ pub fn paint(
     let (view, panels) = if canvas.panels.is_empty() {
         (rect, None)
     } else {
-        let split = rect.left() + rect.width() * 0.5;
+        let split = rect.left() + rect.width() * canvas.view_share();
         let (view, mut right) = rect.split_left_right_at_x(split);
         painter.rect_filled(right, 0.0, tone::SIDE);
         right.min.y += 24.0;

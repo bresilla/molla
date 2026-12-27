@@ -1,6 +1,6 @@
 //! One composed panel: images, plots and text placed on a pixel sheet.
 
-use super::panel::{EMPTY, Label, Panel};
+use super::panel::{EMPTY, LETTERS, Label, Panel};
 use super::tone::{self, FRAME, GRID, GROUND, INK};
 use eframe::egui::Color32;
 
@@ -27,6 +27,7 @@ pub struct Sheet {
     height: usize,
     pixels: Vec<Color32>,
     labels: Vec<Label>,
+    letters: f32,
 }
 
 impl Default for Sheet {
@@ -42,12 +43,25 @@ impl Sheet {
             height,
             pixels: vec![GROUND; width * height],
             labels: Vec::new(),
+            letters: LETTERS,
         }
+    }
+
+    /// Write all text of the sheet `letters` pixels high.
+    pub fn with_letters(mut self, letters: f32) -> Self {
+        self.letters = letters;
+        self
+    }
+
+    /// `pixels` for the usual letters, at the size of those of this sheet.
+    fn grown(&self, pixels: usize) -> usize {
+        (pixels as f32 * self.letters / LETTERS).round() as usize
     }
 
     pub fn into_panel(self, title: impl Into<String>) -> Panel {
         Panel {
             labels: self.labels,
+            letters: self.letters,
             ..Panel::new(title, self.width, self.height, self.pixels)
         }
     }
@@ -160,14 +174,16 @@ impl Sheet {
         for &t in axes.x_ticks {
             let x = map(t, ya).0;
             self.line(area, (x, y0 as f64), (x, (y0 + h) as f64), 1.0, GRID);
-            self.text(x.max(8.0) as usize - 8, y0 + h + 4, tick(t), INK);
+            let left = (x as usize).saturating_sub(self.grown(8));
+            self.text(left, y0 + h + 4, tick(t), INK);
         }
         for &t in axes.y_ticks {
             let y = map(xa, t).1;
             self.line(area, (x0 as f64, y), ((x0 + w) as f64, y), 1.0, GRID);
             let text = tick(t);
-            let left = x0.saturating_sub(8 + 9 * text.len());
-            self.text(left, y.max(9.0) as usize - 9, text, INK);
+            let left = x0.saturating_sub(8 + self.grown(9 * text.len()));
+            let top = (y as usize).saturating_sub(self.grown(9));
+            self.text(left, top, text, INK);
         }
         self.outline(area, FRAME);
         map
