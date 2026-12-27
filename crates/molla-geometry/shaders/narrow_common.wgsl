@@ -10,6 +10,11 @@ const FAULT_INDEX: u32 = 2u;
 const FAULT_GJK: u32 = 4u;
 const FAULT_EPA: u32 = 8u;
 const FAULT_NONFINITE: u32 = 16u;
+// Separation up to which two flat-faced shapes count as touching: this fraction of the
+// larger shape's size, plus this fraction of their distance from the origin
+// for the rounding of world positions.
+const TOUCH: f32 = 1e-6;
+const TOUCH_WORLD: f32 = 4.7683716e-7;
 
 fn finite4(v: vec4<f32>) -> bool {
     return all(v == v) && all(abs(v) <= vec4<f32>(3.4028234e38));
@@ -86,11 +91,42 @@ fn resident_pair_allowed(i: u32) -> bool {
     return true;
 }
 
+fn core_extent(kind: u32, data: vec3<f32>) -> f32 {
+    if (kind == KIND_SPHERE) { return 2.0 * data.x; }
+    if (kind == KIND_CAPSULE) { return 2.0 * (data.x + data.y); }
+    if (kind == KIND_CYLINDER || kind == KIND_CONE) { return 2.0 * max(data.x, data.y); }
+    return 2.0 * max(data.x, max(data.y, data.z));
+}
+
+fn largest(v: vec3<f32>) -> f32 {
+    return max(abs(v.x), max(abs(v.y), abs(v.z)));
+}
+
+// Separation beyond its margin up to which pair `i` counts as touching; zero
+// unless both shapes are boxes or planes.
+fn pair_touch(i: u32) -> f32 {
+    var size = 0.0;
+    var place = 0.0;
+    for (var side = 0u; side < 2u; side += 1u) {
+        let shape = select(pair_a[i], pair_b[i], side == 1u);
+        let kind = shape_geom_kind[shape];
+        if (kind != KIND_PLANE && kind != KIND_BOX) { return 0.0; }
+        if (kind != KIND_PLANE) { size = max(size, core_extent(kind, shape_geom_data[shape].xyz)); }
+        place = max(place, largest(world_xf_of(shape).position.xyz));
+    }
+    return TOUCH * size + TOUCH_WORLD * place;
+}
+
+// `depth` of pair `i`, or zero when it is negative within its touch.
+fn touching_depth(i: u32, depth: f32) -> f32 {
+    return select(depth, 0.0, depth < 0.0 && depth >= -pair_touch(i));
+}
+
 // Contact margin and detection distance of pair `i`: the larger margin,
-// and that margin plus the larger gap.
+// and that margin plus the larger gap and the pair's touch.
 fn pair_skin(i: u32) -> vec2<f32> {
     let a = shape_filters[2u * pair_a[i] + 1u];
     let b = shape_filters[2u * pair_b[i] + 1u];
     let margin = max(bitcast<f32>(a.x), bitcast<f32>(b.x));
-    return vec2<f32>(margin, margin + max(bitcast<f32>(a.y), bitcast<f32>(b.y)));
+    return vec2<f32>(margin, margin + max(bitcast<f32>(a.y), bitcast<f32>(b.y)) + pair_touch(i));
 }
