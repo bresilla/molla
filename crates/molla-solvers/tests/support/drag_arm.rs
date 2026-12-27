@@ -141,9 +141,15 @@ impl DragArm {
     pub fn braking_error(&self, world: &mut RigidWorld, steps: usize, dt: Real) -> Real {
         let speed = |world: &RigidWorld| world.scene.body_velocity(self.carriage).unwrap().linear.x;
         let mut before = speed(world);
-        for _ in 0..steps {
+        for step in 1..=steps {
             before = speed(world);
             world.step(dt).unwrap();
+            if step == 5 {
+                eprintln!(
+                    "braking after 5 steps {} m/s²",
+                    (before - speed(world)) / dt
+                );
+            }
         }
         let braking = (before - speed(world)) / dt;
         let hinge = world.scene.body_pose(self.carriage).unwrap().position;
