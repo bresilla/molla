@@ -8,6 +8,9 @@ use molla_geometry::{
 use molla_math::{Transform, Vec3};
 use molla_sim::{BodyParams, Model, ModelBuilder};
 
+#[path = "touching_faces/scenes.rs"]
+mod scenes;
+
 const MANIFOLD_BYTES: u64 = molla_geometry::RESIDENT_MANIFOLD_POINTS as u64 * 64;
 
 fn fixture() -> Model {
@@ -3617,4 +3620,49 @@ fn rebuilt_resident_filters_follow_scene_breaks_repairs_and_compaction() {
     desc.sensor = false;
     scene.replace_collider(cb, desc).unwrap();
     check(&mut scene, 1, "re-enabled solid collider");
+}
+
+/// Box faces touching to rounding, with GJK and EPA on the device: every pair keeps the four
+/// points the CPU keeps, none with a negative depth.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn box_faces_touching_to_rounding_give_four_points_on_device() {
+    let mut builder = ModelBuilder::new();
+    let touching = scenes::touching_boxes(&mut builder, &[-1e-12, 0.0, 1e-12]);
+    let mut model = builder.build().unwrap();
+    let pairs: Vec<_> = touching
+        .iter()
+        .map(|t| molla_geometry::ShapePair {
+            a: t.shapes[0].0,
+            b: t.shapes[1].0,
+        })
+        .collect();
+    let device = device_manifolds(&mut model, &pairs, None);
+    let mut wrong = Vec::new();
+    for (pair, points) in touching.iter().zip(&device) {
+        let depths: Vec<_> = points.iter().map(|p| p.2).collect();
+        if points.len() != 4 || depths.iter().any(|&d| !(0.0..=4e-5).contains(&d)) {
+            wrong.push((&pair.label, pair.gap, depths));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong, {:?}", wrong.len(), wrong[0]);
+}
+
+/// Boxes 1 mm apart, at the origin and 40 m from it, stay out of contact on the device.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn box_faces_a_millimetre_apart_do_not_touch_on_device() {
+    let mut builder = ModelBuilder::new();
+    let apart = scenes::touching_boxes(&mut builder, &[1e-3]);
+    let mut model = builder.build().unwrap();
+    let pairs: Vec<_> = apart
+        .iter()
+        .map(|t| molla_geometry::ShapePair {
+            a: t.shapes[0].0,
+            b: t.shapes[1].0,
+        })
+        .collect();
+    for (pair, points) in apart.iter().zip(device_manifolds(&mut model, &pairs, None)) {
+        assert!(points.is_empty(), "{}: {points:?}", pair.label);
+    }
 }
