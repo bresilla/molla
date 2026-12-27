@@ -1,5 +1,6 @@
 //! Space: free-floating craft, landers in weak gravity, zero-g docking and a two-stage launch vehicle.
 
+pub mod asteroid_bounce;
 mod craft;
 pub mod planetary_lander;
 pub mod satellite_catch;
@@ -13,6 +14,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&planetary_lander::SPEC),
     Entry::Scene(&solar_array::SPEC),
     Entry::Scene(&satellite_catch::SPEC),
+    Entry::Scene(&asteroid_bounce::SPEC),
     Entry::App(&space_docking::APP),
     Entry::App(&starship::APP),
 ];

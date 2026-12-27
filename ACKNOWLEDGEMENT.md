@@ -778,6 +778,16 @@ Manipulators with Generalized Jacobian Matrix_. IEEE Transactions on Robotics an
 Automation 5(3), 303–314, 1989.** The idea behind the arm control in `satellite_catch`,
 which counts the motion of the floating station in with that of the hand.
 
+**Frank Scholten et al. _The descent and bouncing path of the Hayabusa2 lander MASCOT at
+asteroid (162173) Ryugu_. Astronomy & Astrophysics 632, L3, 2019.**
+[Abstract](https://ui.adsabs.harvard.edu/abs/2019A&A...632L...3S/abstract).
+Minutes of bouncing after the first contact, and the gravitational parameter of the asteroid, behind
+the numbers in `asteroid_bounce`.
+
+**Jens Biele et al. _Experimental Determination of the Structural Coefficient of
+Restitution of a Bouncing Asteroid Lander_. arXiv:1705.00701, 2017.**
+[Preprint](https://arxiv.org/abs/1705.00701).
+
 Reviewed 2026-12-27. Values and equations only; the craft are original designs.
 
 ## Citation and attribution notes
