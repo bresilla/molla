@@ -209,7 +209,7 @@ pub fn landing_strip(self_collision: bool, bystander: bool) -> Model {
 
 /// Two flat sheets of `STRIP_COLUMNS` × `HALF_ROWS` vertices, the lower pinned at y = 0 and the
 /// upper free 13 cm above it, as one self-colliding cloth mesh when `one_mesh` is set and as two
-/// meshes otherwise. Returns the model and the upper sheet's first particle.
+/// self-colliding meshes otherwise. Returns the model and the upper sheet's first particle.
 pub fn stacked_sheets(one_mesh: bool) -> (Model, u32) {
     let sheet = |y: Real| -> Vec<Vec3> {
         (0..HALF_ROWS)
@@ -235,8 +235,10 @@ pub fn stacked_sheets(one_mesh: bool) -> (Model, u32) {
         b.set_cloth_mesh_self_collision(mesh.index(), true);
     } else {
         for y in [0.0, strip_gap()] {
-            b.add_cloth_mesh(&sheet(y), &triangles, material, 0.0, WorldId(0))
+            let mesh = b
+                .add_cloth_mesh(&sheet(y), &triangles, material, 0.0, WorldId(0))
                 .unwrap();
+            b.set_cloth_mesh_self_collision(mesh.index(), true);
         }
     }
     for i in 0..count {

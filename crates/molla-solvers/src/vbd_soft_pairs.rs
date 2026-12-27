@@ -11,6 +11,10 @@ use std::collections::HashMap;
 
 /// Share of its distance to a pair's division plane a particle may cover between detections.
 const TRUNCATION: Real = 0.85;
+/// Smallest share of a pair's gap either side keeps up to its division plane.
+const PLANE_FLOOR: Real = 0.05;
+/// Distance from its division plane that neither side of a pair may come within (m).
+const SEPARATION: Real = 1.0e-6;
 /// Share of its clearance to the nearest unpaired primitive a particle may travel past its reach.
 const SLACK: Real = 0.25;
 /// Clearance, in margins, below which two primitives form a pair.
@@ -88,9 +92,11 @@ pub(crate) struct SoftPair {
     pub ids: [u32; 4],
     /// Unit direction at detection toward the vertex, or toward the first edge.
     pub normal: Vec3,
-    /// Distance each particle may move toward the plane through the midpoint of the closest
-    /// points at detection.
+    /// Distance each particle may move toward the division plane between the closest points
+    /// at detection, placed by [`ahead_share`].
     pub room: [Real; 4],
+    /// The closest points were within the contact margin at detection.
+    pub contact: bool,
     pub friction: Real,
     pub restitution: Real,
     /// Normal force of the pair at the end of the previous substep.
@@ -124,6 +130,57 @@ impl SoftPair {
                 (diff, [1.0 - s, s, t - 1.0, -t])
             }
         }
+    }
+}
+
+/// Share of the `gap` between a pair's closest points left to the side the normal points to,
+/// given the largest distance `ahead` and `behind` that either side's predicted step closes
+/// toward the other: in proportion to them, at least [`PLANE_FLOOR`] of the gap and
+/// [`SEPARATION`] for either side, and half when neither side closes or the gap is narrower
+/// than twice [`SEPARATION`].
+pub(crate) fn ahead_share(ahead: Real, behind: Real, gap: Real) -> Real {
+    let total = ahead + behind;
+    if total <= 0.0 || gap < 2.0 * SEPARATION {
+        return 0.5;
+    }
+    let floor = PLANE_FLOOR.max(SEPARATION / gap);
+    (ahead / total).clamp(floor, 1.0 - floor)
+}
+
+/// Which limits shortened a truncated displacement; `contact` when the plane that did belongs
+/// to a pair within the contact margin at detection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Cut {
+    pub plane: bool,
+    pub bound: bool,
+    pub contact: bool,
+}
+
+impl Cut {
+    /// The cut displacement is carried on after a new detection: cut by the bound, or by the
+    /// plane of a pair outside the contact margin.
+    pub(crate) fn carried(self) -> bool {
+        self.bound || (self.plane && !self.contact)
+    }
+}
+
+/// Detections and cut displacements of one substep's soft-contact truncation.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CutTally {
+    pub detections: u32,
+    pub plane: u32,
+    pub bound: u32,
+    pub contact: u32,
+    /// A displacement cut since the last detection waits to be carried on.
+    pub pending: bool,
+}
+
+impl CutTally {
+    pub(crate) fn record(&mut self, cut: Cut) {
+        self.plane += u32::from(cut.plane);
+        self.bound += u32::from(cut.bound);
+        self.contact += u32::from(cut.contact);
+        self.pending |= cut.carried();
     }
 }
 
@@ -285,9 +342,10 @@ impl SoftPairs {
     }
 
     /// Largest fraction of the displacement `step` of particle `p` from its reference that
-    /// keeps it within its room toward every division plane of its pairs.
-    pub(crate) fn fraction(&self, p: usize, step: Vec3) -> Real {
-        let mut t: Real = 1.0;
+    /// keeps it within its room toward every division plane of its pairs, and whether the pair
+    /// that limits it was in contact at detection.
+    pub(crate) fn fraction(&self, p: usize, step: Vec3) -> (Real, bool) {
+        let (mut t, mut contact): (Real, bool) = (1.0, false);
         for &(k, role) in self.of(p) {
             let pair = &self.pairs[k as usize];
             let toward = pair.normal.dot(step);
@@ -297,30 +355,64 @@ impl SoftPairs {
                 toward
             };
             let room = pair.room[role as usize];
-            if approach > room {
-                t = t.min(room / approach);
+            if approach > room && room < t * approach {
+                t = room / approach;
+                contact = pair.contact;
             }
         }
-        t
+        (t, contact)
     }
 
     /// Moves `at` back along its displacement from the reference of particle `p` into every
-    /// division plane's room and into the travel bound; reports whether the bound shortened it.
-    pub(crate) fn truncate(&self, p: usize, at: Vec3) -> (Vec3, bool) {
+    /// division plane's room and into the travel bound; reports which of them shortened it.
+    pub(crate) fn truncate(&self, p: usize, at: Vec3) -> (Vec3, Cut) {
         let Some(&origin) = self.reference.get(p) else {
-            return (at, false);
+            return (at, Cut::default());
         };
         let step = at - origin;
-        let mut t = self.fraction(p, step);
+        let (mut t, contact) = self.fraction(p, step);
+        let plane = t < 1.0;
         let length = step.length() * t;
-        let capped = length > self.bound[p];
-        if capped {
+        let bound = length > self.bound[p];
+        if bound {
             t *= self.bound[p] / length;
         }
         if t >= 1.0 {
-            return (at, false);
+            return (at, Cut::default());
         }
-        (origin + step * t, capped)
+        (
+            origin + step * t,
+            Cut {
+                plane,
+                bound,
+                contact: plane && contact,
+            },
+        )
+    }
+
+    /// While a displacement waits to be carried on and fewer than `cap` detections ran, detects
+    /// the pairs again from `x` toward `wanted` and moves every particle on toward its wanted
+    /// position within them.
+    pub(crate) fn carry(
+        &mut self,
+        redetect: &mut dyn FnMut(&[Vec3], &[Vec3]) -> SoftPairs,
+        x: &mut [Vec3],
+        wanted: &[Vec3],
+        tally: &mut CutTally,
+        cap: u32,
+    ) {
+        while tally.pending && tally.detections < cap {
+            *self = redetect(x, wanted);
+            tally.detections += 1;
+            tally.pending = false;
+            for (p, at) in x.iter_mut().enumerate() {
+                if *at != wanted[p] {
+                    let (to, cut) = self.truncate(p, wanted[p]);
+                    *at = to;
+                    tally.record(cut);
+                }
+            }
+        }
     }
 
     /// Raises the closing normal velocity of each restitutive pair in contact at `x` to `-e`
@@ -491,6 +583,7 @@ pub(crate) fn gather_pairs(
                 ids,
                 normal: Vec3::ZERO,
                 room: [0.0; 4],
+                contact: dist < margin,
                 friction: (sa.friction.max(0.0) * sb.friction.max(0.0)).sqrt(),
                 restitution: sa.restitution.min(sb.restitution).clamp(0.0, 1.0),
                 load: memory.get(&key).map(|m| m.load),
@@ -512,11 +605,21 @@ pub(crate) fn gather_pairs(
                 .filter(|&role| pair.ahead(role))
                 .map(|role| start[ids[role] as usize] * w[role])
                 .sum();
-            let mid = lead - diff * 0.5;
+            let closing = |ahead: bool| {
+                (0..4)
+                    .filter(|&role| pair.ahead(role) == ahead)
+                    .map(|role| {
+                        let i = ids[role] as usize;
+                        let toward = normal.dot(predicted[i] - start[i]);
+                        if ahead { -toward } else { toward }
+                    })
+                    .fold(0.0, Real::max)
+            };
+            let plane = lead - diff * ahead_share(closing(true), closing(false), dist);
             for role in 0..4 {
-                let lead = normal.dot(start[ids[role] as usize] - mid);
+                let lead = normal.dot(start[ids[role] as usize] - plane);
                 let room = if pair.ahead(role) { lead } else { -lead };
-                pair.room[role] = TRUNCATION * room.max(0.0);
+                pair.room[role] = TRUNCATION * (room - SEPARATION).max(0.0);
             }
             pairs.push(pair);
         };
