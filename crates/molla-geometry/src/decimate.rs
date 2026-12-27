@@ -210,6 +210,9 @@ struct DecimateState {
     /// only edges incident on a surviving vertex are re-inserted on
     /// each collapse.
     heap: BinaryHeap<HeapEntry>,
+    /// Heap entries built and popped, and triangles visited around collapses.
+    #[cfg(test)]
+    work: usize,
 }
 
 impl DecimateState {
@@ -251,6 +254,8 @@ impl DecimateState {
             alive_tris,
             vert_version: vec![0; n],
             heap: BinaryHeap::new(),
+            #[cfg(test)]
+            work: 0,
         }
     }
 
@@ -281,6 +286,10 @@ impl DecimateState {
             .par_iter()
             .map(|&(u, v)| self.edge_entry(u, v))
             .collect();
+        #[cfg(test)]
+        {
+            self.work += entries.len();
+        }
         self.heap = BinaryHeap::from(entries);
     }
 
@@ -316,6 +325,10 @@ impl DecimateState {
     /// per-collapse cost at amortised O(log E) instead of O(E).
     fn collapse_one(&mut self) -> bool {
         while let Some(entry) = self.heap.pop() {
+            #[cfg(test)]
+            {
+                self.work += 1;
+            }
             // Liveness + freshness check.
             if !self.alive[entry.u as usize] || !self.alive[entry.v as usize] {
                 continue;
@@ -324,6 +337,11 @@ impl DecimateState {
                 || self.vert_version[entry.v as usize] != entry.v_ver
             {
                 continue;
+            }
+            #[cfg(test)]
+            {
+                self.work += self.vert_tris[entry.u as usize].len();
+                self.work += self.vert_tris[entry.v as usize].len();
             }
             if self.collapse_would_flip(entry.u, entry.v, entry.target)
                 || self.collapse_is_nonmanifold(entry.u, entry.v)
@@ -515,6 +533,10 @@ impl DecimateState {
         // otherwise inject run-to-run noise into the heap layout.
         let mut neighbours: Vec<u32> = neighbours.into_iter().collect();
         neighbours.sort_unstable();
+        #[cfg(test)]
+        {
+            self.work += neighbours.len();
+        }
         for w in neighbours {
             let (a, b) = if u < w { (u, w) } else { (w, u) };
             let entry = self.edge_entry(a, b);
@@ -643,5 +665,45 @@ mod tests {
         let m = cube_mesh();
         let d = decimate(&m, 100);
         assert_eq!(d.indices.len(), 12);
+    }
+
+    /// A wavy square sheet of `2 * side * side` triangles.
+    fn sheet(side: u32) -> TriMesh {
+        let step = 1.0 / Real::from(side);
+        let vertices = (0..=side)
+            .flat_map(|j| (0..=side).map(move |i| (Real::from(i) * step, Real::from(j) * step)))
+            .map(|(x, y)| Vec3::new(x, y, 0.1 * (7.0 * x).sin() * (5.0 * y).cos()))
+            .collect();
+        let row = side + 1;
+        let indices = (0..side * side)
+            .flat_map(|cell| {
+                let a = cell / side * row + cell % side;
+                [[a, a + 1, a + row + 1], [a, a + row + 1, a + row]]
+            })
+            .collect();
+        TriMesh { vertices, indices }
+    }
+
+    /// Work per input triangle of halving a sheet of `2 * side * side` triangles.
+    fn halving_work(side: u32) -> f64 {
+        let mesh = sheet(side);
+        let count = mesh.indices.len();
+        let mut state = DecimateState::new(&mesh);
+        state.seed_heap();
+        while state.alive_tri_count() > count / 2 {
+            assert!(state.collapse_one(), "no collapse left");
+        }
+        state.work as f64 / count as f64
+    }
+
+    #[test]
+    fn decimation_work_grows_with_the_triangle_count() {
+        let [small, large] = [79, 158].map(halving_work);
+        println!("work per triangle: {small} at 12482 triangles, {large} at 49928");
+        assert!(large < 20.0, "{large} steps per triangle");
+        assert!(
+            large < 1.2 * small,
+            "{small} steps per triangle became {large}"
+        );
     }
 }

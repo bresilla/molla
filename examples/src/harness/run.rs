@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 /// scenes, counted from the moment the scene's build returns.
 pub const BUDGET: f64 = 300.0;
 
-/// Default wall-time budget of a scene's build (s), cold pipeline compiles included.
+/// Default budget of a scene's build (s): process CPU time, or wall time for GPU scenes, cold
+/// pipeline compiles included.
 pub const BUILD_BUDGET: f64 = 600.0;
 
 /// Default wall time a CPU-budgeted run may take, as a multiple of its budget, before it halts
@@ -278,8 +279,9 @@ impl Drop for Stepper {
 /// missing frame. The budget counts process CPU time, so box load does not change the result;
 /// GPU scenes count wall time, which also covers their GPU waits. A CPU-budgeted run still halts
 /// after `spec.limits.backstop` budgets of wall.
-/// These clocks start when the scene's build returns; the build has its own wall-time budget,
-/// `spec.limits.build_budget`, and a build past it fails the run before the first frame.
+/// These clocks start when the scene's build returns; the build has its own budget,
+/// `spec.limits.build_budget`, on the same kind of clock, and a build past it fails the run
+/// before the first frame.
 /// However the run ends, it returns once the stepping thread has finished its frame and
 /// dropped the scene, waiting at most [`STOP_GRACE`].
 fn drive(
@@ -290,11 +292,6 @@ fn drive(
     draw: bool,
 ) -> Result<Outcome> {
     let launched = (Instant::now(), cpu_seconds());
-    let (clock, backstop) = if spec.gpu {
-        ("wall", budget)
-    } else {
-        ("CPU", spec.limits.backstop * budget)
-    };
     let since =
         |(start, cpu0): (Instant, f64)| (cpu_seconds() - cpu0, start.elapsed().as_secs_f64());
     let mut build: Option<(f64, f64)> = None;
@@ -320,33 +317,28 @@ fn drive(
     let mut scene_checks = None;
     let mut sound = Vec::new();
     loop {
-        let (over, left) = match stepping {
-            None => {
-                let wall = since(launched).1;
-                let over = (wall >= spec.limits.build_budget).then(|| {
-                    format!(
-                        "build budget {:.0} s wall spent before the first frame",
-                        spec.limits.build_budget
-                    )
-                });
-                (over, spec.limits.build_budget - wall)
-            }
-            Some(from) => {
-                let (cpu, wall) = since(from);
-                let used = if spec.gpu { wall } else { cpu };
-                let limit = if used >= budget {
-                    Some(format!("{clock} budget {budget:.0} s"))
-                } else if wall >= backstop {
-                    Some(format!("wall backstop {backstop:.0} s"))
-                } else {
-                    None
-                };
-                let over = limit.map(|limit| format!("{limit} spent at t = {simulated:.3} s"));
-                (over, (budget - used).min(backstop - wall))
-            }
+        let (phase, budget, (cpu, wall)) = match stepping {
+            None => ("build ", spec.limits.build_budget, since(launched)),
+            Some(from) => ("", budget, since(from)),
         };
-        if over.is_some() {
-            halted = over;
+        let (clock, used, backstop) = if spec.gpu {
+            ("wall", wall, budget)
+        } else {
+            ("CPU", cpu, spec.limits.backstop * budget)
+        };
+        let limit = if used >= budget {
+            Some(format!("{clock} {phase}budget {budget:.0} s"))
+        } else if wall >= backstop {
+            Some(format!("wall {phase}backstop {backstop:.0} s"))
+        } else {
+            None
+        };
+        let left = (budget - used).min(backstop - wall);
+        if let Some(limit) = limit {
+            halted = Some(match stepping {
+                None => format!("{limit} spent before the first frame"),
+                Some(_) => format!("{limit} spent at t = {simulated:.3} s"),
+            });
             break;
         }
         match stepper
@@ -961,6 +953,38 @@ mod tests {
         ..GPU_SLOW_BUILD
     };
 
+    /// A build of 0.4 s of CPU time with half of that as its budget.
+    const BUSY_BUILD: Spec = Spec {
+        name: "busy build",
+        limits: Limits {
+            build_budget: 0.2,
+            ..PATIENT
+        },
+        ..SLOW_BUILD
+    };
+
+    /// A build that sleeps past its CPU budget without using it.
+    const SLEEPING_BUILD: Spec = Spec {
+        name: "sleeping build",
+        gpu: false,
+        limits: Limits {
+            build_budget: 0.2,
+            ..PATIENT
+        },
+        ..GPU_SLOW_BUILD
+    };
+
+    /// A sleeping build whose backstop is one budget of wall.
+    const BLOCKED_BUILD: Spec = Spec {
+        name: "blocked build",
+        limits: Limits {
+            build_budget: 0.2,
+            backstop: 1.0,
+            ..Limits::DEFAULT
+        },
+        ..SLEEPING_BUILD
+    };
+
     /// True in a child process that runs `test` alone, so no other test's CPU time lands in a
     /// budget; outside it, runs that child, asserts it passed and returns false.
     fn in_child(test: &str) -> bool {
@@ -987,8 +1011,8 @@ mod tests {
     }
 
     #[test]
-    fn builds_have_their_own_wall_budget() {
-        if !in_child("builds_have_their_own_wall_budget") {
+    fn builds_have_their_own_budget() {
+        if !in_child("builds_have_their_own_budget") {
             return;
         }
         let halted = |o: &Outcome| o.halted.clone().unwrap_or_default();
@@ -1008,6 +1032,26 @@ mod tests {
         assert!(overdue.build_wall >= 0.2 && overdue.build_wall < 0.4);
         let named = |c: &&Check| c.line().contains("build finished in budget");
         assert!(overdue.checks.iter().find(named).is_some_and(|c| !c.pass()));
+    }
+
+    #[test]
+    fn build_budgets_count_cpu_time_and_gpu_builds_wall_time() {
+        if !in_child("build_budgets_count_cpu_time_and_gpu_builds_wall_time") {
+            return;
+        }
+        let run = |spec| {
+            let outcome = verify(spec, 1.0, BUDGET).unwrap();
+            (outcome.pass(), outcome.halted.unwrap_or_default())
+        };
+        assert_eq!(run(&SLEEPING_BUILD), (true, String::new()));
+        for (spec, limit) in [
+            (&BUSY_BUILD, "CPU build budget"),
+            (&BLOCKED_BUILD, "wall build backstop"),
+            (&OVERDUE_BUILD, "wall build budget"),
+        ] {
+            let (pass, halted) = run(spec);
+            assert!(!pass && halted.contains(limit), "{}: {halted}", spec.name);
+        }
     }
 
     #[test]

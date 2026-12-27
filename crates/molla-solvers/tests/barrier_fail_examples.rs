@@ -199,10 +199,6 @@ fn nonfinite_coefficients_and_empty_budgets_are_refused() {
                 ..default
             },
             BarrierParams {
-                gravity: Vec3::splat(value),
-                ..default
-            },
-            BarrierParams {
                 strain_limit: Some(value),
                 ..default
             },
@@ -270,13 +266,13 @@ fn invalid_steps_leave_published_state_unchanged() {
             (&initial.0, &initial.1)
         );
     }
-    shell.params.gravity.x = Real::NAN;
+    shell.gravity.x = Real::NAN;
     assert!(shell.step(1.0 / 240.0).is_err());
     assert_eq!(
         (&shell.positions, &shell.velocities),
         (&initial.0, &initial.1)
     );
-    shell.params = BarrierParams::default();
+    shell.gravity.x = 0.0;
     shell.velocities[0].z = Real::INFINITY;
     assert!(shell.step(1.0 / 240.0).is_err());
     assert_eq!(shell.positions, initial.0);
@@ -350,11 +346,11 @@ fn opt_out_recovers_instead_of_refusing() {
         }],
         BarrierParams {
             reject_intersecting_start: false,
-            gravity: Vec3::ZERO,
             ..Default::default()
         },
     )
-    .expect("build");
+    .expect("build")
+    .with_gravity(Vec3::ZERO);
     for _ in 0..120 {
         shell.step(1.0 / 240.0).expect("recovery stepping");
     }

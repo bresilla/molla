@@ -303,7 +303,9 @@ contacts it found:
 - **Point:** it moves with the body. On a sphere, a capsule or the side of a
   cylinder it moves with the centre or axis instead, because the contact of
   a rolling body travels along with it.
-- **Depth:** it follows the motion of the bodies along the normal.
+- **Depth:** it follows the motion of the bodies along the normal. A contact
+  that an impact takes in this substep (`Contacts::impacting`) keeps its depth
+  of zero, so no spring brakes the body before the impact.
 - **Normal:** it is held over the substep.
 
 The point matters most. If it stays where the substep found it, the normal

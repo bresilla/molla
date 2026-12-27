@@ -178,3 +178,100 @@ fn a_solid_node_is_stopped_by_another_node() {
     }
     assert!(net.velocities()[1].x > 0.5, "{:?}", net.velocities());
 }
+
+/// Two masses on a taut undamped cord of stiffness k swing at sqrt(2 k / m), and the scheme is
+/// stable for steps up to 2 over that rate.
+#[test]
+fn too_few_substeps_are_refused_with_the_number_needed() {
+    let (mut world, _) = tank(Vec3::ZERO);
+    let (mass, rest, dt) = (0.01, 0.5, 0.01);
+    let material = CordMaterial {
+        stiffness: 1000.0,
+        damping: 0.0,
+        density: 0.0,
+    };
+    let stiffness = material.stiffness / rest;
+    let mut net = CordNet::new(CONTACT);
+    let ends = [Vec3::X * 5.0, Vec3::X * 5.6]
+        .map(|at| net.add_node(at, Vec3::ZERO, mass, 0.0, false).unwrap());
+    net.add_cord(ends[0], ends[1], rest, material).unwrap();
+    let needed = (dt * (2.0 * stiffness / mass).sqrt() / 2.0).ceil() as usize;
+    assert_eq!(net.substeps_for(dt), needed);
+    let error = net.step(&mut world, dt, needed - 1).unwrap_err();
+    assert!(
+        error.to_string().contains(&format!("at least {needed} ")),
+        "{error}"
+    );
+    net.step(&mut world, dt, needed).unwrap();
+
+    // Damping lowers the limit: h²k/m + 2hc/m <= 4 for the pair.
+    let lossy = CordMaterial {
+        damping: 2.5,
+        ..material
+    };
+    net.add_cord(ends[0], ends[1], rest, lossy).unwrap();
+    let (k, c) = (4.0 * stiffness / mass, 2.0 * lossy.damping / rest / mass);
+    let sum = |substeps: usize| {
+        let h = dt / substeps as f64;
+        h * h * k + 2.0 * h * c
+    };
+    let needed = net.substeps_for(dt);
+    assert!(sum(needed) <= 4.0 && sum(needed - 1) > 4.0, "{needed}");
+}
+
+/// Neighbours in a long taut chain that swing against each other have the highest rate the limit
+/// allows for, 2 sqrt(k / m).
+#[test]
+fn a_taut_chain_stays_stable_with_the_fewest_substeps() {
+    let (mut world, _) = tank(Vec3::ZERO);
+    let (count, spacing, offset, dt) = (24, 1.05, 1e-3, 0.01);
+    let material = CordMaterial {
+        stiffness: 2000.0,
+        damping: 0.0,
+        density: 0.0,
+    };
+    let mut net = CordNet::new(CONTACT);
+    let place = |i: usize| Vec3::new(5.0 + spacing * i as f64, 0.0, 0.0);
+    for i in 0..count {
+        let end = i == 0 || i + 1 == count;
+        let (mass, shift) = match (end, i % 2) {
+            (true, _) => (1e6, 0.0),
+            (_, 0) => (0.01, offset),
+            _ => (0.01, -offset),
+        };
+        net.add_node(place(i) + Vec3::X * shift, Vec3::ZERO, mass, 0.0, false)
+            .unwrap();
+        if i > 0 {
+            net.add_cord(i - 1, i, 1.0, material).unwrap();
+        }
+    }
+    let substeps = net.substeps_for(dt);
+    assert_eq!(substeps, 5);
+    for _ in 0..200 {
+        net.step(&mut world, dt, substeps).unwrap();
+        for (i, point) in net.points().iter().enumerate() {
+            let away = (*point - place(i)).length();
+            assert!(away < 6.0 * offset, "node {i} is {away} m off its place");
+        }
+    }
+}
+
+/// A weight that reaches over the next node of its own cord does not push it away.
+#[test]
+fn a_solid_node_leaves_its_tied_neighbour_alone() {
+    let (mut world, _) = tank(Vec3::ZERO);
+    let mut net = CordNet::new(CONTACT);
+    let weight = net
+        .add_node(Vec3::X * 5.0, Vec3::ZERO, 0.1, 0.05, true)
+        .unwrap();
+    let near = Vec3::X * 5.02;
+    let tied = net.add_node(near, Vec3::ZERO, 0.01, 0.01, false).unwrap();
+    let free = net
+        .add_node(Vec3::X * 4.98, Vec3::ZERO, 0.01, 0.01, false)
+        .unwrap();
+    net.add_cord(tied, weight, 0.5, CORD).unwrap();
+    let count = net.substeps_for(1e-3);
+    net.step(&mut world, 1e-3, count).unwrap();
+    assert_eq!(net.velocities()[tied], Vec3::ZERO);
+    assert!(net.velocities()[free].x < 0.0);
+}

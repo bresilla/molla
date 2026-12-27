@@ -12,34 +12,11 @@ pub(super) struct PairBlock {
 }
 
 impl PairBlock {
-    /// Adds this block times `v` into `y`.
-    pub(super) fn mul_add(&self, v: &[Vec3], y: &mut [Vec3]) {
-        let mut flat = [0.0; 12];
-        for (k, &id) in self.ids.iter().enumerate() {
-            let vk = v[id as usize];
-            flat[3 * k..3 * k + 3].copy_from_slice(&[vk.x, vk.y, vk.z]);
-        }
-        for (k, &id) in self.ids.iter().enumerate() {
-            let mut out = [0.0; 3];
-            for (c, o) in out.iter_mut().enumerate() {
-                *o = self.hessian[3 * k + c]
-                    .iter()
-                    .zip(&flat)
-                    .map(|(a, b)| a * b)
-                    .sum();
-            }
-            y[id as usize] += Vec3::new(out[0], out[1], out[2]);
-        }
-    }
-
-    /// 3x3 diagonal block of stencil vertex `k`.
-    pub(super) fn diagonal(&self, k: usize) -> Mat3 {
-        let at = |r: usize, c: usize| self.hessian[3 * k + r][3 * k + c];
-        Mat3::from_cols(
-            Vec3::new(at(0, 0), at(1, 0), at(2, 0)),
-            Vec3::new(at(0, 1), at(1, 1), at(2, 1)),
-            Vec3::new(at(0, 2), at(1, 2), at(2, 2)),
-        )
+    /// 3x3 block between stencil vertices `i` and `j`.
+    pub(super) fn block(&self, i: usize, j: usize) -> Mat3 {
+        let column =
+            |c: usize| Vec3::from_array([0, 1, 2].map(|r| self.hessian[3 * i + r][3 * j + c]));
+        Mat3::from_cols(column(0), column(1), column(2))
     }
 }
 
