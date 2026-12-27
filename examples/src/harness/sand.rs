@@ -716,6 +716,15 @@ pub fn cone_slope(phi: f64) -> f64 {
     (2.0 * 3f64.sqrt() * s / (3.0 - s)).atan().to_degrees()
 }
 
+/// Whether a wall made of `parts` pushes sand at `at` towards `out`, as seen by a grid node there.
+#[cfg(test)]
+pub fn holds(parts: &[molla_granular::Collider], at: [f32; 3], out: [f32; 3]) -> bool {
+    parts.iter().any(|c| {
+        let (d, n) = c.distance(at.into());
+        d <= 0.0 && n.dot(out.into()) > 0.5
+    })
+}
+
 /// Rigid pose about the z axis as the rotation of a granular collider.
 pub fn about_z(angle: f64) -> [f32; 4] {
     let (s, c) = (0.5 * angle).sin_cos();

@@ -43,6 +43,33 @@ struct SiloDeep {
     clear: bool,
 }
 
+/// The two plates of the floor and the gate that closes the slot between them. The gate reaches
+/// a plate thickness past the slot, so that one of them holds the sand up at every node.
+fn closed_floor() -> [Collider; 3] {
+    let half = 0.5 * (HALF_WIDTH - 0.5 * SLOT) + 0.02;
+    let plate = |side: f32| {
+        Collider::new(
+            ColliderShape::Box {
+                half_extents: [half, 0.5 * PLATE_THICKNESS, DEPTH],
+            },
+            [
+                side * (0.5 * SLOT + half),
+                PLATE + 0.5 * PLATE_THICKNESS,
+                0.5 * DEPTH,
+            ],
+        )
+        .with_friction(0.5)
+    };
+    let gate = Collider::new(
+        ColliderShape::Box {
+            half_extents: [0.5 * SLOT + PLATE_THICKNESS, 0.5 * PLATE_THICKNESS, DEPTH],
+        },
+        [0.0, PLATE + 0.5 * PLATE_THICKNESS, 0.5 * DEPTH],
+    )
+    .with_friction(0.5);
+    [plate(-1.0), plate(1.0), gate]
+}
+
 fn build() -> Result<Box<dyn Scene>> {
     let top = PLATE + PLATE_THICKNESS + FILL + 0.02;
     let mut cfg = GranularConfig::new([-HALF_WIDTH, 0.0, 0.0], [HALF_WIDTH, top, DEPTH]);
@@ -63,33 +90,12 @@ fn build() -> Result<Box<dyn Scene>> {
             [0.0; 3],
         )?;
     }
-    let half = 0.5 * (HALF_WIDTH - 0.5 * SLOT) + 0.02;
-    let plate = |side: f32| {
-        Collider::new(
-            ColliderShape::Box {
-                half_extents: [half, 0.5 * PLATE_THICKNESS, DEPTH],
-            },
-            [
-                side * (0.5 * SLOT + half),
-                PLATE + 0.5 * PLATE_THICKNESS,
-                0.5 * DEPTH,
-            ],
-        )
-        .with_friction(0.5)
-    };
-    let gate = Collider::new(
-        ColliderShape::Box {
-            half_extents: [0.5 * SLOT + 0.004, 0.5 * PLATE_THICKNESS, DEPTH],
-        },
-        [0.0, PLATE + 0.5 * PLATE_THICKNESS, 0.5 * DEPTH],
-    )
-    .with_friction(0.5);
-    let plates = [plate(-1.0), plate(1.0)];
-    sand.world.set_colliders(&[plates[0], plates[1], gate])?;
+    let [left, right, gate] = closed_floor();
+    sand.world.set_colliders(&[left, right, gate])?;
     sand.read()?;
     Ok(Box::new(SiloDeep {
         sand,
-        plates,
+        plates: [left, right],
         clock: 0.0,
         since: f64::NEG_INFINITY,
         discharged: Vec::new(),
@@ -253,5 +259,24 @@ impl Scene for SiloDeep {
             Check::at_least("Beverloo coefficient", c, 0.6, ""),
             Check::at_most("Beverloo coefficient", c, 1.6, ""),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::sand::holds;
+
+    #[test]
+    fn the_closed_floor_holds_the_sand_up_at_every_node() {
+        let top = PLATE + PLATE_THICKNESS;
+        let floor = closed_floor();
+        let columns = (HALF_WIDTH / CELL).round() as i32;
+        for i in -columns..=columns {
+            for depth in [0.25, 0.5, 0.75] {
+                let at = [i as f32 * CELL, top - depth * CELL, 0.5 * DEPTH];
+                assert!(holds(&floor, at, [0.0, 1.0, 0.0]), "{at:?}");
+            }
+        }
     }
 }
