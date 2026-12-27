@@ -892,6 +892,26 @@ stretch along the motion, the blend of the two fields, the limits on the axes an
 the fit to the simulated volume are Molla's own. It is an independent Rust
 implementation; no source code or figures were copied.
 
+### [55] Wind
+
+**Jakob Mann (1994). _The spatial structure of neutral atmospheric surface-layer
+turbulence_. Journal of Fluid Mechanics 273, 141–168.**
+[doi:10.1017/S0022112094001886](https://doi.org/10.1017/S0022112094001886).
+Read in **Abhijit Chougule, Jakob Mann, Antonio Segalini and Ebba Dellwik (2015).
+_Spectral tensor parameters for wind turbine load modeling from forested and
+agricultural landscapes_. Wind Energy.**
+[doi:10.1002/we.1709](https://doi.org/10.1002/we.1709).
+
+**J. C. R. Hunt and J. M. R. Graham (1978). _Free-stream turbulence near plane
+boundaries_. Journal of Fluid Mechanics 84, 209–235.**
+[doi:10.1017/S0022112078000130](https://doi.org/10.1017/S0022112078000130).
+The flow without rotation that keeps the ground closed to every wave.
+
+`molla-wind` draws the waves of its turbulence from this tensor, with the eddy
+length and shear of IEC 61400-1. The random choice of waves and the single gusts
+are Molla's own. It is an independent Rust and WGSL implementation; no source
+code or figures were copied.
+
 ## Citation and attribution notes
 
 Suggested short attribution:
