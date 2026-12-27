@@ -94,6 +94,7 @@ impl CombustionEngine {
                 duration: degrees(63.0),
                 reference: Self::from_rpm(3000.0),
                 exponent: 0.25,
+                thinning: 0.0,
                 excess_air: 1.0,
                 completeness: 0.95,
             }),
@@ -125,6 +126,25 @@ impl CombustionEngine {
             redline: Self::from_rpm(6500.0),
             resolution: degrees(0.5),
             mechanism: Mechanism::Crank(crank),
+        }
+    }
+
+    /// The petrol engine with hydrogen blown into its intake port. The flame is faster and needs
+    /// more air than it can burn, as richer mixtures light on hot parts of the port.
+    pub fn hydrogen(crank: Crankshaft) -> Self {
+        Self {
+            gas: Gas::hydrogen(),
+            charge: Charge::Spark(Spark {
+                timing: SparkTiming::Half(degrees(9.0)),
+                wiebe: Wiebe { a: 5.0, m: 1.4 },
+                duration: degrees(28.0),
+                reference: Self::from_rpm(2000.0),
+                exponent: 0.3,
+                thinning: 0.43,
+                excess_air: 1.6,
+                completeness: 0.97,
+            }),
+            ..Self::petrol(crank)
         }
     }
 
@@ -232,6 +252,7 @@ impl CombustionEngine {
                 duration: degrees(105.0),
                 reference: Self::from_rpm(3000.0),
                 exponent: 0.2,
+                thinning: 0.0,
                 excess_air: 1.0,
                 completeness: 0.94,
             }),
