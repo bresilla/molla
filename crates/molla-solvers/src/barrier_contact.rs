@@ -36,6 +36,7 @@ mod validation;
 use air::AirFace;
 pub use bending::BarrierHinges;
 use bending::HingeFrame;
+use broad_phase::PairSearch;
 pub use friction::BarrierFriction;
 use matrix::HessianLayout;
 use molla_math::constitutive::MaterialResponse;
@@ -909,13 +910,12 @@ impl BarrierShell {
 
     /// Every non-adjacent vertex-triangle and edge-edge pair within 3·d̂ at `x`.
     fn self_candidates(&self, x: &[Vec3]) -> Vec<SelfPair> {
-        self.near_pairs(x).0
+        self.near_pairs(x, &mut PairSearch::default()).0
     }
 
     /// The pairs within 3·d̂ at `x`, and the smallest gap among them.
-    fn near_pairs(&self, x: &[Vec3]) -> (Vec<SelfPair>, Real) {
-        let bvh = self.shell_bvh(x);
-        let pairs = self.self_pairs_within(x, &bvh, 3.0 * self.params.dhat);
+    fn near_pairs(&self, x: &[Vec3], search: &mut PairSearch) -> (Vec<SelfPair>, Real) {
+        let pairs = self.pairs_within(x, 3.0 * self.params.dhat, search);
         let gap = pairs.iter().map(|&(_, gap)| gap);
         let gap = gap.fold(Real::INFINITY, Real::min);
         (pairs.into_iter().map(|(pair, _)| pair).collect(), gap)
@@ -1798,10 +1798,11 @@ impl BarrierShell {
         finite_scalars(&[tol], "Newton tolerance")?;
 
         let mut layout = std::mem::take(&mut self.layout);
+        let mut search = PairSearch::default();
         let mut projection = ProjectOnDemand::default();
         for it in 0..=self.params.max_newton_iters {
             // Fresh 3·d̂ candidate set every iterate for the gradient and Hessian.
-            let (pairs, gap) = self.near_pairs(&x);
+            let (pairs, gap) = self.near_pairs(&x, &mut search);
             stats.min_gap = stats.min_gap.min(gap).min(self.obstacle_gap(&x));
             self.prepare_strain(&x)?;
             self.prepare_hinges(&x);
@@ -1880,7 +1881,8 @@ impl BarrierShell {
         if stats.hit_iter_cap || stats.stalled {
             self.judge_stop(&mut stats, (&x, &x_tilde), (&[], &[]), h, scale)?;
         }
-        stats.energy = self.energy(&x, &x_tilde, h, &self.self_candidates(&x));
+        let (pairs, _) = self.near_pairs(&x, &mut search);
+        stats.energy = self.energy(&x, &x_tilde, h, &pairs);
         finite_scalars(&[stats.energy], "accepted energy")?;
         self.validate_geometry(&x, "accepted", true)?;
         let velocities = self.candidate_velocities(&x, h)?;
@@ -2027,6 +2029,7 @@ impl BarrierShell {
             .collect();
 
         let mut layout = std::mem::take(&mut self.layout);
+        let mut search = PairSearch::default();
         let mut projection = ProjectOnDemand::default();
         for it in 0..=self.params.max_newton_iters {
             // Sync proxies from poses (exact — linear map).
@@ -2036,7 +2039,7 @@ impl BarrierShell {
                     x[body.proxy_start + k] = a * body.rest[k] + p;
                 }
             }
-            let (pairs, gap) = self.near_pairs(&x);
+            let (pairs, gap) = self.near_pairs(&x, &mut search);
             stats.min_gap = stats.min_gap.min(gap).min(self.obstacle_gap(&x));
             self.prepare_strain(&x)?;
             self.prepare_hinges(&x);
@@ -2161,8 +2164,9 @@ impl BarrierShell {
         if stats.hit_iter_cap || stats.stalled {
             self.judge_stop(&mut stats, (&x, &x_tilde), (&poses, &body_tilde), h, scale)?;
         }
-        stats.energy = self.energy(&x, &x_tilde, h, &self.self_candidates(&x))
-            + self.abd_energy(&poses, &body_tilde, h);
+        let (pairs, _) = self.near_pairs(&x, &mut search);
+        stats.energy =
+            self.energy(&x, &x_tilde, h, &pairs) + self.abd_energy(&poses, &body_tilde, h);
         finite_scalars(&[stats.energy], "accepted affine energy")?;
         self.validate_geometry(&x, "accepted", true)?;
         let velocities = self.candidate_velocities(&x, h)?;
