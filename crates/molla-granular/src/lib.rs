@@ -34,6 +34,7 @@ pub mod cpu;
 pub mod emitter;
 #[cfg(feature = "gpu")]
 mod grid;
+pub mod ground;
 pub mod material;
 pub mod measure;
 pub mod plasticity;

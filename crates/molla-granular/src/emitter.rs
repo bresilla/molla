@@ -108,7 +108,7 @@ pub(crate) fn hash3(a: u32, b: u32, c: u32) -> u32 {
     h ^ (h >> 16)
 }
 
-fn unit(h: u32) -> f32 {
+pub(crate) fn unit(h: u32) -> f32 {
     (h & 0xff) as f32 / 255.0 - 0.5
 }
 
