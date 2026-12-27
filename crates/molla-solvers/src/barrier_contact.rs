@@ -36,11 +36,13 @@ mod validation;
 use air::AirFace;
 pub use bending::BarrierHinges;
 use bending::HingeFrame;
+use broad_phase::PairSearch;
 pub use friction::BarrierFriction;
+use matrix::HessianLayout;
 use molla_math::constitutive::MaterialResponse;
 use molla_sim::ElasticElement;
 use pair_hessian::PairBlock;
-use validation::{finite_scalars, finite_vectors};
+use validation::{ClearMesh, finite_scalars, finite_vectors};
 
 /// Hessian terms of one Newton iterate.
 struct Linearization {
@@ -362,6 +364,10 @@ pub struct BarrierShell {
     /// FD-checkable).
     lagged_friction: Vec<FrictionContact>,
     lagged_pair_friction: Vec<PairFrictionContact>,
+    /// Places of the mesh terms in the Hessian, kept from step to step.
+    layout: HessianLayout,
+    /// Surface at the end of the last step; the next start check does not search it again.
+    clear_mesh: ClearMesh,
     /// Per-vertex Σ of incident spring stiffnesses (the local elastic
     /// eigen-stiffness bound feeding the elasticity-inclusive κ).
     vertex_ksum: Vec<Real>,
@@ -500,6 +506,8 @@ impl BarrierShell {
             travel: Vec::new(),
             lagged_friction: Vec::new(),
             lagged_pair_friction: Vec::new(),
+            layout: HessianLayout::default(),
+            clear_mesh: ClearMesh::default(),
             vertex_ksum,
             affine_bodies: Vec::new(),
             proxy_of: vec![None; n],
@@ -905,13 +913,12 @@ impl BarrierShell {
 
     /// Every non-adjacent vertex-triangle and edge-edge pair within 3·d̂ at `x`.
     fn self_candidates(&self, x: &[Vec3]) -> Vec<SelfPair> {
-        self.near_pairs(x).0
+        self.near_pairs(x, &mut PairSearch::default()).0
     }
 
     /// The pairs within 3·d̂ at `x`, and the smallest gap among them.
-    fn near_pairs(&self, x: &[Vec3]) -> (Vec<SelfPair>, Real) {
-        let bvh = self.shell_bvh(x);
-        let pairs = self.self_pairs_within(x, &bvh, 3.0 * self.params.dhat);
+    fn near_pairs(&self, x: &[Vec3], search: &mut PairSearch) -> (Vec<SelfPair>, Real) {
+        let pairs = self.pairs_within(x, 3.0 * self.params.dhat, search);
         let gap = pairs.iter().map(|&(_, gap)| gap);
         let gap = gap.fold(Real::INFINITY, Real::min);
         (pairs.into_iter().map(|(pair, _)| pair).collect(), gap)
@@ -1277,7 +1284,10 @@ impl BarrierShell {
     /// Hessian-vector product `y = ∇²E · v` with every term projected onto its positive part.
     fn hessian_mul(&self, x: &[Vec3], h: Real, pairs: &[SelfPair], v: &[Vec3], y: &mut [Vec3]) {
         match self.linearize(x, h, pairs, true) {
-            Ok(lin) => self.hessian(x, h, &lin).mul(v, y),
+            Ok(lin) => {
+                let mut layout = HessianLayout::default();
+                self.hessian(x, h, &lin, &lin, &mut layout).0.mul(v, y)
+            }
             Err(_) => y.fill(Vec3::splat(Real::NAN)),
         }
     }
@@ -1405,7 +1415,8 @@ impl BarrierShell {
             pairs: self.pair_blocks(x, h, &pairs, false),
             projected: false,
         };
-        self.hessian(x, h, &lin).mul(v, y);
+        let mut layout = HessianLayout::default();
+        self.hessian(x, h, &lin, &lin, &mut layout).0.mul(v, y);
         Ok(())
     }
 
@@ -1789,10 +1800,12 @@ impl BarrierShell {
         finite_vectors(&x_tilde, "predicted positions")?;
         finite_scalars(&[tol], "Newton tolerance")?;
 
+        let mut layout = std::mem::take(&mut self.layout);
+        let mut search = PairSearch::default();
         let mut projection = ProjectOnDemand::default();
         for it in 0..=self.params.max_newton_iters {
             // Fresh 3·d̂ candidate set every iterate for the gradient and Hessian.
-            let (pairs, gap) = self.near_pairs(&x);
+            let (pairs, gap) = self.near_pairs(&x, &mut search);
             stats.min_gap = stats.min_gap.min(gap).min(self.obstacle_gap(&x));
             self.prepare_strain(&x)?;
             self.prepare_hinges(&x);
@@ -1817,7 +1830,7 @@ impl BarrierShell {
             let mut solve = None;
             if !projection.next {
                 let op = self.linearize(&x, h, &pairs, false)?;
-                let (p, cg_iters, indefinite) = self.pcg(&x, h, &grad, &op, &pre)?;
+                let (p, cg_iters, indefinite) = self.pcg(&x, h, &grad, &op, &pre, &mut layout)?;
                 stats.cg_iters += cg_iters;
                 let slope: Real = grad.iter().zip(&p).map(|(g, d)| g.dot(*d)).sum();
                 if indefinite || slope >= 0.0 {
@@ -1829,7 +1842,7 @@ impl BarrierShell {
             let p = match solve {
                 Some(p) => p,
                 None => {
-                    let (p, cg_iters, _) = self.pcg(&x, h, &grad, &pre, &pre)?;
+                    let (p, cg_iters, _) = self.pcg(&x, h, &grad, &pre, &pre, &mut layout)?;
                     stats.cg_iters += cg_iters;
                     p
                 }
@@ -1867,12 +1880,15 @@ impl BarrierShell {
             projection.accepted(alpha);
         }
 
+        self.layout = layout;
         if stats.hit_iter_cap || stats.stalled {
             self.judge_stop(&mut stats, (&x, &x_tilde), (&[], &[]), h, scale)?;
         }
-        stats.energy = self.energy(&x, &x_tilde, h, &self.self_candidates(&x));
+        let (pairs, _) = self.near_pairs(&x, &mut search);
+        stats.energy = self.energy(&x, &x_tilde, h, &pairs);
         finite_scalars(&[stats.energy], "accepted energy")?;
         self.validate_geometry(&x, "accepted", true)?;
+        self.clear_mesh = ClearMesh::of(&x, self);
         let velocities = self.candidate_velocities(&x, h)?;
         self.velocities = velocities;
         self.positions = x;
@@ -1889,12 +1905,13 @@ impl BarrierShell {
         grad: &[Vec3],
         op: &Linearization,
         pre: &Linearization,
+        layout: &mut HessianLayout,
     ) -> Result<(Vec<Vec3>, usize, bool)> {
         let n = x.len();
         let mut p_out = vec![Vec3::ZERO; n];
         let mut r: Vec<Vec3> = grad.iter().map(|g| -*g).collect();
-        let blocks = self.block_jacobi(x, h, pre);
-        let hessian = self.hessian(x, h, op);
+        let (hessian, diagonal) = self.hessian(x, h, op, pre, layout);
+        let blocks = self.invert_blocks(&diagonal);
         let precond = |r: &[Vec3], z: &mut Vec<Vec3>| {
             for i in 0..r.len() {
                 z[i] = blocks[i] * r[i];
@@ -2015,6 +2032,8 @@ impl BarrierShell {
             .map(|b| b.j_mat.inverse())
             .collect();
 
+        let mut layout = std::mem::take(&mut self.layout);
+        let mut search = PairSearch::default();
         let mut projection = ProjectOnDemand::default();
         for it in 0..=self.params.max_newton_iters {
             // Sync proxies from poses (exact — linear map).
@@ -2024,7 +2043,7 @@ impl BarrierShell {
                     x[body.proxy_start + k] = a * body.rest[k] + p;
                 }
             }
-            let (pairs, gap) = self.near_pairs(&x);
+            let (pairs, gap) = self.near_pairs(&x, &mut search);
             stats.min_gap = stats.min_gap.min(gap).min(self.obstacle_gap(&x));
             self.prepare_strain(&x)?;
             self.prepare_hinges(&x);
@@ -2063,7 +2082,7 @@ impl BarrierShell {
             if !projection.next {
                 let op = self.linearize(&x, h, &pairs, false)?;
                 let (dv, dbody, cg_iters, indefinite) =
-                    self.abd_pcg(&x, h, &poses, &grad, &gbody, &j_inv, &op, &pre)?;
+                    self.abd_pcg(&x, h, &poses, &grad, &gbody, &j_inv, &op, &pre, &mut layout)?;
                 stats.cg_iters += cg_iters;
                 if indefinite || self.abd_slope(&grad, &gbody, &dv, &dbody) >= 0.0 {
                     projection.indefinite();
@@ -2074,8 +2093,17 @@ impl BarrierShell {
             let (dv, dbody) = match solve {
                 Some(solve) => solve,
                 None => {
-                    let (dv, dbody, cg_iters, _) =
-                        self.abd_pcg(&x, h, &poses, &grad, &gbody, &j_inv, &pre, &pre)?;
+                    let (dv, dbody, cg_iters, _) = self.abd_pcg(
+                        &x,
+                        h,
+                        &poses,
+                        &grad,
+                        &gbody,
+                        &j_inv,
+                        &pre,
+                        &pre,
+                        &mut layout,
+                    )?;
                     stats.cg_iters += cg_iters;
                     (dv, dbody)
                 }
@@ -2136,13 +2164,16 @@ impl BarrierShell {
             projection.accepted(alpha);
         }
 
+        self.layout = layout;
         if stats.hit_iter_cap || stats.stalled {
             self.judge_stop(&mut stats, (&x, &x_tilde), (&poses, &body_tilde), h, scale)?;
         }
-        stats.energy = self.energy(&x, &x_tilde, h, &self.self_candidates(&x))
-            + self.abd_energy(&poses, &body_tilde, h);
+        let (pairs, _) = self.near_pairs(&x, &mut search);
+        stats.energy =
+            self.energy(&x, &x_tilde, h, &pairs) + self.abd_energy(&poses, &body_tilde, h);
         finite_scalars(&[stats.energy], "accepted affine energy")?;
         self.validate_geometry(&x, "accepted", true)?;
+        self.clear_mesh = ClearMesh::of(&x, self);
         let velocities = self.candidate_velocities(&x, h)?;
         let body_velocities: Vec<_> = poses
             .iter()
@@ -2183,6 +2214,7 @@ impl BarrierShell {
         j_inv: &[Mat3],
         op: &Linearization,
         pre: &Linearization,
+        layout: &mut HessianLayout,
     ) -> AbdDirection {
         let (n, nb) = (x.len(), self.affine_bodies.len());
         let (mut iterations, mut indefinite) = (0, false);
@@ -2201,8 +2233,7 @@ impl BarrierShell {
                 })
                 .collect();
             let mut r_b: Vec<(Vec3, Mat3)> = gbody.iter().map(|(p, a)| (-*p, *a * -1.0)).collect();
-            let raw = self.vertex_blocks(x, h, pre);
-            let hessian = self.hessian(x, h, op);
+            let (hessian, raw) = self.hessian(x, h, op, pre, layout);
             let blocks = self.invert_blocks(&raw);
             let factors = self.body_blocks(&raw, poses, h);
             let prec = |rv: &[Vec3], rb: &[(Vec3, Mat3)]| -> (Vec<Vec3>, Vec<(Vec3, Mat3)>) {

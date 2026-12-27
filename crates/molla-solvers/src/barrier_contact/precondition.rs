@@ -1,12 +1,6 @@
 use super::*;
 
 impl BarrierShell {
-    /// Inverse 3x3 diagonal blocks of the Hessian at `x`, one per vertex; zero for
-    /// affine-body proxies.
-    pub(super) fn block_jacobi(&self, x: &[Vec3], h: Real, lin: &Linearization) -> Vec<Mat3> {
-        self.invert_blocks(&self.vertex_blocks(x, h, lin))
-    }
-
     /// Inverses of `blocks`: a pinned vertex's mass, zero for a proxy.
     pub(super) fn invert_blocks(&self, blocks: &[Mat3]) -> Vec<Mat3> {
         blocks
