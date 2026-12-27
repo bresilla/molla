@@ -162,6 +162,7 @@
 
 - [molla-vehicle overview](./vehicle/overview.md)
 - [molla-combustion overview](./combustion/overview.md)
+- [molla-electric overview](./electric/overview.md)
 
 ---
 
@@ -190,6 +191,8 @@
     - [Agricultural spray](./examples/ag_spray.md)
   - [Cable lab](./examples/cable_lab.md)
   - [Humanoids on stepped hills](./examples/humanoid_hills.md)
+  - [Inside an electric motor](./examples/motor_field.md)
+  - [From battery to wheels](./examples/battery_to_wheels.md)
 
 ---
 

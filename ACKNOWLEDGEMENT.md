@@ -901,6 +901,48 @@ stretch along the motion, the blend of the two fields, the limits on the axes an
 the fit to the simulated volume are Molla's own. It is an independent Rust
 implementation; no source code or figures were copied.
 
+### [49] Electric motors, inverters and batteries
+
+**Burress, T. A., Campbell, S. L., Coomer, C. L., Ayers, C. W., Wereszczak, A. A.,
+Cunningham, J. P., Marlino, L. D., Seiber, L. E. and Lin, H. T. (2011). _Evaluation of the
+2010 Toyota Prius Hybrid Synergy Drive System_. ORNL/TM-2010/253, Oak Ridge National
+Laboratory.** [Report](https://info.ornl.gov/sites/publications/files/Pub26762.pdf).
+Sizes, winding, resistance, back-emf, torque at standstill, peak torque and efficiency maps of a
+60 kW motor and its inverter, and the times in which it gets hot. The curves were read from the
+drawings of the report. Source of the constants of `Motor::traction_60kw` and
+`Inverter::traction_60kw` and of the values their tests compare with.
+
+**Zhu, S., Dong, J., Li, Y. and Hua, W. (2020). _Fast calculation of carrier harmonic iron
+losses caused by pulse width modulation in interior permanent magnet synchronous motors_. IET
+Electric Power Applications 14(7), 1163–1176.**
+[doi:10.1049/iet-epa.2019.0837](https://doi.org/10.1049/iet-epa.2019.0837).
+Torque from finite elements at given currents for the same motor (table 2), used as a check,
+and loss coefficients of electrical steel (table 3).
+
+**Lelli, F., Hinkkanen, M. and Giulii Capponi, F. (2024). _A saturation model based on a
+simplified equivalent magnetic circuit for permanent magnet machines_. ICEM 2024.**
+[doi:10.1109/ICEM60801.2024.10700403](https://doi.org/10.1109/ICEM60801.2024.10700403).
+Currents as powers of the flux linkages with a shared term for both axes that keeps the field
+free of gains and losses. Molla uses a shorter form with fewer terms.
+
+**Awan, H. A. A., Saarakkala, S. E. and Hinkkanen, M. (2018). _Current control of saturated
+synchronous motors_. ECCE 2018.**
+[doi:10.1109/ECCE.2018.8558120](https://doi.org/10.1109/ECCE.2018.8558120).
+Consulted for control with the flux linkage as the state.
+
+**Chen, C.-H., Brosa Planella, F., O'Regan, K., Gastol, D., Widanage, W. D. and Kendrick, E.
+(2020). Experimental data for _Development of Experimental Techniques for Parameterization of
+Multi-scale Lithium-ion Battery Models_. Zenodo 4032561, CC BY 4.0.**
+[Data](https://zenodo.org/records/4032561).
+Discharges of three LG M50 cells at four currents, with their temperature. Molla's cell is fitted
+to three of these runs; tests hold thinned copies of eight. The paper itself
+([doi:10.1149/1945-7111/ab9050](https://doi.org/10.1149/1945-7111/ab9050)) was not read.
+
+Reviewed 2026-12-27. The report and the papers were read in part, in the sections named here.
+The equations of the synchronous motor in the frame of its rotor, space-vector modulation, the
+equivalent circuit of a cell, the ring that breathes and the point source of sound are common
+textbook knowledge, written without a particular source. No source code is copied.
+
 ### [51] Ground that is grains only where something disturbs it
 
 **Huzaifa Unjhawala, Luning Bakke, Harry Zhang, Michael Taylor, Ganesh

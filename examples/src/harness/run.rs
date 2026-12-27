@@ -584,6 +584,34 @@ impl PanelSizes {
     }
 }
 
+/// Lays the sound of a run under its film, which starts at the time `from`. Fails when the track
+/// is silent or the film ends up without one.
+fn lay_sound(path: &Path, outcome: &Outcome, from: f64) -> Result<()> {
+    let peak = outcome.sound.iter().flatten();
+    let peak = peak.fold(0.0_f32, |most, v| most.max(v.abs()));
+    if peak < 1e-3 {
+        return Err(format!("the sound of {} is silent", path.display()).into());
+    }
+    let (track, joined) = (path.with_extension("wav"), path.with_extension("sound.mp4"));
+    outcome.write_sound(&track)?;
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y", "-i"])
+        .arg(path)
+        .args(["-ss", &from.to_string(), "-i"])
+        .arg(&track)
+        .args(["-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac"])
+        .args(["-b:a", "160k", "-movflags", "+faststart"])
+        .arg(&joined)
+        .status()?;
+    std::fs::remove_file(track)?;
+    if !status.success() {
+        return Err(format!("no sound could be laid under {}", path.display()).into());
+    }
+    std::fs::rename(joined, path)?;
+    println!("    sound laid, peak {:.1} dB", 20.0 * peak.log10());
+    Ok(())
+}
+
 /// Record `spec` to `path` from the time `from` on, the camera `zoom_out` times farther than the scene view, print how
 /// much of the picture the subject fills, and write `path.txt` with the description and verify
 /// numbers.
@@ -654,6 +682,9 @@ pub fn record(
         println!("    {growth}");
     }
     std::fs::remove_file(path.with_extension("ffmpeg.log"))?;
+    if !outcome.sound.is_empty() {
+        lay_sound(path, &outcome, from)?;
+    }
     let numbers: Vec<String> = outcome.checks.iter().map(Check::short).collect();
     let halted = outcome
         .halted
@@ -734,6 +765,37 @@ pub fn still(
 mod tests {
     use super::*;
     use crate::harness::prelude::*;
+
+    #[test]
+    fn a_film_gets_its_sound_and_silence_is_an_error() {
+        let film = std::env::temp_dir().join(format!("molla_sound_{}.mp4", std::process::id()));
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"])
+            .args(["color=s=64x64:d=1", "-pix_fmt", "yuv420p"])
+            .arg(&film)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let run = |level: f32| Outcome {
+            frames: 30,
+            seconds: 1.0,
+            build_cpu: 0.0,
+            build_wall: 0.0,
+            cpu: 0.0,
+            wall: 0.0,
+            halted: None,
+            checks: Vec::new(),
+            sound: (0..48_000)
+                .map(|i| [level * (0.05 * i as f32).sin(); 2])
+                .collect(),
+        };
+        assert!(lay_sound(&film, &run(0.0), 0.0).is_err());
+        assert!(lay_sound(&film.with_extension("none"), &run(0.5), 0.0).is_err());
+        lay_sound(&film, &run(0.5), 0.0).unwrap();
+        let bytes = std::fs::read(&film).unwrap();
+        assert!(bytes.windows(4).any(|w| w == b"mp4a"));
+        std::fs::remove_file(film).unwrap();
+    }
 
     #[test]
     fn the_camera_moves_with_its_subject_during_an_exposure() {
