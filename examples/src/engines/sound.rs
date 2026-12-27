@@ -91,7 +91,7 @@ impl Track {
     }
 
     /// How far the frequency that is heard in the `seconds` before `end` is from the firings of
-    /// the engine in that time, in percent.
+    /// the engine in that time, in percent; not a number when too little was heard.
     pub fn off_beat(&self, end: f64, seconds: f64) -> f64 {
         let rate = f64::from(RATE);
         let last = self.heard.len().saturating_sub(1);
@@ -102,6 +102,10 @@ impl Track {
         let expected = (fired(end) - fired(end - seconds)) / seconds;
         let lags = [0.3, 1.7].map(|k| (k * rate / expected) as usize);
         let count = (seconds * rate) as usize;
+        // Too little was heard to tell the beat.
+        if lags[1] >= count {
+            return f64::NAN;
+        }
         let times = (0..count).map(|k| end - (count - k) as f64 / rate);
         let part: Vec<f64> = self.at(times).iter().map(|v| v[2]).collect();
         let alike = |lag: usize| -> f64 {
@@ -149,6 +153,7 @@ mod tests {
             track.push(h, 100.0, std::iter::once((flow, [0.5; 2])));
         }
         assert!(track.off_beat(track.time(), 1.0) < 0.5);
+        assert!(track.off_beat(track.time(), 0.01).is_nan());
         let late = &track.heard[track.heard.len() / 2..];
         let peak = late.iter().fold(0.0_f64, |m, v| m.max(v.1[0] + v.1[1]));
         let expected = 0.01 * TAU * 100.0 / (4.0 * PI * DISTANCE);
