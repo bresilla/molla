@@ -524,7 +524,8 @@ impl Scene for DieselPto {
                 },
             )?;
             crank += held / dt;
-            geared += self.state.pto_torque / (PTO.ratio * PTO.efficiency) / steps;
+            let passed = PTO.passing(self.state.pto_torque, turned / h);
+            geared += self.state.pto_torque / (PTO.ratio * passed) / steps;
             self.angle -= turned;
             self.shaft = turned / h;
             let fed = turned * BELT * if self.time > 1.5 { 1.0 } else { 0.0 };
@@ -633,7 +634,7 @@ impl Scene for DieselPto {
             format!(
                 "PTO shaft {:3.0} rpm, {:4.1} kW",
                 self.shaft * 60.0 / TAU,
-                1e-3 * self.load * PTO.ratio * PTO.efficiency * self.shaft
+                1e-3 * self.load * PTO.ratio * PTO.passing(self.load, self.shaft) * self.shaft
             )
         });
     }
