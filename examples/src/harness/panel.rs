@@ -172,12 +172,6 @@ pub fn nearness(t: f64) -> Color32 {
     turbo(0.92 - 0.8 * t.clamp(0.0, 1.0))
 }
 
-/// Grey ramp, `t` in 0..1.
-pub fn grey(t: f64) -> Color32 {
-    let v = (t.clamp(0.0, 1.0) * 255.0).round() as u8;
-    Color32::from_rgb(v, v, v)
-}
-
 /// Grid of panels: two columns from three panels up.
 pub fn grid(count: usize, area: Rect) -> Vec<Rect> {
     if count == 0 {
