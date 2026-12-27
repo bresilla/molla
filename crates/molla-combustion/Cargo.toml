@@ -12,3 +12,10 @@ workspace = true
 
 [dependencies]
 molla-math = { path = "../molla-math" }
+
+[dev-dependencies]
+libc = "0.2"
+
+[[bench]]
+name = "bench_live"
+harness = false
