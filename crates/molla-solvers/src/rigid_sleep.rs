@@ -528,19 +528,26 @@ impl RigidWorld {
                     }
                     reaction_substep += 1;
                 }
+                let impacts = impacts.borrow();
+                let displacement = position_reference.as_ref().map(|reference| {
+                    crate::rigid_momentum::Displacement {
+                        reference,
+                        groups: impacts.free_groups(),
+                    }
+                });
                 if solver.transports_momentum() {
                     crate::rigid_momentum::transport(
                         scene.model(),
                         input,
                         output,
                         sub_dt,
-                        position_reference.as_ref(),
+                        displacement.as_ref(),
                         Some(selected),
                         solver.staged_trace(),
                         solver.refinement(),
                     )?;
                 } else if let Some(anchor) = &anchor {
-                    anchor.restore(scene.model(), input, output)?;
+                    anchor.restore(scene.model(), input, output, displacement.as_ref())?;
                 }
                 crate::distance_constraints::refresh_readings(scene, output, &mut next_readings)?;
                 readings.accumulate(next_readings, weight, dt);

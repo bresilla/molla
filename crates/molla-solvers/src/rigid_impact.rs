@@ -93,6 +93,8 @@ pub(crate) struct ImpactCache {
     samples: Vec<Sample>,
     active: BTreeSet<usize>,
     selection: Vec<bool>,
+    /// Articulations of each impact group that touches nothing immovable.
+    free: Vec<Vec<usize>>,
     published: PublishedImpactState,
     stalled: bool,
 }
@@ -252,6 +254,11 @@ impl ImpactCache {
             });
         }
         Ok(rows)
+    }
+
+    /// Articulations of each impact group that touches nothing immovable.
+    pub(crate) fn free_groups(&self) -> &[Vec<usize>] {
+        &self.free
     }
 
     /// The drives the position rows meet, each over a unit step.
@@ -484,6 +491,7 @@ impl ImpactCache {
     ) -> Result<Vec<bool>> {
         self.selection = vec![false; scene.model().articulation_count];
         self.active.clear();
+        self.free.clear();
         if self.samples.iter().any(|s| s.new) {
             let graph = crate::rigid_islands::RigidIslands::build(
                 scene,
@@ -513,6 +521,29 @@ impl ImpactCache {
                     self.active.insert(id);
                 }
             }
+            let mut held: BTreeSet<_> = self
+                .samples
+                .iter()
+                .filter(|s| s.contact.bodies.contains(&None))
+                .flat_map(|s| s.contact.bodies.into_iter().flatten())
+                .filter_map(|b| scene.body_handle(b))
+                .collect();
+            held.extend(
+                scene
+                    .loop_joints()
+                    .filter(|(_, joint)| joint.parent.is_none())
+                    .map(|(_, joint)| joint.child),
+            );
+            self.free = graph
+                .groups()
+                .iter()
+                .filter(|group| {
+                    group.boundaries.is_empty()
+                        && group.articulations.iter().any(|&a| self.selection[a])
+                        && !group.bodies.iter().any(|body| held.contains(body))
+                })
+                .map(|group| group.articulations.clone())
+                .collect();
         }
         Ok(self
             .selection

@@ -141,6 +141,50 @@ each other. A small conflict stalls below `1e-4` and is kept: the touching
 point holds and the rest of the depth stays with the new point's spring. A
 larger one fails to converge and the substep takes the path below.
 
+### Momentum over the projection
+
+The projection moves bodies, not momentum. At fixed joint rates the momentum of
+an articulation depends on its pose, so `rigid_momentum` sets the root rates of
+each free-floating articulation after an impact:
+
+1. Each articulation keeps its linear momentum and its spin about its own centre
+   of mass (`carry`). A single body keeps its velocity.
+2. Pushing two passing bodies apart still changes their common angular momentum,
+   by the way of each centre times its momentum. When an impact group touches
+   nothing immovable, the whole group turns rigidly about its centre of mass
+   until that change is gone (`turn_groups`). A rigid turn leaves every contact
+   speed and every joint rate as it was.
+
+The turn gives every body of the group the same small spin. Two frictionless
+balls of radius 0.05 m that meet at 5 m/s down and 5 m/s across, at 240 Hz with 8
+substeps and no restitution:
+
+| | without the turn | with it | exact |
+|---|---|---|---|
+| angular momentum lost | 0.14 % | 1e-15 | 0 |
+| spin of each ball | 0 | 0.097 rad/s | 0 |
+| speed across after the hit | 5.0135 m/s | 5.0039 m/s | 5 m/s |
+| energy after the hit | 18.784 J | 18.760 J | 18.75 J |
+
+A body that rolls at 5 m/s spins at 100 rad/s.
+
+Flat faces pay for the turn with sliding speed. Two frictionless boxes of 0.1 m
+that meet with the same speeds, 0.03 m off centre:
+
+| | without the turn | with it | exact |
+|---|---|---|---|
+| 1 substep: speed across | 5.000 m/s | 4.691 m/s | 5 m/s |
+| 1 substep: spin | -38.2 rad/s | -34.6 rad/s | -30.6 rad/s |
+| 1 substep: energy | 21.064 J | 19.836 J | 19.898 J |
+| 8 substeps: speed across | 5.000 m/s | 4.993 m/s | 5 m/s |
+| 8 substeps: spin | -30.79 rad/s | -30.71 rad/s | -30.61 rad/s |
+| 8 substeps: energy | 19.915 J | 19.891 J | 19.898 J |
+
+The error comes from the overlap at the hit: the impulse acts where the bodies are
+then, not where they first touched. It grows with the overlap, here 18.5 mm with one
+substep and 0.27 mm with 8. A hit overlaps by at most its closing speed times the
+substep, so choose substeps that keep this below 1 % of the smaller body's size.
+
 ## Stalled impacts
 
 When the velocity response or the position projection of an impact does not

@@ -162,7 +162,10 @@ fn paired_momentum_articulated_response_matches_f64_transport() {
             &initial,
             &mut reference,
             dt as f64,
-            projected_case.then_some(&projected),
+            projected_case.then_some(&crate::rigid_momentum::Displacement {
+                reference: &projected,
+                groups: &[],
+            }),
             None,
             None,
             &crate::featherstone::Refinement::default(),

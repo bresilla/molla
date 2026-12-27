@@ -1,10 +1,18 @@
 //! World-momentum transport for unrestricted floating articulations after CPU reaction sampling.
 
-use std::ops::Range;
+use std::{collections::BTreeMap, ops::Range};
 
 use molla_core::{Error, Result};
 use molla_math::{Mat3, Real, SpatialVector, Vec3};
 use molla_sim::{BodyFlags, JointType, Model, State, eval_body_velocities, eval_fk};
+
+/// What the position correction of an impact did to a substep.
+pub(crate) struct Displacement<'a> {
+    /// The substep's input at the corrected poses.
+    pub reference: &'a State,
+    /// Articulations of each impact group that touches nothing immovable.
+    pub groups: &'a [Vec<usize>],
+}
 
 struct Totals {
     mass: Real,
@@ -132,6 +140,117 @@ pub(crate) fn floating_articulations(model: &Model) -> Result<Vec<bool>> {
     Ok(mask)
 }
 
+/// An articulation and the momentum about `origin` it is steered to.
+struct Bound<'a> {
+    floating: &'a Floating,
+    origin: Vec3,
+    after: Totals,
+    target: SpatialVector,
+    /// Way of its centre of mass in the position correction.
+    moved: Vec3,
+}
+
+/// Carries the targets over the position correction: each articulation keeps
+/// its linear momentum and its spin about its centre of mass.
+fn carry(bounds: &mut [Bound<'_>]) {
+    for bound in bounds {
+        bound.target.angular += bound.moved.cross(bound.target.linear);
+    }
+}
+
+/// Turns each group rigidly about its common centre until its angular momentum
+/// is that before the position correction.
+fn turn_groups(bounds: &mut [Bound<'_>], groups: &[Vec<usize>]) -> Result<()> {
+    let slots: BTreeMap<usize, usize> = bounds
+        .iter()
+        .enumerate()
+        .map(|(slot, bound)| (bound.floating.art, slot))
+        .collect();
+    for group in groups {
+        let Some(members) = group
+            .iter()
+            .map(|art| slots.get(art).copied())
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        let mut mass = 0.0;
+        let mut center = Vec3::ZERO;
+        let mut gained = Vec3::ZERO;
+        for bound in members.iter().map(|&slot| &bounds[slot]) {
+            mass += bound.after.mass;
+            center += (bound.origin + bound.after.center) * bound.after.mass;
+            gained += bound.moved.cross(bound.target.linear);
+        }
+        if gained == Vec3::ZERO {
+            continue;
+        }
+        center /= mass;
+        let mut inertia = Mat3::ZERO;
+        for bound in members.iter().map(|&slot| &bounds[slot]) {
+            let offset = bound.origin + bound.after.center - center;
+            let outer = Mat3::from_cols(offset * offset.x, offset * offset.y, offset * offset.z);
+            inertia += bound.after.inertia
+                + (Mat3::IDENTITY * offset.length_squared() - outer) * bound.after.mass;
+        }
+        let turn = Vec3::from_slice(&crate::rigid_impulse::solve_mass(
+            &inertia.to_cols_array(),
+            &(-gained).to_array(),
+            3,
+        )?);
+        for &slot in &members {
+            let bound = &mut bounds[slot];
+            let offset = bound.origin + bound.after.center - center;
+            let push = turn.cross(offset) * bound.after.mass;
+            bound.target.linear += push;
+            bound.target.angular += bound.after.inertia * turn + bound.after.center.cross(push);
+        }
+    }
+    Ok(())
+}
+
+/// Way of the centre of mass from `center` to that of the corrected pose.
+fn moved(
+    model: &Model,
+    center: Vec3,
+    displacement: Option<&Displacement<'_>>,
+    bodies: &[i32],
+    origin: Vec3,
+) -> Result<Vec3> {
+    displacement.map_or(Ok(Vec3::ZERO), |displacement| {
+        Ok(totals(model, displacement.reference, bodies, origin)?.center - center)
+    })
+}
+
+/// Steers the articulations of `output` to their targets.
+fn settle(
+    model: &Model,
+    output: &mut State,
+    posed: Option<&State>,
+    mut bounds: Vec<Bound<'_>>,
+    displacement: Option<&Displacement<'_>>,
+) -> Result<()> {
+    if let Some(displacement) = displacement {
+        carry(&mut bounds);
+        turn_groups(&mut bounds, displacement.groups)?;
+    }
+    let mut steered = Vec::with_capacity(bounds.len());
+    for bound in &bounds {
+        steered.push((
+            bound.floating,
+            steer(
+                model,
+                posed.unwrap_or(output),
+                bound.floating.root,
+                bound.origin,
+                &bound.after,
+                bound.target,
+            )?,
+        ));
+    }
+    add_root_rates(model, output, &steered)
+}
+
 /// Root rates, in root coordinates, that move the momentum `after` measured on
 /// `state` about `origin` to `target`.
 fn steer(
@@ -212,13 +331,14 @@ fn add_root_rates(
 /// advances along the stages while the corrections leave the articulation's
 /// end rates as the trace recorded them, and by the end momentum otherwise.
 /// An articulation in `refinement` takes the impulse and the centre's advance
-/// recorded there in the place of a trace.
+/// recorded there in the place of a trace. The `displacement` of an impact moves
+/// the centres of mass and brings no momentum.
 pub(crate) fn transport(
     model: &Model,
     input: &State,
     output: &mut State,
     dt: Real,
-    position_reference: Option<&State>,
+    displacement: Option<&Displacement<'_>>,
     selected: Option<&[bool]>,
     trace: Option<&crate::featherstone::StagedTrace>,
     refinement: &crate::featherstone::Refinement,
@@ -238,20 +358,6 @@ pub(crate) fn transport(
     let coms = model.body_com.host()?;
     let worlds = model.body_world.host()?;
     let gravity = model.gravity.host()?;
-    let configurations = if let Some(reference) = position_reference {
-        let mut before = input.clone_host()?;
-        let mut after = reference.clone_host()?;
-        for state in [&mut before, &mut after] {
-            state
-                .joint_qd
-                .host_mut()?
-                .copy_from_slice(output.joint_qd.host()?);
-            eval_body_velocities(model, state)?;
-        }
-        Some((before, after))
-    } else {
-        None
-    };
     // Each recorded stage evaluated at its own pose and rates.
     let staged = match trace {
         Some(trace) if !trace.stages.is_empty() => {
@@ -269,7 +375,7 @@ pub(crate) fn transport(
         }
         _ => None,
     };
-    let mut steered = Vec::with_capacity(floating.len());
+    let mut bounds = Vec::with_capacity(floating.len());
     for floating in &floating {
         let Floating {
             art, range, root, ..
@@ -326,18 +432,10 @@ pub(crate) fn transport(
             advance = (output.joint_qd.host()?[dofs.clone()] == refined.rates[..])
                 .then_some(before.momentum.linear + refined.advance);
         }
-        let mut target = before.momentum + derivative.scale(dt);
-        let mut drift_center = before.center;
-        let mut jump = Vec3::ZERO;
-        if let Some((original, projected)) = &configurations {
-            let original = totals(model, original, bodies, origin)?;
-            let projected = totals(model, projected, bodies, origin)?;
-            target = target + (projected.momentum - original.momentum);
-            jump = projected.momentum.linear - original.momentum.linear;
-            drift_center = projected.center;
-        }
-        let advance = advance.map_or(target.linear, |linear| linear + jump);
-        let shift = drift_center + advance * (dt / after.mass) - after.center;
+        let target = before.momentum + derivative.scale(dt);
+        let moved = moved(model, before.center, displacement, bodies, origin)?;
+        let advance = advance.unwrap_or(target.linear);
+        let shift = before.center + moved + advance * (dt / after.mass) - after.center;
         let (frame, direction) =
             model.joint_motion_frame(output.body_q.host()?, output.joint_q.host()?, root)?;
         let coordinate_shift = frame.rotation.conjugate() * shift * direction;
@@ -350,12 +448,15 @@ pub(crate) fn transport(
         }
         after.center += shift;
         after.momentum.angular += shift.cross(after.momentum.linear);
-        steered.push((
+        bounds.push(Bound {
             floating,
-            steer(model, output, root, origin, &after, target)?,
-        ));
+            origin,
+            after,
+            target,
+            moved,
+        });
     }
-    add_root_rates(model, output, &steered)
+    settle(model, output, None, bounds, displacement)
 }
 
 /// World momentum of each unrestricted floating articulation at the end of an
@@ -393,8 +494,15 @@ pub(crate) fn anchor(model: &Model, output: &State, selected: Option<&[bool]>) -
 
 impl Anchor {
     /// Steers each recorded articulation of `output` to its recorded momentum
-    /// plus the momentum the corrections' rate change carries at `input`.
-    pub(crate) fn restore(&self, model: &Model, input: &State, output: &mut State) -> Result<()> {
+    /// plus the momentum the corrections' rate change carries at `input`. The
+    /// `displacement` of an impact brings no momentum.
+    pub(crate) fn restore(
+        &self,
+        model: &Model,
+        input: &State,
+        output: &mut State,
+        displacement: Option<&Displacement<'_>>,
+    ) -> Result<()> {
         if self.kept.is_empty() {
             return Ok(());
         }
@@ -412,22 +520,100 @@ impl Anchor {
         let mut current = output.clone_host()?;
         eval_fk(model, &mut current)?;
         eval_body_velocities(model, &mut current)?;
-        let mut steered = Vec::with_capacity(self.kept.len());
+        let mut bounds = Vec::with_capacity(self.kept.len());
         for (floating, origin, momentum) in &self.kept {
             let bodies = &children[floating.range.clone()];
             let impulse = totals(model, &corrected, bodies, *origin)?.momentum
                 - totals(model, &base, bodies, *origin)?.momentum;
             let after = totals(model, &current, bodies, *origin)?;
-            let rates = steer(
-                model,
-                &current,
-                floating.root,
-                *origin,
-                &after,
-                *momentum + impulse,
-            )?;
-            steered.push((floating, rates));
+            let center = totals(model, &base, bodies, *origin)?.center;
+            bounds.push(Bound {
+                floating,
+                origin: *origin,
+                after,
+                target: *momentum + impulse,
+                moved: moved(model, center, displacement, bodies, *origin)?,
+            });
         }
-        add_root_rates(model, output, &steered)
+        settle(model, output, Some(&current), bounds, displacement)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two balls pushed 1 mm apart along Y while the second passes at 5 m/s along X.
+    fn passing(floating: &[Floating; 2]) -> Vec<Bound<'_>> {
+        let balls = [(-0.05, -0.0005, 0.0), (0.05, 0.0005, 5.0)];
+        floating
+            .iter()
+            .zip(balls)
+            .map(|(floating, (height, moved, speed))| {
+                let center = Vec3::Y * (height + moved);
+                let linear = Vec3::X * speed;
+                Bound {
+                    floating,
+                    origin: Vec3::ZERO,
+                    after: Totals {
+                        mass: 1.0,
+                        center,
+                        momentum: SpatialVector::ZERO,
+                        inertia: Mat3::IDENTITY * 0.001,
+                    },
+                    target: SpatialVector::new(linear, (Vec3::Y * height).cross(linear)),
+                    moved: Vec3::Y * moved,
+                }
+            })
+            .collect()
+    }
+
+    /// Spin of a target about its centre of mass.
+    fn spin(bound: &Bound<'_>) -> Vec3 {
+        (bound.target.angular - bound.after.center.cross(bound.target.linear)) / 0.001
+    }
+
+    fn sum(bounds: &[Bound<'_>]) -> SpatialVector {
+        bounds
+            .iter()
+            .fold(SpatialVector::ZERO, |sum, bound| sum + bound.target)
+    }
+
+    #[test]
+    fn carried_bodies_keep_their_spin_and_turned_groups_their_momentum() {
+        let floating = [0, 1].map(|art| Floating {
+            art,
+            range: art..art + 1,
+            root: art,
+            first: 6 * art,
+        });
+        let mut bounds = passing(&floating);
+        let before = sum(&bounds);
+        carry(&mut bounds);
+        assert!(bounds.iter().all(|bound| spin(bound).length() < 1e-12));
+        assert!((sum(&bounds).linear - before.linear).length() < 1e-15);
+        let gained = sum(&bounds).angular - before.angular;
+        assert!((gained - Vec3::Z * -0.0025).length() < 1e-15, "{gained:?}");
+
+        let mut grounded = passing(&floating);
+        carry(&mut grounded);
+        turn_groups(&mut grounded, &[vec![0, 2]]).unwrap();
+        assert!(
+            grounded
+                .iter()
+                .zip(&bounds)
+                .all(|(a, b)| a.target == b.target)
+        );
+
+        turn_groups(&mut bounds, &[vec![0, 1]]).unwrap();
+        let after = sum(&bounds);
+        assert!((after.linear - before.linear).length() < 1e-15);
+        assert!((after.angular - before.angular).length() < 1e-15);
+        let turn = 0.0025 / (2.0 * 0.0505 * 0.0505 + 0.002);
+        for bound in &bounds {
+            assert!((spin(bound) - Vec3::Z * turn).length() < 1e-9);
+        }
+        let apart = bounds[1].target.linear - bounds[0].target.linear;
+        assert!((apart - Vec3::X * (5.0 - turn * 0.101)).length() < 1e-12);
     }
 }

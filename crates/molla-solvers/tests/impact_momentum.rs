@@ -3,7 +3,7 @@
 use molla_math::{Mat3, SpatialVector, Transform, Vec3};
 use molla_sim::runtime::{BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry, JointDesc};
 use molla_sim::{BodyParams, ColliderMass, JointType, MassProperties};
-use molla_solvers::rigid_world::RigidWorld;
+use molla_solvers::{Integrator, rigid_world::RigidWorld};
 
 const DT: f64 = 1.0 / 240.0;
 const RADIUS: f64 = 0.05;
@@ -135,17 +135,83 @@ fn a_soft_touch_keeps_the_momentum() {
     kept(shift(JointType::Prismatic, 0.05, 0.1));
 }
 
-/// Above the impact onset speed `FeatherstoneSolver::correct_impact_cpu` (featherstone.rs) solves
-/// the rates after the hit, then moves the joints out of the overlap and keeps those rates. The
-/// momentum changes by the difference of the two poses' momentum maps times the rates.
 #[test]
-#[ignore = "an impact on a sliding joint changes the momentum by 5.2e-5 linear and 3.0e-6 angular of the ball's"]
 fn an_impact_on_a_sliding_arm_keeps_the_momentum() {
     kept(shift(JointType::Prismatic, 0.3, 0.8));
 }
 
 #[test]
-#[ignore = "an impact on a hinged joint changes the momentum by 1.4e-4 linear and 2.1e-6 angular of the ball's"]
 fn an_impact_on_a_swinging_arm_keeps_the_momentum() {
     kept(shift(JointType::Revolute, 0.3, 0.8));
+}
+
+/// Spin of a frictionless ball after it hits the floor at 5 m/s down and 5 m/s across.
+fn spin_off_the_floor(integrator: Integrator, substeps: usize, restitution: f64) -> f64 {
+    let mut world = RigidWorld::new().unwrap();
+    world.scene.set_gravity(Vec3::ZERO).unwrap();
+    world.solver.integrator = integrator;
+    world.solver.substeps = substeps;
+    let ball = world
+        .scene
+        .insert_body(BodyDesc {
+            params: BodyParams::new().with_position(Vec3::Y * (RADIUS + 5.0 * 0.0213)),
+            velocity: SpatialVector::new(Vec3::new(5.0, -5.0, 0.0), Vec3::ZERO),
+            additional_mass: Some(MassProperties {
+                mass: 1.0,
+                local_com: Vec3::ZERO,
+                inertia: Mat3::IDENTITY * 0.001,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let floor = ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(5.0, 0.1, 5.0),
+    };
+    for (parent, at, geometry) in [
+        (
+            Some(ball),
+            Vec3::ZERO,
+            ColliderGeometry::Ball { radius: RADIUS },
+        ),
+        (None, Vec3::NEG_Y * 0.1, floor),
+    ] {
+        let mut skin = ColliderDesc::new(geometry);
+        skin.parent = parent;
+        skin.pose = Transform::from_translation(at);
+        skin.mass = ColliderMass::Mass(0.0);
+        skin.friction = 0.0;
+        skin.restitution = restitution;
+        world.scene.insert_collider(skin).unwrap();
+    }
+    for _ in 0..12 {
+        world.step(DT).unwrap();
+    }
+    let velocity = world.scene.body_velocity(ball).unwrap();
+    assert!(velocity.linear.y > -0.5, "the ball missed the floor");
+    velocity.angular.length()
+}
+
+#[test]
+fn a_frictionless_ball_leaves_the_floor_without_spin() {
+    for integrator in [Integrator::Euler, Integrator::ImplicitGyroscopic] {
+        for substeps in [1, 8] {
+            for restitution in [0.0, 0.5] {
+                let spin = spin_off_the_floor(integrator, substeps, restitution);
+                assert!(
+                    spin < 1e-9,
+                    "{integrator:?} {substeps} e={restitution}: {spin} rad/s"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_frictionless_ball_leaves_the_floor_without_spin_under_symplectic_euler() {
+    for substeps in [1, 8] {
+        for restitution in [0.0, 0.5] {
+            let spin = spin_off_the_floor(Integrator::SymplecticEuler, substeps, restitution);
+            assert!(spin < 1e-9, "{substeps} e={restitution}: {spin} rad/s");
+        }
+    }
 }
