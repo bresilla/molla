@@ -100,7 +100,7 @@ fn stiff_springs_keep_their_compliance() {
         )
         .unwrap();
     let drop = 0.9 - output.particle_q.host().unwrap()[bob].y;
-    let exact = mass * 9.81 * h * h / (mass + stiffness * h * h);
+    let exact = mass * molla_math::GRAVITY * h * h / (mass + stiffness * h * h);
     assert!(
         (drop / exact - 1.0).abs() < 1.0e-3,
         "drop {drop:e} m against {exact:e} m"
