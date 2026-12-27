@@ -227,9 +227,14 @@ impl TreeSim {
         Ok(())
     }
 
+    /// Draw these bonds as sawn once they are torn.
+    pub fn mark_sawn(&mut self, bonds: &[usize]) {
+        self.skin.sawn.extend(bonds.iter().map(|&b| b as u32));
+    }
+
     /// Saw through the bonds with these indices.
     pub fn sever(&mut self, bonds: &[usize]) -> Result<()> {
-        self.skin.sawn.extend(bonds.iter().map(|&b| b as u32));
+        self.mark_sawn(bonds);
         Ok(self.solver.sever(&self.engine, bonds)?)
     }
 

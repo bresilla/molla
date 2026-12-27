@@ -3,16 +3,56 @@ use crate::harness::Result;
 use molla_math::Vec3;
 use std::path::{Path, PathBuf};
 
-/// Folder that gets a state after every simulated second: `TREE_SAVE=folder`.
-pub fn folder() -> Option<PathBuf> {
-    std::env::var_os("TREE_SAVE").map(PathBuf::from)
+/// Time between two saved states (s).
+const EVERY: f64 = 0.5;
+
+/// With `TREE_SAVE=folder` a scene writes its state every half second of its own time. With
+/// `TREE_RESUME=folder/12.0.tree` and `record --at 12` it goes on from one of them.
+#[derive(Default)]
+pub struct Saves {
+    folder: Option<PathBuf>,
+    resumed: Option<Saved>,
 }
 
-/// State from which the scene goes on: `TREE_RESUME=folder/12.tree` with `record --at 12`.
-pub fn resumed() -> Result<Option<Saved>> {
-    std::env::var_os("TREE_RESUME")
-        .map(|path| Saved::load(Path::new(&path)))
-        .transpose()
+/// What the next step of a scene has to do.
+pub enum Next {
+    Compute,
+    /// The saved state is later than this step.
+    Skip,
+    Restore(Saved),
+}
+
+impl Saves {
+    pub fn from_env() -> Result<Self> {
+        let resumed = std::env::var_os("TREE_RESUME").map(|path| Saved::load(Path::new(&path)));
+        Ok(Self {
+            folder: std::env::var_os("TREE_SAVE").map(PathBuf::from),
+            resumed: resumed.transpose()?,
+        })
+    }
+
+    pub fn resuming(&self) -> bool {
+        self.resumed.is_some()
+    }
+
+    /// For a step that ends at the time `end`.
+    pub fn next(&mut self, end: f64) -> Next {
+        match self.resumed.take() {
+            None => Next::Compute,
+            Some(saved) if end >= saved.time() - 1e-6 => Next::Restore(saved),
+            later => {
+                self.resumed = later;
+                Next::Skip
+            }
+        }
+    }
+
+    /// Where to write the state after a step from `start` to `end`, if it is time to.
+    pub fn due(&self, start: f64, end: f64) -> Option<PathBuf> {
+        let count = |t: f64| ((t + 1e-6) / EVERY).floor();
+        let folder = self.folder.as_ref().filter(|_| !self.resuming())?;
+        (count(end) > count(start)).then(|| folder.join(format!("{end:.1}.tree")))
+    }
 }
 
 /// Numbers and bytes written one after the other and read back in the same order.
@@ -35,6 +75,14 @@ impl Saved {
     pub fn take(&mut self) -> f64 {
         self.next += 1;
         self.numbers[self.next - 1]
+    }
+
+    pub fn put_maybe(&mut self, x: Option<f64>) {
+        self.put(x.unwrap_or(f64::NAN));
+    }
+
+    pub fn take_maybe(&mut self) -> Option<f64> {
+        Some(self.take()).filter(|x| !x.is_nan())
     }
 
     pub fn take_vec(&mut self) -> Vec3 {
@@ -79,6 +127,27 @@ impl Saved {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn states_are_due_twice_a_second_and_skipped_up_to_their_time() {
+        let mut saves = Saves {
+            folder: Some("trees".into()),
+            resumed: None,
+        };
+        let mut due = Vec::new();
+        for k in 0..60 {
+            due.extend(saves.due(f64::from(k) / 30.0, f64::from(k + 1) / 30.0));
+        }
+        let names = ["0.5", "1.0", "1.5", "2.0"].map(|n| PathBuf::from(format!("trees/{n}.tree")));
+        assert_eq!(due, names);
+        assert!(matches!(saves.next(1.0), Next::Compute));
+        let mut saved = Saved::default();
+        saved.put(1.0);
+        saves.resumed = Some(saved);
+        assert!(matches!(saves.next(0.97), Next::Skip));
+        assert!(matches!(saves.next(1.0), Next::Restore(_)));
+        assert!(matches!(saves.next(1.03), Next::Compute));
+    }
 
     #[test]
     fn saved_numbers_come_back_in_order() {

@@ -1,10 +1,12 @@
 use super::big_tree_model::{BEECH, TreeShape};
+use super::big_tree_saves::{Next, Saved, Saves};
 use super::big_tree_sim::{G, TreeSim};
 use crate::harness::follow::Film;
 use crate::harness::prelude::*;
 use molla_solvers::strands::{ExplicitConfig, Relaxation};
 use std::cell::RefCell;
 use std::f64::consts::PI;
+use std::path::Path;
 
 pub const SPEC: Spec = Spec {
     name: "trunk_snap",
@@ -13,7 +15,8 @@ pub const SPEC: Spec = Spec {
     view: View::Fixed(camera([0.2, 2.3, 0.0], 6.8, -0.75, 0.05)),
     seconds: 17.0,
     limits: Limits {
-        budget: 2400.0,
+        budget: 3000.0,
+        build_budget: 1800.0,
         ..Limits::DEFAULT
     },
     gpu: true,
@@ -75,6 +78,7 @@ struct Snap {
     lowest: f64,
     film: RefCell<(Film, f64)>,
     clock: f64,
+    saves: Saves,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -86,9 +90,12 @@ fn build() -> Result<Box<dyn Scene>> {
         },
         ..Default::default()
     };
+    let saves = Saves::from_env()?;
     let mut sim = TreeSim::new(SHAPE.grow(BEECH)?, config)?;
     sim.show_pull = true;
-    sim.settle(1.6, 0.2, &|_, _| Vec3::ZERO)?;
+    if !saves.resuming() {
+        sim.settle(1.6, 0.2, &|_, _| Vec3::ZERO)?;
+    }
     let near =
         |i: &usize| (sim.tree.model.fibers()[*i].rest.position.y - CABLE).abs() < 0.5 * SHAPE.cell;
     let loop_cells: Vec<usize> = (0..sim.tree.model.fibers().len()).filter(near).collect();
@@ -110,13 +117,60 @@ fn build() -> Result<Box<dyn Scene>> {
         lowest: 0.0,
         film: RefCell::default(),
         clock: 0.0,
+        saves,
     };
     scene.follow_loop();
     scene.length = scene.hold.distance(WINCH);
+    if let Next::Restore(saved) = scene.saves.next(0.0) {
+        scene.restore(saved)?;
+    }
+    if let Some(path) = scene.saves.due(-1.0, 0.0) {
+        scene.save(&path)?;
+    }
     Ok(Box::new(scene))
 }
 
 impl Snap {
+    fn save(&mut self, path: &Path) -> Result<()> {
+        let mut saved = self.sim.save()?;
+        let [stress, height] = self.failure.unwrap_or([f64::NAN; 2]);
+        for x in [
+            self.length,
+            self.pull,
+            self.peak,
+            self.top_speed,
+            self.overlap,
+            self.fall,
+            self.lowest,
+            if self.winds { 1.0 } else { 0.0 },
+            stress,
+            height,
+        ] {
+            saved.put(x);
+        }
+        saved.put_maybe(self.began);
+        saved.put_maybe(self.landed);
+        saved.store(path)
+    }
+
+    fn restore(&mut self, mut saved: Saved) -> Result<()> {
+        self.sim.restore(&mut saved)?;
+        self.length = saved.take();
+        self.pull = saved.take();
+        self.peak = saved.take();
+        self.top_speed = saved.take();
+        self.overlap = saved.take();
+        self.fall = saved.take();
+        self.lowest = saved.take();
+        self.winds = saved.take() > 0.5;
+        let (stress, height) = (saved.take_maybe(), saved.take());
+        self.failure = stress.map(|stress| [stress, height]);
+        self.began = saved.take_maybe();
+        self.landed = saved.take_maybe();
+        self.follow_loop();
+        Ok(())
+    }
+
     fn follow_loop(&mut self) {
         let n = self.loop_cells.len() as f64;
         let motions = &self.sim.state.motions;
@@ -162,6 +216,15 @@ impl Scene for Snap {
 
     fn step(&mut self, dt: f64) -> Result<()> {
         self.clock += dt * self.slowdown();
+        match self.saves.next(self.sim.time + dt) {
+            Next::Compute => {}
+            Next::Skip => {
+                self.sim.time += dt;
+                return Ok(());
+            }
+            Next::Restore(saved) => return self.restore(saved),
+        }
+        let start = self.sim.time;
         let rounds = (dt / 5.0e-3).ceil() as usize;
         let h = dt / rounds as f64;
         for _ in 0..rounds {
@@ -208,6 +271,9 @@ impl Scene for Snap {
             if self.landed.is_none() && self.fall > 1.0 && down < 0.2 {
                 self.landed = Some(self.sim.time);
             }
+        }
+        if let Some(path) = self.saves.due(start, self.sim.time) {
+            self.save(&path)?;
         }
         if std::env::var_os("TREE_LOG").is_some() {
             let [fast, mean] = self.sim.speeds();

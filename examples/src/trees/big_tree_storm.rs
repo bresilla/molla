@@ -1,6 +1,6 @@
 use super::big_tree_beam::BeamTree;
 use super::big_tree_model::{BEECH, TreeShape};
-use super::big_tree_saves::{self, Saved};
+use super::big_tree_saves::{Next, Saved, Saves};
 use super::big_tree_sim::{G, TreeSim};
 use crate::harness::follow::Film;
 use crate::harness::prelude::*;
@@ -18,7 +18,8 @@ pub const SPEC: Spec = Spec {
     view: View::Fixed(camera([5.2, 13.3, 0.0], 37.5, 0.5, 0.05)),
     seconds: 20.0,
     limits: Limits {
-        budget: 1500.0,
+        budget: 3000.0,
+        build_budget: 1800.0,
         ..Limits::DEFAULT
     },
     gpu: true,
@@ -112,8 +113,7 @@ struct Storm {
     /// Fibres torn before the first gust.
     early: usize,
     sway: Sway,
-    /// State to go on from; until its time the scene computes nothing.
-    resumed: Option<Saved>,
+    saves: Saves,
 }
 
 /// Sway of the trunk after a pull, by the model and by beam theory.
@@ -280,9 +280,9 @@ fn build() -> Result<Box<dyn Scene>> {
     };
     let mut sim = TreeSim::new(SHAPE.grow(BEECH)?, config)?;
     // Stills for looking at the crown do without the measured swing.
-    let resumed = big_tree_saves::resumed()?;
-    let sway = if resumed.is_some() || std::env::var_os("TREE_STILL").is_some() {
-        if resumed.is_none() {
+    let saves = Saves::from_env()?;
+    let sway = if saves.resuming() || std::env::var_os("TREE_STILL").is_some() {
+        if !saves.resuming() {
             sim.settle(0.8, 0.4, &|_, _| Vec3::ZERO)?;
         }
         Sway {
@@ -310,20 +310,19 @@ fn build() -> Result<Box<dyn Scene>> {
         clock: 0.0,
         early: 0,
         sway,
-        resumed,
+        saves,
     };
-    match scene.resumed.take() {
-        Some(saved) if saved.time() < 1e-6 => scene.restore(saved)?,
-        later => scene.resumed = later,
+    if let Next::Restore(saved) = scene.saves.next(0.0) {
+        scene.restore(saved)?;
     }
-    if let (Some(folder), None) = (big_tree_saves::folder(), &scene.resumed) {
-        scene.save(&folder)?;
+    if let Some(path) = scene.saves.due(-1.0, 0.0) {
+        scene.save(&path)?;
     }
     Ok(Box::new(scene))
 }
 
 impl Storm {
-    fn save(&mut self, folder: &Path) -> Result<()> {
+    fn save(&mut self, path: &Path) -> Result<()> {
         let mut saved = self.sim.save()?;
         let [wind, time] = self.broke.unwrap_or([f64::NAN; 2]);
         let fit = &self.sway.fit;
@@ -345,15 +344,14 @@ impl Storm {
         ] {
             saved.put(x);
         }
-        saved.store(&folder.join(format!("{:.0}.tree", self.sim.time)))
+        saved.store(path)
     }
 
     fn restore(&mut self, mut saved: Saved) -> Result<()> {
         self.sim.restore(&mut saved)?;
-        let known = |x: f64| Some(x).filter(|x| x.is_finite());
-        let [wind, time] = [0; 2].map(|_| saved.take());
-        self.broke = known(wind).map(|wind| [wind, time]);
-        self.landed = known(saved.take());
+        let (wind, time) = (saved.take_maybe(), saved.take());
+        self.broke = wind.map(|wind| [wind, time]);
+        self.landed = saved.take_maybe();
         self.limbs = saved.take() as usize;
         self.fallen = saved.take();
         self.lowest = saved.take();
@@ -443,15 +441,15 @@ impl Scene for Storm {
 
     fn step(&mut self, dt: f64) -> Result<()> {
         self.clock += dt * self.slowdown();
-        if let Some(saved) = self.resumed.take() {
-            if self.sim.time + dt < saved.time() - 1e-6 {
+        match self.saves.next(self.sim.time + dt) {
+            Next::Compute => {}
+            Next::Skip => {
                 self.sim.time += dt;
-                self.resumed = Some(saved);
                 return Ok(());
             }
-            return self.restore(saved);
+            Next::Restore(saved) => return self.restore(saved),
         }
-        let second = (self.sim.time + 1e-6).floor();
+        let start = self.sim.time;
         self.sim.step(dt, &wind, &|_, _| Vec3::ZERO)?;
         if self.sim.time < 1.0 {
             self.early = self.sim.torn_fibres();
@@ -469,10 +467,8 @@ impl Scene for Storm {
             self.landed = Some(self.sim.time);
         }
         self.lowest = self.lowest.min(self.sim.lowest());
-        if let Some(folder) = big_tree_saves::folder()
-            && (self.sim.time + 1e-6).floor() > second
-        {
-            self.save(&folder)?;
+        if let Some(path) = self.saves.due(start, self.sim.time) {
+            self.save(&path)?;
         }
         if std::env::var_os("TREE_LOG").is_some() {
             self.log();

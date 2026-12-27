@@ -1,10 +1,12 @@
 use super::big_tree_model::{BEECH, FellingCut, TreeShape};
+use super::big_tree_saves::{Next, Saved, Saves};
 use super::big_tree_sim::{G, TreeSim};
 use crate::harness::follow::Film;
 use crate::harness::prelude::*;
 use molla_solvers::strands::{ExplicitConfig, Relaxation};
 use std::cell::RefCell;
 use std::ops::Range;
+use std::path::Path;
 
 pub const SPEC: Spec = Spec {
     name: "tree_felling",
@@ -13,7 +15,8 @@ pub const SPEC: Spec = Spec {
     view: View::Fixed(camera(CLOSE.0, CLOSE.1, CLOSE.2, CLOSE.3)),
     seconds: 16.0,
     limits: Limits {
-        budget: 2400.0,
+        budget: 3000.0,
+        build_budget: 1800.0,
         ..Limits::DEFAULT
     },
     gpu: true,
@@ -113,6 +116,7 @@ struct Felling {
     fastest: f64,
     film: RefCell<(Film, f64)>,
     clock: f64,
+    saves: Saves,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -124,6 +128,7 @@ fn build() -> Result<Box<dyn Scene>> {
         },
         ..Default::default()
     };
+    let saves = Saves::from_env()?;
     let mut sim = TreeSim::new(SHAPE.grow(BEECH)?, config)?;
     sim.show_pull = true;
     let cells = sim.tree.model.fibers();
@@ -192,7 +197,9 @@ fn build() -> Result<Box<dyn Scene>> {
         }
     }
     sim.sever(&slope)?;
-    sim.settle(2.0, 0.2, &|_, _| Vec3::ZERO)?;
+    if !saves.resuming() {
+        sim.settle(2.0, 0.2, &|_, _| Vec3::ZERO)?;
+    }
     let mut scene = Felling {
         sim,
         kerf,
@@ -208,12 +215,69 @@ fn build() -> Result<Box<dyn Scene>> {
         fastest: 0.0,
         film: RefCell::default(),
         clock: 0.0,
+        saves,
     };
     scene.swing = scene.swing();
+    if let Next::Restore(saved) = scene.saves.next(0.0) {
+        scene.restore(saved)?;
+    }
+    if let Some(path) = scene.saves.due(-1.0, 0.0) {
+        scene.save(&path)?;
+    }
     Ok(Box::new(scene))
 }
 
 impl Felling {
+    fn save(&mut self, path: &Path) -> Result<()> {
+        let mut saved = self.sim.save()?;
+        let [first, top] = self.energy;
+        for x in [first, top, self.share, self.fastest] {
+            saved.put(x);
+        }
+        let (time, from) = self.free.unwrap_or((f64::NAN, Swing::default()));
+        for x in [time, from.lean, from.rate, from.pull, from.aside] {
+            saved.put(x);
+        }
+        let [ratio, aside] = self.fall.unwrap_or([f64::NAN; 2]);
+        saved.put(ratio);
+        saved.put(aside);
+        saved.store(path)
+    }
+
+    fn restore(&mut self, mut saved: Saved) -> Result<()> {
+        self.sim.restore(&mut saved)?;
+        self.energy = [saved.take(), saved.take()];
+        self.share = saved.take();
+        self.fastest = saved.take();
+        let time = saved.take_maybe();
+        let from = Swing {
+            lean: saved.take(),
+            rate: saved.take(),
+            pull: saved.take(),
+            aside: saved.take(),
+        };
+        self.free = time.map(|time| (time, from));
+        let (ratio, aside) = (saved.take_maybe(), saved.take());
+        self.fall = ratio.map(|ratio| [ratio, aside]);
+        self.swing = self.swing();
+        let (gone, last): (Vec<_>, Vec<_>) = self
+            .saw()
+            .into_iter()
+            .partition(|&i| self.sim.state.damage[i] >= 1.0);
+        self.sim.mark_sawn(&gone);
+        self.sim.sever(&last)?;
+        Ok(())
+    }
+
+    /// Bonds that the saw has reached since the last call.
+    fn saw(&mut self) -> Vec<usize> {
+        let mut sawn = Vec::new();
+        while self.kerf.last().is_some_and(|k| k.0 <= self.sim.time) {
+            sawn.extend(self.kerf.pop().map(|k| k.1));
+        }
+        sawn
+    }
+
     fn swing(&self) -> Swing {
         let hinge = Vec3::new(
             0.5 * (CUT.hinge[0] + CUT.hinge[1]),
@@ -300,10 +364,16 @@ impl Scene for Felling {
 
     fn step(&mut self, dt: f64) -> Result<()> {
         self.clock += dt * self.slowdown();
-        let mut sawn = Vec::new();
-        while self.kerf.last().is_some_and(|k| k.0 <= self.sim.time) {
-            sawn.extend(self.kerf.pop().map(|k| k.1));
+        match self.saves.next(self.sim.time + dt) {
+            Next::Compute => {}
+            Next::Skip => {
+                self.sim.time += dt;
+                return Ok(());
+            }
+            Next::Restore(saved) => return self.restore(saved),
         }
+        let start = self.sim.time;
+        let sawn = self.saw();
         if !sawn.is_empty() {
             self.sim.sever(&sawn)?;
         }
@@ -336,6 +406,9 @@ impl Scene for Felling {
             let past = (self.swing.lean - TIMED) / self.swing.rate;
             let took = self.sim.time - past - start;
             self.fall = Some([took / from.time_to(TIMED), self.swing.aside]);
+        }
+        if let Some(path) = self.saves.due(start, self.sim.time) {
+            self.save(&path)?;
         }
         if std::env::var_os("TREE_LOG").is_some() {
             let [fast, mean] = self.sim.speeds();

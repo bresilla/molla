@@ -48,12 +48,14 @@ scenes break by bending.
 
 ## Sway
 
-The storm scene pulls its tree 3 cm aside, lets it go in calm air and measures the swing. The first
-version of the bundles was too stiff and swayed at 0.656 Hz. With the corrected bundles and
-its final crown it sways at 0.544 Hz, against 0.561 Hz from beam theory, with nothing fitted to that
-value. The pull bends it 1.006 times as far as beam theory says. If all bundles of up to 7 strands were
-18 % softer, the tree would sway only 1.3 % more slowly.
-Free-standing broadleaf trees sway at 0.4 to 0.6 Hz (Jackson and others, 2019).
+The storm scene pulls its tree 3 cm aside at 8 to 9 m of height, lets it go in calm air and measures the
+swing. The first version of the bundles was too stiff: a tree of 18 m swayed at 0.656 Hz. With the
+corrected bundles that tree, with its later crown, swayed at 0.544 Hz against 0.561 Hz from beam theory,
+with nothing fitted to that value, and bent 1.006 times as far as beam theory says. If all bundles of up
+to 7 strands were 18 % softer, it would sway only 1.3 % more slowly.
+
+Beam theory gives the taller tree of the film 0.309 Hz. Broadleaf trees of this shape sway at about 0.13 to
+0.33 Hz, read from figure 3 of Jackson and others (2019), so ours is at the upper end.
 
 The swing dies out with 3.3 % of critical damping. Forest trees in leaf were measured at 8.6 ± 2.2 %
 and without leaves at 3.9 ± 1.3 % by the same authors. In calm air the drag of the crown is tiny; by
@@ -89,5 +91,5 @@ the table of Jenkins and others (2003) gives about 4.3 t for a middling beech wi
 Gusts carry a swell of up to 27 % on top, and swinging adds stress. Before the first run the first limb
 was expected at 33 to 40 m/s.
 
-A film of the storm computes for a long time. With `TREE_SAVE=folder` the scene writes its state after
-every simulated second, and `TREE_RESUME=folder/12.tree` with `record --at 12` goes on from there.
+A film of the storm computes for a long time. With `TREE_SAVE=folder` the scene writes its state every
+half second of its own time, and `TREE_RESUME=folder/12.0.tree` with `record --at 12` goes on from there.
