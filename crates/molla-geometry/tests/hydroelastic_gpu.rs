@@ -101,6 +101,39 @@ fn dispatch(
 
 /// Summed per-sample GPU force matches the CPU manifold for a sphere
 /// pressed into a soft cube.
+fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    struct WakeThread(std::thread::Thread);
+    impl std::task::Wake for WakeThread {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = std::task::Waker::from(std::sync::Arc::new(WakeThread(std::thread::current())));
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(value) => return value,
+            std::task::Poll::Pending => std::thread::park(),
+        }
+    }
+}
+
+/// Device on the default adapter: its own limits with `storage` bytes of workgroup
+/// memory, or the WebGPU default limits when `storage` is `None`.
+fn device_with_workgroup_storage(storage: Option<u32>) -> (wgpu::Device, wgpu::Queue) {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&Default::default())).unwrap();
+    let mut descriptor = wgpu::DeviceDescriptor::default();
+    if let Some(storage) = storage {
+        descriptor.required_limits = adapter.limits();
+        descriptor
+            .required_limits
+            .max_compute_workgroup_storage_size = storage;
+    }
+    block_on(adapter.request_device(&descriptor)).unwrap()
+}
+
 #[test]
 #[ignore = "needs a real wgpu adapter — run via make test-gpu"]
 fn gpu_matches_cpu_pressure_field() {
@@ -122,7 +155,7 @@ fn gpu_matches_cpu_pressure_field() {
     let inputs = Inputs::upload(&engine, &sdf, &samples);
     let device = engine.device().unwrap();
     let queue = engine.queue().unwrap();
-    let mut kernel = HydroelasticKernel::new(device, queue, samples.len() as u32);
+    let mut kernel = HydroelasticKernel::new(device, queue, samples.len() as u32).unwrap();
     dispatch(&engine, &mut kernel, &inputs, &sdf, sphere_pose, &cfg);
     kernel.contact_normal_force.download(device, queue).unwrap();
 
@@ -166,7 +199,7 @@ fn sphere_on_plane_anchor_gpu_parity() {
     let inputs = Inputs::upload(&engine, &sdf, &samples);
     let device = engine.device().unwrap();
     let queue = engine.queue().unwrap();
-    let mut kernel = HydroelasticKernel::new(device, queue, samples.len() as u32);
+    let mut kernel = HydroelasticKernel::new(device, queue, samples.len() as u32).unwrap();
     dispatch(&engine, &mut kernel, &inputs, &sdf, sphere_pose, &cfg);
     let _ = kernel.reduce_to_anchor(device, queue).unwrap();
     dispatch(&engine, &mut kernel, &inputs, &sdf, sphere_pose, &cfg);
@@ -200,4 +233,26 @@ fn sphere_on_plane_anchor_gpu_parity() {
         m_err < 1.0e-3,
         "GPU vs CPU net-moment mismatch: cpu = {m_cpu:?} N·m, gpu = {m_gpu:?} N·m (rel = {m_err:e}, budget 1e-3)"
     );
+}
+
+#[test]
+#[ignore = "needs a real wgpu adapter — run via make test-gpu"]
+fn anchor_reduction_names_its_workgroup_memory_limit() {
+    for (storage, allowed) in [
+        (Some(18_432), None),
+        (Some(18_431), Some(18_431)),
+        (None, Some(16_384)),
+    ] {
+        let (device, queue) = device_with_workgroup_storage(storage);
+        let built = HydroelasticKernel::new(&device, &queue, 4);
+        match allowed {
+            None => assert!(built.is_ok(), "{storage:?} bytes rejected"),
+            Some(allows) => assert_eq!(
+                built.err().map(|error| error.to_string()),
+                Some(format!(
+                    "gpu backend error: hydroelastic anchor reduction needs 18432 bytes of workgroup memory, this device allows {allows}"
+                ))
+            ),
+        }
+    }
 }
