@@ -1,13 +1,11 @@
+use super::backdrop;
 use super::solids::{Solid, solids};
 use crate::harness::prelude::*;
 use molla_compute::Engine;
 use molla_sensors::camera_motion::MotionVector;
 use molla_sensors::readback::{ReadbackConfig, ReadbackRing, ReadbackStamp};
 use molla_sensors::tiled_camera::CameraChannels;
-use molla_sensors::{
-    CameraLight, CameraLights, Lidar, LidarScan, ScanMetadata, SensorScene, TiledCamera,
-    TiledCameraConfig,
-};
+use molla_sensors::{Lidar, LidarScan, ScanMetadata, SensorScene, TiledCamera, TiledCameraConfig};
 use molla_sim::State;
 use molla_sim::runtime::{BodyDesc, BodyKind};
 use std::f64::consts::TAU;
@@ -15,10 +13,10 @@ use std::time::Duration;
 
 pub const SPEC: Spec = Spec {
     name: "sensor_wall",
-    about: "One camera frame of a carousel sweeping blocks, in every channel, beside a LiDAR.",
-    look_for: "the six panels show the same instant: colour, distance, surface direction, object identity, image motion and laser returns; the motion panel lights up only where something moves against the camera, and colours turn with its direction.",
+    about: "A bar sweeps through stacked blocks while a camera and a laser scanner watch.",
+    look_for: "the six pictures show the same instant: colour, distance, direction of the surfaces, one colour per object, motion in the picture and laser points; the motion picture is brightest where things move fastest across it, and its colours turn with the direction.",
     view: View::Orbit {
-        start: camera([0.0, 0.35, 0.0], 8.2, 0.4, 0.5),
+        start: camera([0.0, 0.9, 0.0], 9.6, 3.6, 0.45),
         rate: 0.03,
     },
     seconds: 15.0,
@@ -38,6 +36,8 @@ const CHANNELS: [CameraChannels; 5] = [
     CameraChannels::SHAPE_INDEX,
     CameraChannels::MOTION,
 ];
+/// Distance from which on the distance picture keeps one colour (m).
+const FAR: f64 = 8.2;
 const RANGE: f64 = 14.0;
 const EYE_RADIUS: f64 = 3.9;
 const EYE_HEIGHT: f64 = 2.1;
@@ -175,7 +175,7 @@ fn build() -> Result<Box<dyn Scene>> {
     let engine = Engine::new_gpu()?;
     let model = world.scene.model();
     let mut scene = SensorScene::from_model(&engine, model, Default::default())?;
-    let floor = palette::IVORY;
+    let floor = backdrop::FLOOR;
     let floor = Vec3::new(floor.r().into(), floor.g().into(), floor.b().into()) / 255.0;
     let mut paint = vec![floor; scene.shape_id_count()];
     for solid in solids(&world)? {
@@ -196,11 +196,8 @@ fn build() -> Result<Box<dyn Scene>> {
             | CameraChannels::SHAPE_INDEX
             | CameraChannels::MOTION,
         max_distance: 60.0,
-        ambient: Vec3::new(0.35, 0.36, 0.42),
-        lights: CameraLights::one(
-            CameraLight::directional(Vec3::new(0.45, -0.8, -0.5), Vec3::new(0.95, 0.92, 0.85))
-                .with_shadows(),
-        ),
+        ambient: backdrop::AMBIENT,
+        lights: backdrop::sun(Vec3::new(0.45, -0.8, -0.5)),
         ..Default::default()
     };
     let camera = TiledCamera::new(&engine, config, 1)?;
@@ -238,7 +235,7 @@ fn flow_colour(m: MotionVector) -> Color32 {
         return panel::EMPTY;
     }
     let h = (m.y.atan2(m.x) / TAU).rem_euclid(1.0) * 6.0;
-    let v = (m.x.hypot(m.y) / FLOW).min(1.0).sqrt();
+    let v = (m.x.hypot(m.y) / FLOW).min(1.0).powf(0.3);
     let channel = |shift: f64| {
         let k = (h + shift).rem_euclid(6.0);
         let c = (k.min(4.0 - k)).clamp(0.0, 1.0);
@@ -406,7 +403,7 @@ fn draw_panels(out: &Channels, dots: Vec<(f64, f64, Color32)>) -> Vec<Panel> {
     let depth: Vec<f64> = out
         .depth
         .iter()
-        .map(|&d| if d > 0.0 { -d } else { f64::NAN })
+        .map(|&d| if d > 0.0 { -d.min(FAR) } else { f64::NAN })
         .collect();
     let reach = 3.0;
     let wide = reach * IMAGE.0 as f64 / IMAGE.1 as f64;
@@ -417,24 +414,24 @@ fn draw_panels(out: &Channels, dots: Vec<(f64, f64, Color32)>) -> Vec<Panel> {
             w,
             h,
             &depth,
-            (-7.5, -2.8),
+            (-9.0, -2.8),
             panel::turbo,
         ),
         Panel::new(
-            "surface normals",
+            "direction of surfaces",
             w,
             h,
             out.normal.iter().map(|&n| normal_colour(n)).collect(),
         ),
-        Panel::labels("object identity", w, h, &out.shape, u32::MAX),
+        Panel::labels("object by colour", w, h, &out.shape, u32::MAX),
         Panel::new(
-            "image motion",
+            "motion in the picture",
             w,
             h,
             out.motion.iter().map(|&m| flow_colour(m)).collect(),
         ),
         Panel::scatter(
-            "LiDAR from above",
+            "laser scanner from above",
             w,
             h,
             &dots,
@@ -502,13 +499,9 @@ impl Scene for SensorWall {
         for p in &self.panels {
             canvas.panel(p.clone());
         }
-        let s = &self.scores;
-        canvas.text(format!(
-            "camera {} x {}, LiDAR {BEAMS} x {COLUMNS}",
-            IMAGE.0, IMAGE.1
-        ));
-        canvas.text(format!("distance error  {:.4} %", 100.0 * s.depth));
-        canvas.text(format!("motion error    {:.4} px", s.flow));
+        let turns = SPIN * self.time / TAU;
+        canvas.text(format!("laser hits on objects  {:5}", self.points.len()));
+        canvas.text(format!("turns of the bar       {turns:5.1}"));
     }
 
     fn sample(&self) -> Result<Sample> {

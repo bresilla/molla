@@ -10,7 +10,7 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "imu_dead_reckoning",
-    about: "200 noisy motion sensors ride one drone; each works out the flight path on its own and slowly drifts off.",
+    about: "200 noisy motion sensors ride one drone; each slowly loses the true path.",
     look_for: "the drone flies the amber figure of eight while 200 estimated paths fan out from it; the cloud of estimates grows with the white outline that the sensor noise predicts, and the measured error on the right stays on the predicted curve.",
     view: View::Orbit {
         start: camera([0.0, 1.05, 0.0], 11.4, 0.45, 0.42),
@@ -308,7 +308,7 @@ impl DeadReckoning {
 
     fn sheet(&self) -> Panel {
         let ink = Color32::from_rgb(196, 206, 222);
-        let mut sheet = Sheet::default();
+        let mut sheet = Sheet::default().with_letters(20.0);
 
         // Error growth
         let area = Area(62, 36, 836, 372);
@@ -348,12 +348,12 @@ impl DeadReckoning {
         sheet.text(82, 52, "measured with 200 sensors", palette::AMBER);
         sheet.text(
             82,
-            74,
+            78,
             "predicted from the sensor noise",
             Color32::from_rgb(140, 152, 172),
         );
-        sheet.text(82, 96, "from noisy acceleration alone", palette::TEAL);
-        sheet.text(82, 118, "from noisy turning alone", palette::VIOLET);
+        sheet.text(82, 104, "from noisy acceleration alone", palette::TEAL);
+        sheet.text(82, 130, "from noisy turning alone", palette::VIOLET);
 
         // Errors seen from above with 1, 2 and 3 sigma ellipses
         let area = Area(62, 486, 420, 420);
@@ -423,7 +423,7 @@ impl DeadReckoning {
                 });
                 sheet.curve(area, &map, points, 1.5, colour);
             }
-            sheet.text(560, top - 28, title, ink);
+            sheet.text(560, top - 30, title, ink);
         }
         sheet.into_panel("how far the estimated paths are off")
     }
@@ -544,7 +544,6 @@ impl Scene for DeadReckoning {
         if let Some(m) = self.history.last() {
             canvas.text(format!("typical error  {:5.2} m", m.measured));
             canvas.text(format!("predicted      {:5.2} m", m.predicted));
-            canvas.text(format!("without noise  {:5.2} mm", 1e3 * self.ideal_error));
         }
         canvas.panel(self.sheet());
     }

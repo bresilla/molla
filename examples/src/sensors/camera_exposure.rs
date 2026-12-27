@@ -393,12 +393,12 @@ fn panels(frames: &[Frame]) -> Vec<Panel> {
         ),
         Panel::new("noisy: little light", w, h, rgb(&frames[NOISY])),
         Panel::scalar(
-            "distance with noise, 2 to 10 m",
+            "noisy distance, red = near",
             w,
             h,
             &depth,
             (2.0, 10.0),
-            panel::turbo,
+            panel::nearness,
         ),
         Panel::scalar(
             "distance error, 0 to 40 cm",
