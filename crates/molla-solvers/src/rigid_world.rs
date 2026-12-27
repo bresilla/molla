@@ -180,6 +180,8 @@ impl RigidWorld {
         Ok(islands)
     }
 
+    /// Advances the world by `dt`. A solve that misses its tolerance does not fail the step:
+    /// after a CPU step, `row_stats` tells whether every solve converged and the largest residual.
     pub fn step(&mut self, dt: Real) -> Result<()> {
         self.step_entry(dt, |_, _| false)
     }
