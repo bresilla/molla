@@ -785,6 +785,9 @@ impl GranularWorld {
     }
 
     fn check_shape(&self, c: &Collider) -> Result<()> {
+        if c.thin {
+            return Err(Error::Build("thin blades run on `CpuGranular` only".into()));
+        }
         match c.shape {
             ColliderShape::Grid { sdf } if sdf.0 as usize >= self.sdfs.len() => {
                 Err(Error::Build(format!(

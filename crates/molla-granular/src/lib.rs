@@ -39,6 +39,7 @@ pub mod material;
 pub mod measure;
 pub mod plasticity;
 pub mod sdf;
+pub mod thin;
 pub mod wheel;
 #[cfg(feature = "gpu")]
 mod world;
