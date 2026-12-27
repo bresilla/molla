@@ -107,6 +107,7 @@ Each scene adds its own invariants:
 | `gear_shift` | RigidWorld | in each of the three gears motor and wheel turn in the ratio of the teeth, 4.048, 2.333 and 1 to 1, within 1.4, 1.0 and 0.21 %, and their torques in the inverse ratio within 2.4, 2.1 and 0.21 %; the dogs meet at <= 0.12 rad/s of speed difference and strike with a jump <= 0.24 rad/s before the load comes on; no gear leaves its teeth; [limits](#limits-of-the-gear-scenes) |
 | `planetary_modes` | RigidWorld | the same 12, 12 and 36 teeth with the ring, the carrier or the sun held, started 4 s apart, turn motor and output at 4, -3 and 1.333 to 1 within 0.20, 0.22 and 0.07 %; output and clamp carry the torques of an ideal set within 0.7 and 2.2 %; no gear stands off its teeth by more than 0.05 teeth; [limits](#limits-of-the-gear-scenes) |
 | `cardan_shafts` | RigidWorld | with both joints bent by 35 deg the output runs at the speed of the closed formula within 0.28 % of the drive's with the forks in line and 0.62 % with one turned, from 0.671 to 1.490 of the drive; the motor's torque follows load, speed ratio and inertia within 0.001 and 0.38 N m at 60 rpm and 0.76 and 21.5 N m at 540 rpm; the motor shakes on its mounts by 0.11 and 1.95 deg within 10 %; work in and out agree within 1 %; [limits](#limits-of-the-gear-scenes) |
+| `cone_variator` | RigidWorld | a roller between two cones turns the upper one at 0.434 and 2.164 of the motor's speed, the ratio of the radii it touches, within 0.13 %, before and after a slip; the motor torque is the set load times the same ratio within 0.13 %; while it moves the roller slides as far as the friction formula says within 5 %; slip begins when the load passes friction times force times radius within 7.5 %; work in and out agree within 1 %; [limits](#limits-of-the-gear-scenes) |
 | `worm_hoist` | RigidWorld | worms with one and four threads turn 30 and 7.5 times for one turn of their wheel within 0.49 and 0.62 %; the motors lift with the torque of the power-screw formula, 0.862 and 1.949 N m, within 1.9 and 1.4 %; let go, the shallow wheel slips <= 0.39 deg and the steep worm runs back at 3.72 rad/s within 2.5 %; [limits](#limits-of-the-gear-scenes) |
 | `geneva_drive` | RigidWorld | both wheels follow the closed form of pin and slot within the play of the pin; the disc holds them within 0.24 and 0.16 deg between steps and carries the torque of the hanging weights; each turn of the crank gives one step of 1/4 and 1/6 turn; the ropes stay taut |
 | `pendulum_clock` | RigidWorld | period within 0.106 % of the pendulum's at its swing of 11 deg; the wheel gives back the 35 mJ a swing that friction takes within 2.3 %; one tooth passes per period; an equal pendulum without a wheel keeps its own period within 0.006 % and dies away as friction says within 0.3 %; the driving weight's rope stays taut |
@@ -592,6 +593,13 @@ The limits follow from the shape of the teeth and the springs of `k = 5e5 N/m` b
   torque. Each motor hangs on rubber mounts, a spring and damper about the shaft. Their values are
   a choice for this scene: a natural frequency of 12 Hz, below the 18 Hz at which the turned fork
   tugs at 540 rpm. The expected shake is the answer of that spring to the torque of the formula.
+- **`cone_variator`.** The roller rolls on both cones, so their speeds are as the radii where it
+  touches them, and the torques the other way round. The radii may be off by the pressing force over
+  the stiffness of the contacts. A roller that is dragged sideways at the speed `u` slides also in
+  the turning direction, at `u F / sqrt((mu N)^2 - F^2)` in each contact, because friction points
+  against the whole sliding speed. Slip counts as begun when 1 % of the surface speed is lost; the
+  load grows on until the flywheel has lost that much, which sets the limit. The brake is a set
+  torque. The lever with its weight only shows how hard the brake pulls.
 - **`worm_hoist`.** The teeth rub with `mu = 0.15`. A thread of slope `tan l` under the normal
   pressure angle `p` holds its load when `mu >= cos p tan l`; the slopes here are 0.1 and 0.4. The
   wheels are cut the way a hob cuts them: in every plane across the wheel the turning worm is a rack
