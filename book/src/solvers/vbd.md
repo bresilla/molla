@@ -393,6 +393,22 @@ The number of folds is not an exact figure. The graphics card collects
 and adds the contact pairs in a different order in every run, and folding
 amplifies such differences: the same scene has given 13 and 16 folds at rest.
 
+`VbdSolver::read_stats` tells whether the sweeps are enough. Its `residual` is
+the largest unbalanced acceleration of a vertex after the last sweep. Compare it
+with the size of the membrane forces: the magnitudes of the forces from its
+triangles, summed at each vertex, divided by its mass and averaged over the
+cloth. The same tablecloth, averaged from 1.0 s to 1.5 s:
+
+| nodes | substeps × iterations | residual (m/s²) | mean membrane force over mass (m/s²) | ratio | folds |
+|---:|---:|---:|---:|---:|---:|
+| 128 by 128 | 36 × 2 | 7196 | 4637 | 1.55 | 6 |
+| 64 by 64 | 36 × 2 | 1245 | 1355 | 0.92 | 9 |
+| 128 by 128 | 144 × 2 | 639 | 1600 | 0.40 | 13 |
+| 128 by 128 | 36 × 16 | 196 | 1484 | 0.13 | 11 |
+
+This cloth looks stiff with a ratio near 1 or above and folds freely below
+about 0.4. The bound comes from this one cloth.
+
 **Against measured cloth.** Both of these are hanging strips, not a
 tablecloth.
 
