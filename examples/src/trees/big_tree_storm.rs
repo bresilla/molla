@@ -9,8 +9,8 @@ use std::f64::consts::TAU;
 pub const SPEC: Spec = Spec {
     name: "big_tree_storm",
     about: "A rising storm bends a big tree until its wood tears and whole limbs come down.",
-    look_for: "the crown leaning further with every gust, until wood tears along its fibres at a fork and a limb folds over, hangs by a strip and comes down; the pale splintered stubs are left behind. The tree is made of 520 strands of green beech, each running from the root to the tip of a twig, cut into 16 cm cells and glued to each other along the grain.",
-    view: View::Fixed(camera([1.0, 5.6, 0.0], 17.0, 0.5, 0.05)),
+    look_for: "the crown leaning further with every gust, until wood tears along its fibres at a fork and a limb folds over, hangs by a strip and comes down; the pale splintered stubs are left behind. The tree is made of 420 strands of green beech, each running from the root to the tip of a twig, cut into 22 cm cells and glued to each other along the grain.",
+    view: View::Fixed(camera([1.5, 9.3, 0.0], 29.0, 0.5, 0.05)),
     seconds: 14.0,
     limits: Limits {
         budget: 1500.0,
@@ -21,15 +21,15 @@ pub const SPEC: Spec = Spec {
 };
 
 const SHAPE: TreeShape = TreeShape {
-    strands: 520,
-    pitch: 0.025,
-    cell: 0.16,
-    bole: 2.1,
-    crown: 10.0,
+    strands: 420,
+    pitch: 0.026,
+    cell: 0.22,
+    bole: 3.2,
+    crown: 17.0,
     flare: [0.45, 0.45],
     side: [0.34, 0.50],
     spread: 1.15,
-    leaves_per_cell: 5,
+    leaves_per_cell: 7,
     seed: 11,
     lean: 0.0,
     cut: None,
@@ -101,8 +101,10 @@ fn build() -> Result<Box<dyn Scene>> {
         },
         ..Default::default()
     };
+    let mut sim = TreeSim::new(SHAPE.grow(BEECH)?, config)?;
+    sim.settle(3.0)?;
     Ok(Box::new(Storm {
-        sim: TreeSim::new(SHAPE.grow(BEECH)?, config)?,
+        sim,
         broke: None,
         limbs: 0,
         fallen: 0.0,
@@ -191,7 +193,7 @@ impl Scene for Storm {
         let (number, wanted) = match self.close_up() {
             Some((cell, number)) => {
                 let at = self.sim.state.motions[cell].pose.position;
-                (2 * number - 1, camera(at.to_array(), 3.6, 0.5, 0.02))
+                (2 * number - 1, camera(at.to_array(), 4.5, 0.5, 0.02))
             }
             None => (self.close.map_or(0, |c| 2 * c.2), SPEC.view.at(0.0)),
         };

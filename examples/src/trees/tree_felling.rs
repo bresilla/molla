@@ -22,9 +22,9 @@ pub const SPEC: Spec = Spec {
 const SHAPE: TreeShape = TreeShape {
     strands: 420,
     pitch: 0.024,
-    cell: 0.15,
+    cell: 0.18,
     bole: 3.4,
-    crown: 9.0,
+    crown: 13.0,
     flare: [0.40, 0.45],
     side: [0.26, 0.42],
     spread: 1.0,
@@ -70,6 +70,7 @@ fn build() -> Result<Box<dyn Scene>> {
     };
     let mut sim = TreeSim::new(SHAPE.grow(BEECH)?, config)?;
     sim.show_pull = true;
+    sim.settle(2.4)?;
     let cut = SHAPE.cut.unwrap();
     let plane = cut.height + cut.step;
     let cells = sim.tree.model.fibers();
@@ -181,7 +182,7 @@ impl Scene for Felling {
         let (number, wanted) = if self.tilt() < 0.16 {
             (0, camera([0.0, 0.9, 0.0], 3.6, -0.5, 0.10))
         } else {
-            (1, camera([4.6, 3.6, 0.0], 21.0, -0.35, 0.10))
+            (1, camera([6.5, 5.0, 0.0], 29.0, -0.35, 0.10))
         };
         let mut film = self.film.borrow_mut();
         let dt = self.clock - film.1;

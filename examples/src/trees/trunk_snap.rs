@@ -10,7 +10,7 @@ pub const SPEC: Spec = Spec {
     name: "trunk_snap",
     about: "A cable bends a thick trunk until its fibres let go one by one and it splinters.",
     look_for: "the trunk bending towards the cable; the first fibres letting go on the stretched side, then long slivers splitting off along the grain as the break runs through; the crown goes over and leaves a stump of pale splinters.",
-    view: View::Fixed(camera([0.3, 1.9, 0.0], 5.2, 0.35, 0.04)),
+    view: View::Fixed(camera([0.2, 2.3, 0.0], 6.6, -0.55, 0.05)),
     seconds: 14.0,
     limits: Limits {
         budget: 2400.0,
@@ -23,9 +23,9 @@ pub const SPEC: Spec = Spec {
 const SHAPE: TreeShape = TreeShape {
     strands: 620,
     pitch: 0.018,
-    cell: 0.12,
+    cell: 0.14,
     bole: 4.6,
-    crown: 7.0,
+    crown: 10.0,
     flare: [0.45, 0.5],
     side: [0.28, 0.46],
     spread: 0.9,
@@ -44,6 +44,9 @@ const WINCH_SPEED: f64 = 0.12;
 /// Torn fibres that count as the start of the failure, and slow motion from then on.
 const FIRST: usize = 3;
 const SLOW: f64 = 10.0;
+/// Torn strands that start the slow motion, and those that stop the winch.
+const RUNNING: usize = 8;
+const THROUGH: usize = 300;
 
 struct Snap {
     sim: TreeSim,
@@ -55,9 +58,11 @@ struct Snap {
     length: f64,
     pull: f64,
     peak: f64,
+    /// When the break began to run through the stem (s).
     began: Option<f64>,
     /// Bending stress in the outer fibres where they first tore (Pa) and its height (m).
     failure: Option<[f64; 2]>,
+    winds: bool,
     top_speed: f64,
     lowest: f64,
     film: RefCell<(Film, f64)>,
@@ -75,6 +80,7 @@ fn build() -> Result<Box<dyn Scene>> {
     };
     let mut sim = TreeSim::new(SHAPE.grow(BEECH)?, config)?;
     sim.show_pull = true;
+    sim.settle(2.4)?;
     let near =
         |i: &usize| (sim.tree.model.fibers()[*i].rest.position.y - CABLE).abs() < 0.5 * SHAPE.cell;
     let loop_cells: Vec<usize> = (0..sim.tree.model.fibers().len()).filter(near).collect();
@@ -88,6 +94,7 @@ fn build() -> Result<Box<dyn Scene>> {
         peak: 0.0,
         began: None,
         failure: None,
+        winds: true,
         top_speed: 0.0,
         lowest: 0.0,
         film: RefCell::default(),
@@ -148,18 +155,13 @@ impl Scene for Snap {
         let h = dt / rounds as f64;
         for _ in 0..rounds {
             self.follow_loop();
-            if self.began.is_none() {
+            if self.winds {
                 self.length -= WINCH_SPEED * h;
             }
             let line = WINCH - self.hold;
             let along = line.normalize();
             let stretch = line.length() - self.length;
-            let rate = -self.hold_speed.dot(along)
-                + if self.began.is_none() {
-                    WINCH_SPEED
-                } else {
-                    0.0
-                };
+            let rate = -self.hold_speed.dot(along) + if self.winds { WINCH_SPEED } else { 0.0 };
             self.pull = if stretch > 0.0 {
                 (CABLE_STIFFNESS * stretch + CABLE_DAMPING * rate).max(0.0)
             } else {
@@ -171,8 +173,12 @@ impl Scene for Snap {
                 pushes[i] = along * (self.pull / self.loop_cells.len() as f64);
             }
             self.sim.step(h, &|_, _| Vec3::ZERO, &|i, _| pushes[i])?;
-            if self.began.is_none() && self.sim.torn_fibres() >= FIRST {
+            let torn = self.sim.torn_strands();
+            self.winds &= torn < THROUGH;
+            if self.began.is_none() && torn >= RUNNING {
                 self.began = Some(self.sim.time);
+            }
+            if self.failure.is_none() && torn >= FIRST {
                 let height = self.sim.mean_break_height();
                 self.failure = Some([self.bending_stress(height), height]);
             }
@@ -200,8 +206,8 @@ impl Scene for Snap {
         self.draw_cable(canvas);
         let slow = self.slowdown();
         let (number, wanted) = match self.began {
-            Some(t) if self.sim.time > t + 0.5 => (1, camera([1.6, 2.0, 0.0], 10.5, 0.35, 0.10)),
-            _ => (0, camera([0.3, 1.9, 0.0], 5.2, 0.35, 0.04)),
+            Some(t) if self.sim.time > t + 0.5 => (1, camera([2.6, 2.6, 0.0], 13.0, -0.45, 0.10)),
+            _ => (0, camera([0.2, 2.3, 0.0], 6.6, -0.55, 0.05)),
         };
         let mut film = self.film.borrow_mut();
         let dt = self.clock - film.1;

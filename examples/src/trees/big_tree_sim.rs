@@ -44,6 +44,8 @@ pub struct TreeSim {
     engine: Engine,
     solver: GpuExplicitStrands,
     pub time: f64,
+    /// Time the solver had run when the scene started (s).
+    start: f64,
     masses: Vec<f64>,
     /// Drag area of the foliage and of the bare wood of every cell (m^2).
     foliage: Vec<f64>,
@@ -110,6 +112,7 @@ impl TreeSim {
             show_pull: false,
             dice,
             time: 0.0,
+            start: 0.0,
             skin,
             state,
             engine,
@@ -145,7 +148,7 @@ impl TreeSim {
             let searches = (span / SEARCH).ceil() as usize;
             for k in 1..=searches {
                 let until = self.time + span * k as f64 / searches as f64;
-                let left = (until - self.solver.time()) / self.solver.step_size();
+                let left = (self.start + until - self.solver.time()) / self.solver.step_size();
                 self.solver
                     .advance(&self.engine, left.round().max(0.0) as usize)?;
             }
@@ -197,6 +200,20 @@ impl TreeSim {
                 leaf.normal = Vec3::Y;
             }
         }
+    }
+
+    /// Let the tree sag under its weight for `seconds` before the scene starts, stopped now and
+    /// then so that it does not swing.
+    pub fn settle(&mut self, seconds: f64) -> Result<()> {
+        let pause = 0.2;
+        for _ in 0..(seconds / pause).round() as usize {
+            self.step(pause, &|_, _| Vec3::ZERO, &|_, _| Vec3::ZERO)?;
+            self.solver.halt(&self.engine)?;
+        }
+        self.state = self.solver.read(&self.engine)?;
+        self.start = self.time;
+        self.time = 0.0;
+        Ok(())
     }
 
     /// Saw through the bonds with these indices.
