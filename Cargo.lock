@@ -1715,6 +1715,7 @@ dependencies = [
  "molla-combustion",
  "molla-compute",
  "molla-core",
+ "molla-fuelcell",
  "molla-geometry",
  "molla-granular",
  "molla-math",
@@ -1743,6 +1744,14 @@ dependencies = [
  "molla-storage",
  "tracing",
  "wgpu 30.0.0",
+]
+
+[[package]]
+name = "molla-fuelcell"
+version = "0.0.1"
+dependencies = [
+ "molla-combustion",
+ "molla-math",
 ]
 
 [[package]]
