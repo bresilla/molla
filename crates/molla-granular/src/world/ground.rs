@@ -4,7 +4,7 @@ use bytemuck::Zeroable;
 use glam::{Mat3, Vec3};
 use molla_core::{Error, Result};
 
-use super::{GranularWorld, MAX_COLLIDERS, SORT_BUCKET, WG, dispatch_groups, storage};
+use super::{CODES, GranularWorld, MAX_COLLIDERS, SORT_BUCKET, WG, dispatch_groups, storage};
 use crate::ground::{Activity, Grain, GrainHost, HeldGround, Owners, TileKey, stretch_of_stress};
 use crate::material::GranularMaterial;
 
@@ -103,7 +103,7 @@ impl GranularWorld {
                 t.x_axis.y,
                 t.x_axis.z,
                 t.y_axis.z,
-                g.material as f32,
+                (g.material + CODES * u32::from(g.variation)) as f32,
             ]);
             ids.push(g.id);
         }
@@ -245,7 +245,8 @@ impl GranularWorld {
                     ),
                     volume_gain: v[i][3],
                     plastic: t[3],
-                    material: t[7] as u32,
+                    material: t[7] as u32 % CODES,
+                    variation: (t[7] as u32 / CODES) as u16,
                     tag: x[i][3] as u32,
                     id: id[i],
                 }

@@ -42,7 +42,8 @@ struct Material {
     // cohesion, tensile strength (Pa), 1 for the Drucker-Prager cone else Mohr-Coulomb, one over the
     // plastic strain at which both strengths are gone
     cohesion: vec4<f32>,
-    // spread of ln cohesion, of the friction angle and of the density, unused
+    // spread of ln cohesion, of the friction angle and of the density; one over the normal stress
+    // from which shear no longer tears soil
     spread: vec4<f32>,
 }
 
@@ -974,11 +975,13 @@ fn project(strain: vec3<f32>, vc: f32, mu: f32, lambda: f32, cone: Cone) -> Proj
     let cap = cone.tension / (lambda + 2.0 * mu / 3.0);
     let tr_e = min(tr, cap);
     let excess = max(tr - cap, 0.0);
+    // stored separation is no new plastic strain
+    let opened = max(excess - vc, 0.0);
     let dev = eps - vec3<f32>(tr / 3.0);
     if cone.cone < 0.5 {
         let trial = select(dev + vec3<f32>(tr_e / 3.0), eps, excess == 0.0);
         let r = mohr_coulomb(trial, mu, lambda, cone);
-        return Projection(r.xyz, excess, sqrt(r.w * r.w + excess * excess / 3.0));
+        return Projection(r.xyz, excess, sqrt(r.w * r.w + opened * opened / 3.0));
     }
     let norm = length(dev);
     let kappa = (3.0 * lambda + 2.0 * mu) / (2.0 * mu);
@@ -988,7 +991,7 @@ fn project(strain: vec3<f32>, vc: f32, mu: f32, lambda: f32, cone: Cone) -> Proj
     return Projection(
         dev * (1.0 - shrink) + vec3<f32>(tr_e / 3.0),
         excess,
-        sqrt(dgamma * dgamma + excess * excess / 3.0),
+        sqrt(dgamma * dgamma + opened * opened / 3.0),
     );
 }
 
@@ -1052,6 +1055,13 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     let pr = project(strain, pv[p].w, mu, lambda, cone_of(phi, hold));
     let f_new = returned_gradient(f_trial, svd, strain, pr.eps);
     let td = vec3<f32>(lambda * (pr.eps.x + pr.eps.y + pr.eps.z)) + 2.0 * mu * pr.eps;
+    var counted = pr.plastic;
+    if mat.spread.w > 0.0 {
+        let high = max(td.x, max(td.y, td.z));
+        let low = min(td.x, min(td.y, td.z));
+        let normal = -0.5 * (high + low) - 0.5 * (high - low) * sin(radians(phi));
+        counted *= clamp(1.0 - normal * mat.spread.w, 0.0, 1.0);
+    }
     let tau = svd.u * mat3x3<f32>(
         vec3<f32>(td.x, 0.0, 0.0),
         vec3<f32>(0.0, td.y, 0.0),
@@ -1062,7 +1072,7 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     pv[p] = vec4<f32>(vel, pr.vc);
     pc[p] = cmat;
     pf[p] = f_new;
-    ps[2u * p] = vec4<f32>(tau[0][0], tau[1][1], tau[2][2], s0.w + pr.plastic);
+    ps[2u * p] = vec4<f32>(tau[0][0], tau[1][1], tau[2][2], s0.w + counted);
     ps[2u * p + 1u] = vec4<f32>(tau[1][0], tau[2][0], tau[2][1], material);
 }
 

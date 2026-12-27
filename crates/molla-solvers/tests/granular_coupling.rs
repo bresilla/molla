@@ -627,7 +627,7 @@ fn stepping_the_world_oneself_gives_the_same_motion() {
     let (repeat, apart) = (from(again), from(own));
     println!("the same run again: {repeat:?} m/s and rad/s apart, the other one: {apart:?}");
     assert!(
-        apart[0] < 1e-5 && apart[1] < 1e-4,
+        apart[0] < 3e-6 && apart[1] < 3e-5,
         "{plain:?} against {own:?}"
     );
 }

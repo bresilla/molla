@@ -89,7 +89,7 @@ pub struct Projection {
     pub log_strain: Vec3,
     /// Volume gained by separating grains, consumed before they compress again.
     pub volume_correction: f32,
-    /// Plastic strain increment.
+    /// Plastic strain increment: the shear and the opening beyond what was stored before.
     pub plastic: f32,
 }
 
@@ -155,6 +155,7 @@ pub fn project(sigma: Vec3, vc: f32, cone: Cone) -> Projection {
     } else {
         (tr, 0.0)
     };
+    let opened = (excess - vc).max(0.0);
     let dev = eps - Vec3::splat(tr / 3.0);
     if cone.surface == YieldSurface::MohrCoulomb {
         let trial = if excess == 0.0 {
@@ -166,7 +167,7 @@ pub fn project(sigma: Vec3, vc: f32, cone: Cone) -> Projection {
         return Projection {
             log_strain,
             volume_correction: excess,
-            plastic: (dgamma * dgamma + excess * excess / 3.0).sqrt(),
+            plastic: (dgamma * dgamma + opened * opened / 3.0).sqrt(),
         };
     }
     let norm = dev.length();
@@ -187,7 +188,7 @@ pub fn project(sigma: Vec3, vc: f32, cone: Cone) -> Projection {
     Projection {
         log_strain: dev * (1.0 - shrink) + Vec3::splat(tr_e / 3.0),
         volume_correction: excess,
-        plastic: (dgamma * dgamma + excess * excess / 3.0).sqrt(),
+        plastic: (dgamma * dgamma + opened * opened / 3.0).sqrt(),
     }
 }
 
@@ -325,6 +326,31 @@ mod tests {
         assert!((half - 1.0 - 0.5 * k).abs() < 0.01 * k, "{half}");
         let [_, whole] = sheared(None, 0.6);
         assert!((whole / (1.0 + k) - 1.0).abs() < 1e-3, "{whole}");
+    }
+
+    #[test]
+    fn soil_that_opened_once_and_lies_still_tears_no_further() {
+        for surface in [YieldSurface::MohrCoulomb, YieldSurface::DruckerPrager] {
+            let m = GranularMaterial {
+                yield_surface: surface,
+                ..GranularMaterial::damp_sand()
+            };
+            let cone = Cone::new(&m, 33.0);
+            let first = project(Vec3::splat(1.004), 0.0, cone);
+            let (mut now, mut torn) = (first, first.plastic);
+            for _ in 0..1000 {
+                let e = now.log_strain;
+                let still = Vec3::new(e.x.exp(), e.y.exp(), e.z.exp());
+                now = project(still, now.volume_correction, cone);
+                torn += now.plastic;
+            }
+            assert!(first.plastic > 1e-3, "{first:?}");
+            assert!(
+                torn < 1.05 * first.plastic,
+                "{torn} after {}",
+                first.plastic
+            );
+        }
     }
 
     fn damp() -> Cone {

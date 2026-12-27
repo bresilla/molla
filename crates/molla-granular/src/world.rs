@@ -92,9 +92,13 @@ impl GpuMaterial {
                 f32::from(u8::from(m.yield_surface == YieldSurface::DruckerPrager)),
                 m.tear_strain.map_or(0.0, |q| 1.0 / q),
             ],
-            spread: m
-                .variation
-                .map_or([0.0; 4], |v| [v.log_spread(), v.friction, v.density, 0.0]),
+            spread: {
+                let v = m.variation;
+                let [cohesion, friction, density] =
+                    v.map_or([0.0; 3], |v| [v.log_spread(), v.friction, v.density]);
+                let tearing = m.tear_pressure.map_or(0.0, |p| 1.0 / p);
+                [cohesion, friction, density, tearing]
+            },
         }
     }
 }

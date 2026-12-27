@@ -26,10 +26,25 @@ hard damp sand can be pulled apart.
 
 `tear_strain` lets firm soil crumble where it is cut. Cohesion and tensile
 strength fall in a straight line with the plastic strain of a point and are gone
-at that strain; friction stays. The strain in a shear band depends on the cell
+at that strain; friction stays. Shear counts, and so does every new opening of
+the soil, once. The strain in a shear band depends on the cell
 size, so for the same soil on another grid set `tear_strain` to the slip that
 breaks the bond divided by the cell size. With `None`, the default, cohesion is
 constant.
+
+`tear_pressure` keeps firm soil firm where it is pressed. Plastic strain then counts towards `tear_strain`
+with the weight `1 - s / tear_pressure`, no less than 0 and no more than 1, where `s` is the normal stress on
+the plane of shear. This is a simplified rule for firm soil:
+
+- That soil opens when sheared under low pressure and packs under high pressure is known here from summaries
+  of two papers, not from the papers themselves: Kirby 1991 (Journal of Soil Science 42, 487-499), who puts the
+  change at about half the preconsolidation stress in heavy clay soils, and Hatibu and Hettiaratchi 1993
+  (Journal of Agricultural Engineering Research 54, 319-328).
+- The value in the field scenes is half of 96.8 kPa, the preconsolidation stress of a soil with 13 % clay and
+  60 % sand in table 1 of Keller et al. 2014 (Soil and Tillage Research 140, 106-117), measured 0.3 to 0.7 m
+  deep.
+- The straight line, and using a value from the subsoil for a whole bed, are assumptions made here.
+- Packed soil gains no strength.
 
 `YieldSurface::MohrCoulomb` returns onto the Mohr-Coulomb pyramid instead,
 with the face and edge returns of de Souza Neto, Peric and Owen
