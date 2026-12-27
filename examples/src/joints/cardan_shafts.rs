@@ -132,19 +132,25 @@ fn torque(angle: f64, speed: f64, phase: f64) -> f64 {
     behind(angle, BEND, phase)[1] * LOAD + 0.5 * speed * speed * gain
 }
 
-/// Turn of the motor's housing from its lowest to its highest angle at the full speed: a spring
-/// and damper under the swinging torque of the motor (rad).
-fn shake(phase: f64) -> f64 {
-    const COUNT: usize = 720;
-    let speed = SPEEDS[1];
-    let turn = |i: usize| TAU * i as f64 / COUNT as f64;
-    let mean = |f: &dyn Fn(f64) -> f64| (0..COUNT).map(|i| f(turn(i))).sum::<f64>() / COUNT as f64;
-    let inertia = HOUSING + mean(&|a| felt(a, phase));
-    let waves: Vec<[f64; 3]> = (1..=8)
+/// Angles of the motor at which its formulas are summed over a turn.
+const COUNT: usize = 720;
+
+fn turn(i: usize) -> f64 {
+    TAU * i as f64 / COUNT as f64
+}
+
+fn mean(f: impl Fn(f64) -> f64) -> f64 {
+    (0..COUNT).map(|i| f(turn(i))).sum::<f64>() / COUNT as f64
+}
+
+/// Swing of the motor's housing, a spring and damper under the swinging torque of the motor, as
+/// waves per turn with their cosine and sine parts (rad).
+fn waves(speed: f64, phase: f64) -> Vec<[f64; 3]> {
+    let inertia = HOUSING + mean(|a| felt(a, phase));
+    (1..=8)
         .map(|n| {
             let n = 2.0 * f64::from(n);
-            let part =
-                |wave: fn(f64) -> f64| 2.0 * mean(&|a| torque(a, speed, phase) * wave(n * a));
+            let part = |wave: fn(f64) -> f64| 2.0 * mean(|a| torque(a, speed, phase) * wave(n * a));
             let rate = n * speed;
             let (stiff, loss) = (MOUNTS[0] - inertia * rate * rate, MOUNTS[1] * rate);
             let (cos, sin) = (part(f64::cos), part(f64::sin));
@@ -155,7 +161,12 @@ fn shake(phase: f64) -> f64 {
                 (stiff * sin + loss * cos) / size,
             ]
         })
-        .collect();
+        .collect()
+}
+
+/// Turn of the motor's housing from its lowest to its highest angle at the full speed (rad).
+fn shake(phase: f64) -> f64 {
+    let waves = waves(SPEEDS[1], phase);
     let [low, high] = (0..COUNT)
         .map(|i| {
             let sum = waves
@@ -184,6 +195,8 @@ struct Seen {
     range: Option<[f64; 2]>,
     /// Work of the motor on its shaft and work taken by the brake (J).
     work: [f64; 2],
+    /// Impulse of the motor on its shaft (N m s) and its time (s).
+    push: [f64; 2],
     /// Lowest and highest angle of the motor's housing (rad).
     roll: Option<[f64; 2]>,
 }
@@ -477,6 +490,8 @@ impl Scene for CardanShafts {
                     let asked = torque(angle, mean(0), line.phase) + gain * felt(angle, line.phase);
                     seen.torque = seen.torque.max((motor - asked).abs());
                     seen.work[0] += motor * mean(0) * h;
+                    seen.push[0] += motor * h;
+                    seen.push[1] += h;
                     seen.work[1] -= brake * mean(1) * h;
                     let [low, high] = seen.roll.unwrap_or([after.roll; 2]);
                     seen.roll = Some([low.min(after.roll), high.max(after.roll)]);
@@ -575,6 +590,15 @@ impl Scene for CardanShafts {
                     slack,
                     "N m",
                 ));
+                let wanted = mean_torque(SPEEDS[i], line.phase);
+                checks.push(Check::within(
+                    format!(
+                        "{name}, {rpm:.0} rpm: mean torque over whole turns off {wanted:.2} N m"
+                    ),
+                    seen.push[0] / seen.push[1] - wanted,
+                    mean_slack(SPEEDS[i], BENT[i][1] - BENT[i][0], line.phase),
+                    "N m",
+                ));
                 checks.push(Check::within(
                     format!("{name}, {rpm:.0} rpm: work of the motor off work of the load"),
                     100.0 * (seen.work[0] / seen.work[1] - 1.0),
@@ -614,6 +638,27 @@ fn torque_slack(step: f64, speed: f64, phase: f64) -> f64 {
     (0..720)
         .map(|i| torque(turn(i) + step, speed, phase) - torque(turn(i), speed, phase))
         .fold(0.0, |most: f64, change| most.max(change.abs()))
+}
+
+/// Mean torque of the motor over whole turns (N m): the load, the power that the mounts of the
+/// shaking housing take, and the longer time that the motor spends where its torque slows it.
+fn mean_torque(speed: f64, phase: f64) -> f64 {
+    let waves = waves(speed, phase);
+    let rates = waves
+        .iter()
+        .map(|[n, cos, sin]| (n * speed).powi(2) * (cos * cos + sin * sin));
+    let shaken = 0.5 * MOUNTS[1] * rates.sum::<f64>();
+    let swung = mean(|a| (torque(a, speed, phase) - LOAD).powi(2));
+    LOAD + (shaken + swung / GAIN) / speed
+}
+
+/// Departure from the mean torque over `time` (N m): a step more or less at the ends, the part of
+/// a turn that the motor stays behind under the load, and rounding.
+fn mean_slack(speed: f64, time: f64, phase: f64) -> f64 {
+    let swing = (0..COUNT)
+        .map(|i| (torque(turn(i), speed, phase) - LOAD).abs())
+        .fold(0.0, f64::max);
+    swing * (STEP / time + LOAD / (GAIN * speed)) + 1e-5 * LOAD
 }
 
 /// Sizes of a fork: half the gap between its cheeks and distance from the pin to its foot (m).
