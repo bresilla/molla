@@ -159,6 +159,8 @@ const CTRL_DIVERGENCE: usize = 14;
 /// Byte offsets of the indirect arguments over the body samples and the bodies.
 const ARGS_SAMPLES: u64 = 12;
 const ARGS_BODIES: u64 = 24;
+/// Workgroups clearing the bodies' diagonal shares and the overflow share.
+const SHARE_GROUPS: u32 = (MAX_BODIES as u32 + 1).div_ceil(WORKGROUP_SIZE);
 
 /// Pressure solver of an [`SphSimulation`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -272,6 +274,9 @@ struct DfsphPipelines {
     body_hold: wgpu::ComputePipeline,
     body_respond: wgpu::ComputePipeline,
     body_clear: wgpu::ComputePipeline,
+    body_share_clear: wgpu::ComputePipeline,
+    body_share: wgpu::ComputePipeline,
+    body_factor: wgpu::ComputePipeline,
 }
 
 /// Workgroup counts of one step.
@@ -382,9 +387,11 @@ impl SphSimulation {
         });
         // Group 3 without and with the control buffer, which is also the
         // indirect dispatch argument and is bound only for begin and check.
+        let mut dfsph_layout = storage_entries(7, false);
+        dfsph_layout.extend(storage_entries(9, false).pop());
         let layout_dfsph = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::sph dfsph"),
-            entries: &storage_entries(7, false),
+            entries: &dfsph_layout,
         });
         let layout_dfsph_ctrl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::sph dfsph control"),
@@ -440,6 +447,9 @@ impl SphSimulation {
             body_hold: mk("body_hold"),
             body_respond: mk("body_respond"),
             body_clear: mk("body_clear"),
+            body_share_clear: mk("body_share_clear"),
+            body_share: mk("dfsph_body_share"),
+            body_factor: mk("dfsph_body_factor"),
         };
         let pipe_reset = mk("reset_grid");
         let pipe_build = mk("build_grid");
@@ -510,6 +520,7 @@ impl SphSimulation {
         let body_bytes = (MAX_BODIES * std::mem::size_of::<GpuBody>()) as u64;
         let b_body = mk_buf("sph.b_body", body_bytes, storage);
         let b_local = mk_buf("sph.b_local", n * 16, storage);
+        let b_share = mk_buf("sph.b_share", ((MAX_BODIES + 1) * 4) as u64, storage);
         let dfsph_entries = [
             buffer_entry(0, &d_factor),
             buffer_entry(1, &d_rho_adv),
@@ -520,10 +531,12 @@ impl SphSimulation {
             buffer_entry(6, &b_local),
             buffer_entry(7, &d_ctrl),
         ];
+        let mut held_entries = dfsph_entries[..7].to_vec();
+        held_entries.push(buffer_entry(8, &b_share));
         let bg_dfsph = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("molla::sph dfsph bg"),
             layout: &layout_dfsph,
-            entries: &dfsph_entries[..7],
+            entries: &held_entries,
         });
         let bg_dfsph_ctrl = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("molla::sph dfsph control bg"),
@@ -785,6 +798,24 @@ impl SphSimulation {
         self.coupling_stats = CouplingStats::default();
         self.bodies = bodies;
         self.body_starts = starts;
+        Ok(())
+    }
+
+    /// Set the velocity of every fluid particle, in the order the scene placed them.
+    pub fn set_fluid_velocities(
+        &mut self,
+        queue: &wgpu::Queue,
+        velocities: &[[f32; 3]],
+    ) -> Result<()> {
+        if velocities.len() != self.n_fluid as usize {
+            return Err(Error::Gpu(format!(
+                "set_fluid_velocities: {} velocities for {} fluid particles",
+                velocities.len(),
+                self.n_fluid
+            )));
+        }
+        let vel: Vec<[f32; 4]> = velocities.iter().map(|v| [v[0], v[1], v[2], 0.0]).collect();
+        molla_core::gpu_write_buffer!(queue, &self.p_vel, 0, bytemuck::cast_slice(&vel));
         Ok(())
     }
 
@@ -1261,6 +1292,9 @@ impl SphSimulation {
         run(pass, &self.pipe_forces, g.particles);
         run(pass, &p.body_sum, g.bodies);
         run(pass, &p.kick, g.fluid);
+        run(pass, &p.body_share_clear, SHARE_GROUPS);
+        run(pass, &p.body_share, g.fluid);
+        run(pass, &p.body_factor, g.fluid);
     }
 
     /// `iterations` density iterations, each body moving on its predicted
