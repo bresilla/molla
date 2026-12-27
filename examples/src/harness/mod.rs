@@ -30,6 +30,7 @@ pub mod run;
 pub mod sand;
 pub mod sheet;
 pub mod soft;
+pub mod steering;
 pub mod tone;
 pub mod tracked;
 pub mod water;
