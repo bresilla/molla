@@ -669,8 +669,8 @@ impl Scene for Rig {
                 }
             }
         }
-        self.draw_truck(canvas);
-        self.draw_trailer(canvas);
+        canvas.hero(|canvas| self.draw_truck(canvas));
+        canvas.hero(|canvas| self.draw_trailer(canvas));
         let (v, _) = self.truck_motion();
         let angle = self.hitch_angle().to_degrees();
         canvas.text(format!(

@@ -232,8 +232,8 @@ impl Scene for Pull {
         let at = self.tractor.pose(&self.world).position;
         canvas.focus = Some(at.with_y(0.1) - Vec3::X * 1.8);
         self.marks.draw(canvas, 0.3);
-        self.tractor.draw(&self.world, canvas, palette::LIME);
-        self.trailer.draw(&self.world, canvas, palette::SKY);
+        canvas.hero(|canvas| self.tractor.draw(&self.world, canvas, palette::LIME));
+        canvas.hero(|canvas| self.trailer.draw(&self.world, canvas, palette::SKY));
         self.tractor.draw_forces(canvas, 1.0 / 6000.0);
         self.trailer.draw_forces(canvas, 1.0 / 6000.0);
         if let (Ok((hitch, _)), Ok((eye, _))) = (

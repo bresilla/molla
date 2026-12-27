@@ -183,8 +183,9 @@ pub struct Canvas {
 }
 
 impl Canvas {
+    /// Add `line` to the value panel; a negative zero in it shows as zero.
     pub fn text(&mut self, line: impl Into<String>) {
-        self.hud.push(line.into());
+        self.hud.push(plain_zeros(&line.into()));
     }
 
     /// Keep room in the value panel for `lines`, the longest ones it will show at a time. They are
@@ -521,7 +522,7 @@ const ACRONYMS: [(&str, &str); 20] = [
 ];
 
 /// Titles in plain words of scenes whose names do not say what is shown.
-const TITLES: [(&str, &str); 102] = [
+const TITLES: [(&str, &str); 103] = [
     ("ag_spray", "Orchard spraying"),
     ("arm_fleet", "Ten thousand robot arms"),
     ("arm_ik", "Arm tracing a figure eight"),
@@ -557,6 +558,7 @@ const TITLES: [(&str, &str); 102] = [
     ("flags", "Three flags in a gusting breeze"),
     ("force_torque_wrist", "A robot that feels how hard it wipes"),
     ("four_bar", "Four-bar linkage"),
+    ("grain_trailer", "Filling a trailer level"),
     ("gripper_pick", "Gripper that holds by friction"),
     ("gyro_tops", "Spinning tops"),
     ("hexapod_terrain", "Six-legged robot on rough ground"),
@@ -646,6 +648,22 @@ pub fn plain_title(name: &str) -> String {
         })
         .collect();
     words.join(" ")
+}
+
+/// `line` with a space in place of the minus sign of every number that shows as zero.
+fn plain_zeros(line: &str) -> String {
+    let mut before = ' ';
+    line.char_indices()
+        .map(|(i, c)| {
+            let digits = |c: char| c.is_ascii_digit() || c == '.';
+            let number = line[i + c.len_utf8()..].split(|c| !digits(c)).next();
+            let zero = number
+                .is_some_and(|n| n.starts_with('0') && n.chars().all(|c| !matches!(c, '1'..='9')));
+            let sign = c == '-' && !before.is_alphanumeric();
+            before = c;
+            if sign && zero { ' ' } else { c }
+        })
+        .collect()
 }
 
 /// `value` in `width` characters, or a dash in its place until there is one.
@@ -937,6 +955,25 @@ mod tests {
 
     fn lines(widths: &[usize]) -> Vec<String> {
         widths.iter().map(|n| "x".repeat(*n)).collect()
+    }
+
+    #[test]
+    fn a_zero_has_no_minus_sign() {
+        let mut canvas = Canvas::default();
+        for (line, shown) in [
+            ("roll   -0.0 deg", "roll    0.0 deg"),
+            (
+                "front   -0   +3  (-0.00 to -0.05)",
+                "front    0   +3  ( 0.00 to -0.05)",
+            ),
+            (
+                "drift 1.0e-05, 2-0, -10, - kg",
+                "drift 1.0e-05, 2-0, -10, - kg",
+            ),
+        ] {
+            canvas.text(line);
+            assert_eq!(canvas.hud.last().unwrap(), shown);
+        }
     }
 
     #[test]

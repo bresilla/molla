@@ -216,7 +216,7 @@ impl Scene for Slalom {
             })
             .collect();
         car::paint_line(canvas, &path, 0.12, palette::SKY);
-        self.car.draw(&self.world, canvas, palette::CORAL);
+        canvas.hero(|canvas| self.car.draw(&self.world, canvas, palette::CORAL));
         self.car.draw_forces(canvas, 1.0 / 2500.0);
         let v = self.car.velocity(&self.world);
         let speed = v.linear.with_y(0.0).length();

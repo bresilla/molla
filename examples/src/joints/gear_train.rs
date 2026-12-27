@@ -1,8 +1,8 @@
+use super::gears::{DENSITY, Spur, band, prism, teeth};
 use crate::harness::prelude::*;
+use molla_sim::JointTargetMode;
 use molla_sim::joint_control::{JointAxis, JointMotor};
-use molla_sim::runtime::ColliderDesc;
-use molla_sim::{CoefficientCombineRule, FrictionCoefficients, JointTargetMode};
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::f64::consts::{PI, TAU};
 
 pub const SPEC: Spec = Spec {
     name: "gear_train",
@@ -19,7 +19,6 @@ pub const SPEC: Spec = Spec {
 };
 
 const MODULE: f64 = 0.025;
-const PRESSURE: f64 = 25.0 * PI / 180.0;
 const PINION: usize = 12;
 const WHEEL: usize = 60;
 const TAKEOFF: usize = 24;
@@ -31,77 +30,20 @@ const PLANETS: usize = 3;
 const FACE: f64 = 0.03;
 const BACK: f64 = -0.09;
 const FRONT: f64 = 0.04;
+const CUT: Spur = Spur {
+    module: MODULE,
+    pressure: 25.0 * PI / 180.0,
+    slack: 0.02 * MODULE,
+    face: FACE,
+    steps: [7, 3],
+};
 const CENTRE: Vec3 = Vec3::new(0.0, 1.0, 0.0);
 const PINION_ANGLE: f64 = PI;
 const TAKEOFF_ANGLE: f64 = 0.6;
 const SPEED: f64 = 1.1 * TAU;
 const RAMP: f64 = 1.5;
 const LOAD: f64 = 40.0;
-const DENSITY: f64 = 300.0;
 const SUBSTEPS: usize = 48;
-
-fn pitch_radius(teeth: usize) -> f64 {
-    0.5 * MODULE * teeth as f64
-}
-
-/// Half angle of an external involute tooth of a gear at radius `rho`, thinned by `slack` metres
-/// of arc on each flank at the pitch circle.
-fn half_angle(teeth: usize, rho: f64, slack: f64) -> f64 {
-    let involute = |a: f64| a.tan() - a;
-    let r = pitch_radius(teeth);
-    let base = r * PRESSURE.cos();
-    let at = (base / rho.max(base)).acos();
-    0.5 * PI / teeth as f64 - slack / r + involute(PRESSURE) - involute(at)
-}
-
-const SLACK: f64 = 0.02 * MODULE;
-
-/// Outline of tooth `k` as radius and half-angle pairs, cut into convex slices.
-fn slices(teeth: usize, internal: bool) -> Vec<Vec<(f64, f64)>> {
-    let r = pitch_radius(teeth);
-    if internal {
-        let (tip, root) = (r - 0.9 * MODULE, r + 1.3 * MODULE);
-        let at = |i: usize| {
-            let rho = tip + (root - tip) * i as f64 / 3.0;
-            (rho, PI / teeth as f64 - half_angle(teeth, rho, -SLACK))
-        };
-        (0..3).map(|i| vec![at(i), at(i + 1)]).collect()
-    } else {
-        let (root, tip) = (r - 1.25 * MODULE, r + MODULE);
-        let at = |i: usize| {
-            let rho = root + (tip - root) * i as f64 / 7.0;
-            (rho, half_angle(teeth, rho, SLACK))
-        };
-        vec![(0..=7).map(at).collect()]
-    }
-}
-
-/// Convex prisms of every tooth of a gear, tooth 0 centred on the angle `phase`.
-fn prisms(teeth: usize, phase: f64, z: f64, internal: bool) -> Vec<Vec<Vec3>> {
-    let slices = slices(teeth, internal);
-    let mut parts = Vec::new();
-    for k in 0..teeth {
-        let middle = phase + TAU * k as f64 / teeth as f64;
-        for slice in &slices {
-            let mut outline: Vec<Vec3> = Vec::new();
-            let at = |rho: f64, a: f64| Vec3::new(a.cos() * rho, a.sin() * rho, 0.0);
-            outline.extend(slice.iter().map(|&(rho, half)| at(rho, middle - half)));
-            outline.extend(
-                slice
-                    .iter()
-                    .rev()
-                    .map(|&(rho, half)| at(rho, middle + half)),
-            );
-            parts.push(
-                [z - FACE, z + FACE]
-                    .iter()
-                    .flat_map(|&z| outline.iter().map(move |p| p.with_z(z)))
-                    .collect(),
-            );
-        }
-    }
-    parts
-}
 
 /// One toothed rim of a body, for drawing.
 struct Rim {
@@ -133,25 +75,11 @@ fn at_angle(radius: f64, angle: f64) -> Vec3 {
     CENTRE + Vec3::new(angle.cos(), angle.sin(), 0.0) * radius
 }
 
-/// Collider of `parts` on `body`, frictionless and undamped.
-fn teeth(world: &mut RigidWorld, body: BodyHandle, parts: &[Vec<Vec3>], group: u32) -> Result<()> {
-    let mut desc = ColliderDesc::new(ColliderGeometry::ConvexParts(parts.to_vec()));
-    desc.parent = Some(body);
-    desc.memberships = group;
-    desc.filter = group;
-    desc.contact_material.stiffness = 5.0e5;
-    desc.contact_material.damping = 100.0;
-    desc.contact_material.friction = Some(FrictionCoefficients::uniform(0.0));
-    desc.contact_material.friction_combine = CoefficientCombineRule::Max;
-    world.scene.insert_collider(desc)?;
-    Ok(())
-}
-
 fn build() -> Result<Box<dyn Scene>> {
     let mut world = RigidWorld::new()?;
     let mut rims = Vec::new();
     let disc = |teeth: usize| {
-        let r = pitch_radius(teeth);
+        let r = CUT.pitch(teeth);
         let mass = DENSITY * PI * r * r * 2.0 * FACE;
         (mass, 0.5 * mass * r * r)
     };
@@ -172,7 +100,7 @@ fn build() -> Result<Box<dyn Scene>> {
             Vec3::new(0.6 * inertia, 0.6 * inertia, inertia),
         )?;
         for &(n, phase, z, group, color) in rims_of {
-            let parts = prisms(n, phase, z, false);
+            let parts = CUT.prisms(n, phase, z, false);
             teeth(world, body, &parts, group)?;
             rims.push(Rim {
                 body: Some(body),
@@ -199,13 +127,13 @@ fn build() -> Result<Box<dyn Scene>> {
     let (left, right) = (snap(PINION_ANGLE), snap(TAKEOFF_ANGLE));
     let (pinion, motor) = gear(
         &mut world,
-        at_angle(pitch_radius(WHEEL + PINION), left),
+        at_angle(CUT.pitch(WHEEL + PINION), left),
         &[(PINION, gap(PINION, left), BACK, 1, palette::TEAL)],
         None,
     )?;
     let (takeoff, _) = gear(
         &mut world,
-        at_angle(pitch_radius(WHEEL + TAKEOFF), right),
+        at_angle(CUT.pitch(WHEEL + TAKEOFF), right),
         &[(TAKEOFF, gap(TAKEOFF, right), BACK, 1, palette::VIOLET)],
         None,
     )?;
@@ -228,14 +156,14 @@ fn build() -> Result<Box<dyn Scene>> {
         let angle = TAU * k as f64 / PLANETS as f64;
         let (planet, _) = gear(
             &mut world,
-            at_angle(pitch_radius(SUN + PLANET), angle),
+            at_angle(CUT.pitch(SUN + PLANET), angle),
             &[(PLANET, gap(PLANET, angle), FRONT, 2, palette::LIME)],
             Some(carrier),
         )?;
         planets.push(planet);
     }
     let ring = rigid::fixed(&mut world, Transform::from_translation(CENTRE))?;
-    let parts = prisms(RING, 0.0, FRONT, true);
+    let parts = CUT.prisms(RING, 0.0, FRONT, true);
     teeth(&mut world, ring, &parts, 2)?;
     rims.push(Rim {
         body: None,
@@ -368,10 +296,10 @@ impl Scene for GearTrain {
             let p = pose(b).position;
             canvas.cylinder(p + z(layer - FACE), p + z(layer + FACE), r, color);
         };
-        let root = |n: usize| pitch_radius(n) - 1.2 * MODULE;
+        let root = |n: usize| CUT.pitch(n) - 1.2 * MODULE;
         // Wheel: rim, spokes and hub.
         let w = pose(self.wheel);
-        band(canvas, w, 0.62, root(WHEEL), BACK, palette::AMBER);
+        band(canvas, w, [0.62, root(WHEEL)], [BACK, FACE], palette::AMBER);
         for i in 0..6 {
             let turn = Transform::new(
                 w.position,
@@ -410,8 +338,14 @@ impl Scene for GearTrain {
         canvas.cylinder(mark, mark + z(FACE + 0.004), 0.018, palette::IVORY);
         // Ring body, planets and the carrier arm.
         let ring = Transform::from_translation(CENTRE);
-        let outer = pitch_radius(RING) + 1.3 * MODULE;
-        band(canvas, ring, outer, outer + 0.05, FRONT, palette::SKY);
+        let outer = CUT.pitch(RING) + 1.3 * MODULE;
+        band(
+            canvas,
+            ring,
+            [outer, outer + 0.05],
+            [FRONT, FACE],
+            palette::SKY,
+        );
         let c = pose(self.carrier);
         let front = FRONT + FACE + 0.02;
         for &p in &self.planets {
@@ -505,46 +439,6 @@ fn total_ratio() -> f64 {
     WHEEL as f64 / PINION as f64 * (1.0 + RING as f64 / SUN as f64)
 }
 
-/// Prism with its first half of points on one face and the rest on the other.
-fn prism(canvas: &mut Canvas, pose: Transform, points: &[Vec3], color: Color32) {
-    let world: Vec<Vec3> = points.iter().map(|&p| pose.transform_point(p)).collect();
-    let (a, b) = world.split_at(world.len() / 2);
-    let inside = world.iter().copied().sum::<Vec3>() / world.len() as f64;
-    let n = a.len();
-    for i in 0..n {
-        let j = (i + 1) % n;
-        canvas.quad([a[i], a[j], b[j], b[i]], inside, color);
-    }
-    for i in 0..n / 2 - 1 {
-        let (p, q) = (n - 1 - i, n - 2 - i);
-        canvas.quad([a[i], a[i + 1], a[q], a[p]], inside, color);
-        canvas.quad([b[i], b[i + 1], b[q], b[p]], inside, color);
-    }
-}
-
-/// Flat ring between two radii in the plane `z` of `pose`.
-fn band(canvas: &mut Canvas, pose: Transform, inner: f64, outer: f64, z: f64, color: Color32) {
-    let n = 72;
-    for i in 0..n {
-        let ring = |r: f64, z: f64, k: usize| {
-            let a = TAU * k as f64 / n as f64 + FRAC_PI_2;
-            pose.transform_point(Vec3::new(a.cos() * r, a.sin() * r, z))
-        };
-        let corner = |r: f64, z: f64| [ring(r, z, i), ring(r, z, i + 1)];
-        let faces = [
-            (corner(inner, z - FACE), corner(outer, z - FACE)),
-            (corner(inner, z + FACE), corner(outer, z + FACE)),
-            (corner(inner, z - FACE), corner(inner, z + FACE)),
-            (corner(outer, z - FACE), corner(outer, z + FACE)),
-        ];
-        let inside =
-            (ring(0.5 * (inner + outer), z, i) + ring(0.5 * (inner + outer), z, i + 1)) * 0.5;
-        for (p, q) in faces {
-            canvas.quad([p[0], p[1], q[1], q[0]], inside, color);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -552,9 +446,9 @@ mod tests {
     #[test]
     fn a_tooth_and_the_next_gap_share_the_pitch_circle() {
         for n in [PINION, TAKEOFF, RING, WHEEL] {
-            let half = half_angle(n, pitch_radius(n), 0.0);
+            let half = CUT.half_angle(n, CUT.pitch(n), 0.0);
             assert!((half - 0.5 * PI / n as f64).abs() < 1e-12);
-            let ring = &slices(n, true)[0];
+            let ring = &CUT.slices(n, true)[0];
             assert!(ring[0].1 > 0.0 && ring[0].1 < ring[1].1);
         }
     }

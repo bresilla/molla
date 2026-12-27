@@ -731,7 +731,30 @@ Frequencies, sheltering and the abscission strength scale are calibrated choices
 not apple-leaf measurements; the strength scale reproduces the previous mission's
 shed count.
 
-### [44] Wheels and cars on deformable ground
+### [44] Combustion engine simulation
+
+**Ange Yaghi (AngeTheGreat). _Engine Simulator_ [Software, 2022], MIT licence.**
+[Source repository](https://github.com/ange-yaghi/engine-sim)
+(revision `85f7c3b959a908ed5232ede4f1a4ac7eafe6b630`, 2023-01-22) ·
+[Community edition](https://github.com/Engine-Simulator/engine-sim-community-edition) ·
+[Video channel](https://www.youtube.com/@AngeTheGreat/videos).
+Inspiration for Molla's combustion work: engines resolved over crank angle, many
+cylinder layouts from one description, exhaust pulses and engine sound. Videos that
+set the scope of the examples:
+[engine layouts](https://www.youtube.com/watch?v=NBBwva3NZ6o),
+[rotary engine](https://www.youtube.com/watch?v=KdAn2YKry30) and
+[engine editor](https://www.youtube.com/watch?v=82PUQ3Of9JM).
+
+**Claude (Anthropic). _Claude turns calculus into combustion_ [Video].**
+[Video](https://www.youtube.com/watch?v=h3410gcCp50).
+Inspiration for showing the pressure-volume loop live, with its area as the work of
+each cycle.
+
+Reviewed 2026-12-27. Conceptual inspiration only: Molla's gas, combustion and
+mechanism models are written independently from the engineering literature. No source
+code, sound, artwork, interface or engine data is copied.
+
+### [45] Wheels and cars on deformable ground
 
 **Hu, Y., Fang, Y., Ge, Z., Qu, Z., Zhu, Y., Pradhana, A. and Jiang, C. (2018).
 _A Moving Least Squares Material Point Method with Displacement Discontinuity

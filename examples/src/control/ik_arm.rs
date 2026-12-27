@@ -9,8 +9,8 @@ use molla_solvers::{
 
 pub const SPEC: Spec = Spec {
     name: "ik_arm",
-    about: "A seven-joint arm moves its gripper to four targets in turn and holds still on each.",
-    look_for: "the gripper moves to each glowing target and holds still on it; the HUD shows the remaining error in millimetres.",
+    about: "A seven-joint arm brings its wrist to four targets in turn and holds still on each.",
+    look_for: "the wrist moves to each glowing target and holds still on it; the HUD shows the remaining error in millimetres.",
     view: View::Orbit {
         start: camera([0.38, 0.62, 0.0], 2.1, 0.75, 0.28),
         rate: 0.03,

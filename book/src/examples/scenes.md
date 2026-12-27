@@ -103,6 +103,10 @@ Each scene adds its own invariants:
 | `newtons_cradle` | RigidWorld | momentum within 2 % and energy within 1 % across every impact; as many balls leave as arrive, at sqrt(2 g h) within 5 % |
 | `gyro_tops` | RigidWorld (RK4) | steady precession within 0.1 % of the closed form; dip of the released top within 0.05 deg of the energy cubic; flip time within 1 % of 2 K(k) / rate; angular momentum within 0.1 % |
 | `gear_train` | RigidWorld | speed ratio within 0.2 % of the 20 to 1 tooth count; shafts lag <= 0.2 teeth; motor work = load work + kinetic energy within 2 % |
+| `differential` | RigidWorld | left + right wheel = 2 housings within 1.62 deg and the housing follows the motor through 12 to 36 teeth within 0.39 deg, all the time; with even brakes, one braked harder, one held and the planets clamped the left wheel turns 1, 1.5, 2 and 1 times with the housing within 2.6, 0.8, 0.6 and 1.4 %; the torques on the wheels are equal, and 1 to 3 with the planets clamped; the planets roll (left - right) / 2 x 16/10 within 0.0072 turns; [limits](#limits-of-the-gear-scenes) |
+| `gear_shift` | RigidWorld | in each of the three gears motor and wheel turn in the ratio of the teeth, 4.048, 2.333 and 1 to 1, within 1.4, 1.0 and 0.21 %, and their torques in the inverse ratio within 2.4, 2.1 and 0.21 %; the dogs meet at <= 0.12 rad/s of speed difference and strike with a jump <= 0.24 rad/s before the load comes on; no gear leaves its teeth; [limits](#limits-of-the-gear-scenes) |
+| `geneva_drive` | RigidWorld | both wheels follow the closed form of pin and slot within the play of the pin; the disc holds them within 0.24 and 0.16 deg between steps and carries the torque of the hanging weights; each turn of the crank gives one step of 1/4 and 1/6 turn; the ropes stay taut |
+| `pendulum_clock` | RigidWorld | period within 0.106 % of the pendulum's at its swing of 11 deg; the wheel gives back the 35 mJ a swing that friction takes within 2.3 %; one tooth passes per period; an equal pendulum without a wheel keeps its own period within 0.006 % and dies away as friction says within 0.3 %; the driving weight's rope stays taut |
 | `marble_run` | RigidWorld | every marble reaches the tray; loop top speed within 3 % of rolling energy and >= sqrt(g R); marbles released below 2.81 R leave the loop within 3 deg of rolling theory with limited friction; sink into the track <= 1.5 mm |
 | `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm; [landing checks](#how-a-landing-corner-is-checked). |
 | `friction_race` | RigidWorld, 8 steps a frame at slow motion x3 | blocks with mu 0.35, 0.25, 0.15, 0.05 and a ball keep to s = g (sin a - mu cos a) t^2 / 2 and 5/7 g sin a t^2 / 2 down a 25 deg ramp within 0.28, 0.34, 0.38, 0.42 and 3.59 mm; on the flat each block's friction impulse is mu times the floor's normal impulse within 1.4 ppm; ball slip <= 7.7 mm/s; the mu 0.6 block creeps <= 0.130 mm; room to the rails. The limits are derived below |
@@ -111,7 +115,7 @@ Each scene adds its own invariants:
 | `walking_linkage` | RigidWorld | travel per crank turn within 5 % of the linkage geometry; axle height within 10 mm of it; loop gaps <= 1 mm |
 | `soft_press` | RigidWorld + hydroelastic patches | patch force within 5 % of the closed-form pressure integral for a ball, a bar and a ring; within 0.5 % of the held load |
 | `long_chain` | RigidWorld on the GPU Featherstone kernel, 8 substeps, armature 1e-3 on every joint | revolute separation <= 1 mm; no joint more than 0.02 rad past its 0.45 rad limit; widest joint reaches >= 0.36 rad |
-| `chain_whip` | RigidWorld | energy error <= 1 % of the energy of the fall; fastest joint >= 60 rad/s; no substep left over the tolerance; hinge separation <= 1e-6 mm |
+| `chain_whip` | RigidWorld | energy plus losses to air and hinges <= 1 % of the fall above the start; energy never regained by more than 0.1 %; <= 25 % left after 16 s; last full swing within 6 % of 2 pi / 1.2024 sqrt(L / g), the small swing of a hanging chain; fastest joint >= 20 rad/s, <= 3 rad/s in the last 2 s; bend of a hinge <= 1.02 rad; hinge separation <= 1e-6 mm |
 | `vehicle_terrain` | RigidWorld + WheelForces | tyre sink <= 10 % of the radius; >= 12 m driven; chassis stays upright; tyres keep contact |
 | `car_fleet_gpu` | RigidWorld on the GPU, 64 worlds of one car each, device wheel pass | each world is nearer its own car stepped alone on the CPU than half the distance to any other world's car, in root-mean-square chassis position, velocity and wheel slips; no frame grows a centre-of-mass gap by more than dt times its velocity gap plus dt^2 times both cars' tyre accelerations and the f32 roundings; worlds 0 and 63 stepped without the other 62 match bit for bit; every pair of worlds parts by >= 1 m; chassis up.y >= 0.95. The position gap to the twin is the difference between the GPU's single and the CPU's double precision; it grows with time, from 4e-5 m in the first quarter to 3e-4 m after 12 s |
 | `ik_arm` | Featherstone + ArmController | wrist within 1 mm of each of four targets once settled |
@@ -144,7 +148,8 @@ Each scene adds its own invariants:
 | `suspension_course` | RigidWorld + WheelForces | ride frequency within 3 %, washboard body motion and strut travel within 6 % of a quarter-car model; struts stay within their stops; all wheels in the air >= 0.1 s at the jump |
 | `rover_climb` | RigidWorld | all six wheels climb a block taller than their diameter; body tilt with only the front wheels up within 0.5 deg of the linkage geometry; body at the mean tilt of its two rockers within 0.3 deg; pivots closed within 1 mm |
 | `planetary_lander` | RigidWorld | touchdown speed within 1 % of free fall; crush stroke on level ground within 2 % of the closed form; energy lost within 2 % of the work of the leg cores and the ground; no lander tips or slides away |
-| `orchard_wind` | RigidWorld + CylinderDrag | free sway of the wood within 3 % of the matching mode of each tree's stiffness and mass; landing speed of the apples that touched nothing within 1 % of a computed fall with air drag; no apple hangs past its stem strength; none falls before the wind |
+| `apple_branch_break` | strands on the GPU | the tree holds its own weight; the limb snaps between 0.2 and 8 N; at least 90 % of the broken-off mass falls as one piece; free fall within 0.85 to 1.01 g, at least 0.97 g net of air drag; at the end the piece lies still on the floor and the tree swings at most 0.8 times as fast as after the snap. The video ends at 8 s; its last picture is held while the simulation runs on to 8.35 s for the checks on the end |
+| `orchard_wind` | RigidWorld + CylinderDrag | the trunks come to rest after the wind, with less than 1 % of their farthest bend left; landing speed of the apples that touched nothing within 1 % of a computed fall with air drag; no apple hangs past its stem strength; none falls before the wind |
 | `floating_blocks` | DFSPH + RigidWorld | drafts of the 200, 400, 600 and 800 kg/m^3 blocks within half a particle spacing (8 mm) of Archimedes; the 1500 kg/m^3 block rests on the floor; no particle leaves the tank |
 | `water_wheel` | DFSPH + RigidWorld | the wheel's energy plus the brake's work never exceeds the energy the water gave up; brake work 10 to 100 % of it; level in the header tank within half a particle spacing (6 mm) of what its water fills; shaft work within 2 % of wheel energy plus brake work; hinge gap <= 1 mm |
 | `wave_tank` | DFSPH | phase speed within 8 % of w^2 = g k tanh(k h); wave height within 20 % of piston theory; mean level within half a particle spacing (7.5 mm) of what its water fills; no particle leaves the tank |
@@ -157,7 +162,7 @@ Each scene adds its own invariants:
 | `sand_excavator` | molla-granular | arm load within 5 % of the lifted sand's weight; mass missing from the bed within 15 % of the lifted mass; >= 40 kg lifted; no grain lost |
 | `sand_plough` | molla-granular | in each of four stretches of travel, draught over Reece's wide-blade wedge and under 1.25 times McKyes-Ali on the cone's plane-strain angle, both loaded with the sand piled up ahead of the blade; the ratio of draught to formula stays the same along the way to within 25 % of what the pile adds to the formula; furrow >= 20 mm deep; berm >= 10 mm |
 | `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame); the brightest echo of the wreck <= 2 range cells off its near side on closed-form rays and >= 3 dB over the sand, its shadow <= -12 dB; a wreck drawn 0.5 m off its echo fails this, at 3 cells one way and 5 the other, smaller offsets are not tested; the frame around the sand bed is drawn only, the sonar hears an open seabed |
-| `lidar_mapping` | RigidWorld + LidarScan | noise-free ranges on the closed-form hit within 1e-6 m over >= 1e6 returns; every pulse within 1 mm and 1 mrad of the rover's path at its firing time; no false hit or miss; range noise std within 1 % of 20 mm; map points <= 20 mm rms from the true surfaces; >= 98 % of the open floor mapped |
+| `lidar_mapping` | RigidWorld + LidarScan | noise-free ranges on the closed-form hit within 1e-6 m over >= 1e6 returns; every pulse within 1 mm and 1 mrad of the rover's path at its firing time; no false hit or miss; range noise std within 1 % of 20 mm; map points <= 20 mm rms from the true surfaces; >= 98 % of the open floor mapped; the range image is redrawn by thirds of a turn: 31 times in 480 frames an object is out of it for one frame, always where two thirds meet |
 | `depth_to_mesh` | CameraModel + marching cubes + SDF bake | fused surface <= 2 mm rms off the true shape, 99th percentile <= half a voxel; >= 97 % of the surface covered; baked SDF within 1.5 mm |
 | `imu_dead_reckoning` | airflow Quadrotor + SensorRig | noise-free dead reckoning within 1 mm; rms drift of 200 noisy IMUs within 20 % of the propagated covariance; final prediction within 10 % of the hover law |
 | `touch_pad` | RigidWorld + SensorRig | summed contact force within 0.5 % of the weight at rest; impulse = weight x time + momentum within 0.1 %; centre of pressure within 5 mm of the centre of mass; the load centre of every tile within 1 mm of that tile; the cord that lowers each object is drawn only |
@@ -468,6 +473,46 @@ Two narrow-phase faults behind such overlaps are fixed:
 Neither fix changed the count. The deepest events come from fast-spinning hulls,
 about 45 rad/s, or 0.19 rad per substep. A vertex that turns into the other shape
 during a substep has no contact point until the next collide.
+
+## Limits of the gear scenes
+
+These scenes have no gear joint: their wheels drive each other by contact between convex teeth.
+When only the ratio of two shafts matters, `RigidScene::set_joint_equality` ties one hinge to the
+other without teeth. It works one way: the second joint follows the first, and the first feels no
+torque from it. It ties two joints, so it cannot stand in for a differential or a planetary set,
+which tie three.
+
+The teeth are frictionless unless a scene says otherwise, so the torques are those of ideal gears.
+A real mesh loses some of its power to sliding.
+
+The limits follow from the shape of the teeth and the springs of `k = 5e5 N/m` between them:
+
+- **Speeds.** Two shafts can stand off their tooth ratio by the play cut into the flanks, the sag of
+  the flat facets under the true curve and twice the static spring travel. Over a stretch in which a
+  shaft turns by `A`, the mean ratio is off by at most twice that angle over `A`.
+- **Torques.** A facet leans off the true flank by up to half the angle between facets, so the lever
+  arm ripples by the same share. Whole teeth average out; the ends of the stretch leave at most one
+  tooth's ripple over the number of teeth that passed. Each new pair of teeth can lose the energy
+  its spring held.
+- **`differential`.** The checks compare measured turns with each other, not with the speed the motor
+  is told to run at. With one wheel held the motor runs 1 % slower than told: 0.7 % is the give of its
+  drive under the load, and 0.3 % comes from its limit of 80 N m, which cuts off torque peaks.
+- **`gear_shift`.** A sleeve needs 0.3 s to slide in. Its dogs start in the middle of the gaps and
+  may drift by half the room in that time, which is the largest speed difference allowed. A strike
+  turns that difference, or the closing speed, round at most, so its jump is at most twice as large.
+  This covers the time before the load comes on. Under load the teeth make the shafts jitter by up
+  to 0.5 rad/s for a few milliseconds; no limit is given for that.
+- **`geneva_drive`.** While the pin drives, a wheel follows `atan2(a sin t, c - a cos t)` for a crank
+  of length `a` at the distance `c`. While the disc fills a hollow, the wheel can turn by the gap
+  between them over the lever `c sin e`, where `e` is half the angle the hollow spans at the crank.
+  The disc then carries the torque `m g r` of the weight, off by what its facets rock the wheel.
+- **`pendulum_clock`.** The period is the pendulum's at its measured swing. A push at the phase `p`
+  that adds the energy `dE` shifts the phase by `dE tan p / (2 E)`, and the latest push comes 2.5 deg
+  past the middle. The energy given is contact impulse times turn, the energy lost is the friction's
+  torque times turn; both are read once a world step of 1/480 s, in which the swing's speed changes
+  by up to 0.8 %. The swing starts at 11 deg, where a separate model of two bodies with a hard
+  contact settles, within 1.5 % of energy for any rebound of the teeth. The rope is a one-way joint
+  equality; the weight's pull and inertia act on the wheel, which is exact while the rope is taut.
 
 ## Adding a scene
 
