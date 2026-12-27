@@ -54,6 +54,7 @@ fn manifolds(chambers: usize, chamber: Real, pipe: Real, throttle: Option<Thrott
         joins: vec![0; chambers],
         collector: 2.0 * total.max(2.0 * chamber),
         outlet: 1.1e-3 * bore * (chambers as Real).max(2.0).sqrt(),
+        waves: None,
     }
 }
 

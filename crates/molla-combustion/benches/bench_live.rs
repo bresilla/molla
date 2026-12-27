@@ -1,6 +1,7 @@
 //! Cost and error of engines stepped live, on one thread.
 //!
 //! The first table times calls that each advance an engine by one millisecond.
+//! Its rows "waves" take steps of 1.5 degrees with waves in the exhaust pipes.
 //! Every run is repeated from the same state: "slowest" is the largest over the
 //! steps of the fastest repetition of each step, "worst seen" the largest time
 //! of any call. The second table coarsens the internal steps, the third calls the
@@ -12,7 +13,7 @@
 
 use molla_combustion::{
     CombustionEngine, Controls, CrankCylinder, Crankshaft, EngineState, MovingMasses, Rotary,
-    Slider, layouts,
+    Slider, Waves, layouts,
 };
 use std::hint::black_box;
 
@@ -154,7 +155,9 @@ fn main() {
             ("middle", 0.5, middle),
             ("full", 1.0, full),
         ] {
-            for (steps, engine) in [("0.5", engine.clone()), ("1.5", engine.clone().live())] {
+            let live = engine.clone().live();
+            let waving = live.clone().with_waves(Waves::default());
+            for (steps, engine) in [("0.5", engine.clone()), ("1.5", live), ("waves", waving)] {
                 let [median, slowest, worst] = time_steps(&engine, throttle, speed);
                 println!(
                     "{name:<18}{mode:<8}{:>7.0}{steps:>9}{median:>9.1}{slowest:>9.1}{worst:>12.1}",

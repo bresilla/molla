@@ -6,7 +6,7 @@ use crate::harness::sheet::{Area, Axes, Sheet};
 use crate::harness::tone;
 use molla_combustion::{
     CombustionEngine, Controls, CrankCylinder, Crankshaft, EngineState, Mechanism, MovingMasses,
-    Slider, layouts,
+    Slider, Waves, layouts,
 };
 use std::f64::consts::{PI, TAU};
 
@@ -85,7 +85,7 @@ impl Unit {
             .iter()
             .map(|c| usize::from(c.bank != banks[0]))
             .collect();
-        let mut engine = CombustionEngine::petrol(crank);
+        let mut engine = CombustionEngine::petrol(crank).with_waves(Waves::default());
         if banks.len() == 2 {
             // Each bank has its own collector and tail pipe.
             engine.manifolds.joins = sides;
@@ -349,7 +349,7 @@ impl Scene for EngineLayouts {
                 cutaway::whole(canvas, &unit.engine, &unit.state, &stand);
             }
         });
-        canvas.panel(self.plots());
+        canvas.panel_with(|| self.plots());
         canvas.reserve(["9.4 times slower"]);
         canvas.text(self.pace.words());
         let rpm = self.units[5].speed * 60.0 / TAU;
@@ -367,9 +367,11 @@ impl Scene for EngineLayouts {
     fn checks(&self) -> Vec<Check> {
         let mut checks = Vec::new();
         for (unit, name) in self.units.iter().zip(NAMES) {
+            // Each bank of the cross-plane V8 fires at uneven times.
+            let repeat = if name == NAMES[2] { 8.0 } else { 1.0 };
             checks.push(Check::at_most(
                 format!("firing in the sound / turns of the shaft, {name}"),
-                unit.sound.off_beat(unit.sound.time(), 1.0),
+                unit.sound.off_beat(unit.sound.time(), 1.0, repeat),
                 1.0,
                 "%",
             ));
@@ -390,6 +392,17 @@ impl Scene for EngineLayouts {
                 "deg",
             ));
         }
+        let even = [2, 3].map(|i| {
+            self.units[i]
+                .sound
+                .evenness(self.units[i].sound.time(), 1.0)
+        });
+        checks.push(Check::at_most(
+            "likeness of one firing to the next, cross-plane / flat-plane V8",
+            even[0] / even[1],
+            0.8,
+            "",
+        ));
         let masses = MovingMasses::light(&SLIDER);
         let (r, l) = (0.5 * SLIDER.stroke, SLIDER.rod);
         let push = (masses.piston + masses.rod_centre * masses.rod) * r;

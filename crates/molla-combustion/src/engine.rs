@@ -3,6 +3,7 @@
 //! passages and stepped together over the shaft angle.
 
 use crate::burn::{Diesel, DieselBurn, Spark, ignition_delay};
+use crate::duct::{Duct, Edge, Waves};
 use crate::flow::{Passage, orifice, wrap};
 use crate::gas::{Contents, Gas, Thermo};
 use crate::mechanism::Mechanism;
@@ -73,6 +74,9 @@ pub struct Manifolds {
     pub collector: Real,
     /// Effective area of the tail pipe of each collector, m².
     pub outlet: Real,
+    /// Waves in the exhaust pipes and in a tail pipe behind each collector; `None` takes every
+    /// pipe as one volume.
+    pub waves: Option<Waves>,
 }
 
 impl Manifolds {
@@ -146,7 +150,7 @@ pub struct Volume {
 }
 
 impl Volume {
-    fn filled(gas: &Gas, share: [Real; 3], ambient: &Ambient, size: Real) -> Self {
+    pub(crate) fn filled(gas: &Gas, share: [Real; 3], ambient: &Ambient, size: Real) -> Self {
         let contents = Contents::fill(gas, share, ambient.pressure, size, ambient.temperature);
         let guess = Thermo {
             temperature: ambient.temperature,
@@ -264,7 +268,9 @@ pub struct Tally {
     pub exhaust: Real,
     /// Enthalpy of the gas lost past the seals to the crankcase.
     pub leak: Real,
+    /// Heat into the walls of the chambers, and into those of exhaust pipes with waves.
     pub wall: Real,
+    pub pipe_wall: Real,
     /// Work of the gas on the pistons or rotors.
     pub work: Real,
     pub friction: Real,
@@ -285,6 +291,7 @@ impl std::ops::Sub for Tally {
             exhaust: self.exhaust - b.exhaust,
             leak: self.leak - b.leak,
             wall: self.wall - b.wall,
+            pipe_wall: self.pipe_wall - b.pipe_wall,
             work: self.work - b.work,
             friction: self.friction - b.friction,
             fuel_mass: self.fuel_mass - b.fuel_mass,
@@ -311,6 +318,9 @@ pub struct EngineState {
     /// Length of every internal step and the flow out of all tail pipes in it, kept when this is
     /// set, for a caller that wants to hear the exhaust.
     pub record: Option<Vec<[Real; 2]>>,
+    /// Gas in the exhaust pipes and then in the tail pipes, if waves are resolved. The volumes in
+    /// `pipes` then only repeat the mean state.
+    pub ducts: Vec<Duct>,
     pub tally: Tally,
     /// The fuel is cut at the redline.
     pub cut: bool,
@@ -355,6 +365,14 @@ impl EngineState {
             })
             .collect();
         let pipe = |l: &Real| Volume::filled(gas, air, ambient, l * m.pipe_area);
+        let still = Volume::filled(gas, air, ambient, 1.0);
+        let ducts = m.waves.iter().flat_map(|w| {
+            let runners = m.pipes.iter().map(|l| (m.pipe_area, *l));
+            let tails = std::iter::repeat_n((m.outlet, w.sounding(m.outlet)), m.collectors());
+            runners
+                .chain(tails)
+                .map(|(area, l)| Duct::new(area, l, w.cell, &still))
+        });
         Self {
             angle,
             chambers,
@@ -364,6 +382,7 @@ impl EngineState {
             pipe_flow: vec![0.0; m.pipes.len()],
             tail_flow: vec![0.0; m.collectors()],
             record: None,
+            ducts: ducts.collect(),
             tally: Tally::default(),
             cut: false,
         }
@@ -373,18 +392,23 @@ impl EngineState {
         let chambers = self.chambers.iter().map(|c| &c.gas);
         chambers
             .chain([&self.intake])
-            .chain(&self.pipes)
+            .chain(self.pipes.iter().filter(|_| self.ducts.is_empty()))
             .chain(&self.collectors)
     }
 
     /// Energy held by all gas in the engine, J.
     pub fn stored(&self) -> Real {
-        self.volumes().map(|v| v.contents.energy).sum()
+        let ducts = self.ducts.iter().map(|d| d.held().energy);
+        self.volumes().map(|v| v.contents.energy).chain(ducts).sum()
     }
 
     /// Mass of all gas in the engine, kg.
     pub fn held(&self) -> Real {
-        self.volumes().map(|v| v.contents.total()).sum()
+        let ducts = self.ducts.iter().map(|d| d.held().total());
+        self.volumes()
+            .map(|v| v.contents.total())
+            .chain(ducts)
+            .sum()
     }
 }
 
@@ -399,6 +423,8 @@ struct Feed {
 struct Rates {
     chambers: Vec<Contents>,
     walls: Vec<Real>,
+    /// Heat into the pipe walls, W.
+    pipe_wall: Real,
     intake: Contents,
     pipes: Vec<Contents>,
     collectors: Vec<Contents>,
@@ -469,8 +495,12 @@ impl CombustionEngine {
             m.collector,
             m.outlet,
         ];
-        let sizes = positive.iter().chain(&m.pipes);
-        if sizes.into_iter().any(|v| !(v.is_finite() && *v > 0.0)) || self.leak < 0.0 {
+        let waves = m.waves.iter().flat_map(|w| [w.cell, w.tail, w.temperature]);
+        let mut sizes = positive
+            .into_iter()
+            .chain(m.pipes.iter().copied())
+            .chain(waves);
+        if sizes.any(|v| !(v.is_finite() && v > 0.0)) || self.leak < 0.0 {
             return Err("engine sizes, speeds and ambient air must be positive");
         }
         Ok(())
@@ -576,6 +606,13 @@ impl CombustionEngine {
         }
     }
 
+    /// The engine with waves in its exhaust pipes, which carry the pressure of one cylinder to the
+    /// others and back, and give the exhaust its tone.
+    pub fn with_waves(mut self, waves: Waves) -> Self {
+        self.manifolds.waves = Some(waves);
+        self
+    }
+
     /// Runs engine and shaft together over `dt` for a caller that steps rarely, such as a game or
     /// a robot loop. The shaft turns on after every internal step under `load`, the torque taken
     /// from it at a given speed, with `inertia` added to that of the engine. Updates `speed` and
@@ -638,7 +675,8 @@ impl CombustionEngine {
         let angle = state.angle;
         let slope = |i: usize, a: Real| self.mechanism.swept(i, a)[1] * speed;
         let sizes = |a: Real| (0..n).map(|i| self.chamber_size(i, a)).collect::<Vec<_>>();
-        let first = self.rates(state, pedal, running, speed, angle, feeds, h);
+        let mut ducts = std::mem::take(&mut state.ducts);
+        let first = self.rates(state, &ducts, pedal, running, speed, angle, feeds, h);
         let mut half = state.clone();
         half.step(
             &self.gas,
@@ -648,7 +686,7 @@ impl CombustionEngine {
             |i, s| s.chambers[i].gas.pressure() * slope(i, angle),
         );
         let middle = angle + 0.5 * turn;
-        let second = self.rates(&half, pedal, running, speed, middle, feeds, h);
+        let mut second = self.rates(&half, &ducts, pedal, running, speed, middle, feeds, h);
         let end = sizes(angle + turn);
         let mut push = 0.0;
         for i in 0..n {
@@ -662,10 +700,51 @@ impl CombustionEngine {
         state.step(&self.gas, &second, h, &end, |i, _| {
             half.chambers[i].gas.pressure() * (end[i] - before[i]) / h
         });
+        if let Some(waves) = &self.manifolds.waves {
+            self.move_waves(state, waves, &mut ducts, &mut second, h);
+        }
+        state.ducts = ducts;
         state.angle += turn;
         state.count(&self.gas, &second, h);
         self.turn_chambers(state, turn);
         push
+    }
+
+    /// Moves the gas in the pipes on by `h`, fed by the valves at the given rates, and what
+    /// goes through their other ends into and out of the collectors.
+    fn move_waves(
+        &self,
+        state: &mut EngineState,
+        waves: &Waves,
+        ducts: &mut [Duct],
+        rates: &mut Rates,
+        h: Real,
+    ) {
+        let (gas, m) = (&self.gas, &self.manifolds);
+        let still = Volume::filled(gas, [1.0, 0.0, 0.0], &self.ambient, 1.0);
+        let mut gains = vec![Contents::default(); state.collectors.len()];
+        let mut lost = 0.0;
+        let (runners, tails) = ducts.split_at_mut(m.pipes.len());
+        for (i, duct) in runners.iter_mut().enumerate() {
+            let j = m.joins[i];
+            let edges = [Edge::Flow(rates.pipes[i]), Edge::Open(&state.collectors[j])];
+            let (came, heat) = duct.advance(gas, waves, edges, h);
+            gains[j] = gains[j].plus(&came[1], -1.0 / h);
+            rates.pipe_flow[i] = -came[1].total() / h;
+            lost += heat;
+            state.pipes[i] = duct.mixed(gas);
+        }
+        for (j, duct) in tails.iter_mut().enumerate() {
+            let edges = [Edge::Open(&state.collectors[j]), Edge::Open(&still)];
+            let (came, heat) = duct.advance(gas, waves, edges, h);
+            gains[j] = gains[j].plus(&came[0], -1.0 / h);
+            rates.tail_flow[j] = Contents::default().plus(&came[1], -1.0 / h);
+            lost += heat;
+        }
+        for (v, gain) in state.collectors.iter_mut().zip(&gains) {
+            *v = v.after(gas, gain, h, v.size);
+        }
+        rates.pipe_wall = lost / h;
     }
 
     /// Moves the chamber angles on and latches what later angles refer to.
@@ -808,6 +887,7 @@ impl CombustionEngine {
     fn rates(
         &self,
         s: &EngineState,
+        ducts: &[Duct],
         pedal: Real,
         running: bool,
         speed: Real,
@@ -839,7 +919,10 @@ impl CombustionEngine {
             let local = wrap(angle - self.mechanism.fires(i), cycle);
             let areas = [&self.intake, &self.exhaust].map(|p| p.area(local, cycle));
             let into = between(&s.intake, &c.gas, areas[0]);
-            let out = between(&c.gas, &s.pipes[i], areas[1]);
+            let out = match ducts.get(i) {
+                Some(duct) => duct.through(&c.gas, areas[1]),
+                None => between(&c.gas, &s.pipes[i], areas[1]),
+            };
             intake = intake.plus(&into, -1.0);
             chambers[i] = chambers[i].plus(&into, 1.0).plus(&out, -1.0);
             pipes[i] = pipes[i].plus(&out, 1.0);
@@ -866,7 +949,7 @@ impl CombustionEngine {
             }
         }
         let mut pipe_flow = vec![0.0; n];
-        for i in 0..n {
+        for i in (0..n).filter(|_| ducts.is_empty()) {
             let j = m.joins[i];
             let out = between(&s.pipes[i], &s.collectors[j], m.pipe_area);
             pipes[i] = pipes[i].plus(&out, -1.0);
@@ -878,6 +961,9 @@ impl CombustionEngine {
             .iter()
             .zip(&mut collectors)
             .map(|(v, rate)| {
+                if !ducts.is_empty() {
+                    return Contents::default();
+                }
                 let out = between(v, &still, m.outlet);
                 *rate = rate.plus(&out, -1.0);
                 out
@@ -886,6 +972,7 @@ impl CombustionEngine {
         Rates {
             chambers,
             walls,
+            pipe_wall: 0.0,
             intake,
             pipes,
             collectors,
@@ -971,6 +1058,7 @@ impl EngineState {
         t.leak += h * rates.leak.energy;
         t.leak_mass += h * rates.leak.total();
         t.wall += h * rates.walls.iter().sum::<Real>();
+        t.pipe_wall += h * rates.pipe_wall;
         for (flow, out) in self.tail_flow.iter_mut().zip(&rates.tail_flow) {
             t.exhaust += h * out.energy;
             t.exhaust_mass += h * out.total();

@@ -90,17 +90,37 @@ impl Track {
         self.at(times).iter().map(|v| [v[0], v[1]]).collect()
     }
 
-    /// How far the frequency that is heard in the `seconds` before `end` is from the firings of
-    /// the engine in that time, in percent; not a number when too little was heard.
-    pub fn off_beat(&self, end: f64, seconds: f64) -> f64 {
+    /// How alike the sound in the `seconds` before `end` is to that one firing later, up to 1.
+    pub fn evenness(&self, end: f64, seconds: f64) -> f64 {
+        let last = self.heard.len().saturating_sub(1);
+        let fired = |t: f64| self.fired[self.heard.partition_point(|p| p.0 < t).min(last)];
+        if end <= seconds {
+            return f64::NAN;
+        }
+        let gap = seconds / (fired(end) - fired(end - seconds));
+        let count = (seconds * f64::from(RATE)) as usize;
+        let [now, later] = [gap, 0.0].map(|back| {
+            let start = end - seconds - back;
+            let times = (0..count).map(|k| start + k as f64 / f64::from(RATE));
+            self.at(times).iter().map(|v| v[2]).collect::<Vec<_>>()
+        });
+        let product = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        product(&now, &later) / (product(&now, &now) * product(&later, &later)).sqrt()
+    }
+
+    /// How far the frequency at which the sound repeats in the `seconds` before `end` is from the
+    /// firings of the engine in that time, in percent; not a number when too little was heard. The
+    /// sound repeats every `firings`: more than one when the pipes get them at uneven times.
+    pub fn off_beat(&self, end: f64, seconds: f64, firings: f64) -> f64 {
         let rate = f64::from(RATE);
         let last = self.heard.len().saturating_sub(1);
         let fired = |t: f64| {
             let k = self.heard.partition_point(|p| p.0 < t).min(last);
             self.fired.get(k).copied().unwrap_or(f64::NAN)
         };
-        let expected = (fired(end) - fired(end - seconds)) / seconds;
-        let lags = [0.3, 1.7].map(|k| (k * rate / expected) as usize);
+        let expected = (fired(end) - fired(end - seconds)) / seconds / firings;
+        let reach = if firings > 1.0 { 0.4 / firings } else { 0.7 };
+        let lags = [1.0 - reach, 1.0 + reach].map(|k| (k * rate / expected) as usize);
         let count = (seconds * rate) as usize;
         // Too little was heard to tell the beat.
         if lags[1] >= count {
@@ -152,8 +172,9 @@ mod tests {
             let flow = 0.02 + 0.01 * (TAU * 100.0 * h * i as f64).sin();
             track.push(h, 100.0, std::iter::once((flow, [0.5; 2])));
         }
-        assert!(track.off_beat(track.time(), 1.0) < 0.5);
-        assert!(track.off_beat(track.time(), 0.01).is_nan());
+        assert!(track.off_beat(track.time(), 1.0, 1.0) < 0.5);
+        assert!(track.off_beat(track.time(), 0.01, 1.0).is_nan());
+        assert!(track.evenness(track.time(), 1.0) > 0.999);
         let late = &track.heard[track.heard.len() / 2..];
         let peak = late.iter().fold(0.0_f64, |m, v| m.max(v.1[0] + v.1[1]));
         let expected = 0.01 * TAU * 100.0 / (4.0 * PI * DISTANCE);

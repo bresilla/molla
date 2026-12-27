@@ -6,7 +6,7 @@ use crate::harness::sheet::{Area, Axes, Sheet};
 use crate::harness::tone;
 use molla_combustion::{
     CombustionEngine, Controls, CrankCylinder, Crankshaft, EngineState, Mechanism, MovingMasses,
-    Slider,
+    Slider, Waves,
 };
 use std::f64::consts::{PI, TAU};
 
@@ -95,7 +95,7 @@ fn engine() -> Result<CombustionEngine> {
     )?;
     let engine = CombustionEngine {
         flywheel: 0.25,
-        ..CombustionEngine::petrol(crank)
+        ..CombustionEngine::petrol(crank).with_waves(Waves::default())
     };
     engine.validate()?;
     Ok(engine)
@@ -568,7 +568,7 @@ impl Scene for EngineCycle {
             cutaway::crank(canvas, &frame, b, parts.big_end, PAINT.crank);
             cut.piston(canvas, parts);
         });
-        canvas.panel(self.loop_plot());
+        canvas.panel_with(|| self.loop_plot());
         let speed = self.shown;
         let torque = self.brake * speed * speed;
         canvas.reserve(["9.4 times slower"]);
@@ -625,7 +625,7 @@ impl Scene for EngineCycle {
             Check::at_most("speed change within the cycles", 100.0 * n, 25.0, "%"),
             Check::at_most(
                 "firing in the sound / turns of the shaft",
-                self.sound.off_beat(self.sound.time(), 1.0),
+                self.sound.off_beat(self.sound.time(), 1.0, 1.0),
                 1.0,
                 "%",
             ),

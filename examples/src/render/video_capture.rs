@@ -1,4 +1,6 @@
+use super::exposure::Exposure;
 use eframe::{egui, egui_wgpu, wgpu};
+use std::cell::RefCell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -20,104 +22,6 @@ struct Pending {
     submission: wgpu::SubmissionIndex,
     mapped: Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
     still: Option<PathBuf>,
-    /// The picture completes its video frame, in which the last one keeps this weight.
-    last: Option<f64>,
-    /// Where the last video frame does not show through.
-    sharp: Vec<egui::Rect>,
-}
-
-/// Mean light of the pictures that make one video frame.
-struct Exposure {
-    /// Light of every pixel value, and the pixel value of every light.
-    light: [u32; 256],
-    value: Vec<u8>,
-    sum: Vec<u32>,
-    count: u32,
-    /// Light of the last video frame.
-    before: Vec<u16>,
-}
-
-impl Exposure {
-    fn new() -> Self {
-        let light: [u32; 256] = std::array::from_fn(|i| {
-            let v = i as f64 / 255.0;
-            let linear = if v <= 0.04045 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            };
-            (65535.0 * linear).round() as u32
-        });
-        let value = (0..=65535)
-            .map(|l| {
-                let next = light.partition_point(|&x| x <= l).clamp(1, 255);
-                let (a, b) = (light[next - 1], light[next]);
-                (if l.abs_diff(a) <= l.abs_diff(b) {
-                    next - 1
-                } else {
-                    next
-                }) as u8
-            })
-            .collect();
-        Self {
-            light,
-            value,
-            sum: Vec::new(),
-            count: 0,
-            before: Vec::new(),
-        }
-    }
-
-    /// Add a picture. The last one of a video frame, which comes with the weight of the frame
-    /// before, returns the mean of all. That frame does not show through where the texts are.
-    fn add(
-        &mut self,
-        picture: Vec<u8>,
-        last: Option<f64>,
-        sharp: &[egui::Rect],
-    ) -> Option<Vec<u8>> {
-        if self.count == 0 && last == Some(0.0) {
-            self.before.clear();
-            return Some(picture);
-        }
-        self.sum.resize(picture.len(), 0);
-        for (sum, v) in self.sum.iter_mut().zip(&picture) {
-            *sum += self.light[usize::from(*v)];
-        }
-        self.count += 1;
-        let weight = last? as f32;
-        let n = self.count;
-        let new: Vec<u16> = self
-            .sum
-            .iter()
-            .map(|sum| ((sum + n / 2) / n) as u16)
-            .collect();
-        self.sum.fill(0);
-        self.count = 0;
-        let mut out: Vec<u8> = if weight > 0.0 && self.before.len() == new.len() {
-            let blend = |(new, old): (&u16, &u16)| {
-                let light = (f32::from(*new) + weight * f32::from(*old)) / (1.0 + weight);
-                self.value[light.round() as usize]
-            };
-            new.iter().zip(&self.before).map(blend).collect()
-        } else {
-            new.iter()
-                .map(|light| self.value[usize::from(*light)])
-                .collect()
-        };
-        let end = |v: f32, most: u32| v.clamp(0.0, most as f32).round() as usize;
-        for area in sharp {
-            let [left, right] = [area.left(), area.right()].map(|x| end(x, WIDTH));
-            for y in end(area.top(), HEIGHT)..end(area.bottom(), HEIGHT) {
-                let row = y * WIDTH as usize;
-                for i in 4 * (row + left)..4 * (row + right) {
-                    out[i] = self.value[usize::from(new[i])];
-                }
-            }
-        }
-        self.before = new;
-        Some(out)
-    }
 }
 
 /// Thread feeding raw frames to the encoder while the next frame renders.
@@ -315,8 +219,8 @@ pub struct Capture {
     pending: Option<Pending>,
     movie: Option<Movie>,
     exposure: Exposure,
-    /// Pictures rendered, of which one or several make a video frame.
-    pictures: u64,
+    /// The last picture handed to the card.
+    latest: Option<wgpu::SubmissionIndex>,
     pub frames: u64,
 }
 
@@ -378,8 +282,9 @@ impl Capture {
         };
         let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let format = state.target_format;
-        let target = texture(1, format, 1, attachment | wgpu::TextureUsages::COPY_SRC);
         let sampled = attachment | wgpu::TextureUsages::TEXTURE_BINDING;
+        let target = texture(1, format, 1, sampled | wgpu::TextureUsages::COPY_SRC);
+        let exposure = Exposure::new(&state.device, target.size(), format);
         let resolved = texture(large, format, 1, sampled).create_view(&Default::default());
         let downsample = Downsample::new(&state.device, &resolved, format);
         let msaa = texture(large, format, 4, attachment).create_view(&Default::default());
@@ -406,24 +311,25 @@ impl Capture {
             readback,
             pending: None,
             movie: None,
-            exposure: Exposure::new(),
-            pictures: 0,
+            exposure,
+            latest: None,
             frames: 0,
         })
     }
 
     /// Render a video frame of a single picture.
     pub fn frame(&mut self, draw: impl FnMut(&mut egui::Ui), still: Option<&Path>) -> Result<()> {
-        self.expose(draw, still, Some(0.0))
+        self.expose(draw, still, Some(0.0), &Default::default())
     }
 
     /// Render one picture; all pictures up to one with `last` are averaged to one video frame,
-    /// in which the frame before keeps that weight.
+    /// in which the frame before keeps that weight, but not in the `sharp` areas that `draw` notes.
     pub fn expose(
         &mut self,
         draw: impl FnMut(&mut egui::Ui),
         still: Option<&Path>,
         last: Option<f64>,
+        sharp: &RefCell<Vec<egui::Rect>>,
     ) -> Result<()> {
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -481,7 +387,26 @@ impl Capture {
         }
         let target = self.target.create_view(&Default::default());
         self.downsample.draw(&mut commands, &target);
-        let buffer = (self.pictures % 2) as usize;
+        buffers.push(commands.finish());
+        let submission = queue.submit(buffers);
+        for id in &output.textures_delta.free {
+            renderer.free_texture(id);
+        }
+        drop(renderer);
+        self.exposure
+            .expose(device, queue, &target, last, &sharp.borrow());
+        // One picture is drawn while the next one is made, not more.
+        if let Some(before) = self.latest.replace(submission) {
+            device.poll(wgpu::PollType::Wait {
+                submission_index: Some(before),
+                timeout: Some(std::time::Duration::from_secs(30)),
+            })?;
+        }
+        if last.is_none() {
+            return Ok(());
+        }
+        let buffer = (self.frames % 2) as usize;
+        let mut commands = device.create_command_encoder(&Default::default());
         commands.copy_texture_to_buffer(
             self.target.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -494,39 +419,24 @@ impl Capture {
             },
             self.target.size(),
         );
-        buffers.push(commands.finish());
-        let submission = queue.submit(buffers);
+        let submission = queue.submit([commands.finish()]);
         let (tx, mapped) = std::sync::mpsc::sync_channel(1);
         self.readback[buffer]
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |r| {
                 let _ = tx.send(r);
             });
-        for id in &output.textures_delta.free {
-            renderer.free_texture(id);
-        }
-        drop(renderer);
         let previous = self.pending.replace(Pending {
             buffer,
             submission,
             mapped,
             still: still.map(Path::to_path_buf),
-            last,
-            sharp: Vec::new(),
         });
         if let Some(previous) = previous {
             self.deliver(previous)?;
         }
-        self.pictures += 1;
-        self.frames += u64::from(last.is_some());
+        self.frames += 1;
         Ok(())
-    }
-
-    /// Texts of the picture just rendered: the last video frame does not show through there.
-    pub fn keep_sharp(&mut self, areas: Vec<egui::Rect>) {
-        if let Some(pending) = &mut self.pending {
-            pending.sharp = areas;
-        }
     }
 
     /// Wait for one submitted frame, hand its pixels to the encoder and save its still.
@@ -541,9 +451,6 @@ impl Capture {
         let buffer = &self.readback[frame.buffer];
         let rgba = buffer.slice(..).get_mapped_range().to_vec();
         buffer.unmap();
-        let Some(rgba) = self.exposure.add(rgba, frame.last, &frame.sharp) else {
-            return Ok(());
-        };
         if let Some(path) = &frame.still {
             image::save_buffer(path, &rgba, WIDTH, HEIGHT, image::ColorType::Rgba8)?;
         }
@@ -582,40 +489,42 @@ mod tests {
 
     #[test]
     fn exposure_averages_light_and_keeps_single_pictures() {
-        let mut exposure = Exposure::new();
-        let ramp: Vec<u8> = (0..=255).collect();
-        assert_eq!(
-            exposure.add(ramp.clone(), Some(0.0), &[]),
-            Some(ramp.clone())
-        );
-        assert_eq!(exposure.add(ramp.clone(), None, &[]), None);
-        assert_eq!(exposure.add(ramp.clone(), Some(0.0), &[]), Some(ramp));
-        assert_eq!(exposure.add(vec![0, 255], None, &[]), None);
-        // Half of the light of white is the sRGB value 188.
-        assert_eq!(
-            exposure.add(vec![255, 255], Some(0.0), &[]),
-            Some(vec![188, 255])
-        );
-        // Frames that alternate come out even once each keeps the one before.
-        assert_eq!(
-            exposure.add(vec![0, 0], Some(1.0), &[]),
-            Some(vec![137, 188])
-        );
-        for picture in [255, 0, 255] {
-            assert_eq!(
-                exposure.add(vec![picture; 2], Some(1.0), &[]),
-                Some(vec![188; 2])
-            );
+        let dir = std::env::temp_dir().join(format!("molla-exposure-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let still = |i: usize| dir.join(format!("{i}.png"));
+        let mut capture = Capture::stills().unwrap();
+        let text = egui::Rect::from_min_size(egui::pos2(200.0, 100.0), egui::vec2(30.0, 10.0));
+        // Grey values of the pictures of each frame and the weight of the frame before. Half of
+        // the light of white is the sRGB value 188, a quarter of it 137.
+        let frames: [(&[u8], f64, u8); 5] = [
+            (&[200], 0.0, 200),
+            (&[0, 255], 0.0, 188),
+            (&[0], 1.0, 137),
+            (&[255], 1.0, 188),
+            (&[255, 0, 0], 0.5, 197),
+        ];
+        for (i, (pictures, weight, _)) in frames.iter().enumerate() {
+            let sharp = RefCell::new(if i == 3 { vec![text] } else { Vec::new() });
+            for (k, grey) in pictures.iter().enumerate() {
+                let fill = |ui: &mut egui::Ui| {
+                    let all = ui.max_rect().expand(50.0);
+                    let painter = ui.ctx().layer_painter(egui::LayerId::background());
+                    painter.rect_filled(all, 0.0, egui::Color32::from_gray(*grey));
+                };
+                let last = (k + 1 == pictures.len()).then_some(*weight);
+                capture.expose(fill, Some(&still(i)), last, &sharp).unwrap();
+            }
         }
-        // A text is taken from the new frame alone.
-        let mut exposure = Exposure::new();
-        let size = (4 * WIDTH * HEIGHT) as usize;
-        let text = egui::Rect::from_min_size(egui::pos2(2.0, 1.0), egui::vec2(3.0, 1.0));
-        exposure.add(vec![0; size], Some(1.0), &[]);
-        let out = exposure.add(vec![255; size], Some(1.0), &[text]).unwrap();
-        let row = 4 * WIDTH as usize;
-        assert_eq!(out.iter().filter(|v| **v == 255).count(), 12);
-        assert!(out[row + 8..row + 20].iter().all(|v| *v == 255));
+        capture.finish().unwrap();
+        for (i, (_, _, expected)) in frames.iter().enumerate() {
+            let image = image::open(still(i)).unwrap().to_rgba8();
+            assert_eq!(image.get_pixel(5, 5)[0], *expected, "frame {i}");
+            if i == 3 {
+                let white = image.pixels().filter(|p| p[0] == 255).count();
+                assert_eq!((white, image.get_pixel(205, 105)[0]), (300, 255));
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

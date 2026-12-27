@@ -164,6 +164,8 @@ pub struct Canvas {
     pub focus: Option<Vec3>,
     /// Number of what `focus` belongs to: a new one passes the camera over to it smoothly.
     pub subject: u32,
+    /// The camera stays exactly with `focus` instead of following it smoothly.
+    pub locked: bool,
     /// Camera for this frame in place of the scene view.
     pub camera: Option<Camera>,
     /// Width of a tile group (m), the same in every frame, in place of the one chosen from
@@ -184,6 +186,8 @@ pub struct Canvas {
     pub moment: Moment,
     /// Weight of the last video frame in this one.
     pub afterglow: f64,
+    /// Values and panels of an earlier moment are shown.
+    pub repeats: bool,
 }
 
 /// Place of a drawn moment among those averaged to one video frame.
@@ -246,6 +250,13 @@ impl Canvas {
         self.panels.push(panel);
     }
 
+    /// [`Self::panel`] that is only made when this picture shows a new one.
+    pub fn panel_with(&mut self, make: impl FnOnce() -> Panel) {
+        if !self.repeats {
+            self.panel(make());
+        }
+    }
+
     /// Field-by-field copy of the frame.
     pub fn duplicate(&self) -> Self {
         Self {
@@ -263,6 +274,7 @@ impl Canvas {
             panels: self.panels.clone(),
             focus: self.focus,
             subject: self.subject,
+            locked: self.locked,
             camera: self.camera,
             tile: self.tile,
             relief: self.relief,
@@ -274,6 +286,7 @@ impl Canvas {
             reserved: self.reserved.clone(),
             moment: self.moment,
             afterglow: self.afterglow,
+            repeats: self.repeats,
         }
     }
 

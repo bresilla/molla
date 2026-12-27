@@ -4,7 +4,7 @@ use super::sound::{self, Track};
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
 use crate::harness::tone;
-use molla_combustion::{CombustionEngine, Controls, EngineState, Operating, Rotary};
+use molla_combustion::{CombustionEngine, Controls, EngineState, Operating, Rotary, Waves};
 use std::f64::consts::{PI, TAU};
 
 pub const SPEC: Spec = Spec {
@@ -63,7 +63,7 @@ struct EngineRotary {
 }
 
 fn build() -> Result<Box<dyn Scene>> {
-    let engine = CombustionEngine::rotary(ROTARY);
+    let engine = CombustionEngine::rotary(ROTARY).with_waves(Waves::default());
     engine.validate()?;
     let mut state = EngineState::resting(&engine);
     let speed = CombustionEngine::from_rpm(RPM);
@@ -601,7 +601,7 @@ impl Scene for EngineRotary {
                 canvas.cuboid(Transform::from_translation(foot), half, palette::GRAPHITE);
             }
         });
-        canvas.panel(self.plot());
+        canvas.panel_with(|| self.plot());
         let torque = self.brake * self.speed * self.speed;
         canvas.reserve(["9.4 times slower"]);
         canvas.text(self.pace.words());
@@ -623,7 +623,7 @@ impl Scene for EngineRotary {
     fn checks(&self) -> Vec<Check> {
         let t = &self.state.tally;
         let turns = (self.state.angle - self.start) / TAU;
-        let energy = t.fuel + t.intake - t.exhaust - t.leak - t.wall - t.work;
+        let energy = t.fuel + t.intake - t.exhaust - t.leak - t.wall - t.pipe_wall - t.work;
         let mass = t.intake_mass + t.fuel_mass - t.exhaust_mass - t.leak_mass;
         let sizes = [-1.5 * PI, 0.0].map(|a| self.engine.mechanism.swept(0, a)[0]);
         let clearance = self.engine.clearance();
@@ -631,7 +631,7 @@ impl Scene for EngineRotary {
         vec![
             Check::at_most(
                 "firing in the sound / turns of the shaft",
-                self.sound.off_beat(self.sound.time(), 0.5),
+                self.sound.off_beat(self.sound.time(), 0.5, 1.0),
                 1.0,
                 "%",
             ),

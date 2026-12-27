@@ -3,7 +3,7 @@
 //! ```text
 //! molla-examples list [--topic T] [--names]
 //! molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget S]
-//! molla-examples record NAME --video PATH [--seconds S] [--budget S] [--zoom-out K]
+//! molla-examples record NAME --video PATH [--at S] [--seconds S] [--budget S] [--zoom-out K]
 //! molla-examples still NAME --image PATH [--at S] [--budget S] [--zoom-out K]
 //! molla-examples run NAME [ARGS...]
 //! ```
@@ -38,7 +38,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: molla-examples list [--topic T] [--names]\n       \
      molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget S]\n       \
-     molla-examples record NAME --video PATH [--seconds S] [--budget S] [--zoom-out K]\n       \
+     molla-examples record NAME --video PATH [--at S] [--seconds S] [--budget S] [--zoom-out K]\n       \
      molla-examples still NAME --image PATH [--at S] [--budget S] [--zoom-out K]\n       \
      molla-examples run NAME [ARGS...]";
 
@@ -231,6 +231,7 @@ fn record(options: &Options) -> Result<()> {
             Path::new(video),
             options.length(spec),
             options.budget(spec),
+            options.at.unwrap_or(0.0),
             options.zoom_out.unwrap_or(1.0),
         )?;
         outcome.print(entry.name());

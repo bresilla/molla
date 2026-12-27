@@ -7,7 +7,7 @@ most) at 30 frames per second, checks its own physical invariants and can record
 ```text
 molla-examples list [--topic T] [--names]
 molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget S]
-molla-examples record NAME --video PATH [--seconds S] [--budget S] [--zoom-out K]
+molla-examples record NAME --video PATH [--at S] [--seconds S] [--budget S] [--zoom-out K]
 molla-examples still NAME --image PATH [--at S] [--budget S] [--zoom-out K]
 molla-examples run NAME
 ```
