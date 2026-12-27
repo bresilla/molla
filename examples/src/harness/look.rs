@@ -180,6 +180,27 @@ pub struct Canvas {
     pub grain_heroes: Vec<Range<usize>>,
     /// Sets of value lines the panel keeps room for, whatever `hud` holds.
     pub reserved: Vec<Vec<String>>,
+    /// Which of how many averaged moments of its video frame this is.
+    pub moment: Moment,
+}
+
+/// Place of a drawn moment among those averaged to one video frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moment {
+    pub index: usize,
+    pub count: usize,
+}
+
+impl Default for Moment {
+    fn default() -> Self {
+        Self { index: 0, count: 1 }
+    }
+}
+
+impl Moment {
+    pub fn last(&self) -> bool {
+        self.index + 1 >= self.count
+    }
 }
 
 impl Canvas {
@@ -249,6 +270,7 @@ impl Canvas {
             grain_notes: self.grain_notes.clone(),
             grain_heroes: self.grain_heroes.clone(),
             reserved: self.reserved.clone(),
+            moment: self.moment,
         }
     }
 

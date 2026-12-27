@@ -89,9 +89,12 @@ impl Player {
         while self.owed >= dt {
             self.owed -= dt;
             let step = dt / self.scene.slowdown();
-            if let Err(error) = self.scene.step(step) {
-                self.error = Some(error.to_string());
-                return;
+            let moments = self.scene.moments().max(1);
+            for _ in 0..moments {
+                if let Err(error) = self.scene.step(step / moments as f64) {
+                    self.error = Some(error.to_string());
+                    return;
+                }
             }
             self.time += dt;
             self.clock += step;
