@@ -446,7 +446,9 @@ impl EngineRotary {
 
     fn plot(&self) -> Panel {
         let mut sheet = Sheet::default();
-        let area = Area(92, 60, 790, 480);
+        // The power has nothing to show before the speed-up.
+        let quick = self.pace.quick();
+        let area = Area(92, 60, 790, if quick { 480 } else { 800 });
         let axes = Axes {
             x: (-540.0, 540.0),
             y: (0.0, 60.0),
@@ -477,10 +479,17 @@ impl EngineRotary {
             sheet.text(x as usize, 70, *name, tone::INK);
         }
         sheet.text(92, 26, "pressure, bar", tone::INK);
-        sheet.text(480, 574, "shaft angle of each chamber, degrees", tone::INK);
-        let below = Area(92, 652, 790, 200);
-        let ticks = [0.0, 25.0, 50.0, 75.0, 100.0];
-        self.power.draw(&mut sheet, below, &ticks);
+        sheet.text(
+            480,
+            area.1 + area.3 + 34,
+            "shaft angle of each chamber, degrees",
+            tone::INK,
+        );
+        if quick {
+            let below = Area(92, 652, 790, 200);
+            let ticks = [0.0, 25.0, 50.0, 75.0, 100.0];
+            self.power.draw(&mut sheet, below, &ticks);
+        }
         sheet.into_panel("Pressure in the three chambers")
     }
 }
