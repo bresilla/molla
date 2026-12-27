@@ -19,6 +19,7 @@ mod field;
 mod gpu;
 mod gust;
 mod mann;
+pub mod rotor;
 mod wave;
 
 pub use field::{Wind, WindSpec};
