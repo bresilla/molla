@@ -62,6 +62,58 @@ impl ResidentImpactConstraints {
         status: &wgpu::Buffer,
         config: ImpactGpuConfig,
     ) -> Result<Self> {
+        Self::build(
+            device,
+            gram,
+            free,
+            blocks,
+            counts,
+            island_count,
+            status,
+            config,
+            false,
+        )
+    }
+
+    /// Solves position rows: nonnegative rows with a negative bias go first in every
+    /// sweep. An island that does not settle keeps its last sweep up to a gap error of
+    /// 1e-4 m and does not move above it, counted in the last lane of its diagnostics.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn for_projection(
+        device: &wgpu::Device,
+        gram: &wgpu::Buffer,
+        free: &wgpu::Buffer,
+        blocks: &wgpu::Buffer,
+        counts: &wgpu::Buffer,
+        island_count: &wgpu::Buffer,
+        status: &wgpu::Buffer,
+        config: ImpactGpuConfig,
+    ) -> Result<Self> {
+        Self::build(
+            device,
+            gram,
+            free,
+            blocks,
+            counts,
+            island_count,
+            status,
+            config,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        device: &wgpu::Device,
+        gram: &wgpu::Buffer,
+        free: &wgpu::Buffer,
+        blocks: &wgpu::Buffer,
+        counts: &wgpu::Buffer,
+        island_count: &wgpu::Buffer,
+        status: &wgpu::Buffer,
+        config: ImpactGpuConfig,
+        projection: bool,
+    ) -> Result<Self> {
         let invalid = || Error::Gpu("invalid impact capacity or buffers".into());
         let rows = u64::from(config.blocks_per_island) * 3;
         let islands = u64::from(config.island_capacity);
@@ -116,7 +168,7 @@ impl ResidentImpactConstraints {
             config.max_iterations,
             config.velocity_tolerance.to_bits(),
             scratch_stride as u32,
-            0,
+            u32::from(projection),
             0,
             0,
         ]));

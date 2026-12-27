@@ -179,7 +179,8 @@ fn predict_contacts(@builtin(global_invocation_id) id: vec3<u32>) {
     if (u.impact == 3u) {
         let onset = bitcast<u32>(predictor_delta[i]);
         if (onset > 1u || !finite(row.point.w) || row.point.w < 0.0) { atomicOr(&status, INPUT); return; }
-        predicted_contacts[i] = vec2<u32>(u32(onset != 0u && row.point.w > 0.0),bitcast<u32>(row.point.w));
+        // A new point with depth opens; every other touching point may open but not deepen.
+        predicted_contacts[i] = vec2<u32>(select(2u,1u,onset != 0u && row.point.w > 0.0),bitcast<u32>(row.point.w));
         return;
     }
     if (!finite3(row.coefficients.xyz) || !finite3(row.surface.xyz)) { atomicOr(&status, NONFINITE); return; }
@@ -268,7 +269,7 @@ fn geometry(@builtin(global_invocation_id) id: vec3<u32>) {
     if u.impact != 0u {
         directions[3u*slot] = vec4<f32>(normal,0.0);
         if u.impact == 3u {
-            free[3u*slot] = -row.point.w;
+            free[3u*slot] = select(0.0, -row.point.w, predicted_contacts[index].x == 1u);
             block_kinds[slot] = 2u;
             disk_input[slot*8u+4u] = 2u;
             return;

@@ -358,7 +358,7 @@ impl RuntimeContacts {
                 island_capacity: islands,
                 blocks_per_island: width,
                 max_iterations: 512,
-                position_tolerance: 1e-3,
+                position_tolerance: 1e-6,
             },
         )?;
         position
@@ -935,6 +935,35 @@ impl RuntimeContacts {
         self.episode_layout.record_published(scene);
         self.episode_layout_checkpoint = None;
         self.episode_checkpoint = false;
+    }
+
+    /// Position solves left without a move, summed over the island slots.
+    pub(super) fn dropped_projections(&self, engine: &Engine) -> Result<u64> {
+        let missing = || Error::Gpu("missing GPU device".into());
+        let device = engine.device().ok_or_else(missing)?;
+        let source = self.position.diagnostic_buffer();
+        let readback = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("runtime dropped projection counts"),
+                size: source.size(),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }
+        );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(source, 0, &readback, 0, source.size());
+        engine
+            .queue()
+            .ok_or_else(missing)?
+            .submit([encoder.finish()]);
+        super::map_read(device, &readback)?;
+        let count = molla_core::gpu_readback!(readback.slice(..))
+            .chunks_exact(16)
+            .map(|island| u64::from(bytemuck::pod_read_unaligned::<[u32; 4]>(island)[3]))
+            .sum();
+        readback.unmap();
+        Ok(count)
     }
 
     pub(super) fn friction_polish(&self, engine: &Engine) -> Result<FrictionPolishCounts> {

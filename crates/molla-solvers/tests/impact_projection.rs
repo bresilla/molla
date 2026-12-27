@@ -1,4 +1,4 @@
-use molla_math::{Mat3, SpatialVector, Transform, Vec3};
+use molla_math::{Mat3, Quat, SpatialVector, Transform, Vec3};
 use molla_sim::runtime::{BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry, RigidScene};
 use molla_sim::{BodyParams, ColliderMass, ContactMaterial, MassProperties};
 use molla_solvers::rigid_world::RigidWorld;
@@ -301,4 +301,140 @@ fn a_cube_striking_a_row_against_a_wall_is_pushed_back_alone() {
         deepened <= 1e-5,
         "a contact of the row deepened by {deepened} m"
     );
+}
+
+/// A ball of 1 kg and radius 0.1 m at rest contact depths in a nook of fixed faces,
+/// given as inward normals with the depth of the ball in each, moving at `velocity`.
+/// The springs are too soft to act.
+fn nook(faces: &[(Vec3, f64)], velocity: Vec3) -> (RigidScene, BodyHandle) {
+    let mut scene = RigidScene::new().unwrap();
+    scene.set_gravity(Vec3::ZERO).unwrap();
+    let ball = scene
+        .insert_body(BodyDesc {
+            velocity: SpatialVector::new(velocity, Vec3::ZERO),
+            additional_mass: Some(MassProperties {
+                mass: 1.0,
+                local_com: Vec3::ZERO,
+                inertia: Mat3::IDENTITY * 0.004,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let soft = ContactMaterial {
+        stiffness: 1e-6,
+        damping: 0.0,
+        ..Default::default()
+    };
+    let mut round = ColliderDesc::new(ColliderGeometry::Ball { radius: 0.1 });
+    round.parent = Some(ball);
+    round.mass = ColliderMass::Mass(0.0);
+    round.contact_material = soft;
+    scene.insert_collider(round).unwrap();
+    for &(normal, depth) in faces {
+        let mut wall = ColliderDesc::new(ColliderGeometry::Cuboid {
+            half_extents: Vec3::new(1.0, 0.5, 1.0),
+        });
+        let turn = Quat::from_rotation_arc(Vec3::Y, normal);
+        wall.pose = Transform::new(-normal * (0.6 - depth), turn);
+        wall.contact_material = soft;
+        scene.insert_collider(wall).unwrap();
+    }
+    (scene, ball)
+}
+
+/// Runs the nooks in worlds from `make` and returns every one in which a face is
+/// entered deeper by more than 1e-4 m or approached at more than `rest` after the first
+/// step, or the speed rises.
+fn squeezes(
+    make: impl Fn(RigidScene) -> RigidWorld,
+    look: impl Fn(&RigidWorld),
+    rest: f64,
+) -> Vec<String> {
+    let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
+    let slant = Vec3::new(0.6, 0.8, 0.0);
+    let nooks = [
+        ("slot", vec![(x, 0.004), (-x, 0.004)], -x),
+        ("slot, deeper behind", vec![(x, 0.002), (-x, 0.006)], -x),
+        (
+            "slot with a floor",
+            vec![(x, 0.004), (-x, 0.004), (y, 0.003)],
+            -x - y,
+        ),
+        (
+            "wedge",
+            vec![
+                (-x, 0.004),
+                (slant, 0.003),
+                (Vec3::new(0.6, -0.8, 0.0), 0.003),
+            ],
+            x,
+        ),
+        (
+            "corner",
+            vec![(x, 0.004), (y, 0.003), (z, 0.002)],
+            -x - y - z,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, faces, velocity) in nooks {
+        let (scene, ball) = nook(&faces, velocity);
+        let mut world = make(scene);
+        world.solver.substeps = 1;
+        for step in 0..4 {
+            world.step(1e-3).unwrap();
+            let at = world.scene.body_pose(ball).unwrap().position;
+            let end = world.scene.body_velocity(ball).unwrap().linear;
+            let speed = end.length();
+            let closing = faces
+                .iter()
+                .map(|(normal, _)| -normal.dot(end))
+                .fold(0.0, f64::max);
+            let deeper = faces
+                .iter()
+                .map(|(normal, _)| -normal.dot(at))
+                .fold(0.0, f64::max);
+            println!("{name}, step {step}: moved {at:?}, deeper {deeper:e} m, {speed:e} m/s");
+            if !(deeper <= 1e-4 && closing <= rest && speed <= velocity.length() * (1.0 + 1e-6)) {
+                wrong.push(format!(
+                    "{name}, step {step}: {deeper:e} m, {speed} m/s, closing at {closing:e}"
+                ));
+            }
+            look(&world);
+        }
+    }
+    wrong
+}
+
+#[test]
+fn a_ball_with_no_room_is_neither_pressed_deeper_nor_thrown() {
+    let wrong = squeezes(|scene| RigidWorld::from_scene(scene).unwrap(), |_| {}, 1e-6);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires real GPU"]
+fn a_ball_with_no_room_is_neither_pressed_deeper_nor_thrown_on_the_card() {
+    let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
+    let dropped = std::cell::RefCell::new(Vec::new());
+    let wrong = squeezes(
+        |scene| {
+            let capacity = molla_solvers::rigid_world::GpuContactCapacity {
+                pairs: 8,
+                contacts_per_island: 32,
+            };
+            RigidWorld::from_scene_gpu_with_contact_capacity(scene, engine.clone(), capacity)
+                .unwrap()
+        },
+        |world| {
+            let count = world.gpu_dropped_projections().unwrap().unwrap();
+            dropped.borrow_mut().push(count);
+        },
+        2e-3,
+    );
+    let dropped = dropped.into_inner();
+    println!("dropped projections: {dropped:?}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let first: Vec<_> = dropped.chunks(4).map(|steps| steps[0]).collect();
+    assert!(first[0] > 0 && first[4] == 0, "{dropped:?}");
 }

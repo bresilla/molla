@@ -765,13 +765,12 @@ fn onset_position_displacements_match_cpu_articulated_scalar_oracle() {
                 let mut constraints: Vec<_> = contacts
                     .iter()
                     .enumerate()
-                    .filter(|(i, _)| mask[*i] != 0)
                     .map(|(i, &c)| {
                         ImpactConstraint::Nonnegative(normal_row(
                             &model,
                             &state,
                             c,
-                            depths[i] as f64,
+                            if mask[i] != 0 { depths[i] as f64 } else { 0. },
                         ))
                     })
                     .collect();
@@ -807,7 +806,11 @@ fn onset_position_displacements_match_cpu_articulated_scalar_oracle() {
                 }
                 for (i, s) in snapshot[5].chunks_exact(8).take(2).enumerate() {
                     let slot = bytemuck::pod_read_unaligned::<[u32; 2]>(s);
-                    assert_eq!(slot[0] == u32::MAX, mask[i] == 0);
+                    assert_eq!(
+                        slot[0] == u32::MAX,
+                        mask == [0, 0],
+                        "row {i}, mask={mask:?}"
+                    );
                 }
             }
         }
@@ -1258,5 +1261,77 @@ fn redundant_position_rows_are_mass_scaled_and_faults_retire_displacements() {
         let empty = capture(&engine, &response, &status, &[]);
         assert_eq!(bytemuck::pod_read_unaligned::<u32>(&empty[0]), 0);
         assert!(floats(&empty[1]).iter().all(|&v| v == 0.));
+    }
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn a_new_row_with_no_room_leaves_the_touching_row_on_the_card() {
+    use molla_math::{Mat3, Transform};
+    use molla_sim::runtime::{BodyDesc, RigidScene};
+    use molla_sim::{BodyParams, MassProperties};
+    let engine = Engine::new_gpu().unwrap();
+    let device = engine.device().unwrap();
+    let queue = engine.queue().unwrap();
+    let mut scene = RigidScene::new().unwrap();
+    let body = scene
+        .insert_body(BodyDesc {
+            params: BodyParams {
+                pose: Transform::IDENTITY,
+                ..Default::default()
+            },
+            additional_mass: Some(MassProperties {
+                mass: 1.,
+                local_com: Vec3::ZERO,
+                inertia: Mat3::IDENTITY,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    scene.upload_model_to_device(device, queue).unwrap();
+    let mut state = scene.state().clone_host().unwrap();
+    state.upload_to_device(device, queue).unwrap();
+    let row = |up: f32, depth: f32| NormalContactRow {
+        point_depth: [0., 0., 0., depth],
+        normal_force: [0., up, 0., 0.],
+        coefficients: [0., 0., 0., 1.],
+        endpoints: [0, 1, u32::MAX, scene.body_index(body).unwrap().0],
+        ..Default::default()
+    };
+    for depth in [1e-5_f32, 1e-2] {
+        for new_first in [true, false] {
+            let mut rows = [row(-1., depth), row(1., 0.003)];
+            let mut onsets = [1u32, 0];
+            if !new_first {
+                rows.swap(0, 1);
+                onsets.swap(0, 1);
+            }
+            let status = buffer(device, queue, &[0; 4]);
+            let rows = buffer(device, queue, bytemuck::cast_slice(&rows));
+            let onsets = buffer(device, queue, bytemuck::cast_slice(&onsets));
+            let response = ResidentImpactPositionResponse::new(
+                &engine,
+                scene.model(),
+                &[&state],
+                &rows,
+                &[],
+                None,
+                &onsets,
+                &status,
+                ImpactPositionConfig {
+                    max_iterations: 512,
+                    position_tolerance: 1e-6,
+                    ..config(2, 2)
+                },
+            )
+            .unwrap();
+            let snapshot = capture(&engine, &response, &status, &[]);
+            assert_eq!(bytemuck::pod_read_unaligned::<u32>(&snapshot[0]), 0);
+            let moved = floats(&snapshot[1]);
+            assert!(
+                moved.iter().all(|v| v.abs() < 1e-6),
+                "depth {depth}, new row first {new_first}: moved {moved:?}"
+            );
+        }
     }
 }

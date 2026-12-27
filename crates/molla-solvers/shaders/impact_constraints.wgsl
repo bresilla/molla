@@ -1,4 +1,4 @@
-struct Params { islands: u32, blocks: u32, iterations: u32, tolerance: f32, scratch_stride: u32, pad0: u32, pad1: u32, pad2: u32 }
+struct Params { islands: u32, blocks: u32, iterations: u32, tolerance: f32, scratch_stride: u32, projection: u32, pad1: u32, pad2: u32 }
 struct Block { contact: vec4<f32>, metadata: vec4<u32> }
 struct Solution { impulse: vec4<f32>, velocity: vec4<f32>, diagnostics: vec4<u32> }
 @group(0) @binding(0) var<storage, read> gram: array<f32>;
@@ -16,6 +16,9 @@ const NONFINITE: u32 = 67108864u;
 const PSD: u32 = 134217728u;
 const CONVERGENCE: u32 = 268435456u;
 const MAX: f32 = 3.4028234e38;
+
+// Largest gap error (m) at which a projection that does not settle is still used.
+const USABLE: f32 = 1e-4;
 
 fn finite(v: f32) -> bool { return v == v && abs(v) <= MAX; }
 fn finite3(v: vec3<f32>) -> bool { return finite(v.x) && finite(v.y) && finite(v.z); }
@@ -197,7 +200,7 @@ fn solve_impacts(@builtin(global_invocation_id) id: vec3<u32>) {
     var empty: Solution;
     for (var b = 0u; b < u.blocks; b += 1u) { solutions[island*u.blocks+b] = empty; }
     if atomicLoad(&status) != 0u { return; }
-    diagnostics[island] = vec4<u32>(0u);
+    diagnostics[island] = vec4<u32>(0u,0u,0u,diagnostics[island].w);
     if island_count[0] > u.islands { fault(island, INPUT); return; }
     if island >= island_count[0] { return; }
     let count = counts[island];
@@ -265,8 +268,14 @@ fn solve_impacts(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var sweep = 0u; sweep < u.iterations; sweep += 1u) {
             iterations += 1u;
             var changed = false;
-            for (var b = 0u; b < count; b += 1u) {
+            // A projection sweeps the rows that open first and the rows that only hold last.
+            for (var turn = 0u; turn < count * (1u + u.projection); turn += 1u) {
+                let b = turn % count;
                 let block = blocks[island*u.blocks+b]; let r = 3u*b;
+                if u.projection != 0u {
+                    let opens = block.metadata.x == 2u && sread(shifted+r) < 0.0;
+                    if opens != (turn < count) { continue; }
+                }
                 let a = vec3<f32>(gram[matrix+r*stride+r], gram[matrix+r*stride+r+1u], gram[matrix+r*stride+r+2u]);
                 if block.metadata.x == 0u {
                     let old_x = vec3<f32>(sread(x+r), sread(x+r+1u), sread(x+r+2u));
@@ -357,8 +366,14 @@ fn solve_impacts(@builtin(global_invocation_id) id: vec3<u32>) {
                 else { break; }
             }
         }
-        diagnostics[island] = vec4<u32>(0u,iterations,bitcast<u32>(residual),0u);
-        if !converged { fault(island, CONVERGENCE); return; }
+        diagnostics[island] = vec4<u32>(0u,iterations,bitcast<u32>(residual),diagnostics[island].w);
+        if !converged {
+            if u.projection == 0u { fault(island, CONVERGENCE); return; }
+            if residual > USABLE {
+                diagnostics[island].w += 1u;
+                for (var i = 0u; i < n; i += 1u) { swrite(x+i, 0.0); }
+            }
+        }
         var promoted = false;
         for (var b = 0u; b < count; b += 1u) {
             if blocks[island*u.blocks+b].metadata.x == 0u && sread(modes+b) == 0.0

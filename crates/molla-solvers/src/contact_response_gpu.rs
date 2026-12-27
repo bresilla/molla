@@ -882,7 +882,12 @@ impl ResponseCore {
             )?
         };
         let solver = if impact {
-            ResponseSolver::Impacts(ResidentImpactConstraints::new(
+            let create = if position {
+                ResidentImpactConstraints::for_projection
+            } else {
+                ResidentImpactConstraints::new
+            };
+            ResponseSolver::Impacts(create(
                 device,
                 &gram,
                 &free,

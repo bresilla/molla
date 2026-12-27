@@ -139,7 +139,9 @@ The new points come first in the sweep and the touching ones after them. When
 there is no room, a new point's push and a touching point's hold contradict
 each other. A small conflict stalls below `1e-4` and is kept: the touching
 point holds and the rest of the depth stays with the new point's spring. A
-larger one fails to converge and the substep takes the path below.
+larger one fails to converge and the substep takes the path below. The GPU
+keeps the impact in that case and leaves the bodies where they are;
+`RigidWorld::gpu_dropped_projections()` counts it.
 
 ### Momentum over the projection
 
@@ -242,8 +244,6 @@ What is left:
 - The GPU impact step (`shaders/impact_episodes.wgsl`, `classify`) still
   starts impacts per pair: a pair that already touches meets no impact at
   a new point, which then lands on the contact spring alone.
-- The GPU position projection takes the new points alone, so it can press a
-  new point's depth into the contacts beside it.
 - On the GPU a separating point of an onset pair carries no friction: the
   impact's active set (`shaders/contact_response.wgsl`) keeps only points
   that approach or rest, so a separating point takes neither normal impulse

@@ -120,7 +120,7 @@ fn select_onsets(@builtin(global_invocation_id) id: vec3<u32>) {
     let onset = onsets[i];
     var approach = 1u;
     if (u.predicted_selection != 0u) { approach = predicted_contacts[i].x; }
-    if (onset > 1u || approach > 1u) { atomicOr(&status, INPUT); return; }
+    if (onset > 1u || approach > 2u) { atomicOr(&status, INPUT); return; }
     if (rows[i].coefficients.w == 0.0) {
         if (onset != 0u || (u.predicted_selection != 0u && approach != 0u)) { atomicOr(&status, INPUT); }
         return;
@@ -129,7 +129,7 @@ fn select_onsets(@builtin(global_invocation_id) id: vec3<u32>) {
     let first = min(owner(rows[i].endpoints.z), owner(rows[i].endpoints.w));
     if (first == NONE) { atomicOr(&status, INPUT); return; }
     let r = root(first);
-    if (r != NONE) { atomicOr(&selected[r], onset | (approach << 1u)); }
+    if (r != NONE) { atomicOr(&selected[r], onset | ((approach & 1u) << 1u)); }
 }
 
 @compute @workgroup_size(64)
