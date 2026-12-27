@@ -266,6 +266,22 @@ No step failed. The worst stretch rises with splitting because the steps
 it splits are those of the impact, now solved in halves: the first 0.5 s
 at 480 steps a second reach 5.21%, with no step stopped or split.
 
+**A silk sheet landing on the floor.** A 1.8 m sheet of 58 g/m² with a
+thread stiffness of 160 N/m slides off a ball of 0.4 m radius, 120 steps a
+second. Three runs that had stopped at 1.61 to 1.64 s with a false crossing
+at shared corners now go on:
+
+| nodes | `newton_tol` | old stop | now | worst thread stretch to 1.3 s | after the landing |
+|---|---|---|---|---|---|
+| 21 by 21 | 1e-2 | 1.61 s | through 4 s | under 1.9% | 3.44% |
+| 21 by 21 | 1e-3 | 1.64 s | through 4 s | under 1.9% | 4.34% |
+| 41 by 41 | 1e-2 | 1.62 s | ended by hand at 1.7 s | 1.84% | 6.20% |
+
+A pull runs through these threads at 52 m/s and the fastest node moves at
+3.8 m/s, so a landing can stretch a thread by up to about 7%. The 6.20% is
+not shown to be real: it sits in single sharp folds, 4 of 3280 threads are
+over 3%, and it grew with the finer mesh. A third mesh has not been run.
+
 **ZOZO's `ppf-contact-solver`** handles the same questions differently.
 It projects every element Hessian (`eiganalysis-eps` 1e-2 guards the
 eigen-analysis when singular values are close), and has no residual
