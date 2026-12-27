@@ -2,11 +2,9 @@
 
 use crate::battery::{Battery, BatteryState, Demand, Limits};
 use crate::inverter::Inverter;
-use crate::motor::{Aim, Motor, warm};
+use crate::machine::{Core, MachineState, STEP, Supply};
+use crate::motor::{Aim, Motor};
 use molla_math::Real;
-
-/// Longest internal step, s.
-const STEP: Real = 1e-3;
 
 /// Time in which the motor makes up for a gap between capacitor and battery, s.
 const REFILL: Real = 5e-3;
@@ -52,6 +50,26 @@ pub struct DriveState {
     pub torque: Real,
     pub tally: DriveTally,
     limits: Limits,
+}
+
+impl DriveState {
+    fn machine(&self) -> MachineState {
+        MachineState {
+            flux: self.flux,
+            angle: self.angle,
+            warmth: self.warmth,
+            coolant: self.battery.coolant,
+            torque: self.torque,
+            tally: self.tally,
+        }
+    }
+
+    fn supply(&self) -> Supply {
+        Supply {
+            voltage: self.link,
+            power: self.limits.power,
+        }
+    }
 }
 
 /// Mean shaft torque of a step.
@@ -121,76 +139,37 @@ impl ElectricDrive {
             + self.motor.field_energy(state.flux)
     }
 
-    /// Torque that the battery can feed or take at a speed.
-    fn affordable(&self, state: &DriveState, speed: Real, wanted: Real) -> Real {
-        let [into, out] = state.limits.power;
-        let current = self.motor.flux.current(state.flux);
-        let peak = current[0].hypot(current[1]);
-        let inverter: Real = self.inverter.losses(state.link, peak).iter().sum();
-        let copper = 1.5 * self.motor.resistance_at(state.warmth[0]) * peak * peak;
-        // Once the battery is at its limit the voltage of the capacitor parts from it; the motor
-        // then gives way until they meet again.
+    fn core(&self) -> Core<'_> {
+        Core {
+            inverter: &self.inverter,
+            motor: &self.motor,
+            aim: &self.aim,
+            response: self.response,
+            crawl: self.crawl,
+        }
+    }
+
+    /// Power that the capacitor needs. Once the battery is at its limit the voltage of the
+    /// capacitor parts from it; the motor then gives way until they meet again.
+    fn refill(&self, state: &DriveState) -> Real {
         let rest: Real = state.battery.groups.iter().sum();
-        let refill = 0.5 * self.inverter.capacitor * (rest * rest - state.link.powi(2)) / REFILL;
-        let lost = inverter + copper + refill;
-        let turn = speed.abs().max(1.0);
-        // A reserve of two percent keeps the capacitor from having to help out for long.
-        let most = ((0.98 * out - lost) / turn).max(0.0);
-        let least = ((0.98 * into - lost) / turn).min(0.0);
-        // The iron helps to brake, so its loss never reaches the battery.
-        wanted.clamp(least, most)
-    }
-
-    /// Share of the braking torque that is left near standstill.
-    fn fade(&self, speed: Real) -> Real {
-        (speed.abs() / self.crawl).min(1.0)
-    }
-
-    /// Torque of the field that is asked of the motor for a pedal: braking works against the
-    /// motion and fades out near standstill, driving fades out at the highest speed, and the
-    /// battery has to go along.
-    fn allowed(&self, state: &DriveState, speed: Real, pedal: Real) -> Real {
-        let fastest = self.motor.fastest;
-        let mut wanted = pedal * self.aim.strongest();
-        if pedal < 0.0 {
-            wanted *= speed.signum() * self.fade(speed);
-        }
-        if wanted * speed > 0.0 {
-            wanted *= ((fastest - speed.abs()) / (0.03 * fastest)).clamp(0.0, 1.0);
-        }
-        self.affordable(state, speed, wanted)
+        0.5 * self.inverter.capacitor * (rest * rest - state.link.powi(2)) / REFILL
     }
 
     /// Torque of the field at full braking and at full drive that motor, voltage, battery and
     /// temperature allow at a speed, N m. Braking works against the motion.
     pub fn range(&self, state: &DriveState, speed: Real) -> [Real; 2] {
-        let motor = &self.motor;
-        let (reach, r) = (
-            Inverter::reach(state.link),
-            motor.resistance_at(state.warmth[0]),
-        );
-        [-1.0, 1.0].map(|pedal| {
-            let wanted = self.allowed(state, speed, pedal);
-            motor.torque(self.aim.flux(motor, wanted, speed, reach, r))
-        })
+        let refill = self.refill(state);
+        self.core()
+            .range(&state.machine(), state.supply(), refill, speed)
     }
 
     /// Shares a braking torque on the shaft, given as a positive value: as much as possible goes
     /// through the motor back into the battery, the rest to the friction brakes.
     pub fn split_braking(&self, state: &DriveState, speed: Real, wanted: Real) -> BrakeSplit {
-        let most = self.range(state, speed)[0].abs();
-        let lost: Real = self.motor.losses(state.flux, speed).iter().sum();
-        let field = (wanted - lost.abs()).max(0.0);
-        let given = field.min(most);
-        let full = self.aim.strongest() * self.fade(speed);
-        BrakeSplit {
-            pedal: if full > 0.0 {
-                -(given / full).min(1.0)
-            } else {
-                0.0
-            },
-            rest: field - given,
-        }
+        let refill = self.refill(state);
+        self.core()
+            .split_braking(&state.machine(), state.supply(), refill, speed, wanted)
     }
 
     /// Runs the drive over `dt` at a shaft speed. The pedal goes from -1, full braking by the
@@ -209,52 +188,16 @@ impl ElectricDrive {
     }
 
     fn part(&self, state: &mut DriveState, pedal: Real, speed: Real, h: Real) -> Real {
-        let motor = &self.motor;
-        let resistance = motor.resistance_at(state.warmth[0]);
-        let wanted = self.allowed(state, speed, pedal);
-        let reach = Inverter::reach(state.link);
-        let target = (self.aim).flux(motor, wanted, speed, reach, resistance);
-
-        // The flux nears its aim along an exponential; loss and torque are integrated along it.
-        let start = state.flux;
-        let at = |t: Real| {
-            let left = (-t / self.response).exp();
-            [0, 1].map(|i| target[i] + left * (start[i] - target[i]))
-        };
-        let (mut square, mut torque) = (0.0, 0.0);
-        for (t, weight) in [(0.0, 1.0 / 6.0), (0.5 * h, 4.0 / 6.0), (h, 1.0 / 6.0)] {
-            let flux = at(t);
-            let current = motor.flux.current(flux);
-            square += weight * (current[0].powi(2) + current[1].powi(2));
-            torque += weight * motor.torque(flux);
-        }
-        state.flux = at(h);
-        state.torque = motor.torque(state.flux);
-        let field = motor.field_energy(state.flux) - motor.field_energy(start);
-        let copper = 1.5 * resistance * square * h;
-        let [iron, drag] = motor.losses(at(0.5 * h), speed);
-        let shaft = torque - iron - drag;
-
-        let taken = torque * speed * h + copper + field;
-        let lost: Real = self.inverter.losses(state.link, square.sqrt()).iter().sum();
-        self.feed(state, taken + lost * h, h);
-        let t = &mut state.tally;
-        t.inverter += lost * h;
-        t.copper += copper;
-        t.iron += iron * speed * h;
-        t.drag += drag * speed * h;
-        t.driven += (shaft * speed * h).max(0.0);
-        t.regained -= (shaft * speed * h).min(0.0);
-        let made = [copper, (iron + drag) * speed * h];
-        warm(
-            &motor.heat,
-            &mut state.warmth,
-            state.battery.coolant,
-            made,
-            h,
-        );
-        state.angle += motor.pairs as Real * speed * h;
-        shaft
+        let (supply, refill) = (state.supply(), self.refill(state));
+        let mut machine = state.machine();
+        let step = (self.core()).turn(&mut machine, supply, refill, pedal, speed, h);
+        state.flux = machine.flux;
+        state.angle = machine.angle;
+        state.warmth = machine.warmth;
+        state.torque = machine.torque;
+        state.tally = machine.tally;
+        self.feed(state, step.power * h, h);
+        step.torque
     }
 
     /// Takes energy from the capacitor. It lies across the battery, so the current of the battery
