@@ -5,7 +5,9 @@ use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
 use crate::harness::tone;
 use crate::render::draw::Camera;
-use molla_combustion::{CombustionEngine, Crankshaft, EngineState, MovingMasses, Slider, layouts};
+use molla_combustion::{
+    CombustionEngine, Crankshaft, EngineState, MovingMasses, Slider, Waves, layouts,
+};
 use molla_vehicle::{
     Clutch, Coupling, DiffNode, Differential, Driveline, DrivelineState, EngineRun, Gear, Gearbox,
     Pto, PtoDrive, WheelShaft,
@@ -15,8 +17,8 @@ use std::f64::consts::{PI, TAU};
 
 pub const SPEC: Spec = Spec {
     name: "diesel_pto",
-    about: "A governed diesel engine, slow at first and then at real speed, drives a shredder over its PTO shaft.",
-    look_for: "each thicker block pulls the engine speed down a little and the governor answers with more fuel; the last block needs more torque than the engine has, so it is dragged down and stalls. The chips are drawn: as many as the cut volume gives, on a free flight to a heap; they do not act on the machine.",
+    about: "A governed diesel drives a shredder over its PTO shaft, slow first, then at real speed.",
+    look_for: "in the slow part the curves show how the cylinders fire in turn; each thicker block pulls the engine speed down a little and the governor answers with more fuel; the last block needs more torque than the engine has, so it is dragged down and stalls. The chips are drawn: as many as the cut volume gives, on a free flight to a heap; they do not act on the machine.",
     view: View::Fixed(WIDE),
     seconds: 28.4,
     limits: Limits::DEFAULT,
@@ -90,6 +92,8 @@ struct DieselPto {
     shaft: f64,
     /// Seconds of film, engine speed in rpm, fuel per injection in mg, load at the crank in N m.
     log: Vec<[f64; 4]>,
+    /// Shaft angle within two turns, and the pressure in the first four cylinders in bar.
+    firing: Vec<(f64, [f64; 4])>,
     /// Sums of engine speed, fuel, crank torque, geared load and samples within each block.
     blocks: [[f64; 5]; 4],
     begun: f64,
@@ -108,7 +112,7 @@ pub fn engine() -> Result<CombustionEngine> {
     };
     let cylinders = layouts::inline_four(0.127);
     let crank = Crankshaft::new(slider, MovingMasses::heavy(&slider), cylinders)?;
-    let engine = CombustionEngine::diesel(crank);
+    let engine = CombustionEngine::diesel(crank).with_waves(Waves::default());
     engine.validate()?;
     Ok(engine)
 }
@@ -157,6 +161,7 @@ fn build() -> Result<Box<dyn Scene>> {
         angle: 0.0,
         shaft: 0.0,
         log: Vec::new(),
+        firing: Vec::new(),
         blocks: [[0.0; 5]; 4],
         begun: 0.0,
         chips: Vec::new(),
@@ -224,6 +229,7 @@ impl DieselPto {
     fn plots(&self) -> Panel {
         let mut sheet = Sheet::default();
         let last = self.pace.film();
+        let slow = !self.pace.quick();
         let plots = [
             (
                 "engine speed, rpm",
@@ -247,7 +253,9 @@ impl DieselPto {
                 palette::AMBER,
             ),
         ];
-        for (k, (name, column, top, ticks, colour)) in plots.into_iter().enumerate() {
+        for (k, (name, column, top, ticks, colour)) in
+            plots.into_iter().enumerate().take(if slow { 1 } else { 3 })
+        {
             let area = Area(92, 46 + 300 * k, 790, 216);
             let axes = Axes {
                 x: (0.0, SPEC.seconds),
@@ -264,8 +272,59 @@ impl DieselPto {
             }
             sheet.text(area.0, area.1 - 30, name, tone::INK);
         }
-        sheet.text(700, 890, "seconds of film", tone::INK);
-        sheet.into_panel("The governor at work")
+        if slow {
+            self.plot_cylinders(&mut sheet);
+            sheet.text(700, 294, "seconds of film", tone::INK);
+        } else {
+            sheet.text(700, 890, "seconds of film", tone::INK);
+        }
+        sheet.into_panel(if slow {
+            "Inside the engine"
+        } else {
+            "The governor at work"
+        })
+    }
+
+    fn trace_cylinders(&mut self) -> Result<()> {
+        let gas = self.gas()?;
+        let bar = |i: usize| gas.chambers.get(i).map_or(0.0, |c| 1e-5 * c.gas.pressure());
+        let point = (gas.angle, [0, 1, 2, 3].map(bar));
+        self.firing.push(point);
+        self.firing.retain(|p| p.0 > point.0 - 1.95 * TAU);
+        Ok(())
+    }
+
+    /// Pressure in the cylinders over two turns of the shaft.
+    fn plot_cylinders(&self, sheet: &mut Sheet) {
+        let area = Area(92, 396, 790, 466);
+        let axes = Axes {
+            x: (0.0, 2.0),
+            y: (0.0, 120.0),
+            x_ticks: &[0.0, 0.5, 1.0, 1.5, 2.0],
+            y_ticks: &[0.0, 40.0, 80.0, 120.0],
+        };
+        let map = sheet.axes(area, &axes);
+        let turn = |p: &(f64, [f64; 4])| (p.0 / TAU).rem_euclid(2.0);
+        let runs = self.firing.chunk_by(|a, b| turn(a) < turn(b));
+        for run in runs {
+            for (i, colour) in COLOURS.into_iter().enumerate() {
+                let line = run.iter().map(|p| (turn(p), p.1[i]));
+                sheet.curve(area, &map, line, 3.0, colour);
+            }
+        }
+        if let Some(p) = self.firing.last() {
+            for (i, colour) in COLOURS.into_iter().enumerate() {
+                let at = map(turn(p), p.1[i]);
+                sheet.line(area, at, at, 12.0, colour);
+            }
+        }
+        sheet.text(
+            area.0,
+            area.1 - 30,
+            "pressure in each cylinder, bar",
+            tone::INK,
+        );
+        sheet.text(700, 890, "turns of the shaft", tone::INK);
     }
 
     /// New chips for the volume cut so far, on their way over the drum.
@@ -428,7 +487,8 @@ impl Scene for DieselPto {
     fn step(&mut self, dt: f64) -> Result<()> {
         let index = self.world.scene.body_index(self.drum).map(|i| i.index());
         let drum = index.ok_or("the drum is missing")?;
-        let steps = (dt / STEP).ceil().max(1.0);
+        let slow = !self.pace.quick();
+        let steps = (dt / STEP).ceil().max(if slow { 4.0 } else { 1.0 });
         let h = dt / steps;
         let mut crank = 0.0;
         let mut geared = 0.0;
@@ -474,6 +534,9 @@ impl Scene for DieselPto {
             }
             self.fly(h);
             self.time += h;
+            if slow {
+                self.trace_cylinders()?;
+            }
         }
         let (rpm, fuel) = (self.rpm(), self.fuel());
         self.load += (geared - self.load) * (1.0 - (-dt / 0.04).exp());
@@ -551,7 +614,7 @@ impl Scene for DieselPto {
             self.draw_shaft(canvas, gas.angle);
             self.draw_shredder(canvas);
         });
-        canvas.panel(self.plots());
+        canvas.panel_with(|| self.plots());
         canvas.reserve(["9.4 times slower"]);
         canvas.text(self.pace.words());
         let load = block(self.belt).map(|(i, _)| 100.0 * HEIGHTS[i]);
@@ -590,7 +653,7 @@ impl Scene for DieselPto {
         let runs = [mean(0), mean(1), mean(2)];
         let mut checks = vec![Check::at_most(
             "firing in the sound / turns of the shaft, block 3",
-            self.sound.off_beat(self.heavy, 0.5),
+            self.sound.off_beat(self.heavy, 0.5, 1.0),
             1.0,
             "%",
         )];
@@ -642,7 +705,9 @@ impl Scene for DieselPto {
             let t = &gas.tally;
             let kept = gas.stored() - self.begun;
             100.0
-                * ((t.fuel + t.intake - t.exhaust - t.leak - t.wall - t.work - kept) / t.fuel).abs()
+                * ((t.fuel + t.intake - t.exhaust - t.leak - t.wall - t.pipe_wall - t.work - kept)
+                    / t.fuel)
+                    .abs()
         });
         let made = self.chips.len() as f64 * CHIP.element_product();
         checks.push(Check::at_most(

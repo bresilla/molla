@@ -6,7 +6,7 @@ use crate::harness::sheet::{Area, Axes, Sheet};
 use crate::harness::tone;
 use crate::vehicles::car_slalom::{car_driveline, car_spec, gear_name};
 use molla_combustion::{
-    CombustionEngine, Crankshaft, EngineState, MovingMasses, Slider, Tally, layouts,
+    CombustionEngine, Crankshaft, EngineState, MovingMasses, Slider, Tally, Waves, layouts,
 };
 use molla_solvers::vehicle::VehicleInput;
 use molla_vehicle::{Driveline, EngineRun, Gear, MagicFormula, MfCoefficients, TireModel};
@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 pub const SPEC: Spec = Spec {
     name: "fuel_to_wheels",
-    about: "A car drives off and changes up through its gears; its four-cylinder petrol engine is simulated from the burning gas.",
+    about: "A car drives off through its gears; its engine is simulated from the burning gas.",
     look_for: "the car has no body, so its parts are seen turning: beside it the power is shown at every station from the fuel to the road, each bar shorter than the one before; below, where all the fuel energy went: about a quarter ends up in the motion of the car, at higher speed ever more goes into the air, and most leaves through the exhaust and the cylinder walls.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 5.7, YAW, PITCH)),
     seconds: 14.0,
@@ -24,6 +24,9 @@ pub const SPEC: Spec = Spec {
     build,
 };
 
+/// Aim of the camera along the car and above the ground, and its distance, m.
+const CLOSE: [f64; 3] = [0.4, 0.66, 4.9];
+const WIDE: [f64; 3] = [0.10, 0.55, 5.9];
 const YAW: f64 = 2.25;
 const PITCH: f64 = 0.52;
 /// Longest step of the bodies, s.
@@ -49,6 +52,19 @@ const SHARES: [(&str, Color32); 8] = [
 /// Drag coefficient times front area, the average of compact cars, m2.
 const DRAG_AREA: f64 = 0.70;
 const AIR_DENSITY: f64 = 1.2;
+
+/// Dashes on both sides of the car, which show by passing how fast it drives.
+fn draw_road(canvas: &mut Canvas, x: f64) {
+    const EACH: f64 = 4.0;
+    let near = (x / EACH).round() as i64;
+    for i in near - 12..near + 9 {
+        let colour = [palette::CORAL, palette::VIOLET][i.rem_euclid(2) as usize];
+        for side in [-1.45, 1.45] {
+            let ends = [0.0, 1.6].map(|d| Vec3::new(EACH * i as f64 + d, 0.0, side));
+            car::paint_line(canvas, &ends, 0.16, colour);
+        }
+    }
+}
 
 /// Energy that passed each shaft since the start, J.
 #[derive(Clone, Copy, Default)]
@@ -154,7 +170,9 @@ fn build() -> Result<Box<dyn Scene>> {
     let cylinders = layouts::inline_four(0.096);
     let crank = Crankshaft::new(slider, MovingMasses::light(&slider), cylinders)?;
     let line = Driveline {
-        engine: CombustionEngine::petrol(crank).into(),
+        engine: CombustionEngine::petrol(crank)
+            .with_waves(Waves::default())
+            .into(),
         ..car_driveline()
     };
     let mut world = RigidWorld::new()?;
@@ -227,7 +245,8 @@ impl FuelToWheels {
         0.5 * self.car.spec.total_mass() * v * v
     }
 
-    /// Fuel energy, work on the pistons, friction, exhaust and walls since the start.
+    /// Fuel energy, work on the pistons, friction, exhaust with the heat its pipes gave off, and
+    /// cylinder walls since the start.
     fn gas_shares(&self) -> [f64; 5] {
         let Ok(gas) = self.gas() else {
             return [f64::NAN; 5];
@@ -237,7 +256,7 @@ impl FuelToWheels {
             t.fuel,
             t.work,
             t.friction,
-            t.exhaust - t.intake + t.leak,
+            t.exhaust - t.intake + t.leak + t.pipe_wall,
             t.wall,
         ]
     }
@@ -569,14 +588,24 @@ impl Scene for FuelToWheels {
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::VEHICLE);
         let pose = self.car.pose(&self.world);
-        canvas.focus = Some((pose.position + pose.rotation * Vec3::X * 0.1).with_y(0.55));
+        // Close at the engine first, then back until the whole car is in the picture.
+        let u = ((self.time - 2.5) / 2.0).clamp(0.0, 1.0);
+        let away = u * u * (3.0 - 2.0 * u);
+        let along = CLOSE[0] + away * (WIDE[0] - CLOSE[0]);
+        let high = CLOSE[1] + away * (WIDE[1] - CLOSE[1]);
+        let middle = pose.position + pose.rotation * Vec3::X * along;
+        canvas.focus = Some(middle.with_y(high));
+        canvas.locked = true;
+        let distance = CLOSE[2] * (WIDE[2] / CLOSE[2]).powf(away);
+        canvas.camera = Some(camera([0.0; 3], distance, YAW, PITCH));
+        draw_road(canvas, pose.position.x);
         canvas.hero(|canvas| {
             self.car.draw_wheels(&self.world, canvas);
             self.draw_frame(canvas, &pose);
             self.draw_power(canvas, &pose);
             self.draw_spokes(canvas);
         });
-        canvas.panel(self.plots());
+        canvas.panel_with(|| self.plots());
         canvas.text("real speed");
         let v = self.car.velocity(&self.world).linear.with_y(0.0).length();
         let gear = self.car.vehicle.powertrain.as_ref().map(|p| p.state.gear);
@@ -608,7 +637,7 @@ impl Scene for FuelToWheels {
         vec![
             Check::at_most(
                 "firing in the sound / turns of the shaft",
-                self.sound.off_beat(self.sound.time(), 0.2),
+                self.sound.off_beat(self.sound.time(), 0.2, 1.0),
                 1.0,
                 "%",
             ),
@@ -661,6 +690,89 @@ mod tests {
     }
 
     /// Prints the cost of the car per call, on the thread that steps it:
+    /// `cargo test --release -p molla-examples draw_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn draw_cost() {
+        use crate::engines::{diesel_pto, engine_layouts};
+        use crate::harness::framing::Subject;
+        for spec in [&SPEC, &diesel_pto::SPEC, &engine_layouts::SPEC] {
+            let mut scene = (spec.build)().unwrap();
+            for _ in 0..10 {
+                scene.step(1.0 / 30.0 / scene.slowdown()).unwrap();
+            }
+            let time = |work: &mut dyn FnMut()| {
+                let start = std::time::Instant::now();
+                (0..20).for_each(|_| work());
+                50.0 * start.elapsed().as_secs_f64()
+            };
+            let draw = |repeats: bool| {
+                let mut canvas = Canvas {
+                    repeats,
+                    ..Default::default()
+                };
+                scene.draw(&mut canvas);
+                canvas
+            };
+            let canvas = draw(false);
+            let mut camera = canvas.camera.unwrap_or(spec.view.at(0.0));
+            camera.target = canvas.focus.unwrap_or(camera.target);
+            let frame = || {
+                (
+                    Subject::of(&camera, &canvas),
+                    Subject::hero(&camera, &canvas),
+                )
+            };
+            println!(
+                "{}: {} triangles, draw {:.1} ms, without panel {:.1} ms, framing {:.1} ms",
+                spec.name,
+                canvas.triangles.len(),
+                time(&mut || drop(draw(false))),
+                time(&mut || drop(draw(true))),
+                time(&mut || drop(frame()))
+            );
+        }
+    }
+
+    /// `cargo test --release -p molla-examples shown_numbers -- --ignored --nocapture`
+    #[test]
+    #[ignore = "prints what the engine films show"]
+    fn shown_numbers() {
+        use crate::engines::{diesel_pto, engine_cycle, engine_layouts, engine_rotary};
+        for spec in [
+            &engine_cycle::SPEC,
+            &engine_rotary::SPEC,
+            &engine_layouts::SPEC,
+            &diesel_pto::SPEC,
+        ] {
+            let mut scene = (spec.build)().unwrap();
+            for frame in 0..(30.0 * spec.seconds) as usize {
+                if frame % 120 == 60 {
+                    let mut canvas = Canvas::default();
+                    scene.draw(&mut canvas);
+                    let labels = canvas.panels.iter().flat_map(|p| p.labels.iter());
+                    let words: Vec<_> = labels
+                        .map(|l| l.text.as_str())
+                        .chain(canvas.hud.iter().map(String::as_str))
+                        .filter(|t| t.len() > 5 && t.contains(|c: char| c.is_ascii_digit()))
+                        .collect();
+                    println!(
+                        "{} {:4.1}: {}",
+                        spec.name,
+                        frame as f64 / 30.0,
+                        words.join(" | ")
+                    );
+                }
+                let moments = scene.moments().max(1);
+                for _ in 0..moments {
+                    scene
+                        .step(1.0 / 30.0 / scene.slowdown() / moments as f64)
+                        .unwrap();
+                }
+            }
+        }
+    }
+
     /// `cargo test --release -p molla-examples live_cost -- --ignored --nocapture`
     #[test]
     #[ignore = "a measurement, not a check"]
