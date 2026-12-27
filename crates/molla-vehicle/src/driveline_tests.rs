@@ -957,7 +957,8 @@ fn pto_step_is_the_backward_euler_step_of_crank_and_shaft() {
         let crank = curve(&line).torque(start, 1.0);
         line.step(&mut state, 1.0, &wheels, Some(drive), dt, &mut [0.0; 2]);
         let engagement = engagement.min(1.0);
-        let (k, r, eta) = (engagement * p.stiffness, p.ratio, p.efficiency);
+        let (k, r) = (engagement * p.stiffness, p.ratio);
+        let eta = p.efficiency.powf((start - r * spin).signum());
         let a = [
             [je + dt * k, -dt * k * r],
             [-dt * r * eta * k, jp + dt * r * r * eta * k],
@@ -982,6 +983,35 @@ fn pto_step_is_the_backward_euler_step_of_crank_and_shaft() {
         );
         assert!((state.engine_speed - end).abs() < 1e-9 * start);
         assert!((state.pto_torque - r * eta * clutch).abs() < 1e-9 * clutch.abs());
+    }
+}
+
+#[test]
+fn pto_holds_without_loss_and_loses_in_both_directions() {
+    let p = pto_spec();
+    let line = with_pto(driveline(DiffNode::axle(Differential::Open, 0, 1)), p);
+    let wheels = [shaft(0.0, 1.0, 0.0); 2];
+    let turn = |spin: Real, slip: Real| {
+        let mut state = DrivelineState::idling(&line.engine, Gear::Neutral, false);
+        state.engine_speed = p.ratio * spin + slip;
+        let before = state.engine_speed;
+        let drive = PtoDrive {
+            engagement: 1.0,
+            shaft: shaft(spin, 1e9, 0.0),
+        };
+        let (dt, crank) = (1e-6, curve(&line).torque(before, 1.0));
+        let je = curve(&line).inertia;
+        line.step(&mut state, 1.0, &wheels, Some(drive), dt, &mut [0.0; 2]);
+        let taken = crank - je * (state.engine_speed - before) / dt;
+        state.pto_torque / (p.ratio * taken)
+    };
+    for (spin, slip, share) in [
+        (60.0, 5.0, p.efficiency),
+        (60.0, -5.0, 1.0 / p.efficiency),
+        (0.0, 5.0, 1.0),
+    ] {
+        let got = turn(spin, slip);
+        assert!((got - share).abs() < 1e-6, "{got} for {share}");
     }
 }
 
