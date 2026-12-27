@@ -84,6 +84,10 @@ pub struct ConvexSolverConfig {
     /// Softness of connect, weld and joint equality rows.
     pub equality_solref: SolRef,
     pub equality_solimp: SolImp,
+    /// Contacts of negative depth let their gap close to a light touch within the step. Those
+    /// that carry load then grip with up to their friction times that load. Without the option
+    /// they are soft contacts like those that touch.
+    pub closing_gaps: bool,
 }
 
 impl Default for ConvexSolverConfig {
@@ -104,6 +108,7 @@ impl Default for ConvexSolverConfig {
             joint_solimp: SolImp::default(),
             equality_solref: SolRef::default(),
             equality_solimp: SolImp::default(),
+            closing_gaps: false,
         }
     }
 }
