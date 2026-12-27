@@ -199,7 +199,7 @@ fn verify_mobile(state: &State, residues: &[f32], cases: &[MobileCase], precise:
         let coordinate_tolerance = if precise { 1e-12 } else { 1e-6 };
         assert!(rotation_error.is_finite() && rotation_error <= coordinate_tolerance);
         assert!(translation_error.is_finite() && translation_error <= coordinate_tolerance);
-        assert!(cap_error.is_finite() && cap_error <= 1e-9);
+        assert_eq!(cap_error, 0.);
     }
 }
 
@@ -903,6 +903,98 @@ fn gpu_runtime_distance_cap_contradictions_fail_above_acceptance() {
         let pair = 2. * (f32::EPSILON as f64).powi(2) * pose.position.length();
         assert!((world.scene.body_pose(body).unwrap().position - pose.position).length() <= pair);
     }
+}
+
+/// Two bodies in series along X, each joint held by a zero LinX cap, and a unit distance row that
+/// the outer body misses by `gap`.
+fn series_cap_scene(gap: f64) -> (RigidScene, BodyHandle) {
+    let mut scene = RigidScene::new().unwrap();
+    scene.set_gravity(Vec3::ZERO).unwrap();
+    let mut parent = None;
+    for x in [0.5, 1. + gap] {
+        let child = scene
+            .insert_body(BodyDesc {
+                params: BodyParams::new().with_pose(Transform::from_translation(Vec3::X * x)),
+                additional_mass: Some(MassProperties {
+                    mass: 1.,
+                    local_com: Vec3::ZERO,
+                    inertia: Mat3::IDENTITY,
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let joint = scene
+            .insert_joint(JointDesc {
+                parent,
+                child,
+                kind: JointType::D6,
+                axis: Vec3::X,
+                frame_parent: Transform::IDENTITY,
+                frame_child: Transform::IDENTITY,
+            })
+            .unwrap();
+        scene
+            .set_joint_velocity_limit(joint, JointAxis::LinX, Some(0.))
+            .unwrap();
+        parent = Some(child);
+    }
+    let body = parent.unwrap();
+    let distance = scene
+        .insert_joint(JointDesc {
+            parent: None,
+            child: body,
+            kind: JointType::Distance,
+            axis: Vec3::X,
+            frame_parent: Transform::IDENTITY,
+            frame_child: Transform::IDENTITY,
+        })
+        .unwrap();
+    scene
+        .set_distance_limits(
+            distance,
+            DistanceLimits {
+                min: Some(1.),
+                max: Some(1.),
+            },
+        )
+        .unwrap();
+    (scene, body)
+}
+
+/// A contradiction of `1e-5` m/s: half the GPU acceptance of a row, a hundred times the projection
+/// tolerance a zero cap is held to.
+const SERIES_GAP: f64 = 1e-10;
+
+#[test]
+fn cpu_runtime_zero_caps_in_series_reject_a_shared_contradiction() {
+    let (scene, body) = series_cap_scene(SERIES_GAP);
+    verify_incompatible_radial_point(RigidWorld::from_scene(scene).unwrap(), body);
+}
+
+/// The outer cap is solved after the inner one and moves its rate, so a part of the contradiction
+/// stays on the inner cap, where the zero-cap rate check judges it.
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires a hardware GPU"]
+fn gpu_runtime_zero_caps_in_series_reject_a_shared_contradiction() {
+    let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
+    let adapter = engine.adapter_info().unwrap();
+    assert!(!adapter.is_software, "requires a hardware GPU");
+    println!("adapter={adapter:?} dt={DT}");
+    let (scene, body) = series_cap_scene(SERIES_GAP);
+    let error = verify_incompatible_radial_point(
+        RigidWorld::from_scene_gpu(scene, engine.clone()).unwrap(),
+        body,
+    );
+    assert!(matches!(&error, molla_core::Error::Solver(m) if m.contains("fault 512")));
+
+    let (scene, body) = series_cap_scene(0.);
+    let mut world = RigidWorld::from_scene_gpu(scene, engine).unwrap();
+    world.solver.substeps = 1;
+    world.step(DT).unwrap();
+    let velocity = world.scene.body_velocity(body).unwrap();
+    assert_eq!(velocity.linear, Vec3::ZERO);
+    assert_eq!(velocity.angular, Vec3::ZERO);
 }
 
 /// A body hanging 0.2 rad off the bottom of a circle cut from a distance
