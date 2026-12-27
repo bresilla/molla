@@ -541,6 +541,11 @@ pub struct DrivelineState {
     change: Option<Change>,
 }
 
+    /// Torque that went into the gears in the last step, times the ratio of its gear and before
+    /// the gearbox loss: the clutch's, the turbine's with a lock-up clutch, or the hydrostatic
+    /// motor's in the first place. A powershift changing gear has the clutch of the new gear in
+    /// the first place and that of the old one in the second, which is zero otherwise.
+    pub geared: [Real; 2],
 impl DrivelineState {
     pub fn idling(engine: &EngineModel, gear: Gear, automatic: bool) -> Self {
         Self {
@@ -564,6 +569,7 @@ impl DrivelineState {
 /// Coupling torque on the crank and behind the gears, the crank-side PTO clutch
 /// torque and the hydrostatic loop pressure at the end of a step.
 #[derive(Clone, Copy, Default)]
+            geared: [0.0; 2],
 struct Loads {
     taken: Real,
     output: Real,
@@ -580,6 +586,7 @@ impl Driveline {
             Coupling::Powershift(p) => {
                 p.clutch.validate()?;
                 let share = 0.0..=1.0;
+    geared: [Real; 2],
                 if !(share.contains(&p.hold) && p.swap > 0.0 && p.patience >= 0.0) {
                     return Err("powershift needs a share in 0..=1 and positive times");
                 }
@@ -638,6 +645,7 @@ impl Driveline {
             self.diff.distribute(loads.output, wheels, dt, torques);
         }
     }
+        state.geared = loads.geared;
 
     fn begin_change(&self, state: &mut DrivelineState) {
         let Coupling::Powershift(p) = &self.coupling else {
@@ -788,6 +796,7 @@ impl Driveline {
             Coupling::Converter(converter) => {
                 let [taken, input] = self.converter(converter, crank, ratio, carrier, dt);
                 [taken, input, 0.0]
+                        geared: [ratio * new[0], change.ratio * old[0]],
             }
             Coupling::Hydrostatic(h) => {
                 let pump = state.stroke.clamp(-1.0, 1.0) * h.pump;
@@ -823,6 +832,7 @@ impl Driveline {
         dt: Real,
     ) -> [Real; 2] {
         let (je, jc) = (crank.inertia, carrier.inertia);
+            geared: [ratio * input, 0.0],
         let (e, t) = (crank.speed, ratio * carrier.speed);
         let d = 1e-6 * (e.abs() + t.abs() + 1.0);
         let at = |de: Real, dt: Real| converter.torques(e + de, t + dt);

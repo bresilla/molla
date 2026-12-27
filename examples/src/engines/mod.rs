@@ -6,6 +6,7 @@ pub mod engine_cycle;
 pub mod engine_layouts;
 pub mod engine_rotary;
 pub mod fuel_to_wheels;
+pub mod gears;
 pub mod pace;
 pub mod sound;
 pub mod tractor_plough;
