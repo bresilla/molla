@@ -32,9 +32,11 @@ pub mod collider;
 pub mod config;
 pub mod cpu;
 pub mod emitter;
+pub mod erosion;
 #[cfg(feature = "gpu")]
 mod grid;
 pub mod ground;
+pub mod jet;
 pub mod material;
 pub mod measure;
 pub mod plasticity;
@@ -47,8 +49,10 @@ pub use body::{Body, BodyId};
 pub use collider::{Collider, ColliderShape, HOLDING_CELLS, ThinCollider, Wrench};
 pub use config::{GRID_MARGIN, GranularConfig, MAX_BLOCKS};
 pub use emitter::Emitter;
+pub use erosion::ErodibleSoil;
 #[cfg(feature = "gpu")]
 pub use grid::GridUsage;
+pub use jet::{Dust, Exhaust, Gas, GasLayer, Jet, LightGrain};
 pub use material::{
     GranularMaterial, Hardening, YieldSurface, drucker_prager_alpha, drucker_prager_intercept,
 };
