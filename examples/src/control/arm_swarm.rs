@@ -1,109 +1,107 @@
-//! Interactive 3D 100-Arm Parallel GPU RL Farm in Molla (`arm_swarm`).
+//! Twelve seven-joint arms that practise on their own (`arm_swarm`).
 //!
-//! Renders a 10x10 grid of 100 live 7-DOF robot arms stepped in parallel by
-//! `VectorizedArmEnv` (GPU FlatScratch Featherstone + GPU HJCD-LM IK + GPU RNEA
-//! gravity compensation + GPU masked asynchronous episode resets).
-//!
-//! Run:
-//!   make example NAME=arm_swarm
+//! Every arm reaches for a target of its own under a fixed rule. When it gets there, or its time
+//! is up, only that arm goes back to its start and gets its next target. The window steps the
+//! arms on the graphics card when there is one; the video and the check run on the processor.
 
-use crate::harness::{self, Canvas, Check, Sample, Scene, Spec, View};
+use crate::harness::look::z_up;
+use crate::harness::prelude::*;
 use crate::render::{draw, studio};
 
 use std::time::Instant;
 
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
+use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
 use molla_compute::Engine;
-use molla_math::{Real, Vec3};
-use molla_solvers::{ArmActionMode, ArmEnvConfig, VectorizedArmEnv};
+use molla_solvers::{ArmActionMode, ArmEnvConfig, VectorizedArmEnv, halton};
 
-const NUM_ENVS: usize = 100;
-const GRID_SIDE: usize = 10;
-const GRID_SPACING: Real = 2.3;
+/// Arms side by side and rows behind each other, and the metres between them.
+const GRID: [usize; 2] = [4, 3];
+const ARMS: usize = GRID[0] * GRID[1];
+const SPACING: Real = 1.9;
 const DOFS: usize = 7;
 const LENGTHS: [Real; DOFS] = [0.28, 0.30, 0.25, 0.25, 0.20, 0.16, 0.12];
+const AXES: [Vec3; DOFS] = [
+    Vec3::Z,
+    Vec3::Y,
+    Vec3::Z,
+    Vec3::Y,
+    Vec3::Z,
+    Vec3::Y,
+    Vec3::Z,
+];
+/// Height of the first joint (m) and the joint angles every run starts from (rad).
+const SHOULDER: Real = 0.5;
+const HOME: [Real; DOFS] = [0.0, -0.45, 0.0, 1.05, 0.0, 0.55, 0.0];
 const MAX_POS_DELTA: Real = 0.06;
-/// Physics steps per policy step, and the policy step (s) at the 240 Hz default.
+/// Physics steps per control step, and the control steps in a second at 240 physics steps.
 const DECIMATION: usize = 4;
-const POLICY_DT: Real = DECIMATION as Real / 240.0;
+const CONTROL_RATE: usize = 240 / DECIMATION;
+/// Control steps after which a run is over: 3 s.
+const LONGEST_RUN: usize = 3 * CONTROL_RATE;
+/// Distance to the target at which a run has reached it (m).
+const REACHED: Real = 0.025;
+/// Time in which the restart colour fades back (s).
+const FADE: f64 = 0.3;
+const SECONDS: usize = 12;
+/// Runs every arm finishes in the video even when each one takes its longest time.
+const RUNS_AT_LONGEST: usize = SECONDS * CONTROL_RATE / LONGEST_RUN;
+/// Control steps after a restart at which the other arms are compared.
+const COMPARED_AFTER: [usize; 2] = [1, 61];
 
-/// Map Molla Z-up coordinates to studio Y-up coordinates with a grid offset.
-#[inline]
-fn to_grid_y_up(p: Vec3, world_idx: usize) -> Vec3 {
-    let row = world_idx / GRID_SIDE;
-    let col = world_idx % GRID_SIDE;
-    let gx = (col as Real - (GRID_SIDE as Real - 1.0) * 0.5) * GRID_SPACING;
-    let gz = (row as Real - (GRID_SIDE as Real - 1.0) * 0.5) * GRID_SPACING;
-    Vec3::new(gx + p.x, p.z, gz - p.y)
+const VIEW: draw::Camera = camera([0.35, 0.35, 0.2], 7.8, 0.10, 0.45);
+const PAINT: [Color32; 4] = [
+    palette::AMBER,
+    palette::VIOLET,
+    palette::CORAL,
+    palette::TEAL,
+];
+const GREEN: Color32 = Color32::from_rgb(52, 196, 92);
+const ABOUT: &str =
+    "Twelve arms practise on their own. When one is done, only that one starts again.";
+
+/// What a restart does wrongly to the next arm.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fault {
+    None,
+    /// The next arm goes back to its start too.
+    PoseOfTheNext,
+    /// The next arm skips a target in its own row.
+    TargetsOfTheNext,
 }
 
-/// Low-poly smooth-shaded tube (20 triangles) for a hundred arms.
-fn round_tube(tris: &mut Vec<draw::Triangle>, a: Vec3, b: Vec3, radius: f64, color: Color32) {
-    let axis = (b - a).normalize_or_zero();
-    let helper = if axis.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
-    let u = axis.cross(helper).normalize_or_zero() * radius;
-    let v = axis.cross(u);
-    const SIDES: usize = 10;
-    let smooth = |out: [Vec3; 3]| {
-        Some(draw::Surface {
-            normals: out.map(Vec3::normalize_or_zero),
-            uv: [[0.0; 2]; 3],
-        })
-    };
-    for i in 0..SIDES {
-        let t0 = std::f64::consts::TAU * i as f64 / SIDES as f64;
-        let t1 = std::f64::consts::TAU * ((i + 1) % SIDES) as f64 / SIDES as f64;
-        let p = u * t0.cos() + v * t0.sin();
-        let q = u * t1.cos() + v * t1.sin();
-        tris.push(draw::Triangle {
-            p: [a + p, b + q, b + p],
-            color,
-            material: 0.0,
-            surface: smooth([p, q, p]),
-        });
-        tris.push(draw::Triangle {
-            p: [a + p, a + q, b + q],
-            color,
-            material: 0.0,
-            surface: smooth([p, q, q]),
-        });
+/// Where arm `w` stands (m).
+fn place(w: usize) -> Vec3 {
+    let centred = |i: usize, n: usize| (i as Real - 0.5 * (n - 1) as Real) * SPACING;
+    Vec3::new(
+        centred(w % GRID[0], GRID[0]),
+        -centred(w / GRID[0], GRID[1]),
+        0.0,
+    )
+}
+
+/// Target number `run` of arm `w`, relative to its foot: where the hand is at joint angles from
+/// the arm's own stretch of a Halton sequence.
+fn target(w: usize, run: usize) -> Vec3 {
+    let mut p = Vec3::Z * SHOULDER;
+    let mut turn = Quat::IDENTITY;
+    for (d, prime) in [2, 3, 5, 7, 11, 13, 17].into_iter().enumerate() {
+        let span = if d % 2 == 0 { 0.7 } else { 0.55 };
+        let share = halton((97 * w + run + 1) as u32, prime);
+        turn *= Quat::from_axis_angle(AXES[d], HOME[d] + (2.0 * share - 1.0) * span);
+        if d + 1 < DOFS {
+            p += turn * Vec3::X * LENGTHS[d];
+        }
     }
+    p
 }
 
-/// Low-poly octahedron marker (8 triangles) for goal orbs and joints.
-fn octa_orb(tris: &mut Vec<draw::Triangle>, c: Vec3, r: f64, color: Color32) {
-    let px = c + Vec3::X * r;
-    let nx = c - Vec3::X * r;
-    let py = c + Vec3::Y * r;
-    let ny = c - Vec3::Y * r;
-    let pz = c + Vec3::Z * r;
-    let nz = c - Vec3::Z * r;
-    let faces = [
-        [py, px, pz],
-        [py, pz, nx],
-        [py, nx, nz],
-        [py, nz, px],
-        [ny, pz, px],
-        [ny, nx, pz],
-        [ny, nz, nx],
-        [ny, px, nz],
-    ];
-    for [top, a, b] in faces {
-        tris.push(draw::Triangle {
-            p: [top, b, a],
-            color,
-            material: 0.0,
-            surface: None,
-        });
-    }
-}
-
-fn make_env(use_gpu: bool, gravity_comp: bool) -> (VectorizedArmEnv, bool, String) {
+fn environment(use_gpu: bool) -> Result<(VectorizedArmEnv, String)> {
     let cfg = ArmEnvConfig {
-        num_envs: NUM_ENVS,
+        num_envs: ARMS,
+        dt: 1.0 / (CONTROL_RATE * DECIMATION) as Real,
         control_decimation: DECIMATION,
-        max_episode_steps: 180,
-        gravity_compensation: gravity_comp,
+        max_episode_steps: LONGEST_RUN as u32,
+        success_threshold: REACHED,
         action_mode: ArmActionMode::CartesianDeltaPose {
             max_pos_delta: MAX_POS_DELTA,
             max_rot_delta: 0.15,
@@ -111,351 +109,290 @@ fn make_env(use_gpu: bool, gravity_comp: bool) -> (VectorizedArmEnv, bool, Strin
         },
         ..Default::default()
     };
-    if use_gpu
-        && let Ok(engine) = Engine::new_gpu()
-            .map_err(Into::into)
-            .and_then(crate::harness::gpu::cached)
-    {
-        let name = engine
-            .adapter_info()
-            .map(|i| i.name.clone())
-            .unwrap_or_else(|| "GPU".into());
+    if use_gpu && let Ok(engine) = Engine::new_gpu() {
+        let engine = crate::harness::gpu::cached(engine)?;
+        let name = engine.adapter_info().map(|i| i.name.clone());
         if let Ok(env) = VectorizedArmEnv::new_gpu(engine, cfg.clone()) {
-            return (env, true, format!("GPU ({name})"));
+            return Ok((env, name.unwrap_or_else(|| "graphics card".into())));
         }
     }
-    let env = VectorizedArmEnv::new_cpu(cfg).expect("CPU VectorizedArmEnv");
-    (env, false, "CPU (multi-core)".into())
+    Ok((VectorizedArmEnv::new_cpu(cfg)?, "processor".into()))
 }
 
-struct SwarmApp {
+/// The arms, the place of each in its own row of targets, and the score.
+struct Practice {
     env: VectorizedArmEnv,
-    use_gpu: bool,
-    backend_label: String,
-    gravity_comp: bool,
-    auto_reset: bool,
-    paused: bool,
-    steps_per_frame: usize,
-    camera: draw::Camera,
-
-    reset_flash: [f32; NUM_ENVS],
-    last_ee_err: Vec<f32>,
-    episodes_done: u64,
-    total_rl_steps: u64,
-    last_step_ms: f64,
-    ema_env_sps: f64,
-    last_reset_ms: f64,
+    device: String,
+    fault: Fault,
+    /// Targets each arm has used up, and runs it has finished.
+    row: [usize; ARMS],
+    runs: [usize; ARMS],
+    reached: usize,
+    /// Seconds since each arm's last restart, and whether the run before it reached its target.
+    since: [f64; ARMS],
+    last: [Option<bool>; ARMS],
 }
 
-impl SwarmApp {
-    fn new(use_gpu: bool) -> Self {
-        let (env, is_gpu, backend_label) = make_env(use_gpu, true);
-        Self {
+impl Practice {
+    fn new(use_gpu: bool, fault: Fault) -> Result<Self> {
+        let (mut env, device) = environment(use_gpu)?;
+        env.set_goals(&std::array::from_fn::<_, ARMS, _>(|w| target(w, 0)))?;
+        Ok(Self {
             env,
-            use_gpu: is_gpu,
-            backend_label,
-            gravity_comp: true,
-            auto_reset: true,
-            paused: false,
-            steps_per_frame: 2,
-            camera: draw::Camera {
-                yaw: 0.62,
-                pitch: 0.48,
-                distance: 19.5,
-                target: Vec3::new(0.0, 0.6, 0.0),
-            },
-            reset_flash: [0.0; NUM_ENVS],
-            last_ee_err: vec![0.5; NUM_ENVS],
-            episodes_done: 0,
-            total_rl_steps: 0,
-            last_step_ms: 0.0,
-            ema_env_sps: 0.0,
-            last_reset_ms: 0.0,
-        }
+            device,
+            fault,
+            row: [0; ARMS],
+            runs: [0; ARMS],
+            reached: 0,
+            since: [f64::INFINITY; ARMS],
+            last: [None; ARMS],
+        })
     }
 
-    fn rebuild(&mut self) {
-        let (env, is_gpu, label) = make_env(self.use_gpu, self.gravity_comp);
-        self.env = env;
-        self.use_gpu = is_gpu;
-        self.backend_label = label;
-        self.reset_flash = [1.0; NUM_ENVS];
-        self.ema_env_sps = 0.0;
+    fn finished(&self) -> usize {
+        self.runs.iter().sum()
     }
 
-    fn compute_actions(&self) -> molla_core::Result<Vec<f32>> {
-        let obs = self.env.observe()?;
-        let od = self.env.obs_dim();
-        let mut actions = Vec::with_capacity(NUM_ENVS * 3);
-        for w in 0..NUM_ENVS {
-            let b = w * od;
-            actions.push(((obs[b + 20] as Real) / MAX_POS_DELTA).clamp(-1.0, 1.0) as f32);
-            actions.push(((obs[b + 21] as Real) / MAX_POS_DELTA).clamp(-1.0, 1.0) as f32);
-            actions.push(((obs[b + 22] as Real) / MAX_POS_DELTA).clamp(-1.0, 1.0) as f32);
-        }
-        Ok(actions)
-    }
-
-    fn step_swarm(&mut self) {
-        let t0 = Instant::now();
-        for _ in 0..self.steps_per_frame {
-            let actions = self.compute_actions().unwrap();
-            let out = if self.auto_reset {
-                self.env.step_auto_reset(&actions).unwrap()
-            } else {
-                self.env.step(&actions).unwrap()
-            };
-            for (w, &done) in out.dones.iter().enumerate() {
-                if done && self.auto_reset {
-                    self.episodes_done += 1;
-                    self.reset_flash[w] = 1.0;
-                }
-            }
-            self.last_ee_err = out.ee_err;
-            self.total_rl_steps += 1;
-        }
-        let elapsed_s = t0.elapsed().as_secs_f64();
-        self.last_step_ms = (elapsed_s * 1e3) / self.steps_per_frame as f64;
-        let inst_sps = (NUM_ENVS * self.steps_per_frame) as f64 / elapsed_s.max(1e-6);
-        self.ema_env_sps = if self.ema_env_sps == 0.0 {
-            inst_sps
-        } else {
-            0.85 * self.ema_env_sps + 0.15 * inst_sps
-        };
-        for f in &mut self.reset_flash {
-            *f = (*f - 0.06).max(0.0);
-        }
-    }
-
-    fn trigger_masked_reset(&mut self, odd_only: bool) {
-        let mask: Vec<bool> = (0..NUM_ENVS)
-            .map(|w| if odd_only { w % 2 == 1 } else { true })
+    /// One control step: every hand moves straight towards its target. Arms whose run is over
+    /// start again, except `held`; returns which did.
+    fn step(&mut self, held: Option<usize>) -> Result<[bool; ARMS]> {
+        let width = self.env.obs_dim();
+        let actions: Vec<f32> = self
+            .env
+            .observe()?
+            .chunks(width)
+            .flat_map(|o| &o[width - 3..])
+            .map(|&d| (Real::from(d) / MAX_POS_DELTA).clamp(-1.0, 1.0) as f32)
             .collect();
-        let t0 = Instant::now();
-        let _ = self.env.reset_masked(&mask);
-        self.last_reset_ms = t0.elapsed().as_secs_f64() * 1e3;
-        for (w, &m) in mask.iter().enumerate() {
-            if m {
-                self.reset_flash[w] = 1.0;
-            }
+        let out = self.env.step(&actions)?;
+        let over: [bool; ARMS] = std::array::from_fn(|w| out.dones[w] && held != Some(w));
+        let mut again = over;
+        for w in (0..ARMS).filter(|&w| over[w]) {
+            let hit = Real::from(out.ee_err[w]) <= REACHED;
+            self.runs[w] += 1;
+            self.row[w] += 1;
+            self.reached += usize::from(hit);
+            self.last[w] = Some(hit);
+            let next = (w + 1) % ARMS;
+            again[next] |= self.fault == Fault::PoseOfTheNext;
+            self.row[next] += usize::from(self.fault == Fault::TargetsOfTheNext);
         }
+        self.restart(&again)?;
+        for w in 0..ARMS {
+            self.since[w] = if over[w] {
+                0.0
+            } else {
+                self.since[w] + 1.0 / CONTROL_RATE as f64
+            };
+        }
+        Ok(over)
     }
 
-    fn build_mesh(&self) -> Vec<draw::Triangle> {
-        let mut tris = Vec::with_capacity(NUM_ENVS * 120);
-        let body_q = self.env.state().body_q.host().unwrap();
-        let goals = self.env.goals();
+    /// Put the arms in `again` back to their start and give them the next target of their row.
+    fn restart(&mut self, again: &[bool; ARMS]) -> Result<()> {
+        self.env.reset_masked(again)?;
+        let mut goals = self.env.goals().to_vec();
+        for w in (0..ARMS).filter(|&w| again[w]) {
+            goals[w] = target(w, self.row[w]);
+        }
+        Ok(self.env.set_goals(&goals)?)
+    }
 
-        for w in 0..NUM_ENVS {
-            let flash = self.reset_flash[w];
-            let reached = self.last_ee_err[w] < 0.035;
-            let base_col = Color32::from_rgb(56, 64, 76);
-            let link_a = if flash > 0.15 {
-                Color32::from_rgb(255, 168, 56)
-            } else if reached {
-                Color32::from_rgb(138, 245, 186)
-            } else {
-                Color32::from_rgb(220, 228, 238)
-            };
-            let link_b = if flash > 0.15 {
-                Color32::from_rgb(245, 110, 42)
-            } else if w % 2 == 0 {
-                Color32::from_rgb(56, 178, 232)
-            } else {
-                Color32::from_rgb(232, 134, 52)
-            };
+    /// Everything arm `w` carries from step to step, as bits.
+    fn carried(&self, w: usize) -> Result<Vec<u64>> {
+        let state = self.env.state();
+        let joints = w * DOFS..(w + 1) * DOFS;
+        let mut out = vec![self.row[w] as u64];
+        out.extend(
+            state.joint_q.host()?[joints.clone()]
+                .iter()
+                .map(|v| v.to_bits()),
+        );
+        out.extend(
+            state.joint_qd.host()?[joints.clone()]
+                .iter()
+                .map(|v| v.to_bits()),
+        );
+        for pose in &state.body_q.host()?[joints] {
+            out.extend(pose.position.to_array().map(f64::to_bits));
+            out.extend(pose.rotation.to_array().map(f64::to_bits));
+        }
+        out.extend(self.env.goals()[w].to_array().map(f64::to_bits));
+        Ok(out)
+    }
 
-            // Pedestal column.
-            round_tube(
-                &mut tris,
-                to_grid_y_up(Vec3::new(0.0, 0.0, 0.0), w),
-                to_grid_y_up(Vec3::new(0.0, 0.0, 0.50), w),
-                0.065,
-                base_col,
+    fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(studio::tile::ROBOT);
+        let Ok(poses) = self.env.state().body_q.host() else {
+            return;
+        };
+        for (w, links) in poses.chunks(DOFS).enumerate() {
+            let left = (1.0 - self.since[w] / FADE).clamp(0.0, 1.0);
+            let fresh = left * left * (3.0 - 2.0 * left);
+            let calm = palette::mix(palette::IVORY, palette::SKY, 0.45);
+            let tint = |c| palette::mix(c, calm, fresh);
+            let paint = PAINT[(w + w / GRID[0]) % PAINT.len()];
+            let mat = match self.last[w] {
+                Some(true) => palette::mix(palette::IVORY, GREEN, 0.55),
+                Some(false) => palette::mix(palette::IVORY, palette::BRICK, 0.55),
+                None => palette::mix(palette::IVORY, palette::STEEL, 0.3),
+            };
+            let at = |p: Vec3| z_up(place(w) + p);
+            canvas.cylinder(at(Vec3::ZERO), at(Vec3::Z * 0.015), 0.34, mat);
+            canvas.cylinder(
+                at(Vec3::Z * 0.015),
+                at(Vec3::Z * 0.06),
+                0.15,
+                palette::GRAPHITE,
             );
-
-            let body_base = w * DOFS;
-            for d in 0..DOFS {
-                let tf = body_q[body_base + d];
-                let p0 = tf.position;
-                let p1 = tf.position + tf.rotation * Vec3::new(LENGTHS[d], 0.0, 0.0);
-                let col = if d % 2 == 0 { link_a } else { link_b };
-                let radius = 0.038 - 0.0025 * d as Real;
-                round_tube(
-                    &mut tris,
-                    to_grid_y_up(p0, w),
-                    to_grid_y_up(p1, w),
-                    radius,
-                    col,
+            canvas.cylinder(
+                at(Vec3::Z * 0.06),
+                at(Vec3::Z * (SHOULDER - 0.06)),
+                0.075,
+                tint(palette::IVORY),
+            );
+            for d in 0..DOFS - 1 {
+                let r = 0.062 - 0.005 * d as Real;
+                let color = if d % 2 == 0 { paint } else { palette::IVORY };
+                let (a, b) = (links[d].position, links[d + 1].position);
+                canvas.capsule(at(a), at(b), r, tint(color));
+                let hinge = links[d].rotation * AXES[d] * (1.12 * r);
+                canvas.cylinder(at(a - hinge), at(a + hinge), 0.8 * r, palette::GRAPHITE);
+            }
+            let hand = links[DOFS - 1];
+            for side in [-1.0, 1.0] {
+                let finger = |x: Real| hand.transform_point(Vec3::new(x, 0.0, 0.052 * side));
+                canvas.capsule(
+                    at(finger(-0.06)),
+                    at(finger(0.045)),
+                    0.011,
+                    palette::GRAPHITE,
                 );
             }
-
-            // Goal orb floating in each arm's workspace.
-            let orb_col = if reached {
-                Color32::from_rgb(64, 245, 148)
-            } else if flash > 0.15 {
-                Color32::from_rgb(255, 182, 64)
-            } else {
-                Color32::from_rgb(68, 210, 255)
-            };
-            octa_orb(&mut tris, to_grid_y_up(goals[w], w), 0.062, orb_col);
+            canvas.ball(at(self.env.goals()[w]), 0.036, paint);
         }
+    }
+}
 
-        tris
+struct Window {
+    practice: Practice,
+    use_gpu: bool,
+    paused: bool,
+    steps_per_frame: usize,
+    step_ms: f64,
+    camera: draw::Camera,
+}
+
+impl Window {
+    fn new(use_gpu: bool) -> Result<Self> {
+        Ok(Self {
+            practice: Practice::new(use_gpu, Fault::None)?,
+            use_gpu,
+            paused: false,
+            steps_per_frame: 1,
+            step_ms: 0.0,
+            camera: VIEW,
+        })
     }
 
-    fn paint_viewport(&mut self, ui: &mut egui::Ui) {
+    fn step(&mut self) -> Result<()> {
+        let start = Instant::now();
+        for _ in 0..self.steps_per_frame {
+            self.practice.step(None)?;
+        }
+        self.step_ms = start.elapsed().as_secs_f64() * 1e3 / self.steps_per_frame as f64;
+        Ok(())
+    }
+
+    fn paint_view(&mut self, ui: &mut egui::Ui) {
         let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::drag());
         let rect = response.rect;
-        painter.rect_filled(rect, 0.0, Color32::from_rgb(14, 19, 28));
-
-        let left = response.dragged_by(egui::PointerButton::Primary);
-        let pan = response.dragged_by(egui::PointerButton::Secondary)
-            || response.dragged_by(egui::PointerButton::Middle);
-        if left || pan {
-            let delta = ui.input(|i| i.pointer.delta());
-            if left {
-                self.camera.yaw -= f64::from(delta.x) * 0.006;
-                self.camera.pitch =
-                    (self.camera.pitch + f64::from(delta.y) * 0.006).clamp(0.08, 1.44);
-            }
-            if pan {
-                let (_, ray) = self.camera.ray(rect.center(), rect);
-                let forward = -ray;
-                let right = Vec3::Y.cross(forward).normalize();
-                let up = forward.cross(right);
-                let s = self.camera.distance * 0.0014;
-                self.camera.target -= right * (f64::from(delta.x) * s);
-                self.camera.target += up * (f64::from(delta.y) * s);
-            }
+        let delta = ui.input(|i| i.pointer.delta());
+        if response.dragged_by(egui::PointerButton::Primary) {
+            self.camera.yaw -= f64::from(delta.x) * 0.006;
+            self.camera.pitch = (self.camera.pitch + f64::from(delta.y) * 0.006).clamp(0.08, 1.44);
+        }
+        if response.dragged_by(egui::PointerButton::Secondary) {
+            let (_, ray) = self.camera.ray(rect.center(), rect);
+            let right = Vec3::Y.cross(-ray).normalize();
+            let up = (-ray).cross(right);
+            let s = self.camera.distance * 0.0014;
+            self.camera.target += up * (f64::from(delta.y) * s) - right * (f64::from(delta.x) * s);
         }
         if response.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll.abs() > 0.0 {
-                self.camera.distance =
-                    (self.camera.distance * (-f64::from(scroll) * 0.0022).exp()).clamp(4.0, 48.0);
-            }
+            let scroll = f64::from(ui.input(|i| i.smooth_scroll_delta.y));
+            self.camera.distance =
+                (self.camera.distance * (-scroll * 0.0022).exp()).clamp(2.0, 40.0);
         }
-
-        let tris = self.build_mesh();
-        studio::paint(&painter, &self.camera, rect, tris);
-
-        painter.text(
-            rect.left_bottom() + egui::vec2(18.0, -16.0),
-            egui::Align2::LEFT_BOTTOM,
-            "100 PARALLEL 7-DOF ARMS (10x10)  |  LEFT-DRAG ORBIT  |  RIGHT-DRAG PAN  |  SCROLL ZOOM",
-            egui::FontId::monospace(11.5),
-            Color32::from_gray(60),
-        );
+        let mut canvas = Canvas::default();
+        self.practice.draw(&mut canvas);
+        studio::paint(&painter, &self.camera, rect, canvas.triangles);
     }
 
-    fn paint_hud(&mut self, ctx: &egui::Context) {
-        let mean_mm =
-            self.last_ee_err.iter().map(|&e| e as f64).sum::<f64>() * 1e3 / NUM_ENVS as f64;
-        let reached = self.last_ee_err.iter().filter(|&&e| e < 0.035).count();
-
-        egui::Area::new(egui::Id::new("arm_swarm_hud"))
+    fn paint_panel(&mut self, ctx: &egui::Context) -> Result<()> {
+        let mut outcome = Ok(());
+        egui::Area::new(egui::Id::new("arm_swarm_panel"))
             .fixed_pos(egui::pos2(16.0, 16.0))
             .show(ctx, |ui| {
                 egui::Frame::NONE
-                    .fill(Color32::from_rgba_unmultiplied(11, 16, 26, 224))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 86, 126)))
+                    .fill(Color32::from_rgb(250, 250, 252))
+                    .stroke(Stroke::new(1.0_f32, palette::STEEL))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
-                        ui.set_width(330.0);
-                        ui.label(
-                            RichText::new("MOLLA  |  100-ARM PARALLEL GPU RL FARM")
-                                .strong()
-                                .size(14.5)
-                                .color(Color32::from_rgb(108, 220, 255)),
-                        );
-                        ui.label(
-                            RichText::new(&self.backend_label)
-                                .size(12.0)
-                                .color(Color32::from_rgb(132, 238, 168)),
-                        );
+                        ui.visuals_mut().override_text_color = Some(palette::GRAPHITE);
+                        ui.set_width(270.0);
+                        ui.label(RichText::new("Twelve arms practise").strong().size(16.0));
+                        ui.label(format!("stepped on: {}", self.practice.device));
                         ui.separator();
-
-                        ui.horizontal(|ui| {
-                            if ui
-                                .button(if self.paused { "Resume" } else { "Pause" })
-                                .clicked()
-                            {
-                                self.paused = !self.paused;
-                            }
-                            if ui.button("Reset Odd 50/100").clicked() {
-                                self.trigger_masked_reset(true);
-                            }
-                            if ui.button("Reset All 100").clicked() {
-                                self.trigger_masked_reset(false);
-                            }
-                        });
-
-                        ui.add_space(6.0);
-                        let mut rebuild = false;
-                        rebuild |= ui.checkbox(&mut self.use_gpu, "Use GPU Backend").changed();
-                        rebuild |= ui
-                            .checkbox(&mut self.gravity_comp, "RNEA Gravity Compensation")
-                            .changed();
-                        ui.checkbox(&mut self.auto_reset, "Auto-Reset Done Episodes (async)");
+                        let done = self.practice.finished();
+                        ui.label(format!("runs finished: {done}"));
+                        ui.label(format!("reached the target: {}", self.practice.reached));
+                        ui.label(format!("ran out of time: {}", done - self.practice.reached));
+                        ui.label(format!("one step: {:.2} ms", self.step_ms));
+                        ui.separator();
+                        ui.checkbox(&mut self.paused, "Pause");
                         ui.add(
                             egui::Slider::new(&mut self.steps_per_frame, 1..=8)
-                                .text("RL steps / frame"),
+                                .text("steps a picture"),
                         );
-                        if rebuild {
-                            self.rebuild();
+                        if ui
+                            .checkbox(&mut self.use_gpu, "Use the graphics card")
+                            .changed()
+                        {
+                            outcome = Practice::new(self.use_gpu, Fault::None)
+                                .map(|practice| self.practice = practice);
                         }
-
-                        ui.separator();
-                        ui.monospace(format!(
-                            "Throughput : {:>7.0} env-steps/s\n\
-                             Physics    : {:>7.0} phys-steps/s\n\
-                             Step time  : {:>6.2} ms (100 arms x 4 substeps)\n\
-                             Last reset : {:>6.3} ms\n\
-                             Mean error : {:>6.1} mm\n\
-                             On target  : {:>3} / {}\n\
-                             Episodes   : {}",
-                            self.ema_env_sps,
-                            self.ema_env_sps * 4.0,
-                            self.last_step_ms,
-                            self.last_reset_ms,
-                            mean_mm,
-                            reached,
-                            NUM_ENVS,
-                            self.episodes_done,
-                        ));
                     });
             });
+        outcome
     }
 }
 
-impl eframe::App for SwarmApp {
+impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if !self.paused {
-            self.step_swarm();
+            self.step().expect("arm step");
         }
         let ctx = ui.ctx().clone();
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show_inside(ui, |ui| self.paint_viewport(ui));
-        self.paint_hud(&ctx);
+            .show_inside(ui, |ui| self.paint_view(ui));
+        self.paint_panel(&ctx).expect("arm restart");
         ctx.request_repaint();
     }
 }
 
-pub fn main(_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+pub fn main(_args: Vec<String>) -> Result<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Molla | 100-Arm Parallel GPU RL Farm")
-            .with_inner_size([1400.0, 880.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1400.0, 880.0]),
         renderer: eframe::Renderer::Wgpu,
         multisampling: 4,
         depth_buffer: 24,
         ..Default::default()
     };
     eframe::run_native(
-        "Molla | 100-Arm Parallel GPU RL Farm",
+        "Molla | Twelve arms practise on their own",
         options,
         Box::new(|creation| {
             let render = creation
@@ -463,7 +400,7 @@ pub fn main(_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 .as_ref()
                 .expect("wgpu render state");
             studio::initialize(render);
-            Ok(Box::new(SwarmApp::new(true)))
+            Ok(Box::new(Window::new(true).map_err(|e| e.to_string())?))
         }),
     )?;
     Ok(())
@@ -471,93 +408,160 @@ pub fn main(_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
 
 pub const APP: crate::catalog::App = crate::catalog::App {
     name: "arm_swarm",
-    about: "100 7-DOF arms stepped in parallel by VectorizedArmEnv with IK targets and episode resets.",
+    about: ABOUT,
     main,
-    scene: Some(&HEADLESS),
+    scene: Some(&SPEC),
     verify: None,
     record: None,
 };
 
-/// Headless run of the app on the CPU environment, so it is deterministic and needs no GPU.
-const HEADLESS: Spec = Spec {
+const SPEC: Spec = Spec {
     name: "arm_swarm",
-    about: "A hundred seven-joint arms each reach for a target, then start again with a new one.",
-    look_for: "arms reaching their goal orbs, the orbs turning green and new goals appearing in waves.",
-    view: View::Fixed(harness::camera([0.0, 0.6, 0.0], 19.5, 0.62, 0.48)),
-    seconds: 12.0,
-    limits: harness::Limits::DEFAULT,
+    about: ABOUT,
+    look_for: "each hand goes to the ball between its fingers; that arm alone then jumps back to its start, pale for a moment, and gets a new ball, while the others carry on; the mat under it turns green when the ball was reached and red when time ran out.",
+    view: View::Fixed(VIEW),
+    seconds: SECONDS as f64,
+    limits: Limits::DEFAULT,
     gpu: false,
-    build: || {
-        Ok(Box::new(Headless {
-            app: SwarmApp::new(false),
-            finished: 0,
-            reached: 0,
-            policy_steps: 0,
-        }))
-    },
+    build: || Ok(Box::new(Arms::new(Fault::None)?)),
 };
 
-/// Distance under which an episode counts as reaching its goal (m).
-const REACHED: f32 = 0.025;
-
-struct Headless {
-    app: SwarmApp,
-    finished: usize,
-    reached: usize,
-    policy_steps: usize,
+/// A second run in which `arm` does not start again, compared after that restart.
+struct Held {
+    practice: Practice,
+    arm: usize,
+    restarted: Option<usize>,
 }
 
-impl Scene for Headless {
-    fn step(&mut self, dt: f64) -> harness::Result<()> {
-        let steps = (dt / POLICY_DT).round().max(1.0) as usize;
-        for _ in 0..steps {
-            let actions = self.app.compute_actions()?;
-            let out = self.app.env.step_auto_reset(&actions)?;
-            for (w, &done) in out.dones.iter().enumerate() {
-                if done {
-                    self.finished += 1;
-                    self.reached += usize::from(out.ee_err[w] <= REACHED);
-                    self.app.reset_flash[w] = 1.0;
+/// The practising arms, and one held run for the first restart of every arm.
+struct Arms {
+    practice: Practice,
+    held: Vec<Held>,
+    steps: usize,
+    compared: usize,
+    changed: usize,
+}
+
+impl Arms {
+    fn new(fault: Fault) -> Result<Self> {
+        let held = (0..ARMS).map(|arm| -> Result<Held> {
+            Ok(Held {
+                practice: Practice::new(false, fault)?,
+                arm,
+                restarted: None,
+            })
+        });
+        Ok(Self {
+            practice: Practice::new(false, fault)?,
+            held: held.collect::<Result<_>>()?,
+            steps: 0,
+            compared: 0,
+            changed: 0,
+        })
+    }
+
+    fn control_step(&mut self) -> Result<()> {
+        let again = self.practice.step(None)?;
+        for held in &mut self.held {
+            held.practice.step(Some(held.arm))?;
+            if held.restarted.is_none() && again[held.arm] {
+                held.restarted = Some(self.steps);
+            }
+            let Some(after) = held.restarted.map(|s| self.steps - s) else {
+                continue;
+            };
+            if COMPARED_AFTER.contains(&after) {
+                self.compared += 1;
+                for w in (0..ARMS).filter(|&w| w != held.arm) {
+                    let pairs = self.practice.carried(w)?.into_iter();
+                    let other = held.practice.carried(w)?;
+                    self.changed += pairs.zip(other).filter(|(a, b)| a != b).count();
                 }
             }
-            self.app.last_ee_err = out.ee_err;
-            self.policy_steps += 1;
         }
-        for f in &mut self.app.reset_flash {
-            *f = (*f - 0.06).max(0.0);
+        let (steps, last) = (self.steps, COMPARED_AFTER[1]);
+        self.held
+            .retain(|h| h.restarted.is_none_or(|s| steps - s < last));
+        self.steps += 1;
+        Ok(())
+    }
+}
+
+impl Scene for Arms {
+    fn step(&mut self, dt: f64) -> Result<()> {
+        for _ in 0..(dt * CONTROL_RATE as f64).round().max(1.0) as usize {
+            self.control_step()?;
         }
         Ok(())
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        canvas.tile = Some(studio::tile::ROBOT);
-        canvas.triangles.extend(self.app.build_mesh());
-        canvas.text(format!("episodes  {:6}", self.finished));
-        canvas.text(format!("reached   {:6}", self.reached));
+        self.practice.draw(canvas);
+        let done = self.practice.finished();
+        canvas.text(format!("runs finished: {done}"));
+        canvas.text(format!("reached the target: {}", self.practice.reached));
+        canvas.text(format!("ran out of time: {}", done - self.practice.reached));
     }
 
-    fn sample(&self) -> harness::Result<Sample> {
-        let finite = self
-            .app
-            .env
-            .state()
-            .body_q
-            .host()?
-            .iter()
-            .all(|q| q.position.is_finite() && q.rotation.is_finite());
+    fn sample(&self) -> Result<Sample> {
+        let poses = self.practice.env.state().body_q.host()?;
         Ok(Sample {
-            finite,
+            finite: poses
+                .iter()
+                .all(|q| q.position.is_finite() && q.rotation.is_finite()),
             energy: None,
             clearance: None,
         })
     }
 
     fn checks(&self) -> Vec<Check> {
-        let share = self.reached as f64 / self.finished.max(1) as f64;
+        let done = self.practice.finished();
+        let share = 100.0 * self.practice.reached as f64 / done.max(1) as f64;
+        let fewest = self.practice.runs.iter().copied().min().unwrap_or(0);
+        let runs = RUNS_AT_LONGEST as f64;
+        let compared = (ARMS * COMPARED_AFTER.len()) as f64;
         vec![
-            Check::at_least("policy steps", self.policy_steps as f64, 600.0, ""),
-            Check::at_least("episodes finished", self.finished as f64, 300.0, ""),
-            Check::at_least("episodes that reached the goal", 100.0 * share, 90.0, "%"),
+            Check::at_least("runs finished", done as f64, ARMS as f64 * runs, ""),
+            Check::at_least("fewest runs finished by one arm", fewest as f64, runs, ""),
+            Check::at_least("runs that reached the target", share, 90.0, "%"),
+            Check::at_least("restarts compared", self.compared as f64, compared, ""),
+            Check::at_most(
+                "numbers of the other arms a restart changes",
+                self.changed as f64,
+                0.0,
+                "",
+            ),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Names of the checks that fail over the whole length with `fault`.
+    fn failing(fault: Fault) -> Vec<String> {
+        let mut arms = Arms::new(fault).unwrap();
+        for _ in 0..SECONDS * CONTROL_RATE {
+            arms.control_step().unwrap();
+        }
+        let checks = arms.checks();
+        for check in &checks {
+            eprintln!("{fault:?}: {}", check.line());
+        }
+        let red = checks.iter().filter(|c| !c.pass());
+        red.map(|c| c.name.clone()).collect()
+    }
+
+    #[test]
+    fn a_restart_leaves_the_other_arms_alone_and_both_faults_are_seen() {
+        assert!(failing(Fault::None).is_empty());
+        for fault in [Fault::PoseOfTheNext, Fault::TargetsOfTheNext] {
+            let red = failing(fault);
+            assert!(
+                red.iter().any(|r| r.starts_with("numbers of")),
+                "{fault:?}: {red:?}"
+            );
+        }
     }
 }

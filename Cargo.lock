@@ -1715,6 +1715,7 @@ dependencies = [
  "molla-vehicle",
  "pollster",
  "serde_json",
+ "wgpu 30.0.0",
 ]
 
 [[package]]

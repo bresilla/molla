@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::water::{self, Look};
+use crate::harness::water::{self, Look, Particles};
 use molla_compute::Engine;
 use molla_solvers::coupling::SphRigid;
 use molla_solvers::sph::{DfsphSettings, PressureSolver};
@@ -8,7 +8,7 @@ use molla_solvers::{SphConfig, SphSimulation, box_tank_walls};
 pub const SPEC: Spec = Spec {
     name: "dam_break_boxes",
     about: "A column of water collapses, runs down a tank and carries four light crates with it.",
-    look_for: "the bore runs down the tank at the Stoker wet-bed speed, lifts and carries the crates, slams into the far wall and runs up it, then sloshes back while the crates bob upright; the water stays within a fraction of a percent of its rest density.",
+    look_for: "the bore runs down the tank at the Stoker wet-bed speed, lifts and carries the crates, slams into the far wall and runs up it, then sloshes back while the crates bob upright; at the end the water still fills the volume it started with.",
     view: View::Orbit {
         start: camera([0.8, 0.33, 0.3], 2.8, 0.42, 0.42),
         rate: 0.02,
@@ -36,6 +36,8 @@ const RESTARTS: f64 = 1.0;
 const ROUNDS: f64 = 2.0;
 /// Crate penetration into a wall or another crate allowed at any substep.
 const SLOP: f64 = 0.1 * S as f64;
+/// The volume under the surface is averaged from this time on (s).
+const CALMING: f64 = 5.0;
 const LOOK: Look = Look {
     spacing: S as f64,
     min: Vec3::ZERO,
@@ -52,17 +54,16 @@ struct DamBreak {
     dt: f32,
     substeps: u32,
     time: f64,
-    positions: Vec<[f32; 3]>,
-    velocities: Vec<[f32; 3]>,
+    water: Particles,
     mass: f64,
     leaked: usize,
     front: Vec<(f64, f64)>,
     bore_speed: f64,
     bore_depth: f64,
-    /// Largest mean compression after the last density solve of a frame, and the most
-    /// iterations any density solve took.
-    compression: f64,
+    /// Most iterations any density solve took.
     iterations: u32,
+    /// Surface over the height its water fills, once a frame while it calms down (m).
+    swell: Vec<f64>,
     /// Deepest crate corner in a tank wall, and deepest crate-crate overlap, at any substep.
     wall_depth: f64,
     overlap: f64,
@@ -151,7 +152,6 @@ fn build() -> Result<Box<dyn Scene>> {
     let (bore_speed, bore_depth) = stoker_bore(COLUMN[1] as f64, POOL as f64, 9.81);
     let substeps = SUBSTEPS;
     let dt = (1.0 / (30.0 * substeps as f64)) as f32;
-    let velocities = vec![[0.0; 3]; fluid.len()];
     Ok(Box::new(DamBreak {
         engine,
         world,
@@ -162,14 +162,13 @@ fn build() -> Result<Box<dyn Scene>> {
         substeps,
         time: 0.0,
         mass: cfg.particle_mass as f64,
-        positions: fluid,
-        velocities,
+        water: Particles::at_rest(fluid),
         leaked: 0,
         front: Vec::new(),
         bore_speed,
         bore_depth,
-        compression: 0.0,
         iterations: 0,
+        swell: Vec::new(),
         wall_depth: 0.0,
         overlap: f64::NEG_INFINITY,
     }))
@@ -217,6 +216,7 @@ fn overlap(a: Transform, b: Transform) -> f64 {
 impl DamBreak {
     fn front_x(&self) -> f64 {
         let mut xs: Vec<f64> = self
+            .water
             .positions
             .iter()
             .filter(|p| p[1] as f64 > 0.5 * (POOL as f64 + self.bore_depth))
@@ -244,7 +244,7 @@ impl DamBreak {
     fn energy(&self) -> Result<Energy> {
         let mut total = 0.0;
         let mut scale = 0.0;
-        for (p, v) in self.positions.iter().zip(&self.velocities) {
+        for (p, v) in self.water.positions.iter().zip(&self.water.velocities) {
             let speed2 = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) as f64;
             total += self.mass * (0.5 * speed2 + 9.81 * p[1] as f64);
             scale += self.mass * 9.81 * p[1] as f64;
@@ -278,20 +278,17 @@ impl Scene for DamBreak {
             }
             self.time += frame;
         }
-        let device = self.engine.device().ok_or("no GPU device")?.clone();
-        let queue = self.engine.queue().ok_or("no GPU queue")?.clone();
-        self.positions = self.sim.read_positions_with(&device, &queue)?;
-        self.velocities = self.sim.read_velocities_with(&device, &queue)?;
+        self.water.read(&mut self.sim, &self.engine)?;
         let stats = self.sim.read_dfsph_stats(&self.engine)?;
-        self.compression = self.compression.max(stats.density_error as f64);
         self.iterations = self.iterations.max(stats.max_density_iterations);
-        let s = S;
-        self.leaked = self.leaked.max(
-            self.positions
-                .iter()
-                .filter(|p| (0..3).any(|k| p[k] < -s || p[k] > TANK[k] + s))
-                .count(),
-        );
+        self.leaked = self.leaked.max(self.water.outside([0.0; 3], TANK, S));
+        if self.time >= CALMING {
+            let [x, _, z] = TANK.map(f64::from);
+            let swell = self
+                .water
+                .swell([0.0, x], [0.0, z], 0.0, f64::from(S), self.mass);
+            self.swell.push(swell);
+        }
         let front = self.front_x();
         self.front.push((self.time, front));
         Ok(())
@@ -305,28 +302,18 @@ impl Scene for DamBreak {
                 .position(|&b| b == body)
                 .map(|k| palette::cycle(2 * k + 1))
         });
-        water::draw_water(canvas, &LOOK, &self.positions, &self.velocities);
-        canvas.text(format!("t                {:6.2} s", self.time));
-        canvas.text(format!("particles        {:6}", self.positions.len()));
-        canvas.text(format!("Stoker bore      {:6.2} m/s", self.bore_speed));
-        if let Some(speed) = self.measured_bore_speed() {
-            canvas.text(format!("measured bore    {speed:6.2} m/s"));
-        }
+        water::draw_water(canvas, &LOOK, &self.water.positions, &self.water.velocities);
         canvas.text(format!(
-            "compression      {:6.3} %",
-            self.compression * 100.0
+            "front speed in theory  {:6.2} m/s",
+            self.bore_speed
         ));
+        let speed = reading(self.measured_bore_speed(), 6, 2);
+        canvas.text(format!("front speed measured   {speed} m/s"));
     }
 
     fn sample(&self) -> Result<Sample> {
-        let finite = rigid::finite(&self.world)
-            && self
-                .positions
-                .iter()
-                .chain(&self.velocities)
-                .all(|p| p.iter().all(|c| c.is_finite()));
         Ok(Sample {
-            finite,
+            finite: rigid::finite(&self.world) && self.water.finite(),
             energy: Some(self.energy()?),
             clearance: Some(rigid::clearance(&self.world)?),
         })
@@ -335,6 +322,7 @@ impl Scene for DamBreak {
     fn checks(&self) -> Vec<Check> {
         let measured = self.measured_bore_speed().unwrap_or(0.0);
         let coupling = self.sim.coupling_stats();
+        let swell = self.swell.iter().sum::<f64>() / self.swell.len() as f64;
         let afloat = self
             .crates
             .iter()
@@ -342,9 +330,9 @@ impl Scene for DamBreak {
             .filter(|s| s.com().y > CRATE_HALF.y + 0.02)
             .count();
         vec![
-            Check::at_most(
+            Check::within(
                 "bore speed error vs Stoker",
-                (measured / self.bore_speed - 1.0).abs() * 100.0,
+                (measured / self.bore_speed - 1.0) * 100.0,
                 15.0,
                 "%",
             ),
@@ -361,11 +349,11 @@ impl Scene for DamBreak {
                 SLOP * 1e3,
                 "mm",
             ),
-            Check::at_most(
-                "largest mean compression",
-                self.compression * 100.0,
-                solver().max_density_error as f64 * 100.0,
-                "%",
+            Check::within(
+                "water level off its volume at the end",
+                1e3 * swell,
+                0.5e3 * f64::from(S),
+                "mm",
             ),
             Check::at_most(
                 "most density iterations",

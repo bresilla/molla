@@ -10,6 +10,7 @@ mod starship_mesh;
 #[allow(dead_code)]
 mod starship_sim;
 
+use crate::harness::follow::{CameraPath, Follow, passing};
 use crate::render::{draw, studio, video_capture};
 
 use std::path::Path;
@@ -79,6 +80,24 @@ fn default_camera(scenario: StarshipScenario) -> draw::Camera {
     }
 }
 
+/// Height of the booster at which the film of the catch starts (m), and the time the film goes on
+/// after the catch (s of video).
+const CATCH_FROM: f64 = 600.0;
+const CATCH_HOLD: f64 = 2.5;
+
+/// Camera of the catch, `time` simulated seconds into the film, looking at a point under the centre
+/// of the booster. It starts high, with the tower far below, and sinks to the height of the arms.
+fn catch_camera(time: f64) -> draw::Camera {
+    let sunk = passing(time / 13.5);
+    let between = |from: f64, to: f64| from + (to - from) * sunk;
+    draw::Camera {
+        target: -Vec3::Y * between(26.0, 16.0) * RENDER_SCALE,
+        distance: between(160.0, 178.0) * RENDER_SCALE,
+        yaw: 0.52,
+        pitch: between(1.10, 0.14),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SplitMode {
     Auto,
@@ -115,6 +134,8 @@ struct App {
     /// Direction towards the key light.
     sun: Vec3,
     paused: bool,
+    /// Drawn for a film: a short panel with large text, and no trails.
+    film: bool,
     time_scale: f64,
     last: Instant,
     accumulator: f64,
@@ -210,6 +231,7 @@ fn paint_viewport(
     sun: Vec3,
     slot: usize,
     banner: Option<(&str, Color32)>,
+    trails: bool,
 ) {
     let sense = egui::Sense::click_and_drag();
     let response = ui.interact(rect, ui.id().with(id_salt), sense);
@@ -273,7 +295,7 @@ fn paint_viewport(
     if !puffs.is_empty() {
         studio::paint_plume_slot(&painter, camera, rect, &puffs, slot);
     }
-    starship_mesh::paint_overlays(&painter, camera, rect, sim, render_origin);
+    starship_mesh::paint_overlays(&painter, camera, rect, sim, render_origin, trails);
 
     if let Some((text, col)) = banner {
         let badge_w = (rect.width() - 28.0).min(460.0);
@@ -306,6 +328,7 @@ fn paint_hud(
     split_active: bool,
     paused: bool,
     time_scale: f64,
+    film: bool,
 ) {
     let Ok(t) = sim.telemetry() else {
         return;
@@ -319,17 +342,24 @@ fn paint_hud(
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::symmetric(14, 10))
                 .show(ui, |ui| {
-                    ui.set_min_width(500.0);
+                    ui.set_min_width(if film { 640.0 } else { 500.0 });
+                    if film {
+                        for font in ui.style_mut().text_styles.values_mut() {
+                            font.size = 19.0;
+                        }
+                    }
                     ui.label(
                         RichText::new("MOLLA · FULL-SCALE STARSHIP + SUPER HEAVY (39 RAPTORS)")
                             .strong()
-                            .size(13.0)
+                            .size(if film { 19.0 } else { 13.0 })
                             .color(Color32::from_rgb(160, 224, 255)),
                     );
                     let mono = |ui: &mut egui::Ui, k: &str, v: String, col: Color32| {
                         let key = RichText::new(k).color(Color32::from_rgb(152, 174, 200));
                         // A long value takes its own line below the key.
-                        let key = if v.chars().count() > 56 {
+                        let (key_len, len) = (k.chars().count(), v.chars().count());
+                        let long = if film { key_len + len > 60 } else { len > 56 };
+                        let key = if long {
                             ui.label(key);
                             None
                         } else {
@@ -405,6 +435,10 @@ fn paint_hud(
                         format!("{:4.2}Hz ({:4.1}cm) · Pogo {:4.2}g · PIFS {:+4.1}m · {:3.1}bar", t.booster_mode1_hz, t.booster_tip_cm, t.booster_pogo_g, t.booster_pifs_m, t.booster_ullage_bar),
                         cyan,
                     );
+                    // The film of the catch shows the booster part of the panel.
+                    if film && t.scenario == StarshipScenario::BoosterCatch {
+                        return;
+                    }
                     ui.separator();
                     ui.label(
                         RichText::new(format!("STARSHIP UPPER STAGE · {}", t.ship_phase.label()))
@@ -484,6 +518,7 @@ impl App {
             render_origin: Vec3::ZERO,
             sun: studio::key_light(&default_camera(scenario)),
             paused: false,
+            film: false,
             time_scale: 1.0,
             last: Instant::now(),
             accumulator: 0.0,
@@ -544,6 +579,7 @@ impl App {
                 self.sun,
                 0,
                 Some((&b_label, Color32::from_rgb(255, 198, 92))),
+                !self.film,
             );
             paint_viewport(
                 ui,
@@ -555,6 +591,7 @@ impl App {
                 self.sun,
                 1,
                 Some((&s_label, Color32::from_rgb(130, 224, 255))),
+                !self.film,
             );
             // Crisp vertical broadcast split divider between Booster (left) and Ship (right)!
             ui.painter().line_segment(
@@ -576,6 +613,7 @@ impl App {
                 self.sun,
                 0,
                 None,
+                !self.film,
             );
         }
         paint_hud(
@@ -586,6 +624,7 @@ impl App {
             split_active,
             self.paused,
             self.time_scale,
+            self.film,
         );
     }
 }
@@ -985,7 +1024,8 @@ fn run_audit_all() -> video_capture::Result<()> {
     Ok(())
 }
 
-/// Renders `seconds` of `scenario` to `path`, at `speed` simulated seconds per video second.
+/// Renders up to `seconds` of `scenario` to `path`, at `speed` simulated seconds per video
+/// second. The booster catch starts at `CATCH_FROM` and ends `CATCH_HOLD` after the catch.
 fn record(
     path: &Path,
     scenario: StarshipScenario,
@@ -996,23 +1036,55 @@ fn record(
         return Err("seconds and speed must be finite and positive".into());
     }
     let mut app = App::new(scenario)?;
-    let mut capture = video_capture::Capture::new_with_title(path, "Molla | Starship")?;
-    let frames = (seconds / speed * video_capture::FPS as f64).ceil() as usize;
+    app.film = true;
+    app.time_scale = speed;
+    let catch = scenario == StarshipScenario::BoosterCatch;
+    let dt = 1.0 / video_capture::FPS as f64;
     let steps = (speed / video_capture::FPS as f64 / SIM_DT)
         .round()
         .max(1.0) as usize;
-    for _ in 0..frames {
+    let (mut follow, mut path_seen) = (Follow::default(), CameraPath::new(dt));
+    // The aim settles on the falling booster before the film starts.
+    while catch && app.sim.telemetry()?.booster_alt_m > CATCH_FROM {
         for _ in 0..steps {
             app.sim.step(SIM_DT)?;
         }
+        follow.step(0, app.booster_world_pos(), 0.25, dt);
+    }
+    let started = app.sim.time_s;
+    let (mut filmed, mut held) = (0, 0.0);
+    let mut capture = video_capture::Capture::new_with_title(path, "Molla | Starship")?;
+    let frames = (seconds / speed * video_capture::FPS as f64).ceil() as usize;
+    while filmed < frames && held < CATCH_HOLD {
+        for _ in 0..steps {
+            app.sim.step(SIM_DT)?;
+        }
+        if catch {
+            let booster = app.booster_world_pos();
+            let aim = follow.step(0, booster, 0.25, dt);
+            app.camera = catch_camera(app.sim.time_s - started);
+            let below = app.camera.target;
+            app.camera.target = below + (aim - booster) * RENDER_SCALE;
+            path_seen.add(&draw::Camera {
+                target: below + aim * RENDER_SCALE,
+                ..app.camera
+            });
+            if app.sim.booster_caught {
+                held += dt;
+            }
+        }
         capture.frame(|ui| app.paint(ui), None)?;
+        filmed += 1;
     }
     capture.finish()?;
+    if catch {
+        println!("{}", path_seen.report());
+    }
     let t = app.sim.telemetry()?;
     println!(
-        "VIDEO {}: {frames} frames, {:.2} s simulated, booster {} at {:.0} m, ship {} at {:.0} m",
+        "VIDEO {}: {filmed} frames, {:.2} s simulated, booster {} at {:.0} m, ship {} at {:.0} m",
         path.display(),
-        app.sim.time_s,
+        app.sim.time_s - started,
         t.booster_phase.label(),
         t.booster_alt_m,
         t.ship_phase.label(),

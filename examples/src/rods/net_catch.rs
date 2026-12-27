@@ -6,10 +6,10 @@ use molla_solvers::VbdSolver;
 
 pub const SPEC: Spec = Spec {
     name: "net_catch",
-    about: "A rope net catches four falling crates. The pull on its ties settles at the weight they carry.",
+    about: "A rope net catches four falling crates. Its ties end up pulling just their weight.",
     look_for: "the net bags out under each crate, throws it up a little and holds all four in a sagging pocket; at rest the pull of the ties carries exactly the weight.",
     view: View::Orbit {
-        start: camera([0.0, 1.4, 0.0], 4.0, 0.5, 0.4),
+        start: camera([0.0, 1.15, 0.0], 5.6, 0.5, 0.3),
         rate: 0.03,
     },
     seconds: 12.0,
@@ -38,6 +38,9 @@ const CRATES: [(f64, f64, Vec3); 4] = [
     (4.0, 0.14, Vec3::new(-0.35, 3.75, -0.25)),
 ];
 const SETTLED_FROM: f64 = 10.0;
+/// Height the camera looks at while the crates fall and after, and when it comes down (s).
+const LOOK: [f64; 2] = [2.2, 1.15];
+const LOOK_DOWN: [f64; 2] = [0.4, 2.4];
 const DT: f64 = 1.0 / 480.0;
 
 struct NetCatch {
@@ -199,6 +202,9 @@ impl Scene for NetCatch {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        let s = ((self.world.time - LOOK_DOWN[0]) / (LOOK_DOWN[1] - LOOK_DOWN[0])).clamp(0.0, 1.0);
+        let height = LOOK[0] + (LOOK[1] - LOOK[0]) * s * s * (3.0 - 2.0 * s);
+        canvas.focus = Some(Vec3::Y * height);
         let q = self.world.points();
         for (k, rope) in self.ropes.iter().enumerate() {
             let line: Vec<Vec3> = rope.iter().map(|&i| q[i]).collect();
@@ -221,7 +227,7 @@ impl Scene for NetCatch {
                 0.035,
                 palette::TEAL,
             );
-            canvas.cylinder(post, posts[(i + 1) % 4], 0.022, palette::STEEL);
+            canvas.cylinder(post, posts[(i + 1) % 4], 0.022, palette::TEAL);
         }
         for &t in &self.ties {
             let rail = Vec3::new(
@@ -261,10 +267,6 @@ impl Scene for NetCatch {
         canvas.text(format!("pull of the ties   {:6.1} N", self.carried()));
         canvas.text(format!("mean of last 2 s   {mean:6.1} N"));
         canvas.text(format!("weight they carry  {:6.1} N", self.weight()));
-        canvas.text(format!(
-            "largest rope stretch {:4.1} %",
-            1e2 * self.worst_strain
-        ));
     }
 
     fn sample(&self) -> Result<Sample> {

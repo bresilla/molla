@@ -90,7 +90,7 @@ impl Scene for Collapse {
         );
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
         canvas.text(format!("runout / width {:6.2}", self.runout()));
-        canvas.text(format!("Lube 2005      {:6.2}", lube()));
+        canvas.text(format!("expected       {:6.2}", lube()));
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -106,9 +106,9 @@ impl Scene for Collapse {
 
     fn checks(&self) -> Vec<Check> {
         vec![
-            Check::at_most(
+            Check::within(
                 "runout error vs Lube 2005",
-                100.0 * (self.runout() / lube() - 1.0).abs(),
+                100.0 * (self.runout() / lube() - 1.0),
                 25.0,
                 "%",
             ),

@@ -43,7 +43,11 @@ fn read(device: &wgpu::Device, queue: &wgpu::Queue, buffer: &wgpu::Buffer) -> Ve
         .map_async(wgpu::MapMode::Read, move |v| tx.send(v).unwrap());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     rx.recv().unwrap().unwrap();
-    staging.slice(..).get_mapped_range().expect("mapped GPU buffer range").to_vec()
+    staging
+        .slice(..)
+        .get_mapped_range()
+        .expect("mapped GPU buffer range")
+        .to_vec()
 }
 
 #[test]
@@ -55,12 +59,11 @@ fn timing_pages_preserve_state_and_enforce_idle_configuration() {
     for enabled_feature in [false, true] {
         let mut descriptor = wgpu::DeviceDescriptor::default();
         request_fem_device_limits(&mut descriptor.required_limits, &adapter.limits()).unwrap();
-        assert!(adapter.limits().max_bind_groups >= 7);
-        assert!(adapter.limits().max_storage_buffers_per_shader_stage >= 47);
-        descriptor.required_limits.max_bind_groups = 7;
-        descriptor
-            .required_limits
-            .max_storage_buffers_per_shader_stage = 47;
+        let linearization = molla_kernels::VbdClothKernel::linearization_need();
+        linearization
+            .check(&adapter.limits(), "material linearization")
+            .unwrap();
+        linearization.raise(&mut descriptor.required_limits);
         if enabled_feature {
             descriptor.required_features = wgpu::Features::TIMESTAMP_QUERY;
         }

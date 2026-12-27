@@ -100,6 +100,27 @@ rigid-body kernel and the FEM elasticity stack both bind more than
 the WebGPU minimum; targeting browsers means consolidating into
 fewer, fatter storage buffers.
 
+The widest solvers need far more than that. `LayoutNeed` counts it from
+the bind group entries each kernel builds its layouts from:
+
+| Layout | Bind groups | Storage buffers per stage |
+|---|---|---|
+| Featherstone step | 6 | 57 |
+| Cloth and tetrahedra (VBD, FEM) | 6 | 80 |
+| Material linearization (global Newton) | 7 | 84 |
+| Coupled contact patch | 7 | 88 |
+
+`request_fem_device_limits` and
+`request_material_contact_patch_device_limits` raise a device request to
+these numbers. On an adapter that offers fewer they return an error with
+the needed and the offered counts, and leave the request unchanged.
+
+Mesa lavapipe is such an adapter under wgpu 30. The driver itself reports
+1000000 storage buffers per stage (Mesa 26.1.8), but wgpu also applies
+`maxFragmentCombinedOutputResources`, a limit of the fragment stage, and
+arrives at 48 for every stage. Tests of these solvers therefore need a
+real card.
+
 ## `AdapterInfo`
 
 ```rust

@@ -13,7 +13,7 @@ const PASS: f64 = 0.8;
 const TAKE: f64 = 2.5;
 
 /// Smooth step from 0 to 1 with no speed or acceleration at either end.
-fn passing(u: f64) -> f64 {
+pub fn passing(u: f64) -> f64 {
     let u = u.clamp(0.0, 1.0);
     u * u * u * (10.0 - 15.0 * u + 6.0 * u * u)
 }

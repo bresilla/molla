@@ -8,7 +8,7 @@ pub const SPEC: Spec = Spec {
     about: "Dry sand pours from a nozzle for 11 seconds, builds a banded cone and comes to rest.",
     look_for: "a wide banded cone that grows while the nozzle runs and then stands still at a flank angle near the 33 degree friction angle.",
     view: View::Orbit {
-        start: camera([0.0, 0.1, 0.0], 1.0, 0.61, 0.36),
+        start: camera([0.0, 0.13, 0.0], 1.05, 0.61, 0.36),
         rate: 0.105,
     },
     seconds: 16.0,
@@ -70,16 +70,12 @@ impl Scene for PourLarge {
             palette::CORAL,
         );
         let board = 0.1 * f64::from(CELL);
-        canvas.cylinder(Vec3::ZERO, Vec3::Y * board, 0.45, palette::TEAL);
+        canvas.rod(Vec3::ZERO, Vec3::Y * board, 0.36, 72, palette::TEAL);
         self.sand.draw(canvas, 0.75 * f64::from(CELL), &LAYERS);
         canvas.text(format!("grains     {:7}", self.sand.grains.len()));
-        if self.time >= POUR {
-            canvas.text("nozzle     off");
-        }
-        match self.flank() {
-            Some(angle) => canvas.text(format!("flank      {angle:7.1} deg")),
-            None => canvas.text("flank       heap too small"),
-        }
+        let state = if self.time < POUR { "open" } else { "off" };
+        canvas.text(format!("nozzle     {state:>7}"));
+        canvas.text(format!("flank      {} deg", reading(self.flank(), 7, 1)));
     }
 
     fn sample(&self) -> Result<Sample> {

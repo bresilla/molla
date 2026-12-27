@@ -12,7 +12,7 @@ mod orchard_sim;
 mod orchard_spray;
 
 use crate::harness::follow::CameraPath;
-use crate::harness::look::{overlay, palette, plain_title};
+use crate::harness::look::{Caption, overlay, palette, plain_title};
 use crate::render::{draw, studio, video_capture};
 use crate::trees::{apple_tree_model, apple_tree_sim, branch_draw, leafy_draw, leafy_model};
 
@@ -97,9 +97,9 @@ fn boxes(painter: &egui::Painter, rect: egui::Rect, world: &Orchard, close: bool
     overlay(
         painter,
         rect,
-        &plain_title(name),
-        about,
+        &mut Caption::new(plain_title(name), about),
         &values,
+        &[],
         world.time(),
     );
 }

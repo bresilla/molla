@@ -1,3 +1,4 @@
+use crate::harness::follow::passing;
 use crate::harness::prelude::*;
 use molla_compute::Engine;
 use molla_sensors::{
@@ -11,9 +12,9 @@ use std::f64::consts::TAU;
 pub const SPEC: Spec = Spec {
     name: "camera_annotations",
     about: "Two cameras label every moving object with its motion, its identity and boxes around it.",
-    look_for: "the orbiting camera's flow panel paints the static yard in one smooth sweep while the paddle and the falling bodies carry their own colours; the fixed camera's flow stays white on everything that does not move; solid tight boxes shrink to the visible part while dotted loose boxes keep the whole silhouette, so the hidden crate's tight box covers exactly its right half; the 3D view draws each shape's 3D box.",
+    look_for: "solid boxes shrink to the visible part of an object while dashed ones keep its whole outline, so the solid box of the crate behind the wall covers only what shows; in the motion picture the still yard changes colour in one smooth sweep while the paddle and the falling bodies carry their own colours; the 3D view draws each object's 3D box.",
     view: View::Orbit {
-        start: camera([0.8, 0.6, -0.6], 10.5, 0.6, 0.5),
+        start: camera([0.8, 2.2, -0.6], 10.5, 0.6, 0.5),
         rate: 0.03,
     },
     seconds: 12.0,
@@ -23,8 +24,9 @@ pub const SPEC: Spec = Spec {
 };
 
 const SUBSTEPS: usize = 8;
-const IMAGE: (u32, u32) = (176, 120);
+const IMAGE: (u32, u32) = (456, 226);
 const RANGE: f32 = 30.0;
+const GROUND: Vec3 = Vec3::new(0.78, 0.76, 0.72);
 /// Paddle spin about the vertical (rad/s).
 const SPIN: f64 = 1.5;
 const PIVOT: Vec3 = Vec3::new(0.0, 0.55, 0.0);
@@ -36,9 +38,9 @@ const WALL_Z: f64 = -1.2;
 const FIXED_EYE: Vec3 = Vec3::new(2.8, 1.8, 4.2);
 const FIXED_TARGET: Vec3 = Vec3::new(2.8, 0.6, -2.2);
 /// Orbit centre, radius, height above the centre, start angle and rate (rad/s).
-const ORBIT: (Vec3, f64, f64, f64, f64) = (Vec3::new(0.8, 0.4, -0.6), 6.5, 2.6, 0.5, 0.22);
+const ORBIT: (Vec3, f64, f64, f64, f64) = (Vec3::new(0.8, 0.4, -0.6), 5.4, 3.0, 0.5, 0.22);
 /// Motion magnitude drawn at full saturation (px).
-const FLOW_SCALE: f64 = 2.0;
+const FLOW_SCALE: f64 = 5.0;
 const ORBITING: u32 = 0;
 const FIXED: u32 = 1;
 
@@ -91,7 +93,7 @@ fn config() -> TiledCameraConfig {
     TiledCameraConfig {
         width: IMAGE.0,
         height: IMAGE.1,
-        fov_y_radians: 60f32.to_radians(),
+        fov_y_radians: 40f32.to_radians(),
         channels: CameraChannels(
             CameraChannels::COLOR.0
                 | CameraChannels::DEPTH.0
@@ -113,6 +115,29 @@ fn shape_of(world: &RigidWorld, body: BodyHandle) -> Option<u32> {
         .find(|(_, desc)| desc.parent == Some(body))
         .and_then(|(handle, _)| world.scene.collider_index(handle))
         .map(|s| s.index() as u32)
+}
+
+/// Colour of a body in the 3D view and in the pictures; none for the ground.
+fn body_colour(world: &RigidWorld, body: BodyHandle) -> Option<Color32> {
+    let index = world.scene.body_index(body)?.index();
+    match world.scene.body(body)?.kind {
+        BodyKind::Kinematic => Some(palette::AMBER),
+        _ if index == 0 => None,
+        _ => Some(palette::cycle(index)),
+    }
+}
+
+/// Albedo of each model shape.
+fn colours(world: &RigidWorld) -> Vec<Vec3> {
+    let mut colours = vec![GROUND; world.scene.model().shape_geometry.len()];
+    for (handle, desc) in world.scene.colliders() {
+        let colour = desc.parent.and_then(|body| body_colour(world, body));
+        if let (Some(c), Some(shape)) = (colour, world.scene.collider_index(handle)) {
+            let [r, g, b, _] = c.to_array().map(f64::from);
+            colours[shape.index()] = Vec3::new(r, g, b) / 255.0;
+        }
+    }
+    colours
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -184,7 +209,8 @@ fn build() -> Result<Box<dyn Scene>> {
     }
     let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     let model = world.scene.model();
-    let scene = SensorScene::from_model(&engine, model, Default::default())?;
+    let mut scene = SensorScene::from_model(&engine, model, Default::default())?;
+    scene.set_shape_colors(&engine, &colours(&world))?;
     let ground = model
         .shape_geometry
         .iter()
@@ -292,11 +318,11 @@ fn flow(m: MotionVector) -> Color32 {
     Color32::from_rgb(c(rgb[0]), c(rgb[1]), c(rgb[2]))
 }
 
-/// Box outline over an image: solid, or every other pixel when dotted.
-fn outline(pixels: &mut [Color32], b: PixelBox, colour: Color32, dotted: bool) {
+/// Box outline over an image, solid or dashed.
+fn outline(pixels: &mut [Color32], b: PixelBox, colour: Color32, dashed: bool) {
     let w = IMAGE.0 as usize;
     let mut put = |x: u32, y: u32| {
-        if !dotted || (x + y).is_multiple_of(2) {
+        if !dashed || ((x + y) / 4).is_multiple_of(2) {
             pixels[y as usize * w + x as usize] = colour;
         }
     };
@@ -347,7 +373,7 @@ impl Annotated {
         self.boxes = c.annotate_boxes(&self.engine, &self.scene, &self.state, &self.labels)?;
         self.score(&poses, &bodies, &depth, &shape, &motion, &body)?;
         self.previous = Some((poses, bodies));
-        self.panels = self.draw_panels(&colour, &motion, &body);
+        self.panels = self.draw_panels(&colour, &motion);
         Ok(())
     }
 
@@ -459,45 +485,32 @@ impl Annotated {
         Ok(())
     }
 
-    fn draw_panels(&self, colour: &[u32], motion: &[MotionVector], body: &[u32]) -> Vec<Panel> {
+    /// Picture of the orbiting camera with its boxes, and the motion in it.
+    fn draw_panels(&self, colour: &[u32], motion: &[MotionVector]) -> Vec<Panel> {
         let (w, h) = (IMAGE.0 as usize, IMAGE.1 as usize);
-        let pixels = w * h;
-        let mut panels = Vec::new();
-        for (cam, name) in [(ORBITING, "orbiting"), (FIXED, "fixed")] {
-            let range = cam as usize * pixels..(cam as usize + 1) * pixels;
-            let mut rgb: Vec<Color32> = colour[range.clone()]
-                .iter()
-                .map(|&c| Color32::from_rgb(c as u8, (c >> 8) as u8, (c >> 16) as u8))
-                .collect();
-            for b in self.boxes.iter().filter(|b| b.camera == cam) {
-                if let Some(loose) = b.loose {
-                    outline(&mut rgb, loose, palette::IVORY, true);
-                }
-                if let Some(tight) = b.tight {
-                    outline(&mut rgb, tight, panel::label(b.shape_id), false);
-                }
+        let start = ORBITING as usize * w * h;
+        let range = start..start + w * h;
+        let mut rgb: Vec<Color32> = colour[range.clone()]
+            .iter()
+            .map(|&c| Color32::from_rgb(c as u8, (c >> 8) as u8, (c >> 16) as u8))
+            .collect();
+        for b in self.boxes.iter().filter(|b| b.camera == ORBITING) {
+            if let Some(loose) = b.loose {
+                outline(&mut rgb, loose, palette::GRAPHITE, true);
             }
-            panels.push(Panel::new(
-                format!("{name} camera: tight boxes solid, loose dotted"),
-                w,
-                h,
-                rgb,
-            ));
-            panels.push(Panel::new(
-                format!("{name} camera: motion vectors, hue = direction"),
-                w,
-                h,
-                motion[range.clone()].iter().map(|&m| flow(m)).collect(),
-            ));
-            panels.push(Panel::labels(
-                format!("{name} camera: body ids"),
-                w,
-                h,
-                &body[range],
-                u32::MAX,
-            ));
+            if let Some(tight) = b.tight {
+                outline(&mut rgb, tight, panel::label(b.shape_id), false);
+            }
         }
-        panels
+        vec![
+            Panel::new("what the orbiting camera sees, with boxes", w, h, rgb),
+            Panel::new(
+                "motion in its picture: the colour gives the direction",
+                w,
+                h,
+                motion[range].iter().map(|&m| flow(m)).collect(),
+            ),
+        ]
     }
 }
 
@@ -516,15 +529,8 @@ impl Scene for Annotated {
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::ROBOT);
-        rigid::draw_colliders(&self.world, canvas, |body| {
-            let index = self.world.scene.body_index(body)?.index();
-            Some(match self.world.scene.body(body)?.kind {
-                BodyKind::Kinematic => palette::AMBER,
-                BodyKind::Dynamic => palette::cycle(index),
-                _ if index == 0 => return None,
-                _ => palette::STEEL,
-            })
-        });
+        rigid::draw_colliders(&self.world, canvas, |body| body_colour(&self.world, body));
+        canvas.focus = Some(Vec3::new(0.8, 2.2 - 1.6 * passing(self.time / 2.5), -0.6));
         for b in self.boxes.iter().filter(|b| b.camera == ORBITING) {
             let Some(box3d) = b.box3d else { continue };
             let c = box3d.corners();
@@ -542,22 +548,14 @@ impl Scene for Annotated {
             canvas.panel(p.clone());
         }
         let s = &self.stats;
-        canvas.text(format!("t {:5.2} s   paddle {SPIN} rad/s", self.time));
+        canvas.text("solid box: what shows, dashed box: the whole object");
         canvas.text(format!(
-            "motion: worst error {:.1e} px over {} pixels against reprojected hits",
-            s.motion_error, s.motion_pixels
+            "crate behind the wall: {:.1} % hidden, 50 % by its place",
+            100.0 * s.hidden_ratio
         ));
         canvas.text(format!(
-            "fixed camera: unmoved surfaces move {:.1e} px",
-            s.still_motion
-        ));
-        canvas.text(format!(
-            "hidden crate occlusion {:.3} (closed form 0.5)",
-            s.hidden_ratio
-        ));
-        canvas.text(format!(
-            "loose box pixels off a host ray test: {} of {}",
-            s.loose_difference, s.loose_pixels
+            "motion right to within {:.4} pixels",
+            s.motion_error
         ));
     }
 

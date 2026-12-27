@@ -1,6 +1,7 @@
 //! Helpers for scenes built on `RigidWorld` (Y-up, gravity -Y).
 
 use super::Result;
+use super::landing::Compliance;
 use super::look::Canvas;
 use eframe::egui::Color32;
 use molla_math::{Mat3, Transform, Vec3};
@@ -207,6 +208,25 @@ pub fn clearance(world: &RigidWorld) -> Result<f64> {
         }
     }
     Ok(low)
+}
+
+/// Contact law of the first collider on `body` against the ground, the mean of both materials.
+pub fn compliance(world: &RigidWorld, body: BodyHandle) -> Compliance {
+    let fixed = |b: BodyHandle| {
+        let body = world.scene.body(b);
+        body.is_some_and(|b| b.kind == BodyKind::Fixed)
+    };
+    let of = |wanted: &dyn Fn(BodyHandle) -> bool| {
+        let mut colliders = world.scene.colliders();
+        let own = colliders.find(|(_, d)| d.parent.is_some_and(wanted));
+        let material = own.map(|(_, d)| &d.contact_material);
+        material.map_or([f64::NAN; 2], |m| [m.stiffness, m.damping])
+    };
+    let (own, ground) = (of(&|b| b == body), of(&fixed));
+    Compliance {
+        stiffness: 0.5 * (own[0] + ground[0]),
+        damping: 0.5 * (own[1] + ground[1]),
+    }
 }
 
 /// True when every body pose and velocity is finite.
