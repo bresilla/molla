@@ -85,7 +85,7 @@ fn thrown(kind: JointType, speed: f64, turn: f64) -> (RigidWorld, [BodyHandle; 3
 }
 
 /// Linear momentum and angular momentum about the origin.
-fn momentum(world: &RigidWorld, bodies: [BodyHandle; 3]) -> (Vec3, Vec3) {
+fn momentum(world: &RigidWorld, bodies: impl IntoIterator<Item = BodyHandle>) -> (Vec3, Vec3) {
     let (mut linear, mut angular) = (Vec3::ZERO, Vec3::ZERO);
     for body in bodies {
         let mass = world.scene.body_mass_properties(body).unwrap();
@@ -289,7 +289,7 @@ fn grazing(substeps: usize, floor: Option<f64>) -> (RigidWorld, [BodyHandle; 2])
 fn the_card_keeps_and_turns_the_momentum_as_the_cpu_does() {
     let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
     let mut wrong = Vec::new();
-    for floor in [None, Some(0.0), Some(1e-5), Some(-1e-5)] {
+    for floor in [None, Some(0.0), Some(1e-5)] {
         for substeps in [1, 8] {
             let (mut cpu, bodies) = grazing(substeps, floor);
             let mut gpu = on_gpu(&engine, &cpu);
@@ -341,6 +341,142 @@ fn a_hit_on_an_arm_keeps_the_momentum_on_the_card() {
         assert!(
             linear < 1e-5 && angular < 1e-5,
             "{kind:?}: momentum changed by {linear:e} linear and {angular:e} angular"
+        );
+    }
+}
+
+/// A 2 kg root with a hinged arm of 0.7 kg whose tip touches a free 4 kg block below
+/// it, all drifting across at 1 m/s, and a 0.3 kg ball that hits the tip off its
+/// middle at 3 m/s down.
+fn sandwiched(substeps: usize) -> (RigidWorld, [BodyHandle; 4]) {
+    let mut world = RigidWorld::new().unwrap();
+    world.solver.substeps = substeps;
+    let scene = &mut world.scene;
+    scene.set_gravity(Vec3::ZERO).unwrap();
+    let hinge = Vec3::X * 0.2;
+    let tip = hinge + Vec3::X * ARM;
+    let half = Vec3::new(0.2, 0.1, 0.2);
+    let drift = Vec3::X;
+    let bodies = [
+        (Vec3::ZERO, 2.0, Vec3::ZERO, Vec3::new(0.3, 0.4, 0.5), drift),
+        (hinge, 0.7, Vec3::X * 0.3 * ARM, Vec3::splat(0.02), drift),
+        (
+            tip - Vec3::Y * (RADIUS + half.y),
+            4.0,
+            Vec3::ZERO,
+            Vec3::splat(0.07),
+            drift,
+        ),
+        (
+            tip + Vec3::new(0.6 * RADIUS, 1.6 * RADIUS + 3.0 * 0.0213, 0.0),
+            0.3,
+            Vec3::ZERO,
+            Vec3::splat(0.0003),
+            drift - Vec3::Y * 3.0,
+        ),
+    ]
+    .map(|(at, mass, com, inertia, velocity)| {
+        scene
+            .insert_body(BodyDesc {
+                params: BodyParams::new().with_position(at),
+                velocity: SpatialVector::new(velocity, Vec3::ZERO),
+                additional_mass: Some(MassProperties {
+                    mass,
+                    local_com: com,
+                    inertia: Mat3::from_diagonal(inertia),
+                }),
+                ..Default::default()
+            })
+            .unwrap()
+    });
+    let [root, arm, block, ball] = bodies;
+    scene
+        .insert_joint(JointDesc {
+            parent: Some(root),
+            child: arm,
+            kind: JointType::Revolute,
+            frame_parent: Transform::from_translation(hinge),
+            frame_child: Transform::IDENTITY,
+            axis: Vec3::Z,
+        })
+        .unwrap();
+    let round = ColliderGeometry::Ball { radius: RADIUS };
+    let slab = ColliderGeometry::Cuboid { half_extents: half };
+    for (parent, at, geometry) in [
+        (arm, Vec3::X * ARM, round.clone()),
+        (block, Vec3::ZERO, slab),
+        (ball, Vec3::ZERO, round),
+    ] {
+        let mut skin = ColliderDesc::new(geometry);
+        skin.parent = Some(parent);
+        skin.pose = Transform::from_translation(at);
+        skin.mass = ColliderMass::Mass(0.0);
+        skin.friction = 0.0;
+        skin.restitution = 0.0;
+        scene.insert_collider(skin).unwrap();
+    }
+    (world, bodies)
+}
+
+/// Change of the linear and the angular momentum of the four bodies over 12 steps, as
+/// shares of those of the ball.
+fn sandwich_shift(world: &mut RigidWorld, bodies: [BodyHandle; 4]) -> [f64; 2] {
+    let start = momentum(world, bodies);
+    let before = world.scene.body_velocity(bodies[3]).unwrap().linear;
+    for _ in 0..12 {
+        world.step(DT).unwrap();
+    }
+    let after = world.scene.body_velocity(bodies[3]).unwrap().linear;
+    assert!((after - before).length() > 0.3, "the ball missed the arm");
+    let end = momentum(world, bodies);
+    [
+        (end.0 - start.0).length() / 0.9,
+        (end.1 - start.1).length() / (0.9 * (0.2 + ARM)),
+    ]
+}
+
+#[test]
+fn a_drifting_arm_hit_against_a_third_body_keeps_the_momentum() {
+    for substeps in [1, 8] {
+        let (mut world, bodies) = sandwiched(substeps);
+        kept(sandwich_shift(&mut world, bodies));
+    }
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires real GPU"]
+fn a_drifting_arm_hit_against_a_third_body_keeps_the_momentum_on_the_card() {
+    let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
+    let mut wrong = Vec::new();
+    for substeps in [1, 8] {
+        let (cpu, bodies) = sandwiched(substeps);
+        let mut gpu = on_gpu(&engine, &cpu);
+        let [linear, angular] = sandwich_shift(&mut gpu, bodies);
+        println!("{substeps} substeps: momentum changed by {linear:e} and {angular:e}");
+        if !(linear < 1e-5 && angular < 1e-5) {
+            wrong.push((substeps, linear, angular));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires real GPU"]
+fn a_hit_on_a_ball_that_touches_the_floor_turns_nothing_on_the_card() {
+    let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
+    for substeps in [1, 8] {
+        let (cpu, bodies) = grazing(substeps, Some(-1e-5));
+        let mut world = on_gpu(&engine, &cpu);
+        for _ in 0..12 {
+            world.step(DT).unwrap();
+        }
+        let [low, high] = bodies.map(|b| world.scene.body_velocity(b).unwrap());
+        assert!(high.linear.y > -4.0, "the balls missed each other");
+        assert!(
+            low.linear.y.abs() < 5e-5 && low.angular.length().max(high.angular.length()) < 5e-4,
+            "{substeps} substeps: {low:?} below, {high:?} above"
         );
     }
 }
