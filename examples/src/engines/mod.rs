@@ -1,6 +1,7 @@
 //! Combustion engines: from the burning gas to the turning shaft.
 
 pub mod cutaway;
+pub mod diesel_pto;
 pub mod engine_cycle;
 pub mod engine_layouts;
 pub mod engine_rotary;
@@ -12,4 +13,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&engine_cycle::SPEC),
     Entry::Scene(&engine_rotary::SPEC),
     Entry::Scene(&engine_layouts::SPEC),
+    Entry::Scene(&diesel_pto::SPEC),
 ];
