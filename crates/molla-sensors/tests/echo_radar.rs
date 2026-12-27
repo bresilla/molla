@@ -6,7 +6,7 @@ use molla_math::{Quat, Real, SpatialVector, Transform, Vec3};
 use molla_sensors::echo::{
     Beam, Complex64, EchoMaterial, EchoSetup, EchoSurfaces, Medium, ray_grid, scatter::trace,
 };
-use molla_sensors::radar::{Radar, RadarSpec, Window};
+use molla_sensors::radar::{Radar, RadarSpec, Window, ca_threshold};
 use molla_sensors::{CpuRaycaster, RayFilter, RigidRays};
 use molla_sim::runtime::{BodyDesc, ColliderDesc, ColliderGeometry, RigidScene};
 use std::f64::consts::PI;
@@ -500,4 +500,48 @@ fn a_still_scene_repeats_bit_for_bit() {
     assert_eq!(first.echoes, second.echoes);
     assert_eq!(first.map.power, second.map.power);
     assert_eq!(first.detections, second.detections);
+}
+
+/// The echo of a rough plate is exponentially distributed and in step over the channels, the noise
+/// of each channel is its own: both together give the share of radars that find the plate.
+#[test]
+fn a_fading_plate_is_found_as_often_as_calculated() {
+    let spec = narrow(0.03, 40);
+    let range = 60.0 * spec.range_resolution();
+    let half = 0.2;
+    let mut scene = RigidScene::new().unwrap();
+    let pose = Transform::from_translation(Vec3::new(range + 0.05, 0.0, 0.0));
+    slab(&mut scene, pose, Vec3::new(0.05, half, half));
+    let channels = spec.channels() as Real;
+    let mut radar = Radar::new(spec.clone(), 0).unwrap();
+    let nothing = EchoSurfaces::uniform(EchoMaterial::ABSORBER);
+    let noise = scan(&scene, &mut radar, &nothing).noise_power * channels;
+    let per_mu = spec.link_constant() * (2.0 * half).powi(2) / (4.0 * PI * range.powi(4));
+    let [guard, train] = [spec.cfar.guard, spec.cfar.train];
+    let side = |k: usize| 2 * (guard[k] + train[k]) + 1;
+    let cells = side(0) * side(1) - (2 * guard[0] + 1) * (2 * guard[1] + 1);
+    let limit = ca_threshold(cells, spec.cfar.false_alarm);
+    let looks = 800;
+    for ratio in [15.0, 50.0, 200.0] {
+        let surfaces = EchoSurfaces::uniform(EchoMaterial::lambert(ratio * noise / per_mu));
+        let found = (0..looks)
+            .filter(|&seed| {
+                let mut radar = Radar::new(spec.clone(), 1000 + seed).unwrap();
+                let frame = scan(&scene, &mut radar, &surfaces);
+                frame
+                    .detections
+                    .iter()
+                    .any(|d| (d.range - range).abs() < 0.5 && d.radial_velocity.abs() < 0.5)
+            })
+            .count() as Real
+            / looks as Real;
+        let mean = ratio + 1.0 / channels;
+        let others = (1.0 - 1.0 / (channels * mean)).powf(1.0 - channels);
+        let expected = (-limit / mean).exp() * others;
+        let band = 4.0 * (expected * (1.0 - expected) / looks as Real).sqrt();
+        assert!(
+            (found - expected).abs() < band + 0.01,
+            "{ratio}: found {found}, calculated {expected} +/- {band}"
+        );
+    }
 }
