@@ -8,6 +8,7 @@ pub mod double_pendulum;
 pub mod four_bar;
 pub mod gear_shift;
 pub mod gear_train;
+pub mod flyball_governor;
 pub mod gears;
 pub mod geneva_drive;
 pub mod gyro_tops;
@@ -40,6 +41,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&geneva_drive::SPEC),
     Entry::Scene(&worm_hoist::SPEC),
     Entry::Scene(&pendulum_clock::SPEC),
+    Entry::Scene(&flyball_governor::SPEC),
     Entry::Scene(&wrecking_ball::SPEC),
     Entry::Scene(&ragdoll_stairs::SPEC),
     Entry::Scene(&walking_linkage::SPEC),

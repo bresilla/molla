@@ -104,6 +104,7 @@ Each scene adds its own invariants:
 | `worm_hoist` | RigidWorld | worms with one and four threads turn 30 and 7.5 times for one turn of their wheel within 0.49 and 0.62 %; the motors lift with the torque of the power-screw formula, 0.862 and 1.949 N m, within 1.9 and 1.4 %; let go, the shallow wheel slips <= 0.39 deg and the steep worm runs back at 3.72 rad/s within 2.5 %; [limits](#limits-of-the-gear-scenes) |
 | `geneva_drive` | RigidWorld | both wheels follow the closed form of pin and slot within the play of the pin; the disc holds them within 0.24 and 0.16 deg between steps and carries the torque of the hanging weights; each turn of the crank gives one step of 1/4 and 1/6 turn; the ropes stay taut |
 | `pendulum_clock` | RigidWorld | period within 0.106 % of the pendulum's at its swing of 11 deg; the wheel gives back the 35 mJ a swing that friction takes within 2.3 %; one tooth passes per period; an equal pendulum without a wheel keeps its own period within 0.006 % and dies away as friction says within 0.3 %; the driving weight's rope stays taut |
+| `flyball_governor` | RigidWorld | the arms of a Porter governor stand at the angle of `cos a = g / (w^2 l)`, corrected for sleeve, arms and lever, within 0.11 deg with the governor linked to its throttle and 0.13 deg without; linked, it turns at 140.3 rpm within 0.18 rpm and a brake of 5.4 N m takes 10.8 rpm off within 0.32 rpm; without the link the speed 4 s after the brake follows from its momentum within 0.36 rpm; without oil the linked one swings by more than 10.7 rpm; work in = losses + energy gained within 1 %; [limits](#limits-of-the-gear-scenes) |
 | `marble_run` | RigidWorld | every marble reaches the tray; loop top speed within 3 % of rolling energy and >= sqrt(g R); marbles released below 2.81 R leave the loop within 3 deg of rolling theory with limited friction; sink into the track <= 1.5 mm |
 | `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm; [landing checks](#how-a-landing-corner-is-checked). |
 | `friction_race` | RigidWorld, 8 steps a frame at slow motion x3 | blocks with mu 0.35, 0.25, 0.15, 0.05 and a ball keep to s = g (sin a - mu cos a) t^2 / 2 and 5/7 g sin a t^2 / 2 down a 25 deg ramp within 0.28, 0.34, 0.38, 0.42 and 3.59 mm; on the flat each block's friction impulse is mu times the floor's normal impulse within 1.4 ppm; ball slip <= 7.7 mm/s; the mu 0.6 block creeps <= 0.130 mm; room to the rails. The limits are derived below |
@@ -452,7 +453,7 @@ runner's energy gain and the room to the rails stay.
 
 ## Limits of the gear scenes
 
-These scenes have no gear joint: their wheels drive each other by contact between convex teeth.
+The gear scenes have no gear joint: their wheels drive each other by contact between convex teeth.
 When only the ratio of two shafts matters, `RigidScene::set_joint_equality` ties one hinge to the
 other without teeth. It works one way: the second joint follows the first, and the first feels no
 torque from it. It ties two joints, so it cannot stand in for a differential or a planetary set,
@@ -503,6 +504,16 @@ The limits follow from the shape of the teeth and the springs of `k = 5e5 N/m` b
   by up to 0.8 %. The swing starts at 11 deg, where a separate model of two bodies with a hard
   contact settles, within 1.5 % of energy for any rebound of the teeth. The rope is a one-way joint
   equality; the weight's pull and inertia act on the wheel, which is exact while the rope is taut.
+- **`flyball_governor`.** The scene sets no drive torque: a motor roller drives the disc by
+  friction, a spring under the lever presses it on, and the sleeve lifts that lever. For arms of
+  length `l` hinged on the axis, balls `m`, arms `r` each and a sleeve that weighs `M` with all that
+  hangs on it, `cos a = g (m + 2 r + M) / (w^2 l (m + 2 r / 3))`; the lever's weight and its spring
+  change `M` with the lift. The textbook case (0.25 m, 5 kg, 15 kg, balls lifting at 0.15 m) gives
+  133.8 rpm without `r`. The limits are a third of what the 0.3 kg arms change, so a scene that
+  forgets them fails. The machine without the governor link still slows down when it is measured; the
+  wanted speed comes from its angular momentum, with the balls held back by the oil. Whether a
+  governor hunts follows from Vyshnegradskii's condition on oil, inertia and throttle: without oil in
+  the sleeve it always does, and it then swings by more than the load alone changes its speed.
 
 ## Adding a scene
 
