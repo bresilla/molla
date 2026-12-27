@@ -754,6 +754,42 @@ Reviewed 2026-12-27. Conceptual inspiration only: Molla's gas, combustion and
 mechanism models are written independently from the engineering literature. No source
 code, sound, artwork, interface or engine data is copied.
 
+### [45] Free-floating spacecraft scenes
+
+**Birhanu Fufa, Chen Zhao-Bo, and Ma Wensheng. _Modeling and Simulation of
+Satellite Solar Panel Deployment and Locking_. Information Technology Journal 9(3),
+600–604, 2010.**
+[Full text](https://scialert.net/fulltext/index.php?doi=itj.2010.600.604).
+Panel and yoke sizes and masses and the stiffness of the hinge springs in `solar_array`.
+
+**Changxi Liu, Hao Li, Fengfa Zhang, and Xiaohong Wang. _Improvement on the passive
+method based on dampers for the vibration control of spacecraft solar panels_. Advances
+in Mechanical Engineering 14(3), 2022.** [doi:10.1177/16878132221080596](https://doi.org/10.1177/16878132221080596).
+Reports a first-mode damping ratio of 0.035 for a solar wing with dampers in orbit,
+used for the locked wings in `solar_array`.
+
+**Amit Kamboj et al. _Lessons Learned from In-Orbit Deployment Dynamics of a Large
+Solar Array_. Aerospace Mechanisms Symposium, 2026.**
+[Paper](https://www.esmats.eu/amspapers/pastpapers/pdfs/2026/kamboj.pdf).
+Torque of the synchronising cable loops from the differential turn of neighbouring hinges.
+
+**Yoji Umetani and Kazuya Yoshida. _Resolved Motion Rate Control of Space
+Manipulators with Generalized Jacobian Matrix_. IEEE Transactions on Robotics and
+Automation 5(3), 303–314, 1989.** The idea behind the arm control in `satellite_catch`,
+which counts the motion of the floating station in with that of the hand.
+
+**Frank Scholten et al. _The descent and bouncing path of the Hayabusa2 lander MASCOT at
+asteroid (162173) Ryugu_. Astronomy & Astrophysics 632, L3, 2019.**
+[Abstract](https://ui.adsabs.harvard.edu/abs/2019A&A...632L...3S/abstract).
+Minutes of bouncing after the first contact, and the gravitational parameter of the asteroid, behind
+the numbers in `asteroid_bounce`.
+
+**Jens Biele et al. _Experimental Determination of the Structural Coefficient of
+Restitution of a Bouncing Asteroid Lander_. arXiv:1705.00701, 2017.**
+[Preprint](https://arxiv.org/abs/1705.00701).
+
+Reviewed 2026-12-27. Values and equations only; the craft are original designs.
+
 ## Citation and attribution notes
 
 Suggested short attribution:
