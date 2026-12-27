@@ -1,6 +1,6 @@
 //! Planned drive of the rover, and which part of the course it is on.
 
-use super::layout::LAYOUT;
+use crate::vehicles::rover::layout::LAYOUT;
 use crate::harness::steering::{Plan, ease};
 use std::f64::consts::{PI, TAU};
 

@@ -660,6 +660,8 @@ const TITLES: &[(&str, &str)] = &[
     ("robot_team", "Two arms, one beam"),
     ("rover_climb", "Rover over tall blocks"),
     ("rover_course", "Rover with four steered wheels"),
+    ("rover_tray", "With and without springs"),
+    ("mecanum_rover", "Rover on 36 rollers"),
     ("sand_castle", "Dry and damp castles"),
     ("sand_collapse", "Falling column"),
     ("sand_collapse_gate", "Lifting gate"),

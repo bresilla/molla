@@ -1,5 +1,6 @@
 //! Six small vehicles, each with its own way of turning, drive the same task.
 
+use super::rover::machine::{BLANK, draw_linkage};
 use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
@@ -7,14 +8,15 @@ use crate::harness::steering::{Castor, Pilot, Plan, Twist, ease, wrap};
 use crate::harness::tone;
 use molla_sim::JointTargetMode;
 use molla_sim::joint_control::{JointAxis, JointMotor};
-use molla_sim::runtime::ColliderDesc;
-use std::f64::consts::{FRAC_PI_2, PI};
+use molla_solvers::suspension::{Arm, Corner, DoubleWishbone, Steer, WheelBody, WheelRates};
+use rayon::prelude::*;
+use std::f64::consts::PI;
 
 pub const SPEC: Spec = Spec {
     name: "six_turns",
     about: "Six small vehicles of equal weight drive out and come back, each with its own way of turning.",
     look_for: "the paths on the ground: a wide arc, a tight arc, a slide to the side without any turn, and a turn on the spot. The vehicle with fixed wheels must drag them sideways and needs by far the most energy.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 13.0, 0.9, 0.62)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 11.0, 0.95, 0.58)),
     seconds: 19.0,
     limits: Limits {
         budget: 900.0,
@@ -35,9 +37,18 @@ const REACH: f64 = 0.30;
 const SIDE: f64 = 0.25;
 const RADIUS: f64 = 0.12;
 const WIDTH: f64 = 0.06;
+/// Distance of the steering axes and of the inner pivots of the arms from the middle (m).
+const KINGPIN: f64 = 0.18;
+const WAIST: f64 = 0.07;
+/// Force per travel at a wheel (N/m), share of critical damping, and travel down and up (m).
+const WHEEL_RATE: f64 = 1500.0;
+const DAMPING: f64 = 0.25;
+const TRAVEL: [f64; 2] = [0.035, 0.035];
+const SPRINGS: [Color32; 2] = [palette::GRAPHITE, palette::ROSE];
 const BODY_MASS: f64 = 24.0;
 const WHEEL_MASS: f64 = 1.2;
 const UPRIGHT_MASS: f64 = 0.4;
+const ARM_MASS: f64 = 0.08;
 /// Height of the body centre.
 const RIDE: f64 = 0.17;
 /// Radius of the path of the vehicle middle, by kind.
@@ -89,9 +100,9 @@ impl Kind {
         };
         let mut back = SPEED;
         match self {
-            Self::Front => arc(&mut plan, WIDE),
-            Self::Four | Self::Skid => arc(&mut plan, TIGHT),
-            Self::Hinge => arc(&mut plan, HINGED),
+            Self::Front => arc(&mut plan, WIDE, 0.12),
+            Self::Four | Self::Skid => arc(&mut plan, TIGHT, 0.12),
+            Self::Hinge => arc(&mut plan, HINGED, 0.35),
             Self::Slide => {
                 stop(&mut plan);
                 let aside = [0.0, 1.0, 0.0];
@@ -157,21 +168,17 @@ impl Kind {
     }
 }
 
-/// Half a circle to the right with the turning rate rising and falling smoothly.
-fn arc(plan: &mut Plan, radius: f64) {
-    let (rate, ramp) = (SPEED / radius, 0.12);
+/// Half a circle to the right with the turning rate rising and falling over the share
+/// `ramp` of the time.
+fn arc(plan: &mut Plan, radius: f64, ramp: f64) {
+    let rate = SPEED / radius;
     plan.go(PI / rate / (1.0 - ramp), None, |u, yaw| {
         along(SPEED, yaw, -rate * ease(u / ramp) * ease((1.0 - u) / ramp))
     });
 }
 
 struct Wheel {
-    /// Body part the wheel hangs on, 0 or 1.
-    part: usize,
-    upright: BodyHandle,
-    body: BodyHandle,
-    steer: Option<JointHandle>,
-    spin: JointHandle,
+    corner: Corner,
     castor: Castor,
     angle: f64,
     held: f64,
@@ -197,8 +204,8 @@ struct Cart {
 }
 
 struct Race {
-    world: RigidWorld,
-    carts: Vec<Cart>,
+    /// Every vehicle drives in a world of its own.
+    carts: Vec<(RigidWorld, Cart)>,
     time: f64,
     history: Vec<(f64, [f64; 6])>,
 }
@@ -229,19 +236,68 @@ fn holding(angle: f64) -> JointMotor {
     }
 }
 
+/// Double wishbone of a right-hand wheel at `x` ahead of the body it hangs on.
+fn wishbone(x: f64, front: bool, steers: bool, body: f64) -> Result<DoubleWishbone> {
+    let at = |height: f64, z: f64| Vec3::new(x, height - RIDE, z);
+    let ball = if steers { KINGPIN } else { SIDE - 0.05 };
+    let arm = |inner: f64, outer: f64| Arm {
+        pivot: at(inner, WAIST),
+        axis: Vec3::X,
+        span: 0.06,
+        joint: at(outer, ball),
+        mass: ARM_MASS,
+    };
+    let inside = Vec3::X * if front { -0.032 } else { 0.032 };
+    let rates = WheelRates {
+        load: body * 9.81 / 4.0,
+        rate: WHEEL_RATE,
+        damping: 2.0 * DAMPING * (WHEEL_RATE * body / 4.0).sqrt(),
+        travel: TRAVEL,
+    };
+    let steer = if steers {
+        Steer::Kingpin {
+            stiffness: 400.0,
+            damping: 14.0,
+            max_torque: 60.0,
+        }
+    } else {
+        Steer::Fixed
+    };
+    DoubleWishbone {
+        lower: arm(0.082, 0.078),
+        upper: arm(0.168, 0.165),
+        toe_link: [at(0.115, WAIST) + inside, at(0.112, ball) + inside],
+        spring_body: at(0.275, 0.092),
+        spring_arm: at(0.084, 0.145),
+        coil: BLANK,
+        steer,
+        upright_mass: UPRIGHT_MASS,
+        wheel: WheelBody {
+            centre: at(RADIUS, SIDE),
+            radius: RADIUS,
+            width: WIDTH,
+            mass: WHEEL_MASS,
+            camber: 0.0,
+            toe: 0.0,
+            friction: Some(FRICTION),
+        },
+    }
+    .with_wheel_rates(rates)
+    .map_err(Into::into)
+}
+
 impl Cart {
     fn build(world: &mut RigidWorld, k: usize) -> Result<Self> {
         let (kind, _, colour) = FLEET[k];
-        let z = (k as f64 - 2.5) * SPACING;
+        let z = (2.5 - k as f64) * SPACING;
         let at = Vec3::new(0.0, RIDE, z);
         let halves = if kind == Kind::Hinge { 2 } else { 1 };
-        let fixed = [true, false].into_iter().filter(|f| !kind.steers(*f)).count();
-        let mass = (BODY_MASS + 2.0 * UPRIGHT_MASS * fixed as f64) / halves as f64;
+        let mass = BODY_MASS / halves as f64;
         let mut parts = Vec::new();
         for half in 0..halves {
             let shift = if halves == 1 { 0.0 } else { 0.2 - 0.4 * half as f64 };
             let long = if halves == 1 { 0.36 } else { 0.16 };
-            let inertia = rigid::box_inertia(mass, Vec3::new(long, 0.06, 0.15));
+            let inertia = rigid::box_inertia(mass, Vec3::new(long, 0.05, 0.08));
             let place = Transform::from_translation(at + Vec3::X * shift);
             parts.push(rigid::body(world, place, mass, inertia)?);
         }
@@ -258,39 +314,18 @@ impl Cart {
         };
         let mut wheels = Vec::new();
         for (front, side) in [(true, -1.0), (true, 1.0), (false, -1.0), (false, 1.0)] {
-            let pivot = [if front { REACH } else { -REACH }, side * SIDE];
-            let hub = Transform::from_translation(Vec3::new(pivot[0], RADIUS, z + pivot[1]));
             let part = usize::from(halves == 2 && !front);
-            let (upright, steer) = if kind.steers(front) {
-                let upright = rigid::body(world, hub, UPRIGHT_MASS, Vec3::splat(0.003))?;
-                let parent = Some(parts[part]);
-                let kingpin = JointType::Revolute;
-                let joint = rigid::joint(world, parent, upright, kingpin, hub.position, Vec3::Y)?;
-                (upright, Some(joint))
-            } else {
-                (parts[part], None)
-            };
-            let round = WHEEL_MASS * RADIUS * RADIUS;
-            let body = rigid::body(world, hub, WHEEL_MASS, round * Vec3::new(0.35, 0.35, 0.6))?;
-            let mut tread = ColliderDesc::new(ColliderGeometry::Cylinder {
-                half_height: 0.5 * WIDTH,
-                radius: RADIUS,
-            });
-            tread.parent = Some(body);
-            tread.pose = Transform::new(Vec3::ZERO, Quat::from_rotation_x(FRAC_PI_2));
-            tread.friction = FRICTION;
-            world.scene.insert_collider(tread)?;
-            let axle = JointType::Revolute;
-            let spin = rigid::joint(world, Some(upright), body, axle, hub.position, -Vec3::Z)?;
+            let along = if front { REACH } else { -REACH };
+            let local = along - pose(world, parts[part]).position.x;
+            let linkage = wishbone(local, front, kind.steers(front), mass * halves as f64)?;
+            let linkage = if side > 0.0 { linkage } else { linkage.mirrored() };
+            let corner = linkage.insert(world, parts[part])?;
+            let steers = kind.steers(front);
             wheels.push(Wheel {
-                part,
-                upright,
-                body,
-                steer,
-                spin,
+                corner,
                 castor: Castor {
-                    pivot,
-                    offset: 0.0,
+                    pivot: [along, side * if steers { KINGPIN } else { SIDE }],
+                    offset: if steers { side * (SIDE - KINGPIN) } else { 0.0 },
                     reach: 1.7,
                 },
                 angle: 0.0,
@@ -358,38 +393,26 @@ impl Cart {
             power += (torque * rate).max(0.0);
         }
         for wheel in &mut self.wheels {
-            let carrier = pose(world, self.parts[wheel.part]);
-            let upright = pose(world, wheel.upright);
-            let angle = turned(carrier, upright);
-            let turning = world.scene.body_velocity(wheel.upright)?.angular;
-            if let Some(joint) = wheel.steer {
+            let now = wheel.corner.reading(world)?;
+            let mut change = 0.0;
+            if wheel.corner.steer.is_some() {
                 let wanted = wheel.castor.angle(steer, wheel.angle).unwrap_or(wheel.angle);
-                let change = wrap(wanted - wheel.angle).clamp(-STEER_RATE * h, STEER_RATE * h);
+                change = wrap(wanted - wheel.angle).clamp(-STEER_RATE * h, STEER_RATE * h);
                 wheel.angle += change;
-                motor(world, joint, holding(wheel.angle))?;
-                let body = world.scene.body_velocity(self.parts[wheel.part])?.angular;
-                let rate = turning.y - body.y;
-                let torque = (400.0 * (wheel.angle - angle) - 14.0 * rate).clamp(-60.0, 60.0);
-                power += (torque * rate).max(0.0);
+                wheel.corner.set_steer(world, wheel.angle)?;
+                power += (now.steer_torque * now.steer_rate).max(0.0);
             }
             let roll = match self.hinge {
                 Some(_) => go.ahead * (self.bend * 0.5).cos() + go.turn * wheel.castor.pivot[1],
-                None => wheel.castor.roll(go, angle, 0.0),
+                None => wheel.castor.roll(go, now.steer, change / h),
             };
-            let axle = upright.rotation * -Vec3::Z;
-            let spin = (world.scene.body_velocity(wheel.body)?.angular - turning).dot(axle);
-            let error = roll / RADIUS - spin;
+            let error = roll / RADIUS - now.spin;
             wheel.held = (wheel.held + DRIVE_GAINS[1] * error * h).clamp(-20.0, 20.0);
             let torque = DRIVE_GAINS[0] * error + wheel.held;
             let torque = torque.clamp(-DRIVE_TORQUE, DRIVE_TORQUE);
-            let effort = JointMotor {
-                mode: JointTargetMode::Effort,
-                target_position: torque,
-                ..Default::default()
-            };
-            motor(world, wheel.spin, effort)?;
-            power += (torque * spin).max(0.0);
-            net += torque * spin;
+            wheel.corner.set_drive(world, torque)?;
+            power += (torque * now.spin).max(0.0);
+            net += torque * now.spin;
         }
         self.work += power * h;
         self.power += (power - self.power) * h / 0.15;
@@ -406,20 +429,25 @@ impl Cart {
         for (k, &part) in self.parts.iter().enumerate() {
             let frame = pose(world, part);
             let half = if self.parts.len() == 1 {
-                Vec3::new(0.37, 0.045, 0.14)
+                Vec3::new(0.36, 0.035, 0.062)
             } else {
-                Vec3::new(0.14, 0.045, 0.12)
+                Vec3::new(0.15, 0.035, 0.062)
             };
-            outdoor::block(canvas, frame, Vec3::Y * 0.02, half, self.colour);
+            outdoor::block(canvas, frame, Vec3::Y * 0.045, half, self.colour);
             if k == 0 {
-                let nose = Vec3::new(half.x - 0.07, 0.085, 0.0);
-                outdoor::block(canvas, frame, nose, Vec3::new(0.05, 0.03, 0.10), palette::IVORY);
+                let nose = Vec3::new(half.x - 0.05, 0.10, 0.0);
+                outdoor::block(canvas, frame, nose, Vec3::new(0.045, 0.022, 0.055), palette::IVORY);
             }
             for x in [-REACH, REACH] {
                 let local = x - if self.parts.len() == 1 { 0.0 } else { 0.2 - 0.4 * k as f64 };
                 if local.abs() < half.x {
-                    let bar = Vec3::new(local, -0.04, 0.0);
-                    outdoor::block(canvas, frame, bar, Vec3::new(0.02, 0.015, 0.21), dark);
+                    // Bulkhead that carries the arms, and the bridge over it that carries the springs.
+                    let wall = Vec3::new(local, -0.04, 0.0);
+                    outdoor::block(canvas, frame, wall, Vec3::new(0.045, 0.06, WAIST), self.colour);
+                    let bridge = Vec3::new(local, 0.105, 0.0);
+                    outdoor::block(canvas, frame, bridge, Vec3::new(0.02, 0.012, 0.10), dark);
+                    let post = Vec3::new(local, 0.09, 0.0);
+                    outdoor::block(canvas, frame, post, Vec3::new(0.02, 0.02, 0.05), dark);
                 }
             }
         }
@@ -428,13 +456,12 @@ impl Cart {
             canvas.cylinder(at - Vec3::Y * 0.07, at + Vec3::Y * 0.10, 0.03, dark);
         }
         for wheel in &self.wheels {
-            let hub = pose(world, wheel.body);
+            if let Ok(points) = wheel.corner.points(world) {
+                draw_linkage(canvas, &points, 0.6, SPRINGS);
+            }
+            let hub = pose(world, wheel.corner.wheel);
             outdoor::wheel(canvas, hub, RADIUS, WIDTH, palette::IVORY);
             outdoor::lugs(canvas, hub, RADIUS, WIDTH, 16);
-            if wheel.steer.is_some() {
-                let top = hub.position + Vec3::Y * (RADIUS + 0.03);
-                canvas.cylinder(top - Vec3::Y * 0.02, top, 0.028, self.colour);
-            }
         }
     }
 }
@@ -445,17 +472,20 @@ impl Cart {
 /// make up for them, so the friction points along `atan(wheelbase / track)`, and so does the
 /// sliding.
 fn drag_per_angle() -> f64 {
-    let weight = (BODY_MASS + 4.0 * (UPRIGHT_MASS + WHEEL_MASS)) * 9.81;
+    let weight = (BODY_MASS + 4.0 * (UPRIGHT_MASS + WHEEL_MASS + 2.0 * ARM_MASS)) * 9.81;
     FRICTION * weight * REACH * (1.0 + (REACH / SIDE).powi(2)).sqrt()
 }
 
 fn build() -> Result<Box<dyn Scene>> {
-    let mut world = RigidWorld::new()?;
-    world.solver.substeps = INNER;
-    rigid::ground(&mut world, FRICTION)?;
-    let carts = (0..FLEET.len()).map(|k| Cart::build(&mut world, k)).collect::<Result<_>>()?;
+    let mut carts = Vec::new();
+    for k in 0..FLEET.len() {
+        let mut world = RigidWorld::new()?;
+        world.solver.substeps = INNER;
+        rigid::ground(&mut world, FRICTION)?;
+        let cart = Cart::build(&mut world, k)?;
+        carts.push((world, cart));
+    }
     Ok(Box::new(Race {
-        world,
         carts,
         time: 0.0,
         history: Vec::new(),
@@ -468,7 +498,7 @@ impl Race {
         let mut sheet = Sheet::new(width, height).with_letters(21.0);
         let most = 400.0;
         sheet.text(24, 18, "energy used so far", tone::INK);
-        for (k, (cart, (_, name, colour))) in self.carts.iter().zip(FLEET).enumerate() {
+        for (k, ((_, cart), (_, name, colour))) in self.carts.iter().zip(FLEET).enumerate() {
             let top = 58 + 76 * k;
             sheet.text(24, top, name, tone::INK);
             sheet.text(430, top, format!("{:5.0} J", cart.work), tone::INK);
@@ -497,15 +527,23 @@ impl Scene for Race {
     fn step(&mut self, dt: f64) -> Result<()> {
         let count = (dt * RATE).round().max(1.0);
         let h = dt / count;
-        for _ in 0..count as usize {
-            for cart in &mut self.carts {
-                cart.drive(&mut self.world, h)?;
+        let missed = self.carts.par_iter_mut().find_map_any(|(world, cart)| {
+            for _ in 0..count as usize {
+                if let Err(e) = cart.drive(world, h) {
+                    return Some(e.to_string());
+                }
+                if let Err(e) = world.step(h) {
+                    return Some(e.to_string());
+                }
             }
-            self.world.step(h)?;
-            self.time += h;
+            None
+        });
+        if let Some(e) = missed {
+            return Err(e.into());
         }
-        for cart in &mut self.carts {
-            let at = cart.place(&self.world).0;
+        self.time += dt;
+        for (world, cart) in &mut self.carts {
+            let at = cart.place(world).0;
             if cart.trail.last().is_none_or(|p| p.distance(at.with_y(0.004)) > 0.02) {
                 cart.trail.push(at.with_y(0.004));
             }
@@ -514,7 +552,7 @@ impl Scene for Race {
                 cart.home = Some(self.time);
             }
         }
-        let power = std::array::from_fn(|k| self.carts[k].power);
+        let power = std::array::from_fn(|k| self.carts[k].1.power);
         self.history.push((self.time, power));
         Ok(())
     }
@@ -528,37 +566,37 @@ impl Scene for Race {
                 let line = Transform::from_translation(Vec3::new(x, 0.0015, 0.4));
                 canvas.cuboid(line, half, palette::STEEL);
             }
-            for cart in &self.carts {
+            for (_, cart) in &self.carts {
                 canvas.polyline(&cart.trail, 0.016, cart.colour);
             }
         });
         canvas.hero(|canvas| {
-            for cart in &self.carts {
-                cart.draw(&self.world, canvas);
+            for (world, cart) in &self.carts {
+                cart.draw(world, canvas);
             }
         });
         canvas.side = Some(0.3);
         canvas.panel(self.panel());
         canvas.text("same weight, same wheels, same speed: 0.5 m/s");
-        canvas.focus = Some(Vec3::new(1.7, 0.0, 0.2));
+        canvas.focus = Some(Vec3::new(1.6, 0.0, 0.1));
     }
 
     fn rows(&self) -> Option<RowTotals> {
-        Some(self.world.row_totals())
+        self.carts.first().map(|(world, _)| world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
-            finite: rigid::finite(&self.world),
+            finite: self.carts.iter().all(|(world, _)| rigid::finite(world)),
             energy: None,
-            clearance: Some(rigid::clearance(&self.world)?),
+            clearance: None,
         })
     }
 
     fn checks(&self) -> Vec<Check> {
         let mut out = Vec::new();
-        for (cart, (kind, name, _)) in self.carts.iter().zip(FLEET) {
-            let (at, yaw) = cart.place(&self.world);
+        for ((world, cart), (kind, name, _)) in self.carts.iter().zip(FLEET) {
+            let (at, yaw) = cart.place(world);
             let wanted = if kind == Kind::Slide { 0.0 } else { PI };
             let off = [cart.plan.at[0] - at.x, cart.plan.at[1] - at.z];
             let far = 1e3 * off[0].hypot(off[1]);
@@ -567,10 +605,10 @@ impl Scene for Race {
             out.push(Check::at_most(format!("{name}: heading at the end off"), turn, 3.0, "deg"));
             out.push(Check::note(format!("{name}: energy"), cart.work, "J"));
         }
-        let skid = &self.carts[3];
+        let skid = &self.carts[3].1;
         let measured = skid.steady[0] / skid.steady[1].max(1e-9);
-        let rest = self.carts.iter().filter(|c| c.kind != Kind::Skid);
-        let next = rest.map(|c| c.work).fold(0.0, f64::max);
+        let rest = self.carts.iter().filter(|c| c.1.kind != Kind::Skid);
+        let next = rest.map(|c| c.1.work).fold(0.0, f64::max);
         out.push(Check::within(
             "skid: energy per angle off the hand formula",
             100.0 * (measured / drag_per_angle() - 1.0),

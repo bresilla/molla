@@ -1,0 +1,380 @@
+//! Rover on wheels with slanted rollers. Every roller is a body of its own on a free axle.
+
+use crate::harness::outdoor;
+use crate::harness::prelude::*;
+use crate::harness::sheet::{Area, Axes, Sheet};
+use crate::harness::steering::{Pilot, Plan, Twist, ease, wrap};
+use crate::harness::tone;
+use molla_sim::JointTargetMode;
+use molla_sim::joint_control::{JointAxis, JointMotor};
+use molla_sim::runtime::ColliderDesc;
+use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+
+pub const SPEC: Spec = Spec {
+    name: "mecanum_rover",
+    about: "A rover drives sideways and diagonally without steering: 36 free rollers do it.",
+    look_for: "the wheels never steer. Driven alike they push the rover ahead, driven against each other they push it sideways, and with two of them standing still it moves at 45 degrees. Only the rollers on the ground turn.",
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 2.6, 0.9, 0.42)),
+    seconds: 20.0,
+    limits: Limits {
+        budget: 900.0,
+        ..Limits::DEFAULT
+    },
+    gpu: false,
+    build,
+};
+
+const RATE: f64 = 960.0;
+const INNER: usize = 2;
+const FRICTION: f64 = 0.8;
+const SPEED: f64 = 0.4;
+const RADIUS: f64 = 0.12;
+const ROLLERS: usize = 9;
+/// Thickest radius of a roller, and the distance of its axle from the wheel's.
+const THICK: f64 = 0.028;
+const RING: f64 = RADIUS - THICK;
+/// Half the drawn and used length of a roller.
+const LONG: f64 = 0.056;
+const REACH: f64 = 0.26;
+const SIDE: f64 = 0.24;
+const BODY_MASS: f64 = 18.0;
+const HUB_MASS: f64 = 1.0;
+const ROLLER_MASS: f64 = 0.08;
+const RIDE: f64 = 0.17;
+const DRIVE_GAINS: [f64; 2] = [2.5, 16.0];
+const DRIVE_TORQUE: f64 = 15.0;
+const COLOURS: [Color32; 4] = [palette::CORAL, palette::AMBER, palette::SKY, palette::LIME];
+
+/// Half length of the ellipsoid whose outline keeps the wheel round: the distance from the
+/// wheel axle to the outside grows with the square of the place along the slanted roller, and
+/// the roller thins just as fast.
+fn long_axis() -> f64 {
+    (2.0 * THICK * RING).sqrt()
+}
+
+struct Wheel {
+    hub: BodyHandle,
+    rollers: Vec<BodyHandle>,
+    spin: JointHandle,
+    at: [f64; 2],
+    /// Slant of the rollers: the one on the ground points ahead and to the right (+1) or ahead
+    /// and to the left (-1).
+    slant: f64,
+    held: f64,
+    rate: f64,
+}
+
+struct Mecanum {
+    world: RigidWorld,
+    body: BodyHandle,
+    wheels: Vec<Wheel>,
+    plan: Plan,
+    pilot: Pilot,
+    time: f64,
+    trail: Vec<Vec3>,
+    history: Vec<(f64, [f64; 4])>,
+    /// Largest error of the wheel speeds against the rolling law (m/s).
+    law: f64,
+    lift: f64,
+}
+
+fn plan() -> Plan {
+    let mut plan = Plan::new([0.0; 2], 0.0);
+    plan.stand(0.5, [1.0, 0.0, 0.0]);
+    let mut stroke = |way: f64, right: f64| {
+        let seconds = way / SPEED * 1.25;
+        plan.go(seconds, None, move |u, _| {
+            let v = SPEED * ease(u / 0.2) * ease((1.0 - u) / 0.2);
+            [v * right.cos(), v * right.sin(), 0.0]
+        });
+    };
+    stroke(1.2, 0.0);
+    stroke(1.2, 0.5 * PI);
+    stroke(1.2 * 2.0_f64.sqrt(), -0.75 * PI);
+    // A circle whose middle the nose looks at all the time.
+    let (radius, seconds) = (0.6, 8.0);
+    plan.go(seconds, None, |u, yaw| {
+        let rate = TAU / seconds * ease(u / 0.15) * ease((1.0 - u) / 0.15) / 0.85;
+        let v = radius * rate;
+        [-v * yaw.sin(), -v * yaw.cos(), -rate]
+    });
+    plan.stand(0.6, [1.0, 0.0, 0.0]);
+    plan
+}
+
+/// Pose of roller `k` in the frame of its hub, its Y axis along the roller.
+fn seat(k: usize, slant: f64) -> Transform {
+    let angle = TAU * k as f64 / ROLLERS as f64;
+    let out = Vec3::new(angle.cos(), angle.sin(), 0.0);
+    let round = Vec3::new(-angle.sin(), angle.cos(), 0.0);
+    let along = (round * slant + Vec3::Z) * FRAC_1_SQRT_2;
+    let turn = Mat3::from_cols(out, along, out.cross(along));
+    Transform::new(out * RING, Quat::from_mat3(&turn))
+}
+
+fn build() -> Result<Box<dyn Scene>> {
+    let mut world = RigidWorld::new()?;
+    world.solver.substeps = INNER;
+    rigid::ground(&mut world, FRICTION)?;
+    let inertia = rigid::box_inertia(BODY_MASS, Vec3::new(0.30, 0.05, 0.16));
+    let place = Transform::from_translation(Vec3::Y * RIDE);
+    let body = rigid::body(&mut world, place, BODY_MASS, inertia)?;
+    let mut wheels = Vec::new();
+    for (x, z) in [(REACH, -SIDE), (REACH, SIDE), (-REACH, -SIDE), (-REACH, SIDE)] {
+        let slant = -(x * z).signum();
+        // The wheel starts with one roller straight below.
+        let start = Quat::from_rotation_z(-0.5 * PI);
+        let place = Transform::new(Vec3::new(x, RADIUS, z), start);
+        let round = HUB_MASS * RING * RING;
+        let hub = rigid::body(&mut world, place, HUB_MASS, round * Vec3::new(0.3, 0.3, 0.5))?;
+        let revolute = JointType::Revolute;
+        let spin = rigid::joint(&mut world, Some(body), hub, revolute, place.position, -Vec3::Z)?;
+        let mut rollers = Vec::new();
+        for k in 0..ROLLERS {
+            let pose = place.compose(&seat(k, slant));
+            let across = ROLLER_MASS * (0.2 * LONG * LONG + 0.2 * THICK * THICK);
+            let axial = 0.4 * ROLLER_MASS * THICK * THICK;
+            let inertia = Vec3::new(across, axial, across);
+            let roller = rigid::body(&mut world, pose, ROLLER_MASS, inertia)?;
+            let mut skin = ColliderDesc::new(ColliderGeometry::Ellipsoid {
+                half_axes: Vec3::new(THICK, long_axis(), THICK),
+            });
+            skin.parent = Some(roller);
+            skin.friction = FRICTION;
+            skin.memberships = 2;
+            skin.filter = 1;
+            world.scene.insert_collider(skin)?;
+            let axle = pose.rotation * Vec3::Y;
+            rigid::joint(&mut world, Some(hub), roller, revolute, pose.position, axle)?;
+            rollers.push(roller);
+        }
+        wheels.push(Wheel {
+            hub,
+            rollers,
+            spin,
+            at: [x, z],
+            slant,
+            held: 0.0,
+            rate: 0.0,
+        });
+    }
+    Ok(Box::new(Mecanum {
+        world,
+        body,
+        wheels,
+        plan: plan(),
+        pilot: Pilot::default(),
+        time: 0.0,
+        trail: Vec::new(),
+        history: Vec::new(),
+        law: 0.0,
+        lift: 0.0,
+    }))
+}
+
+impl Wheel {
+    /// Speed of the rim at which the roller on the ground does not slide: only motion across
+    /// its axle is free, so `(v_ahead - rim) slant + v_right = 0`.
+    fn rim(&self, twist: Twist) -> f64 {
+        let [ahead, right] = twist.at(self.at);
+        ahead + self.slant * right
+    }
+}
+
+impl Mecanum {
+    fn pose(&self, body: BodyHandle) -> Transform {
+        self.world.scene.body_pose(body).unwrap_or(Transform::IDENTITY)
+    }
+
+    fn yaw(&self) -> f64 {
+        let ahead = self.pose(self.body).rotation * Vec3::X;
+        (-ahead.z).atan2(ahead.x)
+    }
+
+    /// Motion of the body in its own frame.
+    fn twist(&self) -> Result<Twist> {
+        let v = self.world.scene.body_velocity(self.body)?;
+        let local = self.pose(self.body).rotation.inverse() * v.linear;
+        Ok(Twist {
+            ahead: local.x,
+            right: local.z,
+            turn: v.angular.y,
+        })
+    }
+
+    fn advance(&mut self, h: f64) -> Result<()> {
+        let at = self.pose(self.body).position;
+        let [_, go] = self.pilot.step(&self.plan, [at.x, at.z], self.yaw(), h);
+        let axle = self.pose(self.body).rotation * -Vec3::Z;
+        let turning = self.world.scene.body_velocity(self.body)?.angular;
+        for wheel in &mut self.wheels {
+            let spin = self.world.scene.body_velocity(wheel.hub)?.angular - turning;
+            wheel.rate = spin.dot(axle);
+            let error = wheel.rim(go) / RADIUS - wheel.rate;
+            wheel.held = (wheel.held + DRIVE_GAINS[1] * error * h).clamp(-10.0, 10.0);
+            let torque = DRIVE_GAINS[0] * error + wheel.held;
+            let motor = JointMotor {
+                mode: JointTargetMode::Effort,
+                target_position: torque.clamp(-DRIVE_TORQUE, DRIVE_TORQUE),
+                ..Default::default()
+            };
+            self.world.scene.set_joint_motor(wheel.spin, JointAxis::AngX, motor)?;
+        }
+        self.world.step(h)?;
+        self.time += h;
+        Ok(())
+    }
+
+    fn panel(&self) -> Panel {
+        let mut sheet = Sheet::new(520, 960).with_letters(22.0);
+        let names = ["front left", "front right", "rear left", "rear right"];
+        for (k, name) in names.into_iter().enumerate() {
+            let area = Area(70, 40 + 230 * k, 430, 170);
+            sheet.text(70, area.1 - 32, name, tone::INK);
+            let axes = Axes {
+                x: (0.0, SPEC.seconds),
+                y: (-0.9, 0.9),
+                x_ticks: if k == 3 { &[0.0, 5.0, 10.0, 15.0] } else { &[] },
+                y_ticks: &[-0.5, 0.0, 0.5],
+            };
+            let map = sheet.axes(area, &axes);
+            let points = self.history.iter().map(|(t, v)| (*t, v[k]));
+            sheet.curve(area, &map, points, 4.0, COLOURS[k]);
+        }
+        sheet.into_panel("Wheel speeds (m/s)")
+    }
+
+    /// What the rover does now, by the plan.
+    fn doing(&self) -> &'static str {
+        let now = self.plan.at(self.pilot.clock);
+        let twist = self.twist().unwrap_or_default();
+        if now.speed[2].abs() > 0.05 {
+            "round a point, always looking at it"
+        } else if twist.ahead.hypot(twist.right) < 0.03 {
+            "standing"
+        } else if twist.right.abs() < 0.1 * twist.ahead.abs() {
+            "straight ahead: all wheels alike"
+        } else if twist.ahead.abs() < 0.1 * twist.right.abs() {
+            "sideways: front and rear wheels against each other"
+        } else {
+            "diagonal: two wheels stand still"
+        }
+    }
+}
+
+/// Triangles of a roller about its Y axis.
+fn draw_roller(canvas: &mut Canvas, pose: Transform, colour: Color32) {
+    const ROUND: usize = 12;
+    const ALONG: usize = 8;
+    let long = long_axis();
+    let point = |i: usize, j: usize| {
+        let y = LONG * (2.0 * i as f64 / ALONG as f64 - 1.0);
+        let r = THICK * (1.0 - (y / long).powi(2)).sqrt();
+        let (sin, cos) = (TAU * j as f64 / ROUND as f64).sin_cos();
+        pose.transform_point(Vec3::new(r * cos, y, r * sin))
+    };
+    for i in 0..ALONG {
+        for j in 0..ROUND {
+            let q = [point(i, j), point(i + 1, j), point(i + 1, j + 1), point(i, j + 1)];
+            let paint = if j < 2 { palette::IVORY } else { colour };
+            canvas.quad(q, pose.position, paint);
+        }
+    }
+    for end in [-1.0, 1.0] {
+        let at = |s: f64| pose.transform_point(Vec3::Y * (end * s * LONG));
+        canvas.cylinder(at(0.98), at(1.12), 0.010, palette::GRAPHITE);
+    }
+}
+
+impl Scene for Mecanum {
+    fn step(&mut self, dt: f64) -> Result<()> {
+        let count = (dt * RATE).round().max(1.0);
+        for _ in 0..count as usize {
+            self.advance(dt / count)?;
+            if self.time > 0.5 {
+                let twist = self.twist()?;
+                for wheel in &self.wheels {
+                    let miss = (wheel.rim(twist) - wheel.rate * RADIUS).abs();
+                    self.law = self.law.max(miss);
+                }
+                let lift = (self.pose(self.body).position.y - RIDE).abs();
+                self.lift = self.lift.max(lift);
+            }
+        }
+        self.trail.push(self.pose(self.body).position.with_y(0.003));
+        let rates = std::array::from_fn(|k| self.wheels[k].rate * RADIUS);
+        self.history.push((self.time, rates));
+        Ok(())
+    }
+
+    fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
+        canvas.ground(|canvas| canvas.polyline(&self.trail, 0.008, palette::CORAL));
+        canvas.hero(|canvas| {
+            let frame = self.pose(self.body);
+            let blue = Color32::from_rgb(48, 112, 224);
+            outdoor::block(canvas, frame, Vec3::Y * 0.02, Vec3::new(0.33, 0.035, 0.12), blue);
+            let nose = Vec3::new(0.27, 0.075, 0.0);
+            outdoor::block(canvas, frame, nose, Vec3::new(0.03, 0.025, 0.08), palette::IVORY);
+            for (k, wheel) in self.wheels.iter().enumerate() {
+                let hub = self.pose(wheel.hub);
+                let axle = hub.rotation * Vec3::Z;
+                let inner = hub.position - axle * (wheel.at[1].signum() * 0.13);
+                canvas.cylinder(hub.position, inner, 0.016, palette::STEEL);
+                for side in [-1.0, 1.0] {
+                    let plate = hub.position + axle * (side * 0.047);
+                    let half = axle * 0.003;
+                    canvas.rod(plate - half, plate + half, 0.085, 40, COLOURS[k]);
+                }
+                for roller in &wheel.rollers {
+                    draw_roller(canvas, self.pose(*roller), palette::GRAPHITE);
+                }
+            }
+        });
+        canvas.side = Some(0.28);
+        canvas.panel(self.panel());
+        canvas.text(self.doing());
+        let at = self.pose(self.body).position;
+        canvas.focus = Some(at.with_y(0.10));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
+    fn sample(&self) -> Result<Sample> {
+        Ok(Sample {
+            finite: rigid::finite(&self.world),
+            energy: None,
+            clearance: None,
+        })
+    }
+
+    fn checks(&self) -> Vec<Check> {
+        let at = self.pose(self.body).position;
+        let off = (at.x - self.plan.at[0]).hypot(at.z - self.plan.at[1]);
+        let turned = wrap(self.yaw() - self.plan.yaw).abs().to_degrees();
+        vec![
+            Check::at_most("end off the plan", 1e3 * off, 20.0, "mm"),
+            Check::at_most("heading at the end off", turned, 2.0, "deg"),
+            Check::at_most("wheel speed off the rolling law", 1e3 * self.law, 30.0, "mm/s"),
+            Check::at_most("body up or down between rollers", 1e3 * self.lift, 3.0, "mm"),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rollers_keep_the_wheel_round() {
+        for k in 0..=20 {
+            // Outside of a roller at `s` along it, seen along the wheel axle.
+            let s = RADIUS * (PI / ROLLERS as f64).sin() * 2.0_f64.sqrt() * f64::from(k) / 20.0;
+            let thick = THICK * (1.0 - (s / long_axis()).powi(2)).sqrt();
+            let far = RING.hypot(s * FRAC_1_SQRT_2) + thick;
+            assert!((far - RADIUS).abs() < 3e-3, "{s} {far}");
+        }
+    }
+}

@@ -136,6 +136,7 @@ impl Plan {
         self.moments.len() as f64 * TICK
     }
 
+    #[cfg(test)]
     pub fn moments(&self) -> &[Moment] {
         &self.moments
     }

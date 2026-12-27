@@ -1,6 +1,6 @@
 //! Ground of the course: decks, rough bed with rocks, logs, steps and the see-saw.
 
-use super::way::{FINISH, GAP, LOGS, PLANK, STEPS_DOWN, STEPS_UP, TREAD};
+use super::way::{FINISH, LOGS, PLANK, STEPS_DOWN, STEPS_UP, TREAD};
 use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_geometry::hull::convex_hull;
@@ -14,11 +14,14 @@ pub const DECK: f64 = 4.0 * RISER;
 const HALF_WIDTH: f64 = 1.0;
 /// Bed of the rocks: its x and z ranges, and the height of its bumps.
 const BED: [[f64; 2]; 2] = [[0.9, 3.7], [-1.0, 4.9]];
-const BUMPS: f64 = 0.035;
-const CELL: f64 = 0.1;
+const BUMPS: f64 = 0.06;
+const CELL: f64 = 0.07;
 const ROCK: Color32 = Color32::from_rgb(134, 142, 154);
 const LOOSE: Color32 = Color32::from_rgb(178, 186, 196);
-const BED_PAINT: Color32 = Color32::from_rgb(226, 200, 150);
+const BED_PAINT: [Color32; 2] = [
+    Color32::from_rgb(176, 138, 86),
+    Color32::from_rgb(240, 220, 176),
+];
 const STEP_PAINT: [Color32; 2] = [
     Color32::from_rgb(120, 180, 250),
     Color32::from_rgb(196, 222, 252),
@@ -71,8 +74,10 @@ fn bumps(x: f64, z: f64) -> f64 {
     let [[x0, x1], [z0, z1]] = BED;
     let edge = |d: f64| (d / 0.35).clamp(0.0, 1.0);
     let rim = edge(x - x0) * edge(x1 - x) * edge(z - z0) * edge(z1 - z);
-    let wave = (5.1 * x + 1.3 * z).sin() + (2.3 * x - 4.7 * z + 1.0).sin() + (7.9 * z + 3.1 * x).sin();
-    BUMPS * rim * (0.5 + wave / 6.0)
+    let wave = |a: f64, b: f64, c: f64| (a * x + b * z + c).sin();
+    let broad = wave(4.1, 1.3, 0.0) + wave(1.9, -3.7, 1.0);
+    let fine = wave(3.1, 10.9, 2.0) + wave(11.3, -5.7, 0.5) + wave(-9.1, -8.3, 4.0);
+    BUMPS * rim * (0.5 + 0.15 * broad + 0.066 * fine)
 }
 
 fn rock(random: &mut Random, size: f64) -> (Vec<Vec3>, Vec<[u32; 3]>) {
@@ -97,11 +102,11 @@ fn rock(random: &mut Random, size: f64) -> (Vec<Vec3>, Vec<[u32; 3]>) {
 fn spread(random: &mut Random) -> Vec<([f64; 2], f64)> {
     let [[x0, x1], [z0, z1]] = BED;
     let mut out: Vec<([f64; 2], f64)> = Vec::new();
-    for k in 0..900 {
-        let size = if k < 250 {
-            random.range(0.11, 0.17)
-        } else {
-            random.range(0.05, 0.10)
+    for k in 0..2600 {
+        let (size, room) = match k {
+            0..250 => (random.range(0.11, 0.17), 0.09),
+            250..900 => (random.range(0.05, 0.10), 0.07),
+            _ => (random.range(0.018, 0.036), 0.012),
         };
         let at = [
             random.range(x0 + 0.15, x1 - 0.15),
@@ -109,7 +114,7 @@ fn spread(random: &mut Random) -> Vec<([f64; 2], f64)> {
         ];
         let free = out.iter().all(|(other, reach)| {
             let gap = (at[0] - other[0]).hypot(at[1] - other[1]);
-            gap > 1.2 * (size + reach) + 0.09
+            gap > 1.2 * (size + reach) + room
         });
         if free {
             out.push((at, size));
@@ -234,14 +239,15 @@ impl Course {
         Ok(())
     }
 
-    /// Large rocks sit in the ground; every third small one lies loose on it.
+    /// Large rocks sit in the ground; every third middling one lies loose on it.
     fn add_rocks(&mut self, world: &mut RigidWorld, friction: f64) -> Result<()> {
         let mut random = Random(11);
         let mut small = 0;
         for (at, size) in spread(&mut random) {
             let (vertices, faces) = rock(&mut random, size);
-            small += usize::from(size < 0.1);
-            let loose = size < 0.1 && small % 3 == 0;
+            let middling = (0.05..0.1).contains(&size);
+            small += usize::from(middling);
+            let loose = middling && small % 3 == 0;
             let low = vertices.iter().map(|v| v.y).fold(0.0, f64::min);
             let high = vertices.iter().map(|v| v.y).fold(0.0, f64::max);
             let ground = DECK + bumps(at[0], at[1]);
@@ -284,6 +290,17 @@ impl Course {
         BOARD_BIAS * BOARD_MASS / rover_mass
     }
 
+    /// Loose rocks.
+    pub fn loose(&self) -> impl Iterator<Item = BodyHandle> + '_ {
+        self.rocks.iter().filter_map(|r| r.loose)
+    }
+
+    /// Power lost in the hinge of the see-saw (W).
+    pub fn hinge_loss(&self, world: &RigidWorld) -> Result<f64> {
+        let turn = world.scene.body_velocity(self.board)?.angular.x;
+        Ok(HINGE_DAMPING * turn * turn)
+    }
+
     pub fn board_tilt(&self, world: &RigidWorld) -> f64 {
         let pose = world.scene.body_pose(self.board).unwrap_or(Transform::IDENTITY);
         (pose.rotation * -Vec3::Z).y.asin()
@@ -293,7 +310,9 @@ impl Course {
         for i in 0..self.field.nx as u32 - 1 {
             for j in 0..self.field.nz as u32 - 1 {
                 for t in self.field.cell_triangles(i, j).into_iter().flatten() {
-                    outdoor::slab(canvas, t.map(|p| p + self.field_at), BED_PAINT);
+                    let height = (t[0].y + t[1].y + t[2].y) / (3.0 * BUMPS);
+                    let paint = palette::mix(BED_PAINT[0], BED_PAINT[1], height);
+                    outdoor::slab(canvas, t.map(|p| p + self.field_at), paint);
                 }
             }
         }
@@ -344,8 +363,8 @@ mod tests {
     #[test]
     fn rocks_lie_apart_and_come_in_many_sizes() {
         let rocks = spread(&mut Random(11));
-        assert!(rocks.len() > 60, "{}", rocks.len());
-        assert!(rocks.iter().any(|r| r.1 > 0.14) && rocks.iter().any(|r| r.1 < 0.07));
+        assert!(rocks.len() > 150, "{}", rocks.len());
+        assert!(rocks.iter().any(|r| r.1 > 0.14) && rocks.iter().any(|r| r.1 < 0.03));
         for (k, a) in rocks.iter().enumerate() {
             for b in &rocks[k + 1..] {
                 let gap = (a.0[0] - b.0[0]).hypot(a.0[1] - b.0[1]);
