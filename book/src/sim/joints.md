@@ -94,6 +94,9 @@ folds the drive torque into the per-DoF `u_k` along with `joint_force`
 (feed-forward), `joint_friction` (Coulomb damping), and any muscle
 contribution; the result is then clamped by `joint_effort_limit`.
 
+On the graphics card a stiff motor behind a closed loop holds its speed too weakly; use the CPU
+solver for that, or smaller substeps. See [GPU port status](../testing/gpu_status.md#solvers).
+
 ## Limits, friction, effort, velocity
 
 ```rust,ignore
