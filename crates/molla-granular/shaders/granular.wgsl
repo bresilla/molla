@@ -958,11 +958,13 @@ fn project(strain: vec3<f32>, vc: f32, mu: f32, lambda: f32, cone: Cone) -> Proj
     let cap = cone.tension / (lambda + 2.0 * mu / 3.0);
     let tr_e = min(tr, cap);
     let excess = max(tr - cap, 0.0);
+    // stored separation is no new plastic strain
+    let opened = max(excess - vc, 0.0);
     let dev = eps - vec3<f32>(tr / 3.0);
     if cone.cone < 0.5 {
         let trial = select(dev + vec3<f32>(tr_e / 3.0), eps, excess == 0.0);
         let r = mohr_coulomb(trial, mu, lambda, cone);
-        return Projection(r.xyz, excess, sqrt(r.w * r.w + excess * excess / 3.0));
+        return Projection(r.xyz, excess, sqrt(r.w * r.w + opened * opened / 3.0));
     }
     let norm = length(dev);
     let kappa = (3.0 * lambda + 2.0 * mu) / (2.0 * mu);
@@ -972,7 +974,7 @@ fn project(strain: vec3<f32>, vc: f32, mu: f32, lambda: f32, cone: Cone) -> Proj
     return Projection(
         dev * (1.0 - shrink) + vec3<f32>(tr_e / 3.0),
         excess,
-        sqrt(dgamma * dgamma + excess * excess / 3.0),
+        sqrt(dgamma * dgamma + opened * opened / 3.0),
     );
 }
 
