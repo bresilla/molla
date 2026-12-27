@@ -115,9 +115,9 @@ pub fn fill_column(
             let [x, y, z] = cell.map(|c| (c as f64 + 0.5) * f64::from(s));
             let place = [x, f64::from(column.top) - y, z];
             let position = Vec3::new(
-                    column.corner[0] + 0.5 * s + off.x,
-                    column.top + lean - below,
-                    column.corner[1] + 0.5 * s + off.z,
+                column.corner[0] + 0.5 * s + off.x,
+                column.top + lean - below,
+                column.corner[1] + 0.5 * s + off.z,
             );
             out.push(Grain {
                 position,
@@ -245,7 +245,11 @@ mod tests {
             out.iter().map(|g| g.variation).collect()
         };
         assert_eq!(tile(0), tile(0));
-        let same = tile(0).iter().zip(tile(8)).filter(|(a, b)| **a == *b).count();
+        let same = tile(0)
+            .iter()
+            .zip(tile(8))
+            .filter(|(a, b)| **a == *b)
+            .count();
         assert!(same < 4, "{same} of 80 grains repeat");
     }
 }
