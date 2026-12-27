@@ -205,6 +205,7 @@ pub(crate) fn apply(
             readings.rows.absorb(RowSolveStats {
                 solves: usize::from(pass > 0),
                 passes: pass,
+                exact: usize::from(pass > 0),
                 residual,
                 converged: residual <= PREDICTION_TOLERANCE,
                 ..RowSolveStats::default()

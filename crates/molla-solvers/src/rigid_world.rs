@@ -85,6 +85,7 @@ pub struct RigidWorld {
     reaction_frame: ReactionFrame,
     reaction_stamp: Option<molla_sim::runtime::DynamicsStamp>,
     row_stats: crate::rigid_rows::RowSolveStats,
+    row_totals: crate::rigid_rows::RowTotals,
     break_events: Vec<JointBreakEvent>,
     completed_steps: u64,
     /// Counts the steps whose contacts became current.
@@ -150,6 +151,7 @@ impl RigidWorld {
             reaction_frame: ReactionFrame::default(),
             reaction_stamp: None,
             row_stats: crate::rigid_rows::RowSolveStats::default(),
+            row_totals: crate::rigid_rows::RowTotals::default(),
             break_events: Vec::new(),
             completed_steps: 0,
             contact_epoch: 0,
@@ -181,7 +183,8 @@ impl RigidWorld {
     }
 
     /// Advances the world by `dt`. A solve that misses its tolerance does not fail the step:
-    /// after a CPU step, `row_stats` tells whether every solve converged and the largest residual.
+    /// after a CPU step, `row_stats` tells whether the exact rows of every solve converged, their
+    /// largest residual and the largest Newton error over all rows.
     pub fn step(&mut self, dt: Real) -> Result<()> {
         self.step_entry(dt, |_, _| false)
     }
@@ -201,6 +204,15 @@ impl RigidWorld {
     /// Joint, stop and friction row solves of the last CPU step.
     pub fn row_stats(&self) -> crate::RowSolveStats {
         self.row_stats
+    }
+
+    /// Row solves of all CPU steps since the world was made or [`Self::reset_row_totals`].
+    pub fn row_totals(&self) -> crate::RowTotals {
+        self.row_totals
+    }
+
+    pub fn reset_row_totals(&mut self) {
+        self.row_totals = crate::RowTotals::default();
     }
 
     /// Solved frame's mean and peak loads; sleeping joints have no sample.
@@ -422,8 +434,18 @@ impl RigidWorld {
             .checked_add(1)
             .ok_or_else(|| Error::Solver("runtime step counter overflow".into()))?;
         self.step_filtered_inner(dt, excluded)?;
-        self.completed_steps = next;
+        self.finish_step(next);
         Ok(())
+    }
+
+    /// Count a step that has reached `next`; the row totals take CPU steps only.
+    pub(crate) fn finish_step(&mut self, next: u64) {
+        self.completed_steps = next;
+        #[cfg(feature = "gpu")]
+        if self.gpu.is_some() {
+            return;
+        }
+        self.row_totals.add(self.row_stats);
     }
 
     pub fn completed_steps(&self) -> u64 {
@@ -497,7 +519,7 @@ impl RigidWorld {
             .checked_add(1)
             .ok_or_else(|| Error::Solver("runtime step counter overflow".into()))?;
         self.step_with_forces_entry(dt, excluded, forces)?;
-        self.completed_steps = next;
+        self.finish_step(next);
         Ok(())
     }
 

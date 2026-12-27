@@ -451,6 +451,10 @@ impl Scene for Show {
         });
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.fleet.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.fleet.world),

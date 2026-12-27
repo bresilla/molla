@@ -1,9 +1,54 @@
 //! Pass/fail checks shared by every scene.
 
+use molla_solvers::RowTotals;
+
 /// Largest energy gain of a passive scene, as a fraction of its energy scale.
 pub const ENERGY_GAIN: f64 = 0.01;
 /// Deepest allowed point below the ground before a body counts as tunnelled (m).
 pub const TUNNEL_DEPTH: f64 = 0.01;
+
+/// Largest residual of an exact constraint row, over the row's own scale.
+pub const ROW_RESIDUAL: f64 = 0.3 * RowTotals::SOFTENING;
+
+/// Largest Newton error of a constraint solve.
+pub const NEWTON_ERROR: f64 = 1e-8;
+
+/// The checks of a scene's constraint solves and a line about them.
+pub fn solves(rows: &RowTotals) -> (Vec<Check>, String) {
+    let exact = rows.exact > 0;
+    let mut checks = Vec::new();
+    if exact {
+        checks.push(Check::at_most(
+            "worst residual of an exact row",
+            rows.residual,
+            ROW_RESIDUAL,
+            "",
+        ));
+    }
+    if rows.solves > 0 {
+        checks.push(Check::at_most(
+            "Newton error of the constraint solves",
+            rows.newton_error,
+            NEWTON_ERROR,
+            "",
+        ));
+    }
+    let note = if rows.solves == 0 {
+        format!("no constraint rows in {} steps", rows.steps)
+    } else {
+        format!(
+            "{} of {} steps unconverged, {}",
+            rows.unconverged,
+            rows.steps,
+            if exact {
+                "exact rows checked"
+            } else {
+                "no exact rows"
+            }
+        )
+    };
+    (checks, note)
+}
 
 /// Total mechanical energy and the scale its drift is measured against (J).
 #[derive(Clone, Copy, Debug)]
@@ -244,6 +289,35 @@ mod tests {
             );
         }
         assert!(!check(f64::NAN).pass());
+    }
+
+    #[test]
+    fn exact_rows_and_newton_solves_are_held_to_their_limits() {
+        let rows = |solves, exact, residual, newton_error| RowTotals {
+            steps: 9,
+            unconverged: 1,
+            solves,
+            exact,
+            residual,
+            newton_error,
+        };
+        let pass = |residual, newton| {
+            let (checks, _) = solves(&rows(8, 2, residual, newton));
+            assert_eq!(checks.len(), 2);
+            checks.iter().all(Check::pass)
+        };
+        assert!(pass(1e-7, 9e-10));
+        assert!(!pass(RowTotals::SOFTENING, 0.0) && !pass(f64::NAN, 0.0));
+        assert!(!pass(0.0, 5e-8) && !pass(0.0, f64::NAN));
+        let (checks, note) = solves(&rows(8, 0, 0.0, 1e-3));
+        assert!(checks.len() == 1 && !checks[0].pass());
+        assert!(note.contains("no exact rows"), "{note}");
+        assert!(note.contains("1 of 9 steps unconverged"), "{note}");
+        let (checks, note) = solves(&rows(0, 0, 0.0, 0.0));
+        assert!(
+            checks.is_empty() && note.contains("no constraint rows"),
+            "{note}"
+        );
     }
 
     #[test]

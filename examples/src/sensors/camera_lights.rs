@@ -380,6 +380,10 @@ impl Scene for Lights {
         canvas.text("blue:  sweeping spot");
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.world),

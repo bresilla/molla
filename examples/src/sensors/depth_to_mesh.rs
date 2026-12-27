@@ -510,6 +510,9 @@ impl Scene for Scanner {
         }
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: self.fused.rms.is_finite(),

@@ -42,9 +42,9 @@ pub mod contact_response_gpu;
 pub mod convex_constraints;
 #[cfg(feature = "gpu")]
 pub mod convex_island_gpu;
+pub mod cord_net;
 #[cfg(feature = "gpu")]
 pub mod coulomb_disk_gpu;
-pub mod cord_net;
 pub mod coupling;
 pub mod crba;
 pub mod devices;
@@ -119,10 +119,10 @@ mod vbd;
 pub mod vbd_air;
 mod vbd_cable_stretch;
 mod vbd_projection;
-mod vbd_stretch_cap;
 pub mod vbd_soft_contact;
 mod vbd_soft_flight;
 mod vbd_soft_pairs;
+mod vbd_stretch_cap;
 pub mod vehicle;
 pub mod wheel_forces;
 pub mod world_reset;
@@ -149,7 +149,7 @@ pub use ik::{
 pub use jacobian::jacobian;
 pub use loop_forces::LoopReaction;
 pub use math::robust_loss::RobustLoss;
-pub use rigid_rows::RowSolveStats;
+pub use rigid_rows::{RowSolveStats, RowTotals};
 pub use rl_arm_env::{ArmActionMode, ArmEnvConfig, ArmStepOutput, VectorizedArmEnv};
 pub use rnea::{bias_torques, gravity_torques, inverse_dynamics};
 pub use semi_implicit::SemiImplicitSolver;

@@ -421,6 +421,10 @@ impl Scene for PendulumClock {
         canvas.text(format!("the wheel gives   {:4.1} mJ", milli(|m| m.given)));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.world),

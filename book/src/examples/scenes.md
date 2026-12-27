@@ -85,6 +85,16 @@ Every scene runs the generic checks:
   fails the run before the first frame. Every run prints its build time on its own line,
   and `list` marks scenes with a longer build budget as slow builds;
 - non-finite frames: no NaN or infinity in the state;
+- worst residual of an exact row, for scenes that step a `RigidWorld` on the CPU: joints,
+  limits and friction are met within 3e-7 of each row's own scale, 0.3 times the softening of
+  1e-6 that a single round leaves in an exact row. The solver stops at 1e-10, or at 1e-7 when
+  it stalls, so a converged step lies three times below the limit by design. Scenes with soft
+  rows only have no such check; the line `solver:` says so and counts the unconverged steps. On
+  the graphics card nothing is measured;
+- Newton error of the constraint solves, for the same scenes: the estimated distance of the rates
+  from the solution of all rows together, soft ones included, is at most 1e-8. Well solved scenes
+  reach 9e-10. A single Newton iteration leaves 5e-8 to 0.9 in most scenes, and `converged` does
+  not tell: it looks at the exact rows only;
 - energy gain: passive scenes never gain more than 1 % of their energy scale;
 - lowest point above ground: no moving body sinks more than 1 cm into the floor.
 

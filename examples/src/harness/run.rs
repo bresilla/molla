@@ -9,6 +9,7 @@ use crate::render::draw::Camera;
 use crate::render::video_capture::{Capture, FPS};
 use eframe::egui;
 use molla_math::Vec3;
+use molla_solvers::RowTotals;
 use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
@@ -59,6 +60,8 @@ pub struct Outcome {
     pub wall: f64,
     pub halted: Option<String>,
     pub checks: Vec<Check>,
+    /// Line about the constraint solves of a rigid world.
+    pub solves: Option<String>,
     /// Samples for the left and the right ear.
     pub sound: Vec<[f32; 2]>,
 }
@@ -122,6 +125,9 @@ impl Outcome {
         for check in &self.checks {
             println!("    {}", check.line());
         }
+        if let Some(solves) = &self.solves {
+            println!("    solver: {solves}");
+        }
     }
 }
 
@@ -140,8 +146,8 @@ enum Event {
         last: bool,
     },
     Halted(String),
-    /// Checks and the sound of the film.
-    Checks(Vec<Check>, Vec<[f32; 2]>),
+    /// Checks, constraint solves and the sound of the film.
+    Checks(Vec<Check>, Option<RowTotals>, Vec<[f32; 2]>),
     Failed(String),
 }
 
@@ -227,7 +233,11 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
         }
         ends.push(simulated);
     }
-    let _ = tx.send(Event::Checks(scene.checks(), scene.sound(&ends)));
+    let _ = tx.send(Event::Checks(
+        scene.checks(),
+        scene.rows(),
+        scene.sound(&ends),
+    ));
 }
 
 /// The stepping thread of one run and the channel it reports on.
@@ -315,6 +325,7 @@ fn drive(
     let mut shown = 0;
     let mut last: Option<Box<Canvas>> = None;
     let mut scene_checks = None;
+    let mut rows = None;
     let mut sound = Vec::new();
     loop {
         let (phase, budget, (cpu, wall)) = match stepping {
@@ -365,8 +376,8 @@ fn drive(
                 shown += usize::from(complete);
             }
             Ok(Event::Halted(reason)) => halted = Some(reason),
-            Ok(Event::Checks(checks, track)) => {
-                (scene_checks, sound) = (Some(checks), track);
+            Ok(Event::Checks(checks, solved, track)) => {
+                (scene_checks, rows, sound) = (Some(checks), solved, track);
                 break;
             }
             Ok(Event::Failed(error)) => return Err(error.into()),
@@ -409,6 +420,11 @@ fn drive(
         Some(scene_checks) => checks.extend(scene_checks),
         None => checks.push(Check::at_least("scene checks evaluated", 0.0, 1.0, "")),
     }
+    let solves = rows.filter(|rows| rows.steps > 0).map(|rows| {
+        let (held, line) = super::checks::solves(&rows);
+        checks.extend(held);
+        line
+    });
     Ok(Outcome {
         frames,
         seconds: simulated,
@@ -418,6 +434,7 @@ fn drive(
         wall,
         halted,
         checks,
+        solves,
         sound,
     })
 }
@@ -642,10 +659,14 @@ pub fn record(
         .halted
         .as_ref()
         .map_or(String::new(), |reason| format!(" Halted: {reason}."));
+    let solves = outcome
+        .solves
+        .as_ref()
+        .map_or(String::new(), |line| format!(" Solver: {line}."));
     std::fs::write(
         path.with_extension("txt"),
         format!(
-            "{}\nLook for: {} Verify ({}): {}.{halted}\n",
+            "{}\nLook for: {} Verify ({}): {}.{halted}{solves}\n",
             spec.about,
             spec.look_for,
             if outcome.pass() { "PASS" } else { "FAIL" },

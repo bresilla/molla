@@ -342,6 +342,10 @@ impl Scene for WalkingLinkage {
         canvas.text(format!("widest loop gap  {:7.4} mm", self.gap * 1e3));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         let low = self
             .links
