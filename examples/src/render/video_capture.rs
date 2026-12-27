@@ -22,6 +22,8 @@ struct Pending {
     still: Option<PathBuf>,
     /// The picture completes its video frame, in which the last one keeps this weight.
     last: Option<f64>,
+    /// Where the last video frame does not show through.
+    sharp: Vec<egui::Rect>,
 }
 
 /// Mean light of the pictures that make one video frame.
@@ -67,8 +69,13 @@ impl Exposure {
     }
 
     /// Add a picture. The last one of a video frame, which comes with the weight of the frame
-    /// before, returns the mean of all.
-    fn add(&mut self, picture: Vec<u8>, last: Option<f64>) -> Option<Vec<u8>> {
+    /// before, returns the mean of all. That frame does not show through where the texts are.
+    fn add(
+        &mut self,
+        picture: Vec<u8>,
+        last: Option<f64>,
+        sharp: &[egui::Rect],
+    ) -> Option<Vec<u8>> {
         if self.count == 0 && last == Some(0.0) {
             self.before.clear();
             return Some(picture);
@@ -87,7 +94,7 @@ impl Exposure {
             .collect();
         self.sum.fill(0);
         self.count = 0;
-        let out = if weight > 0.0 && self.before.len() == new.len() {
+        let mut out: Vec<u8> = if weight > 0.0 && self.before.len() == new.len() {
             let blend = |(new, old): (&u16, &u16)| {
                 let light = (f32::from(*new) + weight * f32::from(*old)) / (1.0 + weight);
                 self.value[light.round() as usize]
@@ -98,6 +105,16 @@ impl Exposure {
                 .map(|light| self.value[usize::from(*light)])
                 .collect()
         };
+        let end = |v: f32, most: u32| v.clamp(0.0, most as f32).round() as usize;
+        for area in sharp {
+            let [left, right] = [area.left(), area.right()].map(|x| end(x, WIDTH));
+            for y in end(area.top(), HEIGHT)..end(area.bottom(), HEIGHT) {
+                let row = y * WIDTH as usize;
+                for i in 4 * (row + left)..4 * (row + right) {
+                    out[i] = self.value[usize::from(new[i])];
+                }
+            }
+        }
         self.before = new;
         Some(out)
     }
@@ -495,6 +512,7 @@ impl Capture {
             mapped,
             still: still.map(Path::to_path_buf),
             last,
+            sharp: Vec::new(),
         });
         if let Some(previous) = previous {
             self.deliver(previous)?;
@@ -502,6 +520,13 @@ impl Capture {
         self.pictures += 1;
         self.frames += u64::from(last.is_some());
         Ok(())
+    }
+
+    /// Texts of the picture just rendered: the last video frame does not show through there.
+    pub fn keep_sharp(&mut self, areas: Vec<egui::Rect>) {
+        if let Some(pending) = &mut self.pending {
+            pending.sharp = areas;
+        }
     }
 
     /// Wait for one submitted frame, hand its pixels to the encoder and save its still.
@@ -516,7 +541,7 @@ impl Capture {
         let buffer = &self.readback[frame.buffer];
         let rgba = buffer.slice(..).get_mapped_range().to_vec();
         buffer.unmap();
-        let Some(rgba) = self.exposure.add(rgba, frame.last) else {
+        let Some(rgba) = self.exposure.add(rgba, frame.last, &frame.sharp) else {
             return Ok(());
         };
         if let Some(path) = &frame.still {
@@ -559,23 +584,38 @@ mod tests {
     fn exposure_averages_light_and_keeps_single_pictures() {
         let mut exposure = Exposure::new();
         let ramp: Vec<u8> = (0..=255).collect();
-        assert_eq!(exposure.add(ramp.clone(), Some(0.0)), Some(ramp.clone()));
-        assert_eq!(exposure.add(ramp.clone(), None), None);
-        assert_eq!(exposure.add(ramp.clone(), Some(0.0)), Some(ramp));
-        assert_eq!(exposure.add(vec![0, 255], None), None);
+        assert_eq!(
+            exposure.add(ramp.clone(), Some(0.0), &[]),
+            Some(ramp.clone())
+        );
+        assert_eq!(exposure.add(ramp.clone(), None, &[]), None);
+        assert_eq!(exposure.add(ramp.clone(), Some(0.0), &[]), Some(ramp));
+        assert_eq!(exposure.add(vec![0, 255], None, &[]), None);
         // Half of the light of white is the sRGB value 188.
         assert_eq!(
-            exposure.add(vec![255, 255], Some(0.0)),
+            exposure.add(vec![255, 255], Some(0.0), &[]),
             Some(vec![188, 255])
         );
         // Frames that alternate come out even once each keeps the one before.
-        assert_eq!(exposure.add(vec![0, 0], Some(1.0)), Some(vec![137, 188]));
+        assert_eq!(
+            exposure.add(vec![0, 0], Some(1.0), &[]),
+            Some(vec![137, 188])
+        );
         for picture in [255, 0, 255] {
             assert_eq!(
-                exposure.add(vec![picture; 2], Some(1.0)),
+                exposure.add(vec![picture; 2], Some(1.0), &[]),
                 Some(vec![188; 2])
             );
         }
+        // A text is taken from the new frame alone.
+        let mut exposure = Exposure::new();
+        let size = (4 * WIDTH * HEIGHT) as usize;
+        let text = egui::Rect::from_min_size(egui::pos2(2.0, 1.0), egui::vec2(3.0, 1.0));
+        exposure.add(vec![0; size], Some(1.0), &[]);
+        let out = exposure.add(vec![255; size], Some(1.0), &[text]).unwrap();
+        let row = 4 * WIDTH as usize;
+        assert_eq!(out.iter().filter(|v| **v == 255).count(), 12);
+        assert!(out[row + 8..row + 20].iter().all(|v| *v == 255));
     }
 
     #[test]

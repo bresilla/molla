@@ -48,3 +48,30 @@ The caller integrates the shaft. `Tally` counts fuel, work, wall heat, exhaust a
 With its feature `combustion`, `molla-vehicle` accepts a `CombustionEngine` as the engine of a
 `Driveline`. Clutch, gearbox, PTO and wheels then load the crankshaft. For pistons and cranks
 that are rigid bodies, pass the gas force through `RigidWorld::step_with_forces`.
+
+## Running it live
+
+For a game or a robot loop, take the engine `live()` and call `drive` once per frame. It turns the
+shaft along with the gas, so the caller may call as rarely as 60 times a second:
+
+```rust
+let engine = CombustionEngine::petrol(crank).live();
+let mut gas = EngineState::resting(&engine);
+let mut speed = engine.idle;
+
+// Every frame, with the throttle and the load of this moment:
+let controls = Controls::throttle(pedal);
+let load = |speed: f64| pump * speed * speed;
+let torque = engine.drive(&mut gas, controls, &mut speed, load, driven_inertia, dt);
+```
+
+`load` is the torque taken from the shaft at a given speed, `driven_inertia` is what turns with it.
+In a vehicle the `Driveline` does this; call the car 240 times a second.
+
+Do not turn the shaft yourself with the torque of `advance` at such rates: the speed is then held
+during the call and comes out several percent wrong. Draw pistons and rods from the shaft angle
+with `Crankshaft::linkage`; bodies with joints are only needed to study their forces.
+
+`live()` takes internal steps of up to 1.5 degrees instead of 0.5. Against steps of 0.1 degrees
+this changes peak pressure, work and mean torque at full load by less than 0.1 %.
+Measure the cost on your machine with `cargo bench -p molla-combustion --bench bench_live`.

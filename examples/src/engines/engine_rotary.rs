@@ -174,6 +174,8 @@ fn round(canvas: &mut Canvas, p: [f64; 2], radius: f64, z: [f64; 2], colour: Col
 }
 
 const DEPTH: f64 = -0.055;
+/// Radii of the exhaust pipe inside and outside.
+const PIPE: [f64; 2] = [0.0098, 0.0135];
 
 impl EngineRotary {
     fn housing(&self, canvas: &mut Canvas) {
@@ -193,22 +195,21 @@ impl EngineRotary {
         let port = |t: f64| (126.0_f64.to_radians()..137.0_f64.to_radians()).contains(&t);
         for i in 0..180 {
             let t = TAU * (i as f64 + 0.5) / 180.0;
-            if port(t) {
-                continue;
-            }
+            // Behind the exhaust pipe the housing is closed.
+            let face = if port(t) { -PIPE[1] } else { 0.0 };
             let part = i..i + 2;
             plate(
                 canvas,
                 &inner[part.clone()],
                 &liner[part.clone()],
-                [DEPTH, 0.001],
+                [DEPTH, face + 0.001],
                 palette::STEEL,
             );
             plate(
                 canvas,
                 &liner[part.clone()],
                 &outer[part],
-                [DEPTH, 0.0],
+                [DEPTH, face],
                 palette::SKY,
             );
         }
@@ -217,19 +218,46 @@ impl EngineRotary {
             let face = [at(w[0], DEPTH), at(w[1], DEPTH), at([0.0, 0.0], DEPTH)];
             canvas.surface(&face, &[[0, 1, 2]], back);
         }
+        self.exhaust(canvas);
+    }
+
+    /// Exhaust pipe, cut open in the plane of the housing, from its port outwards.
+    fn exhaust(&self, canvas: &mut Canvas) {
         let hot = heat(self.state.pipes[self.latest()].temperature());
-        let mouth = [126.0_f64, 136.0].map(|t| ROTARY.housing(t.to_radians()));
-        let end = mouth.map(|p| [p[0] - 0.018, p[1] + 0.085]);
-        plate(
-            canvas,
-            &[mouth[0], end[0]],
-            &[mouth[1], end[1]],
-            [DEPTH, DEPTH + 0.004],
-            hot,
-        );
-        for ((p, q), out) in mouth.into_iter().zip(end).zip([0.006, -0.006]) {
-            let far = [p, q].map(|[x, y]| [x + out, y]);
-            plate(canvas, &[p, q], &far, [DEPTH, 0.002], palette::CORAL);
+        let [p, q] = [126.0_f64, 136.0].map(|t| ROTARY.housing(t.to_radians()));
+        let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+        let long = dx.hypot(dy);
+        let (along, out) = ([dx / long, dy / long], [dy / long, -dx / long]);
+        let middle = [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])];
+        // Point at a radius and an angle around the pipe, and a distance from its port.
+        let point = |radius: f64, turn: f64, far: f64| {
+            let side = radius * turn.cos();
+            let p = [0, 1].map(|k| middle[k] + side * along[k] + far * out[k]);
+            at(p, 0.0015 - radius * turn.sin())
+        };
+        let [bore, skin] = PIPE;
+        let ends = [0.0, 0.085];
+        const SIDES: usize = 24;
+        for i in 0..SIDES {
+            let [a, b] = [i, i + 1].map(|k| PI * k as f64 / SIDES as f64);
+            let middle = 0.5 * (a + b);
+            let mut wall = |radius: f64, inside: f64, colour| {
+                let [from, to] = ends;
+                let corners = [(a, from), (b, from), (b, to), (a, to)];
+                let corners = corners.map(|(turn, far)| point(radius, turn, far));
+                canvas.quad(corners, point(inside, middle, 0.5 * to), colour);
+            };
+            wall(bore, 2.0 * bore, hot);
+            wall(skin, 0.0, palette::CORAL);
+            let ring = [(bore, a), (skin, a), (skin, b), (bore, b)];
+            let ring = ring.map(|(radius, turn)| point(radius, turn, ends[1]));
+            canvas.quad(ring, point(bore, middle, 0.0), palette::CORAL);
+        }
+        for turn in [0.0, PI] {
+            let [from, to] = ends;
+            let rim = [(bore, from), (skin, from), (skin, to), (bore, to)];
+            let rim = rim.map(|(radius, far)| point(radius, turn, far));
+            canvas.quad(rim, point(skin, 0.5 * PI, 0.5 * to), palette::CORAL);
         }
     }
 
@@ -446,7 +474,9 @@ impl EngineRotary {
 
     fn plot(&self) -> Panel {
         let mut sheet = Sheet::default();
-        let area = Area(92, 60, 790, 480);
+        // The power has nothing to show before the speed-up.
+        let quick = self.pace.quick();
+        let area = Area(92, 60, 790, if quick { 480 } else { 800 });
         let axes = Axes {
             x: (-540.0, 540.0),
             y: (0.0, 60.0),
@@ -477,10 +507,17 @@ impl EngineRotary {
             sheet.text(x as usize, 70, *name, tone::INK);
         }
         sheet.text(92, 26, "pressure, bar", tone::INK);
-        sheet.text(480, 574, "shaft angle of each chamber, degrees", tone::INK);
-        let below = Area(92, 652, 790, 200);
-        let ticks = [0.0, 25.0, 50.0, 75.0, 100.0];
-        self.power.draw(&mut sheet, below, &ticks);
+        sheet.text(
+            480,
+            area.1 + area.3 + 34,
+            "shaft angle of each chamber, degrees",
+            tone::INK,
+        );
+        if quick {
+            let below = Area(92, 652, 790, 200);
+            let ticks = [0.0, 25.0, 50.0, 75.0, 100.0];
+            self.power.draw(&mut sheet, below, &ticks);
+        }
         sheet.into_panel("Pressure in the three chambers")
     }
 }
@@ -548,7 +585,7 @@ impl Scene for EngineRotary {
             self.gas(canvas);
             self.rotor(canvas);
             self.plugs(canvas);
-            for x in [-0.075, 0.075] {
+            for x in [-0.055, 0.055] {
                 let foot = CENTRE + Vec3::new(x, -0.132, 0.5 * DEPTH) * SCALE;
                 let half = Vec3::new(0.012, 0.015, -0.5 * DEPTH) * SCALE;
                 canvas.cuboid(Transform::from_translation(foot), half, palette::GRAPHITE);

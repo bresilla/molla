@@ -558,6 +558,42 @@ impl CombustionEngine {
         }
     }
 
+    /// The engine with internal steps of 1.5 degrees instead of 0.5, for live use: about a third
+    /// of the cost at high speed.
+    pub fn live(self) -> Self {
+        Self {
+            resolution: 1.5_f64.to_radians(),
+            ..self
+        }
+    }
+
+    /// Runs engine and shaft together over `dt` for a caller that steps rarely, such as a game or
+    /// a robot loop. The shaft turns on after every internal step under `load`, the torque taken
+    /// from it at a given speed, with `inertia` added to that of the engine. Updates `speed` and
+    /// returns the mean torque of the engine.
+    pub fn drive(
+        &self,
+        state: &mut EngineState,
+        controls: Controls,
+        speed: &mut Real,
+        load: impl Fn(Real) -> Real,
+        inertia: Real,
+        dt: Real,
+    ) -> Real {
+        let (mut left, mut impulse) = (dt, 0.0);
+        while left > 1e-12 {
+            let h = LONGEST
+                .min(self.resolution / speed.abs().max(1e-9))
+                .min(left);
+            let step = self.advance(state, controls, *speed, h);
+            let push = step.torque - load(*speed);
+            *speed = (*speed + h * push / (step.inertia + inertia)).max(0.0);
+            impulse += h * step.torque;
+            left -= h;
+        }
+        impulse / dt
+    }
+
     /// One internal step by the explicit midpoint rule; returns the work of the
     /// gas against the crankcase pressure.
     fn substep(&self, state: &mut EngineState, controls: Controls, speed: Real, h: Real) -> Real {

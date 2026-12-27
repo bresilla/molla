@@ -202,3 +202,49 @@ fn a_free_crank_gains_the_work_of_the_gas_as_it_turns() {
     println!("free crank: {start:.2} J, off by {range:.1e} J at most");
     assert!(range < 5e-3 * start, "{range}");
 }
+
+#[test]
+fn an_engine_called_rarely_runs_like_one_called_often() {
+    for (name, engine, rpm) in engines() {
+        let from = CombustionEngine::from_rpm(rpm);
+        let brake = 0.6 * engine.hold(Controls::throttle(1.0), from, 12).torque / (from * from);
+        let extra = 0.05;
+        let run = |rate: usize| {
+            let mut state = EngineState::resting(&engine);
+            let start = state.angle;
+            let mut speed = from;
+            let taken = std::cell::Cell::new([0.0, 0.0]);
+            for _ in 0..rate {
+                let load = |w: f64| {
+                    let [power, calls] = taken.get();
+                    taken.set([power + brake * w * w * w, calls + 1.0]);
+                    brake * w * w
+                };
+                let dt = 1.0 / rate as f64;
+                engine.drive(
+                    &mut state,
+                    Controls::throttle(1.0),
+                    &mut speed,
+                    load,
+                    extra,
+                    dt,
+                );
+            }
+            let kinetic = |angle: f64, w: f64| 0.5 * (engine.inertia(angle) + extra) * w * w;
+            let gained = kinetic(state.angle, speed) - kinetic(start, from);
+            // The internal steps are nearly equal, so the load took its mean power for a second.
+            let [power, calls] = taken.get();
+            let used = state.tally.work - state.tally.friction - power / calls;
+            (speed, gained, used, state.tally.work)
+        };
+        let (often, rarely) = (run(1000), run(60));
+        println!("{name}: {often:.3?} {rarely:.3?}");
+        assert!((rarely.0 / often.0 - 1.0).abs() < 1e-3, "{name}");
+        for (_, gained, used, work) in [often, rarely] {
+            assert!(
+                (gained - used).abs() < 0.01 * work,
+                "{name}: {gained} {used}"
+            );
+        }
+    }
+}

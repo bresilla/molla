@@ -424,6 +424,12 @@ fn render(
     let hero = Subject::hero(camera, &canvas);
     let mut boxes = Vec::new();
     let complete = canvas.moment.last().then_some(canvas.afterglow);
+    let [w, h] = [1920.0, 1080.0];
+    let texts = if canvas.panels.is_empty() {
+        egui::Rect::from_min_max(egui::pos2(w - 320.0, h - 60.0), egui::pos2(w, h))
+    } else {
+        egui::Rect::from_min_max(egui::pos2(0.5 * w, 0.0), egui::pos2(w, h))
+    };
     let mut canvas = Some(canvas);
     capture.expose(
         |ui| {
@@ -437,6 +443,7 @@ fn render(
         still,
         complete,
     )?;
+    capture.keep_sharp(boxes.iter().copied().chain([texts]).collect());
     Ok(Shot {
         all: subject.framing(&boxes),
         hero: hero.map(|hero| hero.framing(&boxes)),

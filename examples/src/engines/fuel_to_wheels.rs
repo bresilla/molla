@@ -259,7 +259,7 @@ impl FuelToWheels {
         let mut sheet = Sheet::default();
         let area = Area(240, 54, 640, 330);
         let axes = Axes {
-            x: (0.0, 320.0),
+            x: (0.0, 360.0),
             y: (0.0, 1.0),
             x_ticks: &[0.0, 100.0, 200.0, 300.0],
             y_ticks: &[],
@@ -267,7 +267,7 @@ impl FuelToWheels {
         let map = sheet.axes(area, &axes);
         for (i, ((name, colour), power)) in STATIONS.into_iter().zip(self.power).enumerate() {
             let y = area.1 + 14 + 62 * i;
-            let end = map((1e-3 * power).clamp(0.0, 320.0), 0.0).0;
+            let end = map((1e-3 * power).clamp(0.0, 360.0), 0.0).0;
             sheet.fill(
                 Area(area.0, y, (end as usize).saturating_sub(area.0), 42),
                 colour,
@@ -618,5 +618,99 @@ impl Scene for FuelToWheels {
             Check::at_least("highest gear", self.top_gear as f64, 3.0, ""),
             Check::at_least("lowest chassis up.y", self.lowest_up, 0.95, ""),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Processor time this thread has used, µs.
+    fn used() -> f64 {
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `t` is a valid place for the result.
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+        1e6 * t.tv_sec as f64 + 1e-3 * t.tv_nsec as f64
+    }
+
+    /// Prints the cost of the car per call, on the thread that steps it:
+    /// `cargo test --release -p molla-examples live_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn live_cost() {
+        let car = |engine: usize| -> Result<(RigidWorld, Machine)> {
+            let slider = Slider {
+                bore: 0.086,
+                stroke: 0.086,
+                rod: 0.143,
+            };
+            let crank = layouts::inline_four(0.096);
+            let crank = Crankshaft::new(slider, MovingMasses::light(&slider), crank)?;
+            let mut line = car_driveline();
+            let petrol = CombustionEngine::petrol(crank);
+            match engine {
+                0 => {}
+                1 => line.engine = petrol.into(),
+                _ => line.engine = petrol.live().into(),
+            }
+            let mut world = RigidWorld::new()?;
+            car::wheel_ground(&mut world, Vec3::new(900.0, 0.0, 50.0), 1.0, None)?;
+            let mut car = car::build(&mut world, car_spec(mf_tyre), Vec3::new(-600.0, 0.0, 0.0))?;
+            car.vehicle = car
+                .vehicle
+                .clone()
+                .with_driveline(line, Gear::Forward(1), true)?;
+            car.settle(&mut world, 1.0)?;
+            Ok((world, car))
+        };
+        let input = VehicleInput {
+            throttle: 1.0,
+            ..Default::default()
+        };
+        println!("us per call, of it in the engine and drive line; speed after 10 s, km/h");
+        let names = ["torque curve", "0.5 degrees", "1.5 degrees"];
+        for (engine, name) in names.into_iter().enumerate() {
+            for rate in [1000, 480, 240, 120, 60] {
+                let steps = 10 * rate;
+                let mut best = vec![[f64::INFINITY; 2]; steps];
+                let mut speed = 0.0;
+                for _ in 0..3 {
+                    let (mut world, mut car) = car(engine).expect("car");
+                    for best in &mut best {
+                        let h = 1.0 / rate as f64;
+                        let mut inside = 0.0;
+                        let clock = used();
+                        car.vehicle.apply(&mut world, input, h).expect("inputs");
+                        let vehicle = &mut car.vehicle;
+                        world
+                            .step_with_forces(
+                                h,
+                                |_, _| false,
+                                |_, state, h, wrenches| {
+                                    let clock = used();
+                                    vehicle.drive(state, h, wrenches)?;
+                                    inside += used() - clock;
+                                    Ok(())
+                                },
+                            )
+                            .expect("step");
+                        let all = used() - clock;
+                        if all < best[0] {
+                            *best = [all, inside];
+                        }
+                    }
+                    speed = 3.6 * car.velocity(&world).linear.length();
+                }
+                best.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                let ([middle, inside], [slowest, _]) = (best[steps / 2], best[steps - 1]);
+                println!(
+                    "{name:<13}{rate:>5} calls/s: median {middle:7.1} ({inside:6.1}), slowest {slowest:7.1}, {:5.1} % of real time, {speed:6.2}",
+                    1e-4 * middle * rate as f64
+                );
+            }
+        }
     }
 }
