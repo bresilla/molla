@@ -65,8 +65,8 @@ pub struct CordNet {
     masses: Vec<Real>,
     radii: Vec<Real>,
     cords: Vec<Cord>,
-    /// Nodes that also touch every other node.
-    solid: Vec<usize>,
+    /// Nodes that also touch every other node, each with the nodes it is tied to.
+    solid: Vec<(usize, Vec<usize>)>,
     forces: Vec<Vec3>,
 }
 
@@ -131,7 +131,7 @@ impl CordNet {
         self.masses.push(mass);
         self.radii.push(radius);
         if solid {
-            self.solid.push(id);
+            self.solid.push((id, Vec::new()));
         }
         Ok(id)
     }
@@ -159,6 +159,11 @@ impl CordNet {
         }
         for node in [a, b] {
             self.masses[node] += 0.5 * density * rest;
+        }
+        for (solid, tied) in &mut self.solid {
+            if [a, b].contains(solid) {
+                tied.push(if a == *solid { b } else { a });
+            }
         }
         self.cords.push(Cord {
             nodes: [a, b],
@@ -241,11 +246,47 @@ impl CordNet {
         kinetic + elastic
     }
 
+    /// Fewest substeps with which a step of `dt` stays stable, by the largest rate that the cords,
+    /// all taut, and one contact give a node.
+    pub fn substeps_for(&self, dt: Real) -> usize {
+        let mut sums = vec![[0.0; 2]; self.points.len()];
+        for cord in &self.cords {
+            for node in cord.nodes {
+                sums[node][0] += 2.0 * cord.stiffness;
+                sums[node][1] += 2.0 * cord.damping;
+            }
+        }
+        let law = self.contact;
+        let touching = !self.obstacles.is_empty() || !self.solid.is_empty();
+        // The scheme is stable while h²k/m + 2hc/m <= 4; friction may use up to 1 of that.
+        let room = if touching && law.friction > 0.0 {
+            3.0
+        } else {
+            4.0
+        };
+        let mut fewest = 1.0_f64;
+        for ([mut k, mut c], m) in sums.into_iter().zip(&self.masses) {
+            if touching {
+                k += law.stiffness;
+                c += 2.0 * law.damping_ratio * (law.stiffness * m).sqrt();
+            }
+            let (k, c) = (k / m, c / m);
+            fewest = fewest.max(dt * (c + (c * c + k * room).sqrt()) / room);
+        }
+        (fewest - 1e-9).ceil() as usize
+    }
+
     /// Advance the net by `dt` in `substeps` and give the obstacles their contact impulses. The
     /// world itself is not stepped: call its `step` with the same `dt` afterwards.
     pub fn step(&mut self, world: &mut RigidWorld, dt: Real, substeps: usize) -> Result<()> {
         if self.masses.iter().any(|m| *m <= 0.0) {
             return Err(Error::Solver("cord node without mass".into()));
+        }
+        let needed = self.substeps_for(dt);
+        if substeps < needed {
+            return Err(Error::Solver(format!(
+                "cord net needs at least {needed} substeps for a step of {dt} s, not {substeps}"
+            )));
         }
         let mut moving = Vec::with_capacity(self.obstacles.len());
         for obstacle in &self.obstacles {
@@ -256,8 +297,8 @@ impl CordNet {
                 impulse: SpatialVector::ZERO,
             });
         }
-        let h = dt / substeps.max(1) as Real;
-        for i in 0..substeps.max(1) {
+        let h = dt / substeps as Real;
+        for i in 0..substeps {
             self.forces.clear();
             self.forces.resize(self.points.len(), Vec3::ZERO);
             for cord in &self.cords {
@@ -301,9 +342,10 @@ impl CordNet {
     }
 
     fn touch_nodes(&mut self, h: Real) {
-        for &a in &self.solid {
+        for (a, tied) in &self.solid {
+            let a = *a;
             for b in 0..self.points.len() {
-                if a == b || (b < a && self.solid.contains(&b)) {
+                if a == b || (b < a && self.solid.iter().any(|(s, _)| *s == b)) {
                     continue;
                 }
                 let gap = self.points[a] - self.points[b];
@@ -312,8 +354,7 @@ impl CordNet {
                 if distance >= reach || distance == 0.0 {
                     continue;
                 }
-                let tied = |c: &Cord| c.nodes == [a, b] || c.nodes == [b, a];
-                if self.cords.iter().any(tied) {
+                if tied.contains(&b) {
                     continue;
                 }
                 let slide = self.velocities[a] - self.velocities[b];
