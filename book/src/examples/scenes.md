@@ -105,6 +105,8 @@ Each scene adds its own invariants:
 | `gear_train` | RigidWorld | speed ratio within 0.2 % of the 20 to 1 tooth count; shafts lag <= 0.2 teeth; motor work = load work + kinetic energy within 2 % |
 | `differential` | RigidWorld | left + right wheel = 2 housings within 1.62 deg and the housing follows the motor through 12 to 36 teeth within 0.39 deg, all the time; with even brakes, one braked harder, one held and the planets clamped the left wheel turns 1, 1.5, 2 and 1 times with the housing within 2.6, 0.8, 0.6 and 1.4 %; the torques on the wheels are equal, and 1 to 3 with the planets clamped; the planets roll (left - right) / 2 x 16/10 within 0.0072 turns; [limits](#limits-of-the-gear-scenes) |
 | `gear_shift` | RigidWorld | in each of the three gears motor and wheel turn in the ratio of the teeth, 4.048, 2.333 and 1 to 1, within 1.4, 1.0 and 0.21 %, and their torques in the inverse ratio within 2.4, 2.1 and 0.21 %; the dogs meet at <= 0.12 rad/s of speed difference and strike with a jump <= 0.24 rad/s before the load comes on; no gear leaves its teeth; [limits](#limits-of-the-gear-scenes) |
+| `planetary_modes` | RigidWorld | the same 12, 12 and 36 teeth with the ring, the carrier or the sun held, started 4 s apart, turn motor and output at 4, -3 and 1.333 to 1 within 0.20, 0.22 and 0.07 %; output and clamp carry the torques of an ideal set within 0.7 and 2.2 %; no gear stands off its teeth by more than 0.05 teeth; [limits](#limits-of-the-gear-scenes) |
+| `worm_hoist` | RigidWorld | worms with one and four threads turn 30 and 7.5 times for one turn of their wheel within 0.49 and 0.62 %; the motors lift with the torque of the power-screw formula, 0.862 and 1.949 N m, within 1.9 and 1.4 %; let go, the shallow wheel slips <= 0.39 deg and the steep worm runs back at 3.72 rad/s within 2.5 %; [limits](#limits-of-the-gear-scenes) |
 | `geneva_drive` | RigidWorld | both wheels follow the closed form of pin and slot within the play of the pin; the disc holds them within 0.24 and 0.16 deg between steps and carries the torque of the hanging weights; each turn of the crank gives one step of 1/4 and 1/6 turn; the ropes stay taut |
 | `pendulum_clock` | RigidWorld | period within 0.106 % of the pendulum's at its swing of 11 deg; the wheel gives back the 35 mJ a swing that friction takes within 2.3 %; one tooth passes per period; an equal pendulum without a wheel keeps its own period within 0.006 % and dies away as friction says within 0.3 %; the driving weight's rope stays taut |
 | `marble_run` | RigidWorld | every marble reaches the tray; loop top speed within 3 % of rolling energy and >= sqrt(g R); marbles released below 2.81 R leave the loop within 3 deg of rolling theory with limited friction; sink into the track <= 1.5 mm |
@@ -505,6 +507,20 @@ The limits follow from the shape of the teeth and the springs of `k = 5e5 N/m` b
   turns that difference, or the closing speed, round at most, so its jump is at most twice as large.
   This covers the time before the load comes on. Under load the teeth make the shafts jitter by up
   to 0.5 rad/s for a few milliseconds; no limit is given for that.
+- **`planetary_modes`.** The turns of sun, carrier and ring satisfy `S s + R r = (S + R) c` for `S`
+  and `R` teeth, and the torques on the three stand in the proportion `S : -(S + R) : R`. The play of
+  both meshes of a planet adds up to the largest departure. Each set is measured over the same
+  19.4 s after its own start.
+- **`worm_hoist`.** The teeth rub with `mu = 0.15`. A thread of slope `tan l` under the normal
+  pressure angle `p` holds its load when `mu >= cos p tan l`; the slopes here are 0.1 and 0.4. The
+  wheels are cut the way a hob cuts them: in every plane across the wheel the turning worm is a rack
+  that moves along, and the tooth is what that rack leaves. Straight leaning teeth would touch the
+  thread at their edges, inside the pitch circle, where the friction has a shorter lever. The limits
+  allow contacts one module to both sides of the pitch circle and facets that lean by up to half a
+  step. A wheel tooth is made of 6 or 10 convex slices; a rougher cut touches at the edges again.
+  A released motor still drags with 0.2 N m s/rad, which sets the speed of the steep worm. The
+  thread has 72 flat pieces a turn. With 36 they pass at 86 Hz, near the 56 Hz at which a wheel
+  bounces on its teeth, and the dampers of the contacts eat 10 % of the motor's torque.
 - **`geneva_drive`.** While the pin drives, a wheel follows `atan2(a sin t, c - a cos t)` for a crank
   of length `a` at the distance `c`. While the disc fills a hollow, the wheel can turn by the gap
   between them over the lever `c sin e`, where `e` is half the angle the hollow spans at the crank.
