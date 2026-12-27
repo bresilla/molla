@@ -96,7 +96,13 @@ on `q` (a double pendulum) its energy error shrinks linearly with `dt`.
 `with_integrator(Integrator::Rk4)` runs the classic fourth-order
 Runge-Kutta scheme instead: four dynamics evaluations per substep, each
 stage starting from the substep's coordinates moved by the previous
-stage rate. The GPU backend runs Euler only.
+stage rate. Ball and free joints turn by the exact rotation of a rate.
+Turns do not commute, so two commutators of the stage rates correct it,
+which keeps rotations fourth order too: halving the step cuts their error
+to about a sixteenth. This is the Runge-Kutta-Munthe-Kaas scheme in
+section 2 of Celledoni, Marthinsen and Owren, "An introduction to Lie
+group integrators" (2012). Earlier versions were only second order for
+rotations, lower than the name says. The GPU backend runs Euler only.
 
 ### Refined substeps
 
