@@ -1,5 +1,6 @@
 use super::cutaway::{self, Stand};
 use super::pace::Pace;
+use super::sound::{self, Track};
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
 use crate::harness::tone;
@@ -78,6 +79,9 @@ struct DieselPto {
     line: Driveline,
     state: DrivelineState,
     pace: Pace,
+    sound: Track,
+    /// When the third block, the last that the engine can cut, was under the drum.
+    heavy: f64,
     /// Load at the crank, averaged over the last tenths of a second.
     load: f64,
     time: f64,
@@ -145,6 +149,8 @@ fn build() -> Result<Box<dyn Scene>> {
         line,
         state,
         pace: PACE,
+        sound: Track::default(),
+        heavy: 0.0,
         load: 0.0,
         time: 0.0,
         belt: 0.0,
@@ -167,6 +173,7 @@ fn build() -> Result<Box<dyn Scene>> {
     }
     let run = scene.gas_mut()?;
     run.tally = Default::default();
+    run.record = Some(Vec::new());
     scene.begun = scene.gas()?.stored();
     Ok(Box::new(scene))
 }
@@ -470,6 +477,10 @@ impl Scene for DieselPto {
         }
         let (rpm, fuel) = (self.rpm(), self.fuel());
         self.load += (geared - self.load) * (1.0 - (-dt / 0.04).exp());
+        let rate = self.state.engine_speed / (2.0 * TAU);
+        if let EngineRun::Cylinders(gas) = &mut self.state.engine {
+            self.sound.take(gas, rate * gas.chambers.len() as f64);
+        }
         self.pace.advance(dt);
         if self
             .log
@@ -481,6 +492,9 @@ impl Scene for DieselPto {
         if let Some((i, within)) = block(self.belt)
             && within > 0.4 * LENGTH
         {
+            if i == 2 {
+                self.heavy = self.sound.time();
+            }
             let load = (CUT * HEIGHTS[i] + 15.0) / (PTO.ratio * PTO.efficiency);
             for (sum, v) in self.blocks[i].iter_mut().zip([rpm, fuel, crank, load, 1.0]) {
                 *sum += v * dt;
@@ -499,6 +513,10 @@ impl Scene for DieselPto {
 
     fn afterglow(&self) -> f64 {
         self.pace.afterglow()
+    }
+
+    fn sound(&self, frames: &[f64]) -> Vec<[f32; 2]> {
+        sound::loud(self.sound.film(frames))
     }
 
     fn draw(&self, canvas: &mut Canvas) {
@@ -570,7 +588,12 @@ impl Scene for DieselPto {
             [0, 1, 2, 3].map(|k| b[k] / b[4].max(1e-3))
         };
         let runs = [mean(0), mean(1), mean(2)];
-        let mut checks = Vec::new();
+        let mut checks = vec![Check::at_most(
+            "firing in the sound / turns of the shaft, block 3",
+            self.sound.off_beat(self.heavy, 0.5),
+            1.0,
+            "%",
+        )];
         for (i, [rpm, _, crank, load]) in runs.into_iter().enumerate() {
             let name = |what: &str| format!("{what}, block {}", i + 1);
             checks.push(Check::at_least(

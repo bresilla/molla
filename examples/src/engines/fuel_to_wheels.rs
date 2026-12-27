@@ -1,4 +1,5 @@
 use super::cutaway::{self, Stand};
+use super::sound::{self, Track};
 use crate::harness::car::{self, Machine, MachineSpec};
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
@@ -121,6 +122,7 @@ fn coast_down() -> Result<f64> {
 struct FuelToWheels {
     world: RigidWorld,
     car: Machine,
+    sound: Track,
     time: f64,
     begun: Tally,
     stored: f64,
@@ -166,6 +168,7 @@ fn build() -> Result<Box<dyn Scene>> {
     let mut scene = FuelToWheels {
         world,
         car,
+        sound: Track::default(),
         time: 0.0,
         begun: Tally::default(),
         stored: 0.0,
@@ -176,6 +179,11 @@ fn build() -> Result<Box<dyn Scene>> {
         lowest_up: 1.0,
         turned: 0.0,
     };
+    if let Some(p) = &mut scene.car.vehicle.powertrain
+        && let EngineRun::Cylinders(gas) = &mut p.state.engine
+    {
+        gas.record = Some(Vec::new());
+    }
     let gas = scene.gas()?;
     (scene.begun, scene.stored) = (gas.tally, gas.stored());
     scene.spinning = scene.spin_energy();
@@ -522,6 +530,12 @@ impl Scene for FuelToWheels {
             }
             self.time += h;
         }
+        let rate = self.engine_speed() / (2.0 * TAU);
+        if let Some(p) = &mut self.car.vehicle.powertrain
+            && let EngineRun::Cylinders(gas) = &mut p.state.engine
+        {
+            self.sound.take(gas, rate * gas.chambers.len() as f64);
+        }
         let (gas, p) = (self.gas_shares(), self.passed);
         let now = [
             gas[0] - before.0[0],
@@ -546,6 +560,10 @@ impl Scene for FuelToWheels {
 
     fn moments(&self) -> usize {
         ((self.engine_speed() / (30.0 * 0.35)).ceil() as usize).clamp(1, 48)
+    }
+
+    fn sound(&self, frames: &[f64]) -> Vec<[f32; 2]> {
+        sound::loud(self.sound.film(frames))
     }
 
     fn draw(&self, canvas: &mut Canvas) {
@@ -588,6 +606,12 @@ impl Scene for FuelToWheels {
         let percent = |a: f64, b: f64| 100.0 * (a / b - 1.0).abs();
         let sum: f64 = self.shares().iter().sum::<f64>() + kept;
         vec![
+            Check::at_most(
+                "firing in the sound / turns of the shaft",
+                self.sound.off_beat(self.sound.time(), 0.2),
+                1.0,
+                "%",
+            ),
             Check::at_most(
                 "gas: work + exhaust + walls + kept / fuel",
                 percent(work + exhaust + wall + kept, fuel),

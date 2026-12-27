@@ -1,5 +1,6 @@
 use super::cutaway::{self, Stand};
 use super::pace::Pace;
+use super::sound::{self, Track};
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
 use crate::harness::tone;
@@ -12,15 +13,18 @@ use std::f64::consts::{PI, TAU};
 pub const SPEC: Spec = Spec {
     name: "engine_layouts",
     about: "Six engines with the same cylinders in different arrangements, cut open, in slow motion and then at real speed.",
-    look_for: "the gas in a cylinder flashes yellow each time it fires; one cylinder gives the shaft single hard pushes, twelve give an almost steady torque, as the curve in the same place beside the picture shows; then the film speeds up to real time, and each engine turns its brake with the power written above its curve.",
+    look_for: "the gas in a cylinder flashes yellow each time it fires; one cylinder gives the shaft single hard pushes, twelve give an almost steady torque, as the curve in the same place beside the picture shows; then the film speeds up to real time, and each engine turns its brake with the power written above its curve; from then on the engines are heard one after the other, each marked by a frame around its curve.",
     view: View::Fixed(camera([0.0, 0.35, 0.15], 7.0, 0.0, 0.62)),
-    seconds: 28.0,
+    seconds: SPEED_UP + EACH * NAMES.len() as f64,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
 
 const PACE: Pace = Pace::new(130.0, 12.0, 8.0);
+/// Film time at which real speed is reached, and seconds for which each engine is heard then.
+const SPEED_UP: f64 = 20.0;
+const EACH: f64 = 2.0;
 /// A whole turn of the shafts in each video frame at real speed.
 const RPM: f64 = 1800.0;
 const SCALE: f64 = 2.1;
@@ -38,6 +42,8 @@ const STAR: Slider = Slider {
 const KNUCKLE: f64 = 0.05;
 /// Turn of the shafts away from the viewer.
 const YAW: f64 = 0.62;
+/// Loudness of the tail pipe near the listener and of the far one, at both ears.
+const EARS: [[f64; 2]; 2] = [[0.7, 0.5], [0.15, 0.3]];
 const NAMES: [&str; 6] = [
     "one cylinder",
     "flat four",
@@ -65,12 +71,27 @@ struct Unit {
     brake: f64,
     /// Shaft torque over the shaft angle within two turns.
     trace: Vec<[f64; 2]>,
+    sound: Track,
 }
 
 impl Unit {
     fn new(slider: Slider, cylinders: Vec<CrankCylinder>) -> Result<Self> {
         let crank = Crankshaft::new(slider, MovingMasses::light(&slider), cylinders)?;
-        let engine = CombustionEngine::petrol(crank);
+        let mut banks: Vec<f64> = crank.cylinders().iter().map(|c| c.bank).collect();
+        banks.sort_by(f64::total_cmp);
+        banks.dedup();
+        let sides: Vec<usize> = crank
+            .cylinders()
+            .iter()
+            .map(|c| usize::from(c.bank != banks[0]))
+            .collect();
+        let mut engine = CombustionEngine::petrol(crank);
+        if banks.len() == 2 {
+            // Each bank has its own collector and tail pipe.
+            engine.manifolds.joins = sides;
+            engine.manifolds.collector *= 0.5;
+            engine.manifolds.outlet *= 0.5_f64.sqrt();
+        }
         engine.validate()?;
         let mut state = EngineState::resting(&engine);
         let steady = engine.hold_from(&mut state, Controls::throttle(1.0), speed(), 10);
@@ -81,6 +102,7 @@ impl Unit {
             power: steady.power(),
             brake: steady.torque / speed().powi(2),
             trace: Vec::new(),
+            sound: Track::default(),
         })
     }
 
@@ -161,6 +183,11 @@ fn place(i: usize) -> Vec3 {
 }
 
 impl EngineLayouts {
+    /// Engine that is heard at a time of the film. The first one also runs through the speed-up.
+    fn heard(film: f64) -> usize {
+        (((film - SPEED_UP) / EACH).max(0.0) as usize).min(NAMES.len() - 1)
+    }
+
     fn plots(&self) -> Panel {
         let mut sheet = Sheet::default();
         for (i, unit) in self.units.iter().enumerate() {
@@ -192,6 +219,19 @@ impl EngineLayouts {
             let kilowatts = 1e-3 * unit.power;
             let line = format!("{}: {kilowatts:.0} kW", NAMES[i]);
             sheet.text(area.0, area.1 - 30, line, tone::INK);
+            if self.pace.quick() && i == Self::heard(self.pace.film()) {
+                let around = Area(area.0 - 64, area.1 - 40, area.2 + 74, area.3 + 72);
+                for k in 0..4 {
+                    let inner = Area(
+                        around.0 + k,
+                        around.1 + k,
+                        around.2 - 2 * k,
+                        around.3 - 2 * k,
+                    );
+                    sheet.outline(inner, COLOURS[i]);
+                }
+                sheet.text(area.0 + 290, area.1 - 30, "heard", tone::INK);
+            }
         }
         sheet.text(560, 924, "turns of the shaft", tone::INK);
         sheet.into_panel("Torque on each shaft, N m, against a brake")
@@ -213,7 +253,9 @@ impl Scene for EngineLayouts {
                     power,
                     brake,
                     trace,
+                    sound,
                 } = unit;
+                let rate = *speed / (2.0 * TAU) * state.chambers.len() as f64;
                 let push = |s: &EngineState| -> f64 {
                     let one =
                         |c: &molla_combustion::Chamber| c.gas.pressure() * swept_rate(c.angle);
@@ -224,6 +266,8 @@ impl Scene for EngineLayouts {
                     let now = push(s);
                     hand += 0.5 * (before + now) * h;
                     before = now;
+                    let pipes = s.tail_flow.iter().zip(EARS);
+                    sound.push(h, rate, pipes.map(|(f, ears)| (*f, ears)));
                 });
                 work = (state.tally.work - work) / (*speed * h);
                 let turn = *speed * h;
@@ -258,6 +302,33 @@ impl Scene for EngineLayouts {
 
     fn afterglow(&self) -> f64 {
         self.pace.afterglow()
+    }
+
+    fn sound(&self, frames: &[f64]) -> Vec<[f32; 2]> {
+        let mut film = vec![[0.0; 2]; frames.len() * sound::RATE as usize / 30];
+        let time = |k: usize| k as f64 / f64::from(sound::RATE);
+        for (i, unit) in self.units.iter().enumerate() {
+            let own = unit.sound.film(frames);
+            // All engines come out equally loud at real speed.
+            let real = &own[own.len().min((SPEED_UP * f64::from(sound::RATE)) as usize)..];
+            let power =
+                real.iter().flatten().map(|v| v * v).sum::<f64>() / real.len().max(1) as f64;
+            let gain = 1.0 / power.sqrt().max(1e-12);
+            for (k, (sum, v)) in film.iter_mut().zip(own).enumerate() {
+                if Self::heard(time(k)) != i {
+                    continue;
+                }
+                let into = (time(k) - SPEED_UP).max(0.0) % EACH;
+                let edge = into.min(EACH - into) / 0.02;
+                let fade = if time(k) < SPEED_UP {
+                    1.0
+                } else {
+                    edge.clamp(0.0, 1.0)
+                };
+                *sum = v.map(|v| gain * fade * v);
+            }
+        }
+        sound::loud(film)
     }
 
     fn draw(&self, canvas: &mut Canvas) {
@@ -296,6 +367,12 @@ impl Scene for EngineLayouts {
     fn checks(&self) -> Vec<Check> {
         let mut checks = Vec::new();
         for (unit, name) in self.units.iter().zip(NAMES) {
+            checks.push(Check::at_most(
+                format!("firing in the sound / turns of the shaft, {name}"),
+                unit.sound.off_beat(unit.sound.time(), 1.0),
+                1.0,
+                "%",
+            ));
             let m = &unit.engine.mechanism;
             let mut fires: Vec<_> = (0..m.chambers()).map(|k| m.fires(k)).collect();
             fires.sort_by(f64::total_cmp);

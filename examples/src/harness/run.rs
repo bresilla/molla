@@ -57,9 +57,31 @@ pub struct Outcome {
     pub wall: f64,
     pub halted: Option<String>,
     pub checks: Vec<Check>,
+    /// Samples for the left and the right ear.
+    pub sound: Vec<[f32; 2]>,
 }
 
 impl Outcome {
+    /// Writes the sound as a WAV file of 16 bits.
+    pub fn write_sound(&self, path: &Path) -> Result<()> {
+        let rate = crate::engines::sound::RATE;
+        let bytes = 4 * self.sound.len() as u32;
+        let mut file = b"RIFF".to_vec();
+        file.extend((36 + bytes).to_le_bytes());
+        file.extend(b"WAVEfmt ");
+        file.extend(16_u32.to_le_bytes());
+        file.extend([1_u16, 2].map(u16::to_le_bytes).concat());
+        file.extend([rate, 4 * rate].map(u32::to_le_bytes).concat());
+        file.extend([4_u16, 16].map(u16::to_le_bytes).concat());
+        file.extend(b"data");
+        file.extend(bytes.to_le_bytes());
+        for v in self.sound.iter().flatten() {
+            file.extend(((32767.0 * v) as i16).to_le_bytes());
+        }
+        std::fs::write(path, file)?;
+        Ok(())
+    }
+
     pub fn pass(&self) -> bool {
         self.checks.iter().all(Check::pass)
     }
@@ -116,7 +138,8 @@ enum Event {
         last: bool,
     },
     Halted(String),
-    Checks(Vec<Check>),
+    /// Checks and the sound of the film.
+    Checks(Vec<Check>, Vec<[f32; 2]>),
     Failed(String),
 }
 
@@ -135,6 +158,7 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
         return;
     }
     let mut simulated = 0.0;
+    let mut ends = Vec::new();
     let mut shown: Option<(Vec<String>, Vec<super::panel::Panel>)> = None;
     'film: for i in 0..frames {
         let (count, dt) = match i {
@@ -196,8 +220,9 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
                 return;
             }
         }
+        ends.push(simulated);
     }
-    let _ = tx.send(Event::Checks(scene.checks()));
+    let _ = tx.send(Event::Checks(scene.checks(), scene.sound(&ends)));
 }
 
 /// The stepping thread of one run and the channel it reports on.
@@ -289,6 +314,7 @@ fn drive(
     let mut shown = 0;
     let mut last: Option<Box<Canvas>> = None;
     let mut scene_checks = None;
+    let mut sound = Vec::new();
     loop {
         let (over, left) = match stepping {
             None => {
@@ -343,8 +369,8 @@ fn drive(
                 shown += usize::from(complete);
             }
             Ok(Event::Halted(reason)) => halted = Some(reason),
-            Ok(Event::Checks(checks)) => {
-                scene_checks = Some(checks);
+            Ok(Event::Checks(checks, track)) => {
+                (scene_checks, sound) = (Some(checks), track);
                 break;
             }
             Ok(Event::Failed(error)) => return Err(error.into()),
@@ -396,6 +422,7 @@ fn drive(
         wall,
         halted,
         checks,
+        sound,
     })
 }
 
