@@ -171,7 +171,12 @@ pub fn pose(world: &RigidWorld, body: BodyHandle) -> Transform {
 }
 
 impl Fixed {
-    fn insert(world: &mut RigidWorld, frame: BodyHandle, castor: Castor, friction: f64) -> Result<Self> {
+    fn insert(
+        world: &mut RigidWorld,
+        frame: BodyHandle,
+        castor: Castor,
+        friction: f64,
+    ) -> Result<Self> {
         let [x, z] = castor.pivot;
         let frame_pose = pose(world, frame);
         let turn = frame_pose.rotation;
@@ -263,8 +268,12 @@ impl Hanger {
                     max_force: STEER_TORQUE,
                     ..Default::default()
                 };
-                world.scene.set_joint_motor(c.steer, JointAxis::AngX, hold)?;
-                world.scene.set_joint_feedforward(c.spin, JointAxis::AngX, torque)?;
+                world
+                    .scene
+                    .set_joint_motor(c.steer, JointAxis::AngX, hold)?;
+                world
+                    .scene
+                    .set_joint_feedforward(c.spin, JointAxis::AngX, torque)?;
             }
         }
         Ok(())
@@ -369,7 +378,9 @@ impl Rover {
         for (k, corner) in self.corners.iter().enumerate() {
             match &corner.hanger {
                 Hanger::Sprung(c) => draw_sprung(canvas, world, frame, c),
-                Hanger::Stiff(c) => draw_stiff(canvas, frame, pose(world, c.upright), corner.castor),
+                Hanger::Stiff(c) => {
+                    draw_stiff(canvas, frame, pose(world, c.upright), corner.castor)
+                }
             }
             draw_wheel(canvas, pose(world, self.wheel(k)));
         }
@@ -408,7 +419,12 @@ pub fn draw_linkage(
         for bush in [a, b] {
             canvas.capsule(*bush, *joint, 0.0125 * size, arm_paint);
             let along = (*b - *a).normalize_or(Vec3::X) * (0.014 * size);
-            canvas.cylinder(*bush - along, *bush + along, 0.017 * size, palette::GRAPHITE);
+            canvas.cylinder(
+                *bush - along,
+                *bush + along,
+                0.017 * size,
+                palette::GRAPHITE,
+            );
         }
         canvas.capsule(*a, *b, 0.010 * size, arm_paint);
         canvas.ball(*joint, 0.020 * size, palette::GRAPHITE);
@@ -468,7 +484,12 @@ fn draw_stiff(canvas: &mut Canvas, frame: Transform, upright: Transform, castor:
     }
     let end = |y: f64, z: f64| upright.transform_point(Vec3::new(0.0, y, z));
     canvas.cylinder(end(-0.07, 0.0), end(0.09, 0.0), 0.022, palette::VIOLET);
-    canvas.cylinder(end(0.0, 0.0), end(0.0, castor.offset), 0.030, palette::VIOLET);
+    canvas.cylinder(
+        end(0.0, 0.0),
+        end(0.0, castor.offset),
+        0.030,
+        palette::VIOLET,
+    );
 }
 
 /// Open frame of blue tubes with a battery and a computer inside.
@@ -508,15 +529,39 @@ fn draw_frame(canvas: &mut Canvas, frame: Transform) {
         }
     }
     let cell = Vec3::new(0.105, 0.048, 0.115);
-    outdoor::block(canvas, frame, Vec3::new(-0.265, -0.018, 0.0), cell, palette::AMBER);
-    outdoor::block(canvas, frame, Vec3::new(0.265, -0.018, 0.0), cell, palette::AMBER);
+    outdoor::block(
+        canvas,
+        frame,
+        Vec3::new(-0.265, -0.018, 0.0),
+        cell,
+        palette::AMBER,
+    );
+    outdoor::block(
+        canvas,
+        frame,
+        Vec3::new(0.265, -0.018, 0.0),
+        cell,
+        palette::AMBER,
+    );
     let brain = Vec3::new(0.09, 0.03, 0.10);
-    outdoor::block(canvas, frame, Vec3::new(0.0, -0.03, 0.0), brain, palette::IVORY);
+    outdoor::block(
+        canvas,
+        frame,
+        Vec3::new(0.0, -0.03, 0.0),
+        brain,
+        palette::IVORY,
+    );
     let mast = at(0.33, high, 0.0);
     let head = at(0.33, high + 0.09, 0.0);
     canvas.capsule(mast, head, 0.014, palette::GRAPHITE);
     let eye = Vec3::new(0.33, high + 0.11, 0.0);
-    outdoor::block(canvas, frame, eye, Vec3::new(0.022, 0.024, 0.075), palette::IVORY);
+    outdoor::block(
+        canvas,
+        frame,
+        eye,
+        Vec3::new(0.022, 0.024, 0.075),
+        palette::IVORY,
+    );
     for z in [-0.045, 0.045] {
         let (a, b) = (at(0.35, eye.y, z), at(0.362, eye.y, z));
         canvas.cylinder(a, b, 0.017, palette::GRAPHITE);
@@ -530,13 +575,33 @@ pub fn draw_wheel(canvas: &mut Canvas, pose: Transform) {
     let half = axle * (0.5 * width);
     let at = pose.position;
     canvas.rod(at - half, at + half, radius - 0.012, 48, outdoor::RUBBER);
-    canvas.rod(at - half * 1.04, at + half * 1.04, 0.60 * radius, 40, palette::IVORY);
-    canvas.rod(at - half * 1.10, at + half * 1.10, 0.20 * radius, 24, palette::GRAPHITE);
+    canvas.rod(
+        at - half * 1.04,
+        at + half * 1.04,
+        0.60 * radius,
+        40,
+        palette::IVORY,
+    );
+    canvas.rod(
+        at - half * 1.10,
+        at + half * 1.10,
+        0.20 * radius,
+        24,
+        palette::GRAPHITE,
+    );
     for i in 0..5 {
         let turn = Quat::from_rotation_z(f64::from(i) * TAU / 5.0);
         let spoke = pose.compose(&Transform::new(turn * (Vec3::X * 0.39 * radius), turn));
-        let colour = if i == 0 { palette::CORAL } else { palette::STEEL };
-        canvas.cuboid(spoke, Vec3::new(0.17 * radius, 0.05 * radius, 0.545 * width), colour);
+        let colour = if i == 0 {
+            palette::CORAL
+        } else {
+            palette::STEEL
+        };
+        canvas.cuboid(
+            spoke,
+            Vec3::new(0.17 * radius, 0.05 * radius, 0.545 * width),
+            colour,
+        );
     }
     let count = 22;
     for i in 0..count {

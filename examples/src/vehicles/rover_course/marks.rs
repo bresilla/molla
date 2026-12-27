@@ -52,7 +52,10 @@ impl Tally {
 
     /// Smallest range of travel among the wheels (m).
     pub fn least_range(&self) -> f64 {
-        self.travel.iter().map(|t| t[1] - t[0]).fold(f64::INFINITY, f64::min)
+        self.travel
+            .iter()
+            .map(|t| t[1] - t[0])
+            .fold(f64::INFINITY, f64::min)
     }
 
     pub fn most_stopped(&self) -> f64 {
@@ -94,7 +97,11 @@ pub fn highest_step(load: f64, mu: f64) -> f64 {
     }
     for _ in 0..60 {
         let middle = 0.5 * (low + high);
-        if can(middle) { low = middle } else { high = middle }
+        if can(middle) {
+            low = middle
+        } else {
+            high = middle
+        }
     }
     LAYOUT.radius * (1.0 - low.cos())
 }
@@ -122,6 +129,10 @@ mod tests {
         assert!((rear - 0.605).abs() < 2e-3, "{rear}");
         let step = highest_step(rear, 1.0);
         assert!((step - 0.159).abs() < 2e-3, "{step}");
-        assert!(highest_step(rear, 0.7) < 0.14, "{}", highest_step(rear, 0.7));
+        assert!(
+            highest_step(rear, 0.7) < 0.14,
+            "{}",
+            highest_step(rear, 0.7)
+        );
     }
 }

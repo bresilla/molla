@@ -1,7 +1,7 @@
 //! Planned drive of the rover, and which part of the course it is on.
 
-use crate::vehicles::rover::layout::LAYOUT;
 use crate::harness::steering::{Plan, ease};
+use crate::vehicles::rover::layout::LAYOUT;
 use std::f64::consts::{PI, TAU};
 
 /// Planned speed over most of the course and on the steps (m/s).
@@ -135,10 +135,7 @@ fn swing(plan: &mut Plan) -> [[f64; 2]; 2] {
     let seconds = 7.6;
     let castor = LAYOUT.castor(true, false);
     let pivot = castor.pivot;
-    let from = [
-        plan.at[0] + pivot[0],
-        plan.at[1] + pivot[1] + castor.offset,
-    ];
+    let from = [plan.at[0] + pivot[0], plan.at[1] + pivot[1] + castor.offset];
     let shape = |u: f64| SWING * ease(u / 0.2) * ease((1.0 - u) / 0.2) * (TAU * 2.0 * u).sin();
     plan.go(seconds, None, |u, yaw| {
         let d = 1e-5;

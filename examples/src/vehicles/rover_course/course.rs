@@ -183,7 +183,12 @@ impl Course {
                 heights.push(bumps(x, z));
             }
         }
-        Ok(Heightfield::from_scaled(nz, nx, heights, Vec3::new(size[0], 1.0, size[1]))?)
+        Ok(Heightfield::from_scaled(
+            nz,
+            nx,
+            heights,
+            Vec3::new(size[0], 1.0, size[1]),
+        )?)
     }
 
     /// Decks round the bed, along the second leg, and the steps.
@@ -191,7 +196,11 @@ impl Course {
         let [[x0, x1], [z0, z1]] = BED;
         let [cx, cz] = self.corner;
         let mut slab = |low: [f64; 2], high: [f64; 2], top: f64, colour: Color32| {
-            let half = Vec3::new(0.5 * (high[0] - low[0]), 0.5 * top, 0.5 * (high[1] - low[1]));
+            let half = Vec3::new(
+                0.5 * (high[0] - low[0]),
+                0.5 * top,
+                0.5 * (high[1] - low[1]),
+            );
             let centre = Vec3::new(low[0] + half.x, half.y, low[1] + half.z);
             self.decks.push((centre, half, colour));
         };
@@ -282,7 +291,14 @@ impl Course {
     fn add_board(&self, world: &mut RigidWorld, half: Vec3, friction: f64) -> Result<()> {
         let cuboid = ColliderGeometry::Cuboid { half_extents: half };
         rigid::collider(world, self.board, cuboid, friction, 0.0)?;
-        let hinge = rigid::joint(world, None, self.board, JointType::Revolute, self.hinge, Vec3::X)?;
+        let hinge = rigid::joint(
+            world,
+            None,
+            self.board,
+            JointType::Revolute,
+            self.hinge,
+            Vec3::X,
+        )?;
         let axis = molla_sim::joint_control::JointAxis::AngX;
         world.scene.set_joint_brake(hinge, axis, HINGE_DAMPING)?;
         Ok(())
@@ -305,7 +321,10 @@ impl Course {
     }
 
     pub fn board_tilt(&self, world: &RigidWorld) -> f64 {
-        let pose = world.scene.body_pose(self.board).unwrap_or(Transform::IDENTITY);
+        let pose = world
+            .scene
+            .body_pose(self.board)
+            .unwrap_or(Transform::IDENTITY);
         (pose.rotation * -Vec3::Z).y.asin()
     }
 
@@ -338,13 +357,22 @@ impl Course {
         for k in 0..LOGS.len() {
             let pose = self.log(k);
             let axis = pose.rotation * Vec3::Y * (HALF_WIDTH - 0.05);
-            canvas.rod(pose.position - axis, pose.position + axis, LOG_RADIUS, 40, palette::BRICK);
+            canvas.rod(
+                pose.position - axis,
+                pose.position + axis,
+                LOG_RADIUS,
+                40,
+                palette::BRICK,
+            );
         }
         self.draw_board(world, canvas);
     }
 
     fn draw_board(&self, world: &RigidWorld, canvas: &mut Canvas) {
-        let pose = world.scene.body_pose(self.board).unwrap_or(Transform::IDENTITY);
+        let pose = world
+            .scene
+            .body_pose(self.board)
+            .unwrap_or(Transform::IDENTITY);
         let half = Vec3::new(BOARD[1], BOARD[0], 0.5 * (PLANK[1] - PLANK[0]));
         canvas.cuboid(pose, half, palette::AMBER);
         let pin = Vec3::X * (BOARD[1] + 0.1);
@@ -354,7 +382,13 @@ impl Course {
             let foot = self.hinge + Vec3::X * (side * (BOARD[1] + 0.06));
             let turn = Quat::from_rotation_y(FRAC_PI_2);
             let stand = [[-0.16, -rise], [0.16, -rise], [0.03, 0.035], [-0.03, 0.035]];
-            outdoor::prism(canvas, Transform::new(foot, turn), &stand, 0.025, palette::VIOLET);
+            outdoor::prism(
+                canvas,
+                Transform::new(foot, turn),
+                &stand,
+                0.025,
+                palette::VIOLET,
+            );
         }
     }
 }

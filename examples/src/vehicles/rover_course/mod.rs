@@ -159,7 +159,11 @@ impl Drive {
         let (travel, [lean, _]) = (self.travel(), self.lean());
         let k = PARTS.iter().position(|p| *p == part).unwrap_or(0);
         self.tallies[k].add(h, speed.x.hypot(speed.z), travel, lean, slip);
-        self.gap = self.rover.readings.iter().fold(self.gap, |m, r| m.max(r.gap));
+        self.gap = self
+            .rover
+            .readings
+            .iter()
+            .fold(self.gap, |m, r| m.max(r.gap));
         match part {
             Part::Swing => {
                 let hub = self.world.scene.body_pose(self.rover.wheel(0))?.position;
@@ -308,8 +312,18 @@ impl Scene for Drive {
         vec![
             speed_check("logs", logs, SPEED),
             speed_check("steps up", up, STAIR_SPEED),
-            Check::at_least("logs: travel of every wheel", 1e3 * logs.least_range(), 40.0, "mm"),
-            Check::at_most("logs: time on a stop", 100.0 * logs.most_stopped(), 2.0, "%"),
+            Check::at_least(
+                "logs: travel of every wheel",
+                1e3 * logs.least_range(),
+                40.0,
+                "mm",
+            ),
+            Check::at_most(
+                "logs: time on a stop",
+                100.0 * logs.most_stopped(),
+                2.0,
+                "%",
+            ),
             Check::at_most("logs: lean of the body", logs.lean.to_degrees(), 6.0, "deg"),
             Check::at_most("swing: wheel off its line", 1e3 * self.off_line, 20.0, "mm"),
             Check::at_most("turn: middle off the spot", 1e3 * self.off_spot, 50.0, "mm"),

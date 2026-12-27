@@ -126,7 +126,12 @@ fn build() -> Result<Box<dyn Scene>> {
     let mut loads = Vec::new();
     for (k, (_, mount, _)) in NAMES.into_iter().enumerate() {
         let lane = LANE * (2.0 * k as f64 - 1.0);
-        let rover = Rover::build(&mut world, Transform::from_translation(Vec3::Z * lane), mount, FRICTION)?;
+        let rover = Rover::build(
+            &mut world,
+            Transform::from_translation(Vec3::Z * lane),
+            mount,
+            FRICTION,
+        )?;
         for (at, half) in tray() {
             let mut board = molla_sim::runtime::ColliderDesc::new(ColliderGeometry::Cuboid {
                 half_extents: half,
@@ -291,7 +296,11 @@ impl Scene for Trays {
         canvas.side = Some(0.28);
         canvas.panel(self.panel());
         canvas.text("same weight, same speed, same logs");
-        let middle: f64 = self.loads.iter().map(|l| l.rover.pose(&self.world).position.x).sum();
+        let middle: f64 = self
+            .loads
+            .iter()
+            .map(|l| l.rover.pose(&self.world).position.x)
+            .sum();
         canvas.focus = Some(Vec3::new(0.5 * middle + 0.25, 0.27, 0.0));
     }
 
@@ -324,9 +333,19 @@ impl Scene for Trays {
         for (load, (name, ..)) in self.loads.iter().zip(NAMES) {
             let x = load.rover.pose(&self.world).position;
             let short = load.plan.at[0] - x.x;
-            out.push(Check::within(format!("{name}: end of the way off"), short, 0.05, "m"));
+            out.push(Check::within(
+                format!("{name}: end of the way off"),
+                short,
+                0.05,
+                "m",
+            ));
             let aside = x.z - load.lane;
-            out.push(Check::within(format!("{name}: off its lane"), aside, 0.05, "m"));
+            out.push(Check::within(
+                format!("{name}: off its lane"),
+                aside,
+                0.05,
+                "m",
+            ));
         }
         out
     }

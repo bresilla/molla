@@ -66,7 +66,6 @@ impl Castor {
     }
 }
 
-
 /// Spacing of the stored moments of a plan (s) and the steps between two of them.
 const TICK: f64 = 0.01;
 const FINE: usize = 10;

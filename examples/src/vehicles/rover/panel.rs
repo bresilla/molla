@@ -31,7 +31,11 @@ pub struct Strip {
 impl Strip {
     pub fn add(&mut self, sample: Sample) {
         self.samples.push_back(sample);
-        while self.samples.front().is_some_and(|s| s.time < sample.time - SPAN) {
+        while self
+            .samples
+            .front()
+            .is_some_and(|s| s.time < sample.time - SPAN)
+        {
             self.samples.pop_front();
         }
     }
@@ -63,7 +67,12 @@ impl Strip {
             sheet.curve(area, &map, curve, 4.0, palette::LIME);
         }
         let area = Area(66, 34 + 158 * 4 + 14, SIZE.0 - 84, 200);
-        sheet.text(66, area.1 - 30, format!("lean {:+3.0}", last.lean), palette::SKY);
+        sheet.text(
+            66,
+            area.1 - 30,
+            format!("lean {:+3.0}", last.lean),
+            palette::SKY,
+        );
         let text = format!("nose up {:+3.0} deg", last.pitch);
         sheet.text(210, area.1 - 30, text, palette::VIOLET);
         let axes = Axes {
@@ -77,7 +86,12 @@ impl Strip {
         sheet.curve(area, &map, lean, 4.0, palette::SKY);
         let pitch = self.samples.iter().map(|s| (s.time, s.pitch));
         sheet.curve(area, &map, pitch, 4.0, palette::VIOLET);
-        sheet.text(66, area.1 + area.3 + 8, "last 8 s, red: spring stops", tone::INK);
+        sheet.text(
+            66,
+            area.1 + area.3 + 8,
+            "last 8 s, red: spring stops",
+            tone::INK,
+        );
         sheet.into_panel("Spring travel")
     }
 }

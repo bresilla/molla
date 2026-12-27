@@ -258,7 +258,11 @@ impl Cart {
         let mass = BODY_MASS / halves as f64;
         let mut parts = Vec::new();
         for half in 0..halves {
-            let shift = if halves == 1 { 0.0 } else { 0.2 - 0.4 * half as f64 };
+            let shift = if halves == 1 {
+                0.0
+            } else {
+                0.2 - 0.4 * half as f64
+            };
             let long = if halves == 1 { 0.36 } else { 0.16 };
             let inertia = rigid::box_inertia(mass, Vec3::new(long, 0.05, 0.08));
             let place = Transform::from_translation(at + Vec3::X * shift);
@@ -293,7 +297,11 @@ impl Cart {
                 friction: Some(FRICTION),
             }
             .wishbone()?;
-            let linkage = if side > 0.0 { linkage } else { linkage.mirrored() };
+            let linkage = if side > 0.0 {
+                linkage
+            } else {
+                linkage.mirrored()
+            };
             let corner = linkage.insert(world, parts[part])?;
             let steers = kind.steers(front);
             wheels.push(Wheel {
@@ -374,7 +382,10 @@ impl Cart {
             let now = wheel.corner.reading(world)?;
             let mut change = 0.0;
             if wheel.corner.steer.is_some() {
-                let wanted = wheel.castor.angle(steer, wheel.angle).unwrap_or(wheel.angle);
+                let wanted = wheel
+                    .castor
+                    .angle(steer, wheel.angle)
+                    .unwrap_or(wheel.angle);
                 change = wrap(wanted - wheel.angle).clamp(-STEER_RATE * h, STEER_RATE * h);
                 wheel.angle += change;
                 wheel.corner.set_steer(world, wheel.angle)?;
@@ -421,10 +432,20 @@ impl Cart {
             outdoor::block(canvas, frame, Vec3::Y * 0.045, half, self.colour);
             if k == 0 {
                 let nose = Vec3::new(half.x - 0.05, 0.10, 0.0);
-                outdoor::block(canvas, frame, nose, Vec3::new(0.045, 0.022, 0.055), palette::IVORY);
+                outdoor::block(
+                    canvas,
+                    frame,
+                    nose,
+                    Vec3::new(0.045, 0.022, 0.055),
+                    palette::IVORY,
+                );
             }
             for x in [-REACH, REACH] {
-                let local = x - if self.parts.len() == 1 { 0.0 } else { 0.2 - 0.4 * k as f64 };
+                let local = x - if self.parts.len() == 1 {
+                    0.0
+                } else {
+                    0.2 - 0.4 * k as f64
+                };
                 if local.abs() < half.x {
                     draw_axle(canvas, frame, local, self.colour);
                 }
@@ -523,7 +544,11 @@ impl Scene for Race {
         self.time += dt;
         for (world, cart) in &mut self.carts {
             let at = cart.place(world).0;
-            if cart.trail.last().is_none_or(|p| p.distance(at.with_y(0.004)) > 0.02) {
+            if cart
+                .trail
+                .last()
+                .is_none_or(|p| p.distance(at.with_y(0.004)) > 0.02)
+            {
                 cart.trail.push(at.with_y(0.004));
             }
             let over = cart.pilot.clock >= cart.plan.seconds() - 0.45;
@@ -593,15 +618,33 @@ impl Scene for Race {
             let wanted = if kind == Kind::Slide { 0.0 } else { PI };
             let off = [cart.plan.at[0] - at.x, cart.plan.at[1] - at.z];
             let far = 1e3 * off[0].hypot(off[1]);
-            out.push(Check::at_most(format!("{name}: end off the plan"), far, 60.0, "mm"));
+            out.push(Check::at_most(
+                format!("{name}: end off the plan"),
+                far,
+                60.0,
+                "mm",
+            ));
             let turn = wrap(yaw - wanted).abs().to_degrees();
-            out.push(Check::at_most(format!("{name}: heading at the end off"), turn, 3.0, "deg"));
+            out.push(Check::at_most(
+                format!("{name}: heading at the end off"),
+                turn,
+                3.0,
+                "deg",
+            ));
             out.push(Check::note(format!("{name}: energy"), cart.work, "J"));
             for (leg, [used, net]) in ["out", "turn", "back"].into_iter().zip(cart.legs) {
                 out.push(Check::note(format!("{name}: {leg}, used"), used, "J"));
-                out.push(Check::note(format!("{name}: {leg}, drives alone, net"), net, "J"));
+                out.push(Check::note(
+                    format!("{name}: {leg}, drives alone, net"),
+                    net,
+                    "J",
+                ));
             }
-            out.push(Check::note(format!("{name}: turning on the way back"), cart.wobble, "rad"));
+            out.push(Check::note(
+                format!("{name}: turning on the way back"),
+                cart.wobble,
+                "rad",
+            ));
         }
         let skid = &self.carts[3].1;
         let measured = skid.steady[0] / skid.steady[1].max(1e-9);
@@ -613,7 +656,12 @@ impl Scene for Race {
             10.0,
             "%",
         ));
-        out.push(Check::at_least("skid: energy over the next highest", skid.work / next, 2.0, ""));
+        out.push(Check::at_least(
+            "skid: energy over the next highest",
+            skid.work / next,
+            2.0,
+            "",
+        ));
         out
     }
 }

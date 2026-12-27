@@ -127,7 +127,12 @@ fn build() -> Result<Box<dyn Scene>> {
     let place = Transform::from_translation(Vec3::Y * RIDE);
     let body = rigid::body(&mut world, place, BODY_MASS, inertia)?;
     let mut wheels = Vec::new();
-    for (x, z) in [(REACH, -SIDE), (REACH, SIDE), (-REACH, -SIDE), (-REACH, SIDE)] {
+    for (x, z) in [
+        (REACH, -SIDE),
+        (REACH, SIDE),
+        (-REACH, -SIDE),
+        (-REACH, SIDE),
+    ] {
         let slant = -(x * z).signum();
         let linkage = Small {
             x,
@@ -162,7 +167,14 @@ fn build() -> Result<Box<dyn Scene>> {
             skin.filter = 1;
             world.scene.insert_collider(skin)?;
             let axle = pose.rotation * Vec3::Y;
-            rigid::joint(&mut world, Some(corner.wheel), roller, revolute, pose.position, axle)?;
+            rigid::joint(
+                &mut world,
+                Some(corner.wheel),
+                roller,
+                revolute,
+                pose.position,
+                axle,
+            )?;
             rollers.push(roller);
         }
         wheels.push(Wheel {
@@ -202,7 +214,10 @@ impl Wheel {
 
 impl Mecanum {
     fn pose(&self, body: BodyHandle) -> Transform {
-        self.world.scene.body_pose(body).unwrap_or(Transform::IDENTITY)
+        self.world
+            .scene
+            .body_pose(body)
+            .unwrap_or(Transform::IDENTITY)
     }
 
     fn yaw(&self) -> f64 {
@@ -264,7 +279,11 @@ impl Mecanum {
             let axes = Axes {
                 x: (0.0, SPEC.seconds),
                 y: (-0.9, 0.9),
-                x_ticks: if k == 3 { &[0.0, 5.0, 10.0, 15.0, 20.0] } else { &[] },
+                x_ticks: if k == 3 {
+                    &[0.0, 5.0, 10.0, 15.0, 20.0]
+                } else {
+                    &[]
+                },
                 y_ticks: &[-0.5, 0.0, 0.5],
             };
             let map = sheet.axes(area, &axes);
@@ -320,7 +339,12 @@ fn draw_roller(canvas: &mut Canvas, pose: Transform, colour: Color32) {
     };
     for i in 0..ALONG {
         for j in 0..ROUND {
-            let q = [point(i, j), point(i + 1, j), point(i + 1, j + 1), point(i, j + 1)];
+            let q = [
+                point(i, j),
+                point(i + 1, j),
+                point(i + 1, j + 1),
+                point(i, j + 1),
+            ];
             let paint = if j < 2 { palette::IVORY } else { colour };
             canvas.quad(q, pose.position, paint);
         }
@@ -347,7 +371,8 @@ impl Scene for Mecanum {
             }
         }
         self.trail.push(self.pose(self.body).position.with_y(0.003));
-        self.told_trail.push(Vec3::new(self.told[0], 0.006, self.told[1]));
+        self.told_trail
+            .push(Vec3::new(self.told[0], 0.006, self.told[1]));
         let rates = std::array::from_fn(|k| self.wheels[k].rate * RADIUS);
         self.history.push((self.time, rates));
         Ok(())
@@ -362,12 +387,24 @@ impl Scene for Mecanum {
         canvas.hero(|canvas| {
             let frame = self.pose(self.body);
             let blue = Color32::from_rgb(48, 112, 224);
-            outdoor::block(canvas, frame, Vec3::Y * 0.045, Vec3::new(0.34, 0.035, 0.062), blue);
+            outdoor::block(
+                canvas,
+                frame,
+                Vec3::Y * 0.045,
+                Vec3::new(0.34, 0.035, 0.062),
+                blue,
+            );
             for x in [-REACH, REACH] {
                 draw_axle(canvas, frame, x, blue);
             }
             let nose = Vec3::new(0.30, 0.10, 0.0);
-            outdoor::block(canvas, frame, nose, Vec3::new(0.03, 0.022, 0.055), palette::IVORY);
+            outdoor::block(
+                canvas,
+                frame,
+                nose,
+                Vec3::new(0.03, 0.022, 0.055),
+                palette::IVORY,
+            );
             for (k, wheel) in self.wheels.iter().enumerate() {
                 if let Ok(points) = wheel.corner.points(&self.world) {
                     draw_linkage(canvas, &points, 0.6, [palette::GRAPHITE, palette::ROSE]);
@@ -420,7 +457,12 @@ impl Scene for Mecanum {
                 2.0,
                 "%",
             ),
-            Check::at_most("body up or down between rollers", 1e3 * self.lift, 3.0, "mm"),
+            Check::at_most(
+                "body up or down between rollers",
+                1e3 * self.lift,
+                3.0,
+                "mm",
+            ),
         ]
     }
 }
