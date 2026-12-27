@@ -55,6 +55,7 @@ use super::vbd_projection::Projection;
 
 mod bending;
 pub(crate) mod bodies;
+mod saved;
 mod viscosity;
 
 /// Backend selector for [`VbdSolver`]. Mirrors `XpbdBackend` —
