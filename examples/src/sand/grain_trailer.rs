@@ -481,7 +481,7 @@ impl Trailer {
         let pose = self.pose(sand);
         let (long, wide) = (0.5 * LENGTH, 0.5 * WIDTH);
         let thick = 0.5 * WALL;
-        let (frame, trim) = (palette::GRAPHITE, palette::AMBER);
+        let (frame, trim) = (palette::GRAPHITE, palette::VIOLET);
         let mut part = |at: [f64; 3], half: [f64; 3], color| {
             block(canvas, pose, at.into(), half.into(), color);
         };
