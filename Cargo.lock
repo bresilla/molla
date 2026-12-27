@@ -1722,6 +1722,7 @@ dependencies = [
  "molla-combustion",
  "molla-compute",
  "molla-core",
+ "molla-electric",
  "molla-geometry",
  "molla-granular",
  "molla-math",
