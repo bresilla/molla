@@ -29,6 +29,8 @@ pub struct Body {
     pub applied_force: [f32; 3],
     /// Torque applied besides the medium, world frame, N m.
     pub applied_torque: [f32; 3],
+    /// The faces of the domain box hold the body on its free axes.
+    pub confined: bool,
 }
 
 impl Body {
@@ -42,6 +44,7 @@ impl Body {
             free_angular: [true; 3],
             applied_force: [0.0; 3],
             applied_torque: [0.0; 3],
+            confined: true,
         }
     }
 
@@ -98,6 +101,12 @@ impl Body {
         self
     }
 
+    /// Lets the body leave the domain box, for one whose own ground lies elsewhere.
+    pub fn unconfined(mut self) -> Self {
+        self.confined = false;
+        self
+    }
+
     /// Inverse inertia tensor in the world frame.
     pub fn inverse_inertia_world(&self) -> Mat3 {
         let r = Mat3::from_quat(Quat::from_array(self.collider.rotation).normalize());
@@ -115,7 +124,12 @@ impl Body {
         let t = self.applied_torque;
         GpuBody {
             inv_mass: [1.0 / self.mass, fx, fy, fz],
-            inertia: [self.inertia[0], self.inertia[1], self.inertia[2], 0.0],
+            inertia: [
+                self.inertia[0],
+                self.inertia[1],
+                self.inertia[2],
+                mask(!self.confined),
+            ],
             free_angular: [ax, ay, az, 0.0],
             force: [f[0], f[1], f[2], 0.0],
             torque: [t[0], t[1], t[2], 0.0],

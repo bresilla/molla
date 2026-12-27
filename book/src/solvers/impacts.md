@@ -126,16 +126,33 @@ the impact, and the impact alters them.
   `brick_wall` problem (`n = 804`, 268 contacts) that is 1.0 to 1.2 s on one
   core, 0.25 to 0.29 ms a sweep.
 
+## Position projection
+
+After the velocity response the bodies move once so that each new point opens
+by its depth. The touching points of the impact's islands take part as rows
+that may open but not deepen (`ImpactCache::position_rows`). Without them a
+new point's depth would be split between the two neighbours, whose springs
+throw the bodies back: three cubes on the ground at 60 Hz then meet a new
+impact every other step.
+
+The new points come first in the sweep and the touching ones after them. When
+there is no room, a new point's push and a touching point's hold contradict
+each other. A small conflict stalls below `1e-4` and is kept: the touching
+point holds and the rest of the depth stays with the new point's spring. A
+larger one fails to converge: the impact then stands, but the bodies stay
+where they are.
+
 ## Stalled impacts
 
-When the velocity response or the position projection of an impact does not
-converge, the substep keeps neither. The impacting articulations restart that
+When the velocity response of an impact does not converge, the substep drops
+the impact. The impacting articulations restart that
 substep from the integrator's end state and are corrected by the resting rows
 (joints, limits, distance ties and contact friction), together with every
 other articulation. The impact's restitution is lost, and the contact gets no
 normal response on that substep: contact normals are springs, outside the
-resting rows. Each such substep is counted in
-`RowSolveStats::stalled_impacts` (`RigidWorld::row_stats()`).
+resting rows. Each such substep is
+counted in `RowSolveStats::stalled_impacts` (`RigidWorld::row_stats()`), and the step does not
+count as converged. `stalled_moves` counts the substeps whose projection moves nothing.
 
 ## Stalls above `1e-4` on tall stacks
 
@@ -183,6 +200,8 @@ What is left:
 - The GPU impact step (`shaders/impact_episodes.wgsl`, `classify`) still
   starts impacts per pair: a pair that already touches meets no impact at
   a new point, which then lands on the contact spring alone.
+- The GPU position projection takes the new points alone, so it can press a
+  new point's depth into the contacts beside it.
 - On the GPU a separating point of an onset pair carries no friction: the
   impact's active set (`shaders/contact_response.wgsl`) keeps only points
   that approach or rest, so a separating point takes neither normal impulse

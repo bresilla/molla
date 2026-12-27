@@ -3,6 +3,7 @@
 use super::look::palette;
 use super::tone;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, TextureOptions};
+use std::sync::Arc;
 
 /// Fill of image pixels that hold no value (misses, NaN).
 pub const EMPTY: Color32 = Color32::from_rgb(10, 14, 22);
@@ -14,6 +15,8 @@ pub struct Label {
     pub y: f32,
     pub text: String,
     pub colour: Color32,
+    /// Letter size (px).
+    pub size: f32,
 }
 
 /// One titled RGBA image, row-major, row 0 at the top.
@@ -25,6 +28,9 @@ pub struct Panel {
     pub pixels: Vec<Color32>,
     pub labels: Vec<Label>,
 }
+
+/// Usual size of labels (px).
+pub const LETTERS: f32 = 16.0;
 
 impl Panel {
     pub fn new(
@@ -165,10 +171,9 @@ pub fn turbo(t: f64) -> Color32 {
     )
 }
 
-/// Grey ramp, `t` in 0..1.
-pub fn grey(t: f64) -> Color32 {
-    let v = (t.clamp(0.0, 1.0) * 255.0).round() as u8;
-    Color32::from_rgb(v, v, v)
+/// Colour of a distance `t` in 0..1: red near, blue far.
+pub fn nearness(t: f64) -> Color32 {
+    turbo(0.92 - 0.8 * t.clamp(0.0, 1.0))
 }
 
 /// Grid of panels: two columns from three panels up.
@@ -198,6 +203,26 @@ fn title_size(widths: impl Iterator<Item = f32>, room: f32) -> f32 {
     (most * room / widest).floor().clamp(least, most)
 }
 
+/// Texture of the panel at place `i`, uploaded only when its picture differs from the last one there.
+fn texture(ctx: &egui::Context, i: usize, panel: &Panel) -> egui::TextureHandle {
+    type Shown = (Arc<egui::ColorImage>, egui::TextureHandle);
+    let (id, size) = (
+        egui::Id::new(("panel texture", i)),
+        [panel.width, panel.height],
+    );
+    if let Some((image, texture)) = ctx.data(|d| d.get_temp::<Shown>(id))
+        && image.size == size
+        && image.pixels == panel.pixels
+    {
+        return texture;
+    }
+    let image = Arc::new(egui::ColorImage::new(size, panel.pixels.clone()));
+    let name = format!("gallery panel {i}");
+    let texture = ctx.load_texture(name, image.clone(), TextureOptions::NEAREST);
+    ctx.data_mut(|d| d.insert_temp::<Shown>(id, (image, texture.clone())));
+    texture
+}
+
 /// Paint `panels` into `area`, each fitted into its grid cell under its title in a pale frame.
 /// All titles have the same size.
 pub fn paint(ui: &egui::Ui, painter: &egui::Painter, panels: &[Panel], area: Rect) {
@@ -218,11 +243,7 @@ pub fn paint(ui: &egui::Ui, painter: &egui::Painter, panels: &[Panel], area: Rec
         let size = egui::vec2(panel.width as f32, panel.height as f32) * scale;
         let top = egui::pos2(cell.center().x - size.x / 2.0, cell.top() + TITLE);
         let image = Rect::from_min_size(top, size);
-        let texture = ui.ctx().load_texture(
-            format!("gallery panel {i}"),
-            egui::ColorImage::new([panel.width, panel.height], panel.pixels.clone()),
-            TextureOptions::NEAREST,
-        );
+        let texture = texture(ui.ctx(), i, panel);
         painter.rect_filled(image.expand(6.0), 3.0, tone::FRAME);
         painter.rect_filled(image.expand(5.0), 2.0, tone::GROUND);
         painter.image(
@@ -236,7 +257,7 @@ pub fn paint(ui: &egui::Ui, painter: &egui::Painter, panels: &[Panel], area: Rec
                 top + egui::vec2(label.x, label.y) * scale,
                 Align2::LEFT_TOP,
                 &label.text,
-                FontId::monospace(16.0),
+                FontId::monospace(label.size),
                 label.colour,
             );
         }
@@ -260,6 +281,27 @@ mod tests {
         assert_eq!(size(&[200.0, 450.0]), 24.0);
         assert_eq!(size(&[200.0, 640.0]), 16.0);
         assert_eq!(size(&[2000.0]), 11.0);
+    }
+
+    #[test]
+    fn a_panel_is_uploaded_only_when_its_picture_changes() {
+        let ctx = egui::Context::default();
+        let uploads = |values: &[f64]| {
+            let panel = Panel::scalar("d", 5, 3, values, (0.0, 1.0), turbo);
+            let area = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 200.0));
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                paint(ui, ui.painter(), std::slice::from_ref(&panel), area);
+            });
+            let sizes = output
+                .textures_delta
+                .set
+                .iter()
+                .map(|(_, d)| d.image.size());
+            sizes.filter(|size| *size == [5, 3]).count()
+        };
+        let (same, other) = ([0.5; 15], [0.7; 15]);
+        let counts = [&same, &same, &same, &other, &other, &same].map(|v| uploads(v));
+        assert_eq!(counts, [1, 0, 0, 1, 0, 1]);
     }
 
     #[test]

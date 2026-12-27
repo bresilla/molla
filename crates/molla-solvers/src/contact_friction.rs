@@ -245,7 +245,7 @@ pub(crate) fn prepare(
 #[allow(clippy::too_many_arguments)]
 fn solve_island(
     response: &mut ArticulatedResponse<'_>,
-    contacts: &[Contact],
+    contacts: &[&Contact],
     readings: &[ContactForce],
     body_art: &[Option<usize>],
     spans: &[(usize, usize, usize)],
@@ -320,7 +320,7 @@ fn solve_island(
 /// Domains of an island's rows: each contact's normal and, given `normals`,
 /// its disk capped by them, then each coupled drive's interval.
 fn island_domains(
-    contacts: &[Contact],
+    contacts: &[&Contact],
     readings: &[ContactForce],
     couplings: &[crate::joint_drives::Coupling],
     normals: Option<&[Real]>,
@@ -351,12 +351,14 @@ const CAP_TOLERANCE: Real = 1e-7;
 const LOOSE: Real = 1e-4;
 /// Proximal tolerance of a later round per unit of the cap change that called for it.
 const LOOSENESS: Real = 0.1;
+/// Change of a binding cap, relative to the largest, above which a group counts as unsettled.
+const UNSETTLED: Real = 1e-3;
 
 /// The normal impulses of `solution`, and the largest change between the cap
 /// they would give a disk at or beyond its cap and the one `normals` gave it,
 /// relative to the largest such cap; zero without a binding disk.
-fn cap_change(
-    contacts: &[Contact],
+pub(crate) fn cap_change(
+    contacts: &[&Contact],
     readings: &[ContactForce],
     solution: &Solution,
     bases: &[usize],
@@ -417,6 +419,7 @@ pub(crate) fn cap_rounds(
         } else if tolerance > rigid_rows::TOLERANCE {
             tolerance = rigid_rows::TOLERANCE;
         } else {
+            solution.stats.unsettled_caps = usize::from(change > UNSETTLED);
             return Ok(solution);
         }
     }
@@ -443,10 +446,10 @@ pub(crate) fn apply(
     } else {
         model.articulation_start.host()?.to_vec()
     };
-    let start = input.joint_qd.host()?;
     let mut stats = RowSolveStats::default();
     let mut response = ArticulatedResponse::new(model, input);
     for contacts in groups.into_values() {
+        let contacts: Vec<_> = contacts.iter().collect();
         let arts: BTreeSet<_> = contacts
             .iter()
             .flat_map(|c| &c.ends[0])
@@ -464,100 +467,131 @@ pub(crate) fn apply(
             })
             .filter(|&(_, _, n)| n > 0)
             .collect();
-        let friction = contacts.iter().any(|c| c.friction);
-        let mut pins = crate::joint_drives::Pins::new();
-        let mut passes = 0;
-        // A pair whose drive crosses an end of its box solves again.
-        let (coupled, solution, bases, projections) = loop {
-            let couplings: Vec<_> = spans
-                .iter()
-                .flat_map(|&(_, first, n)| {
-                    crate::joint_drives::couplings(efforts, first..first + n, rates, dt, &pins)
-                })
-                .collect();
-            let (mut solution, mut bases, mut projections, _) = solve_island(
-                &mut response,
-                &contacts,
-                readings,
-                &body_art,
-                &spans,
-                &couplings,
-                rates,
-                start,
-                None,
-                rigid_rows::TOLERANCE,
-            )?;
-            stats.absorb(solution.stats);
-            if friction {
-                let normals: Vec<_> = bases.iter().map(|&b| solution.impulses[b]).collect();
-                let mut prepared: Option<Rounds> = None;
-                solution = cap_rounds(normals, |normals, tolerance| {
-                    let solved = if let Some(rounds) = prepared.as_mut() {
-                        let domains =
-                            island_domains(&contacts, readings, &couplings, Some(normals));
-                        rounds.solve(&mut response, &projections, &domains, tolerance)?
-                    } else {
-                        let (first, island_bases, island_projections, rounds) = solve_island(
-                            &mut response,
-                            &contacts,
-                            readings,
-                            &body_art,
-                            &spans,
-                            &couplings,
-                            rates,
-                            start,
-                            Some(normals),
-                            tolerance,
-                        )?;
-                        (bases, projections, prepared) =
-                            (island_bases, island_projections, Some(rounds));
-                        first
-                    };
-                    let (next, change) = cap_change(&contacts, readings, &solved, &bases, normals);
-                    Ok((solved, next, change))
-                })?;
-                stats.absorb(solution.stats);
-            }
-            let first = solution.impulses.len() - couplings.len();
-            let coupled: Vec<_> = couplings
-                .into_iter()
-                .zip(solution.impulses[first..].iter().copied())
-                .collect();
-            let after = |dof: usize| {
-                rates[dof]
-                    + projections
-                        .iter()
-                        .zip(&solution.rates)
-                        .find(|(p, _)| (p.first..p.first + p.dofs).contains(&dof))
-                        .map_or(0.0, |(p, delta)| delta[dof - p.first])
-            };
-            if passes == crate::joint_drives::PAIR_PASSES
-                || !crate::joint_drives::settle(&coupled, after, &mut pins)
-            {
-                break (coupled, solution, bases, projections);
-            }
-            passes += 1;
-        };
-        for (projection, delta) in projections.iter().zip(&solution.rates) {
-            for (k, value) in delta.iter().enumerate() {
-                rates[projection.first + k] += value;
-            }
-        }
-        let mut domain = 0;
-        for (contact, &base) in contacts.iter().zip(&bases) {
-            let disk = (friction && contact.friction)
-                .then(|| (solution.dynamic[domain + 1], solution.sticking[domain + 1]));
-            domain += 1 + usize::from(disk.is_some());
-            contact.record(
-                &mut readings[contact.reading],
-                &solution.impulses[base..],
-                disk,
-                dt,
-            );
-        }
+        let (solved, coupled) = solve_group(
+            &mut response,
+            &contacts,
+            readings,
+            &body_art,
+            &spans,
+            efforts,
+            rates,
+            input.joint_qd.host()?,
+            dt,
+        )?;
+        stats.absorb(solved);
         crate::joint_drives::absorb(efforts, &coupled, dt);
     }
     Ok(Some(stats))
+}
+
+/// Solves a group of `contacts` that shares no row with a joint: the normal impulses without
+/// friction, then the friction caps they give in [`cap_rounds`]. Adds the change to `rates`,
+/// writes the forces into `readings` and returns the work and the impulses of the coupled
+/// drives. `spans` holds each articulation of the group with its first dof and dof count.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn solve_group(
+    response: &mut ArticulatedResponse<'_>,
+    contacts: &[&Contact],
+    readings: &mut [ContactForce],
+    body_art: &[Option<usize>],
+    spans: &[(usize, usize, usize)],
+    efforts: &[JointEffort],
+    rates: &mut [Real],
+    start: &[Real],
+    dt: Real,
+) -> Result<(RowSolveStats, Vec<(crate::joint_drives::Coupling, Real)>)> {
+    let mut stats = RowSolveStats::default();
+    let friction = contacts.iter().any(|c| c.friction);
+    let mut pins = crate::joint_drives::Pins::new();
+    let mut passes = 0;
+    // A pair whose drive crosses an end of its box solves again.
+    let (coupled, solution, bases, projections) = loop {
+        let couplings: Vec<_> = spans
+            .iter()
+            .flat_map(|&(_, first, n)| {
+                crate::joint_drives::couplings(efforts, first..first + n, rates, dt, &pins)
+            })
+            .collect();
+        let (mut solution, mut bases, mut projections, _) = solve_island(
+            response,
+            contacts,
+            readings,
+            body_art,
+            spans,
+            &couplings,
+            rates,
+            start,
+            None,
+            rigid_rows::TOLERANCE,
+        )?;
+        stats.absorb(solution.stats);
+        if friction {
+            let normals: Vec<_> = bases.iter().map(|&b| solution.impulses[b]).collect();
+            let mut prepared: Option<Rounds> = None;
+            solution = cap_rounds(normals, |normals, tolerance| {
+                let solved = if let Some(rounds) = prepared.as_mut() {
+                    let domains = island_domains(contacts, readings, &couplings, Some(normals));
+                    rounds.solve(response, &projections, &domains, tolerance)?
+                } else {
+                    let (first, island_bases, island_projections, rounds) = solve_island(
+                        response,
+                        contacts,
+                        readings,
+                        body_art,
+                        spans,
+                        &couplings,
+                        rates,
+                        start,
+                        Some(normals),
+                        tolerance,
+                    )?;
+                    (bases, projections, prepared) =
+                        (island_bases, island_projections, Some(rounds));
+                    first
+                };
+                let (next, change) = cap_change(contacts, readings, &solved, &bases, normals);
+                Ok((solved, next, change))
+            })?;
+            stats.absorb(solution.stats);
+        }
+        let first = solution.impulses.len() - couplings.len();
+        let coupled: Vec<_> = couplings
+            .into_iter()
+            .zip(solution.impulses[first..].iter().copied())
+            .collect();
+        let after = |dof: usize| {
+            rates[dof]
+                + projections
+                    .iter()
+                    .zip(&solution.rates)
+                    .find(|(p, _)| (p.first..p.first + p.dofs).contains(&dof))
+                    .map_or(0.0, |(p, delta)| delta[dof - p.first])
+        };
+        if passes == crate::joint_drives::PAIR_PASSES
+            || !crate::joint_drives::settle(&coupled, after, &mut pins)
+        {
+            break (coupled, solution, bases, projections);
+        }
+        passes += 1;
+    };
+    for (projection, delta) in projections.iter().zip(&solution.rates) {
+        for (k, value) in delta.iter().enumerate() {
+            rates[projection.first + k] += value;
+        }
+    }
+    let mut domain = 0;
+    for (contact, &base) in contacts.iter().zip(&bases) {
+        let disk = (friction && contact.friction)
+            .then(|| (solution.dynamic[domain + 1], solution.sticking[domain + 1]));
+        domain += 1 + usize::from(disk.is_some());
+        contact.record(
+            &mut readings[contact.reading],
+            &solution.impulses[base..],
+            disk,
+            dt,
+        );
+    }
+    Ok((stats, coupled))
 }
 
 #[cfg(test)]
@@ -582,7 +616,7 @@ mod tests {
                     passes: k + 1,
                     newton_iterations: 2 * k + 2,
                     residual: tolerance,
-                    converged: k % 2 == 0,
+                    rows_converged: k % 2 == 0,
                     stalled: k,
                     ..RowSolveStats::default()
                 },
@@ -616,7 +650,7 @@ mod tests {
             "{changes:?}"
         );
         assert_eq!(
-            (stats.residual, stats.converged, stats.stalled),
+            (stats.residual, stats.rows_converged, stats.stalled),
             (rigid_rows::TOLERANCE, (n - 1) % 2 == 0, n - 1),
             "{changes:?}"
         );

@@ -436,6 +436,10 @@ impl Scene for WaterWheel {
         canvas.text(format!("brake took out  {:5.0} J", self.braked));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: self.fluid.water.finite() && rigid::finite(&self.world),

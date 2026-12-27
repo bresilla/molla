@@ -94,7 +94,7 @@ Algorithm (`sdf_bake.rs:14-34`):
    metres), divide into a `resolution × resolution × resolution`
    voxel grid.
 2. **Unsigned distance pass.** For each grid sample, find the
-   closest point on every triangle via
+   closest point on the nearby triangles via
    [`closest_point_on_triangle`](#closest-point-on-triangle); keep
    the minimum unsigned distance.
 3. **Sign pass.** Determine sign via parity of an axis-aligned ray
@@ -103,14 +103,19 @@ Algorithm (`sdf_bake.rs:14-34`):
    kind supported); open meshes return ±d arbitrarily near the
    boundary.
 
-Performance: `O(resolution³ × triangle_count)`. Fine for
-asset-load workloads — 32³ × 1k tris ≈ 33M ops, ms-range. Stage
-21.1 parallelises the closest-distance pass with rayon: voxels
-are independent so fan-out is embarrassingly parallel and the
-resulting `data` array is byte-deterministic across runs (each
-voxel's `min` reduction sees the same triangles in the same order
-within its task). The sign pass remains sequential because it
-threads parity state along `+X` across cells in a row.
+Performance, for `T` triangles:
+
+- **Distance pass:** about `O(resolution³ × √T)`. A tree of boxes leaves only
+  the triangles whose box is closer to the voxel than the surface. They form a
+  cap whose area shrinks in proportion to the triangle size, so their number
+  grows with the square root of `T`: a mesh with four times the triangles costs
+  twice as much here. Measured on a wavy sheet: 29 triangles per point of 648,
+  and 107 of 10082.
+- **Sign pass:** `O(resolution² × T)`. Each of the `resolution²` rows tests
+  every triangle, so this part grows in proportion to `T`.
+
+Both passes run in parallel with rayon, over voxels and over rows. The
+resulting `data` array is the same byte for byte in every run.
 
 ## `closest_point_on_triangle`
 

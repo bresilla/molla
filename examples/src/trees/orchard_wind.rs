@@ -9,8 +9,8 @@ pub const SPEC: Spec = Spec {
     about: "Wind bends five young apple trees; when it drops, they whip back and throw off their fruit.",
     look_for: "the trees bow one after another as the front passes and hold their apples; where the wind drops, each tree whips back and its ripe apples tear off and fall; then the wood of each tree shivers three to four times a second and comes to rest, while the apples left on it swing slower on their stems.",
     view: View::Orbit {
-        start: camera([0.0, 1.15, 0.0], 9.4, 0.34, 0.08),
-        rate: -0.022,
+        start: camera([0.9, 1.05, 0.0], 7.6, 0.36, 0.08),
+        rate: -0.0115,
     },
     seconds: 13.8,
     limits: Limits::DEFAULT,
@@ -44,7 +44,12 @@ const GUST_LEAD: f64 = 5.2;
 const REST: f64 = 1.0;
 /// Height at which the speed of a falling apple is taken.
 const LANDED: f64 = 0.25;
-const TRACERS: usize = 90;
+/// Drawn wind lines: how many, the stretch along the row they cross, their speed, and the time
+/// over which each is drawn out.
+const LINES: usize = 80;
+const LINE_RUN: [f64; 2] = [-7.0, 7.0];
+const LINE_SPEED: f64 = MEAN;
+const LINE_S: f64 = 0.075;
 const APPLE: Color32 = Color32::from_rgb(214, 52, 44);
 
 struct Segment {
@@ -97,7 +102,6 @@ struct Orchard {
     weighed: usize,
     early: usize,
     lean: f64,
-    tracers: Vec<(Vec3, Vec3)>,
 }
 
 fn noise(seed: usize) -> f64 {
@@ -296,16 +300,6 @@ fn plant() -> Result<Orchard> {
     }
     let mut air = AirConfig::new(Grid::new([8, 8, 8], 1.0, Vec3::new(-4.0, 0.0, -4.0))?);
     air.gust_strength = 1.6;
-    let tracers = (0..TRACERS)
-        .map(|k| {
-            let p = Vec3::new(
-                16.0 * noise(k + 900) - 8.0,
-                0.25 + 2.7 * noise(k + 300),
-                7.0 * noise(k + 600) - 4.5,
-            );
-            (p, Vec3::ZERO)
-        })
-        .collect();
     let mut orchard = Orchard {
         world,
         trees,
@@ -316,7 +310,6 @@ fn plant() -> Result<Orchard> {
         weighed: 0,
         early: 0,
         lean: 0.0,
-        tracers,
     };
     for segment in orchard.trees.iter().flat_map(|t| &t.segments) {
         if segment.apple {
@@ -374,6 +367,25 @@ impl Orchard {
         air.time = self.time.max(0.0) + GUST_LEAD;
         air.ambient = Vec3::ZERO;
         air.background(point) * (mean / MEAN) + Vec3::X * mean
+    }
+
+    /// Tail, head and strength from 0 to 1 of every drawn wind line that is in the wind. The lines
+    /// are spread evenly along the row and show only where the wind blows.
+    fn lines(&self) -> Vec<(Vec3, Vec3, f64)> {
+        let [from, to] = LINE_RUN;
+        (0..LINES)
+            .filter_map(|k| {
+                let along = (to - from) * noise(k + 900) + LINE_SPEED * self.time;
+                let head = Vec3::new(
+                    from + along.rem_euclid(to - from),
+                    0.2 + 2.5 * noise(k + 300),
+                    2.2 * noise(k + 600) - 1.3,
+                );
+                let strength = front(head, self.time) / (MEAN + PEAK);
+                let tail = head - self.wind(head) * LINE_S;
+                (strength > 0.05).then_some((tail, head, strength))
+            })
+            .collect()
     }
 
     /// Drag of every limb with its leaves and of every apple in the local wind.
@@ -499,16 +511,6 @@ impl Scene for Orchard {
                 tree.late = Some([low.min(now.position), high.max(now.position)]);
             }
         }
-        for k in 0..self.tracers.len() {
-            let wind = self.wind(self.tracers[k].0);
-            let (p, v) = &mut self.tracers[k];
-            *v = wind;
-            *p += wind * dt;
-            if p.x > 8.5 {
-                p.x -= 17.0;
-            }
-            p.y = p.y.clamp(0.15, 3.2);
-        }
         Ok(())
     }
 
@@ -525,23 +527,26 @@ impl Scene for Orchard {
                     pose.transform_point(-half),
                     pose.transform_point(half),
                     segment.radius,
-                    Color32::from_rgb(150, 106, 72),
+                    palette::CORAL,
                 );
                 draw_leaves(canvas, pose, segment, t * 1000 + i * 50);
             }
         }
-        for (p, v) in &self.tracers {
-            if v.length() > 1.0 {
-                canvas.capsule(*p - *v * 0.035, *p, 0.004, palette::SKY);
-            }
+        for (tail, head, strength) in self.lines() {
+            canvas.capsule(tail, head, 0.004 + 0.008 * strength, palette::SKY);
         }
         let wind = self.wind(Vec3::new(0.0, 1.6, 0.0)).length();
         canvas.text(format!("wind at the middle tree  {wind:5.1} m/s"));
         canvas.text(format!("apples torn off          {:3}", self.falls.len()));
         let middle = &self.trees[TREES / 2];
-        let up = self.pose(&middle.segments[middle.top]).rotation * Vec3::Y;
-        let lean = up.y.clamp(-1.0, 1.0).acos().to_degrees();
-        canvas.text(format!("the middle tree leans    {lean:5.1} deg"));
+        let up = |pose: Transform| pose.rotation * Vec3::Y;
+        let now = up(self.pose(&middle.segments[middle.top]));
+        let bend = now.angle_between(up(middle.rest[middle.top])).to_degrees();
+        canvas.text(format!("the middle tree bends    {bend:5.1} deg"));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

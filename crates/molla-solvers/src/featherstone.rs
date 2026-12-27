@@ -70,6 +70,8 @@ pub use gyroscopic::ImplicitStats;
 mod symplectic;
 pub use symplectic::{SymplecticSettings, SymplecticStats};
 
+#[path = "featherstone_checks.rs"]
+mod checks;
 #[path = "featherstone_refine.rs"]
 mod refine;
 pub use refine::RefineStats;
@@ -225,6 +227,7 @@ pub struct FeatherstoneSolver {
     symplectic_stats: SymplecticStats,
     implicit_stats: ImplicitStats,
     refinement: refine::Refinement,
+    checks: checks::StepChecks,
     backend: FeatherstoneBackend,
 }
 
@@ -255,6 +258,7 @@ impl FeatherstoneSolver {
             rk4_trace: StagedTrace::default(),
             refine_above: None,
             refinement: refine::Refinement::default(),
+            checks: checks::StepChecks::default(),
             row_stats: crate::rigid_rows::RowSolveStats::default(),
         }
     }
@@ -388,6 +392,7 @@ impl FeatherstoneSolver {
             rk4_trace: StagedTrace::default(),
             refine_above: None,
             refinement: refine::Refinement::default(),
+            checks: checks::StepChecks::default(),
             row_stats: crate::rigid_rows::RowSolveStats::default(),
         }
     }
@@ -1083,7 +1088,7 @@ impl Solver for FeatherstoneSolver {
                 contacts: true,
             }
         };
-        crate::require_consumable("FeatherstoneSolver", model, contacts, consumes)?;
+        self.checks.consumable(model, contacts, consumes)?;
         self.step_unchecked(model, state_in, control, contacts, dt, state_out)
     }
 }
@@ -1725,7 +1730,9 @@ impl FeatherstoneSolver {
             ) {
                 Ok(_) => {}
                 Err(Error::Solver(message)) if message.contains("did not converge") => {
-                    return Ok(Impact::Stalled);
+                    // The impact stands and its bodies stay where they are.
+                    projected.joint_qd.host_mut()?.fill(0.);
+                    readings.rows.stalled_moves += 1;
                 }
                 Err(e) => {
                     return Err(Error::Solver(format!(
@@ -1833,19 +1840,9 @@ impl FeatherstoneSolver {
         if self.is_gpu() {
             self.require_gpu_integration(model)?;
         }
-        if self.is_gpu() && control.joint_motor_model.host()?.iter().any(|&m| m > 1) {
-            return Err(crate::core::Error::Solver("unknown GPU motor model".into()));
-        }
-        if self.is_gpu()
-            && control
-                .joint_motor_max_force
-                .host()?
-                .iter()
-                .any(|cap| cap.is_nan() || *cap < 0.0)
-        {
-            return Err(crate::core::Error::Solver(
-                "motor-only caps must be nonnegative and not NaN".into(),
-            ));
+        #[cfg(feature = "gpu")]
+        if self.is_gpu() {
+            self.checks.motors(control)?;
         }
         match &mut self.backend {
             FeatherstoneBackend::Cpu => {
@@ -3631,7 +3628,7 @@ enum Impact {
     Absent,
     /// The impact applied; holds the poses its position correction reached.
     Applied(Box<State>),
-    /// The velocity or the position response did not converge.
+    /// The velocity response did not converge.
     Stalled,
 }
 

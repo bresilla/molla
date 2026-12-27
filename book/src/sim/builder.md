@@ -223,6 +223,10 @@ Neo-Hookean membrane with plate bending rigidity `E t^3 / (12 (1 - nu^2))`;
 plasticity (`with_plasticity`) and viscosity (`with_viscosity`) — see
 [VBD plasticity](../solvers/vbd.md#plasticity).
 
+A soft restitution above zero costs time on the GPU: every contact pair is then
+visited one after another in every substep, see
+[Restitution](../solvers/vbd.md#fabric-caps-air-and-self-contact).
+
 ## Equality, muscle
 
 ```rust,ignore

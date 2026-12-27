@@ -1,4 +1,10 @@
-use super::{ag_mission::Mission, leafy_model::random};
+use super::{
+    ag_mission::Mission,
+    draw::{Camera, Surface, Triangle},
+    leafy_model::random,
+    orchard_sim::Orchard,
+};
+use eframe::egui::Color32;
 use molla_core::Result;
 use molla_math::{Transform, Vec3};
 use molla_solvers::{
@@ -62,6 +68,62 @@ pub struct Parcel {
     pub age: f64,
     pub dispersion: TurbulentDispersion,
     crossed_depths: u8,
+}
+
+/// Colour of a parcel in flight.
+const STREAK: Color32 = Color32::from_rgb(38, 98, 176);
+/// Time a parcel travels along its streak, and the shortest and longest streak.
+const STREAK_S: f64 = 1.0 / 60.0;
+const STREAK_M: [f64; 2] = [0.03, 0.09];
+/// Width of a streak over the distance of the camera.
+const STREAK_WIDTH: f64 = 0.0011;
+/// Camera distance below which a view shows the drops on the leaves instead.
+const STREAK_VIEW_DISTANCE_M: f64 = 1.6;
+
+/// Flat streak that ends at `head`, lies along `velocity` and faces along `toward`.
+fn streak(head: Vec3, velocity: Vec3, toward: Vec3, width: f64) -> [Triangle; 2] {
+    let speed = velocity.length();
+    let along = if speed > 1e-6 {
+        velocity / speed
+    } else {
+        -Vec3::Y
+    };
+    let tail = head - along * (speed * STREAK_S).clamp(STREAK_M[0], STREAK_M[1]);
+    let side = along.cross(toward).normalize_or_zero() * (0.5 * width);
+    let face = |p: [Vec3; 3]| Triangle {
+        p,
+        color: STREAK,
+        material: 0.0,
+        surface: Some(Surface {
+            normals: [toward; 3],
+            uv: [[0.0; 2]; 3],
+        }),
+    };
+    [
+        face([tail - side, tail + side, head + side]),
+        face([tail - side, head + side, head - side]),
+    ]
+}
+
+/// Every parcel in the air as a streak, wider than life, in views of whole trees.
+pub fn streaks(world: &Orchard, camera: &Camera) -> Vec<Triangle> {
+    let Some(spray) = &world.spray else {
+        return Vec::new();
+    };
+    if camera.distance < STREAK_VIEW_DISTANCE_M {
+        return Vec::new();
+    }
+    let (pitch, yaw) = (camera.pitch, camera.yaw);
+    let toward = Vec3::new(
+        yaw.sin() * pitch.cos(),
+        pitch.sin(),
+        yaw.cos() * pitch.cos(),
+    );
+    let width = STREAK_WIDTH * camera.distance;
+    let parcels = spray.parcels.iter().map(|p| &p.drop);
+    parcels
+        .flat_map(|d| streak(d.position, d.velocity, toward, width))
+        .collect()
 }
 
 /// One parcel landed on a leaf. `t` runs base→tip in [0, 1], `x` is the lateral
@@ -339,6 +401,21 @@ fn leaf_hit(from: Vec3, to: Vec3, leaf: &Particle, dt: f64) -> Option<Contact> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_streak_ends_at_its_parcel_and_lies_along_its_path() {
+        let (head, velocity) = (Vec3::new(1.0, 2.0, 3.0), Vec3::new(3.0, -4.0, 0.0));
+        let points: Vec<_> = streak(head, velocity, Vec3::Z, 0.004)
+            .into_iter()
+            .flat_map(|t| t.p)
+            .collect();
+        let along = velocity / 5.0;
+        for p in points {
+            let behind = (head - p).dot(along);
+            assert!((-1e-9..=5.0 * STREAK_S + 1e-9).contains(&behind));
+            assert!((head - p - along * behind).length() < 0.0021);
+        }
+    }
     use molla_solvers::airflow::Quadrotor;
     #[test]
     fn swept_drops_deposit_on_moving_leaves_before_reaching_the_floor() {

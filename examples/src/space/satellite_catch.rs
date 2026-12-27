@@ -592,6 +592,10 @@ impl Scene for SatelliteCatch {
         canvas.text(format!("station   {:5.1} mm/s {:5.2} deg/s", b.0, b.1));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.world),

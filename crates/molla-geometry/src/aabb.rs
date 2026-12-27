@@ -2,6 +2,10 @@
 
 use molla_math::{Real, Vec3};
 
+/// Separation, as a fraction of the larger shape's size, up to which two
+/// shapes count as touching.
+pub(crate) const TOUCH: Real = 1e-9;
+
 /// Axis-aligned bounding box. `min` <= `max` componentwise.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Aabb {
@@ -45,6 +49,24 @@ impl Aabb {
             && self.max.y >= other.min.y
             && self.min.z <= other.max.z
             && self.max.z >= other.min.z
+    }
+
+    /// Inflated by [`TOUCH`] of its longest edge, so that shapes within that
+    /// of each other overlap.
+    #[must_use]
+    pub(crate) fn touching(&self) -> Self {
+        self.expanded(TOUCH * (self.max - self.min).max_element())
+    }
+
+    /// [`Self::touching`] for bounds that round to `f32`: inflated by the
+    /// device's touch, a fraction of the longest edge and of the largest
+    /// coordinate.
+    #[must_use]
+    #[cfg(feature = "gpu")]
+    pub(crate) fn touching_on_device(&self) -> Self {
+        let size = (self.max - self.min).max_element();
+        let place = self.min.abs().max(self.max.abs()).max_element();
+        self.expanded(1e-6 * size + 4.8e-7 * place)
     }
 
     /// Inflate by `margin` on every axis. Useful for adding a slack

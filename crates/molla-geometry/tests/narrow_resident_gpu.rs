@@ -8,6 +8,9 @@ use molla_geometry::{
 use molla_math::{Transform, Vec3};
 use molla_sim::{BodyParams, Model, ModelBuilder};
 
+#[path = "touching_faces/scenes.rs"]
+mod scenes;
+
 const MANIFOLD_BYTES: u64 = molla_geometry::RESIDENT_MANIFOLD_POINTS as u64 * 64;
 
 fn fixture() -> Model {
@@ -293,11 +296,15 @@ fn assert_device_manifolds(
     tolerances: &[f64],
 ) {
     let device = device_manifolds(model, pairs, injected);
+    let mut wrong = Vec::new();
     for (slot, points) in device.iter().enumerate() {
         let label = &labels[slot];
         let reference = &expected[slot];
         let tolerance = tolerances[slot];
-        assert_eq!(points.len(), reference.len(), "{label}");
+        if points.len() != reference.len() {
+            wrong.push(format!("{label}: {points:?} vs {reference:?}"));
+            continue;
+        }
         let mut matched = vec![false; reference.len()];
         for (index, &(midpoint, normal, depth)) in points.iter().enumerate() {
             let found = reference.iter().enumerate().position(|(j, contact)| {
@@ -306,12 +313,20 @@ fn assert_device_manifolds(
                     && (contact.1 - normal).length() < 1e-5
                     && (contact.2 - depth).abs() < tolerance
             });
-            let found = found.unwrap_or_else(|| {
-                panic!("{label} point={index}: {midpoint:?} {normal:?} {depth} vs {reference:?}")
-            });
-            matched[found] = true;
+            match found {
+                Some(j) => matched[j] = true,
+                None => wrong.push(format!(
+                    "{label} point={index}: {midpoint:?} {normal:?} {depth} vs {reference:?}"
+                )),
+            }
         }
     }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
 
 /// The device manifold of each pair as `(midpoint, normal, depth)` points,
@@ -457,6 +472,219 @@ fn box_pair_depth(a: Placed, b: Placed, margin: f64) -> (f64, bool) {
     (face.min(edge), face + margin < edge)
 }
 
+/// Numbers uniform in [0, 1) from a linear congruential sequence.
+fn uniform(mut seed: u64) -> impl FnMut() -> f64 {
+    move || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// A unit direction drawn uniformly from `next`.
+fn direction(next: &mut dyn FnMut() -> f64) -> Vec3 {
+    loop {
+        let v = Vec3::new(2.0 * next() - 1.0, 2.0 * next() - 1.0, 2.0 * next() - 1.0);
+        if v.length() > 0.1 && v.length() <= 1.0 {
+            return v.normalize();
+        }
+    }
+}
+
+/// Random box pairs pushed 0.1 to 10 mm into each other along a random
+/// direction, in both orders, with a 2 cm gap that keeps the clipped points
+/// of an edge-edge contact as speculative points: the deepest point of the
+/// device manifold and of the CPU manifold is the exact separating-axis
+/// depth within 0.02 mm either way.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn shallow_box_pairs_reach_their_exact_depth_on_device() {
+    use molla_geometry::ShapePair;
+    use molla_math::{GpuTransform, Quat};
+    let mut next = uniform(0x005e_ed0f_5a11);
+    let mut builder = ModelBuilder::new();
+    let (mut pairs, mut depths, mut placed, mut edges) = (Vec::new(), Vec::new(), Vec::new(), 0);
+    while pairs.len() < 2000 {
+        let half = |next: &mut dyn FnMut() -> f64| {
+            on_device(Vec3::new(next(), next(), next()) * 0.27 + Vec3::splat(0.03))
+        };
+        let (half_a, half_b) = (half(&mut next), half(&mut next));
+        let turn_a = Quat::from_axis_angle(direction(&mut next), next() * std::f64::consts::TAU);
+        let turn_b = Quat::from_axis_angle(direction(&mut next), next() * std::f64::consts::TAU);
+        let toward = direction(&mut next);
+        let target = 1e-4 + next() * (1e-2 - 1e-4);
+        let id = molla_core::ShapeId(u32::MAX);
+        let pose =
+            |at: Vec3, turn: Quat| Transform::from(GpuTransform::from(Transform::new(at, turn)));
+        let a = (id, half_a, pose(Vec3::ZERO, turn_a));
+        let at = |t: f64| (id, half_b, pose(toward * t, turn_b));
+        let (mut near, mut far) = (0.0, 2.0);
+        for _ in 0..60 {
+            let mid = 0.5 * (near + far);
+            if box_pair_depth(a, at(mid), 0.0).0 > target {
+                near = mid;
+            } else {
+                far = mid;
+            }
+        }
+        let b = at(near);
+        let (depth, face) = box_pair_depth(a, b, 1e-6);
+        let [a, b] = [a, b].map(|p| placed_box(&mut builder, p.1, p.2));
+        for shape in [a.0, b.0] {
+            builder.set_shape_gap(shape, 0.02).unwrap();
+        }
+        for (x, y) in [(a, b), (b, a)] {
+            pairs.push(ShapePair { a: x.0.0, b: y.0.0 });
+            depths.push(depth);
+            placed.push((x, y));
+            edges += usize::from(!face);
+        }
+    }
+    let mut model = builder.build().unwrap();
+    let device = device_manifolds(&mut model, &pairs, None);
+    let mut wrong = Vec::new();
+    for (slot, points) in device.iter().enumerate() {
+        let depth = depths[slot];
+        let mut cpu = Vec::new();
+        let (x, y) = placed[slot];
+        molla_geometry::convex_manifold(&placed_convex(x), &placed_convex(y), 0.02, &mut cpu);
+        let deepest = points.iter().map(|p| p.2).fold(f64::NEG_INFINITY, f64::max);
+        let cpu_deepest = cpu
+            .iter()
+            .map(|c| -c.separation)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if !((deepest - depth).abs() < 2e-5 && (cpu_deepest - depth).abs() < 2e-5) {
+            wrong.push((slot, depth, deepest, cpu_deepest));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {}: {wrong:?}",
+        wrong.len(),
+        device.len()
+    );
+    assert!(edges >= 200, "{edges} edge-edge pairs");
+}
+
+/// A 40 cm box lying on another, tilted about several axes by 0 to 1e-3
+/// rad with its lowest corner 1 mm deep, centred and offset, in both
+/// orders: every device manifold has four points on a face normal of the
+/// pair, and the normal turns between neighbouring tilts by no more than
+/// the tilt does.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn a_box_lying_on_a_box_keeps_its_face_through_tiny_tilts_on_device() {
+    use molla_geometry::ShapePair;
+    use molla_math::Quat;
+    let half = Vec3::splat(0.2);
+    let tilts = [0.0, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3];
+    let axes = [
+        Vec3::X,
+        Vec3::Z,
+        Vec3::new(1.0, 0.0, 1.0),
+        Vec3::new(0.3, 0.0, -1.0),
+        Vec3::new(0.6, 0.2, 0.8),
+    ];
+    let mut builder = ModelBuilder::new();
+    let (mut pairs, mut faces, mut labels) = (Vec::new(), Vec::new(), Vec::new());
+    for axis in axes {
+        for offset in [Vec3::ZERO, Vec3::new(0.05, 0.0, 0.03)] {
+            for tilt in tilts {
+                let rotation = Quat::from_axis_angle(axis.normalize(), tilt);
+                let low: f64 = [Vec3::X, Vec3::Y, Vec3::Z]
+                    .iter()
+                    .map(|&e| 0.2 * (rotation * e).y.abs())
+                    .sum();
+                let centre = offset + Vec3::Y * (half.y + low - 1e-3);
+                let lower = placed_box(&mut builder, half, Transform::IDENTITY);
+                let upper = placed_box(&mut builder, half, Transform::new(centre, rotation));
+                let up = upper.2.rotation * Vec3::Y;
+                for (x, y, sign) in [(lower, upper, 1.0), (upper, lower, -1.0)] {
+                    pairs.push(ShapePair { a: x.0.0, b: y.0.0 });
+                    faces.push([Vec3::Y * sign, up * sign]);
+                    labels.push((axis, offset, tilt, sign));
+                }
+            }
+        }
+    }
+    let mut model = builder.build().unwrap();
+    let device = device_manifolds(&mut model, &pairs, None);
+    let mut wrong = Vec::new();
+    for (slot, points) in device.iter().enumerate() {
+        let n = points.first().map_or(Vec3::ZERO, |p| p.1);
+        let on_face = faces[slot].iter().any(|f| (n - *f).length() < 1e-5);
+        let shared = points.iter().all(|p| (p.1 - n).length() < 1e-6);
+        let tilt = labels[slot].2;
+        let turned = slot % (2 * tilts.len()) >= 2 && {
+            let (previous, was) = (&device[slot - 2], labels[slot - 2].2);
+            previous.len() != points.len()
+                || previous
+                    .first()
+                    .map_or(Vec3::ZERO, |p| p.1)
+                    .angle_between(n)
+                    > tilt - was + 2e-5
+        };
+        if points.len() != 4 || !on_face || !shared || turned {
+            wrong.push((labels[slot], points.len(), n));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
+}
+
+/// A 40 cm post under a 120 cm plank whose low edge lies 5 cm deep and 1 mm
+/// inside the post's top face, the plank turned about that edge in 1e-5 rad
+/// steps through the tilt where the device normal leaves the post's face
+/// for the plank's: the deepest device separation changes between
+/// neighbouring tilts by no more than the turn moves the plank, with the
+/// `f32` rounding of the poses.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn the_deepest_point_holds_where_the_face_rule_changes_sides_on_device() {
+    use molla_geometry::ShapePair;
+    use molla_math::Quat;
+    let half = Vec3::new(0.15, 0.05, 0.6);
+    let edge = Vec3::new(0.0, 0.15, -0.199);
+    let step = 1e-5;
+    let tilts: Vec<f64> = (0..=4000).map(|k| 0.13 + k as f64 * step).collect();
+    let mut builder = ModelBuilder::new();
+    let post = placed_box(&mut builder, Vec3::splat(0.2), Transform::IDENTITY);
+    let mut pairs = Vec::new();
+    for &tilt in &tilts {
+        let rotation = Quat::from_rotation_x(-tilt);
+        let centre = edge - rotation * Vec3::new(0.0, -half.y, -half.z);
+        let plank = placed_box(&mut builder, half, Transform::new(centre, rotation));
+        pairs.push(ShapePair {
+            a: post.0.0,
+            b: plank.0.0,
+        });
+    }
+    let mut model = builder.build().unwrap();
+    let device = device_manifolds(&mut model, &pairs, None);
+    let normal = |slot: usize| device[slot].first().map_or(Vec3::ZERO, |p| p.1);
+    let plank_face = Quat::from_rotation_x(-tilts[tilts.len() - 1]) * Vec3::Y;
+    assert!((normal(0) - Vec3::Y).length() < 1e-5, "{:?}", normal(0));
+    assert!((normal(tilts.len() - 1) - plank_face).length() < 1e-5);
+    let deepest: Vec<f64> = device
+        .iter()
+        .map(|points| points.iter().map(|p| p.2).fold(f64::MIN, f64::max))
+        .collect();
+    let bound = 2.0 * half.length() * step + 5e-6;
+    let jumps: Vec<_> = (1..tilts.len())
+        .filter(|&k| (deepest[k] - deepest[k - 1]).abs() > bound)
+        .map(|k| {
+            (
+                tilts[k],
+                deepest[k - 1],
+                deepest[k],
+                normal(k - 1),
+                normal(k),
+            )
+        })
+        .collect();
+    assert!(jumps.is_empty(), "{} jumps: {jumps:?}", jumps.len());
+}
+
 /// Random box pairs in both orders whose depth a face normal decides: the
 /// deepest device point reaches the exact separating-axis depth, short of
 /// it only by the depth tie of the reduction to four points.
@@ -465,21 +693,7 @@ fn box_pair_depth(a: Placed, b: Placed, margin: f64) -> (f64, bool) {
 fn face_separated_box_pairs_reach_their_exact_depth_on_device() {
     use molla_geometry::ShapePair;
     use molla_math::{GpuTransform, Quat};
-    let mut seed = 0x005e_ed0f_b0c5_u64;
-    let mut next = move || {
-        seed = seed
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        (seed >> 11) as f64 / (1u64 << 53) as f64
-    };
-    fn direction(next: &mut dyn FnMut() -> f64) -> Vec3 {
-        loop {
-            let v = Vec3::new(2.0 * next() - 1.0, 2.0 * next() - 1.0, 2.0 * next() - 1.0);
-            if v.length() > 0.1 && v.length() <= 1.0 {
-                return v.normalize();
-            }
-        }
-    }
+    let mut next = uniform(0x005e_ed0f_b0c5);
     fn draw(at: Vec3, next: &mut dyn FnMut() -> f64) -> Placed {
         let half = on_device(Vec3::new(next(), next(), next()) * 0.27 + Vec3::splat(0.03));
         let turn = Quat::from_axis_angle(direction(next), next() * std::f64::consts::TAU);
@@ -918,6 +1132,297 @@ fn injected_tilted_edge_contact_on_a_long_ridge_leaves_out_the_witness() {
         assert!((deepest + 1e-3).abs() < 1e-5, "{out:?}");
     }
     injected.assert_device_matches(builder, 4e-5);
+}
+
+/// Two boxes of half extents `(length, 0.1, 0.1)` rolled 45 degrees about
+/// x, B's bottom ridge `depth` below A's top ridge and turned by `angle`
+/// about y around the point where they cross, at x = `cross`, with B's
+/// centre `offset` from it along B's ridge.
+fn placed_ridges(
+    builder: &mut ModelBuilder,
+    (angle, depth): (f64, f64),
+    lengths: (f64, f64),
+    cross: f64,
+    offset: f64,
+) -> (Placed, Placed) {
+    use molla_math::Quat;
+    let roll = Quat::from_rotation_x(std::f64::consts::FRAC_PI_4);
+    let turn = Quat::from_rotation_y(angle);
+    let top = 0.1 * 2f64.sqrt();
+    let centre = Vec3::new(cross, 2.0 * top - depth, 0.0) + turn * Vec3::X * offset;
+    let half = |length: f64| Vec3::new(length, 0.1, 0.1);
+    (
+        placed_box(builder, half(lengths.0), Transform::from_rotation(roll)),
+        placed_box(
+            builder,
+            half(lengths.1),
+            Transform::new(centre, turn * roll),
+        ),
+    )
+}
+
+/// The box face normal of A, or reversed of B, along which the pair
+/// overlaps least, and A's support along it.
+fn least_face(a: Placed, b: Placed) -> (Vec3, Vec3) {
+    let (ca, cb) = (placed_convex(a), placed_convex(b));
+    let overlap = |n: Vec3| (ca.surface_support(n) - cb.surface_support(-n)).dot(n);
+    let axes = |p: Placed, sign: f64| {
+        [Vec3::X, Vec3::Y, Vec3::Z, -Vec3::X, -Vec3::Y, -Vec3::Z].map(|e| p.2.rotation * e * sign)
+    };
+    let normal = (axes(a, 1.0).into_iter().chain(axes(b, -1.0)))
+        .min_by(|x, y| overlap(*x).total_cmp(&overlap(*y)))
+        .unwrap();
+    (normal, ca.surface_support(normal))
+}
+
+/// Box ridges 10 m long crossing at 0 to 0.1 rad, 1 mm deep and, near
+/// parallel, shallow enough that the edge pair is the separating axis, in
+/// both orders, through the device's GJK/EPA and with its EPA result left
+/// unconverged: the deepest device point is the full separating-axis depth
+/// within 0.02 mm, or short of it by no more than the depth tie of the
+/// reduction to four points.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn near_parallel_box_ridges_reach_the_separating_axis_depth_on_device() {
+    let mut wrong = Vec::new();
+    for unconverged in [false, true] {
+        let (builder, injected, depths) = near_parallel_ridges();
+        let mut model = builder.build().unwrap();
+        let contacts = unconverged.then_some(&injected.contacts[..]);
+        let device = device_manifolds(&mut model, &injected.pairs, contacts);
+        for (points, &(angle, depth, exact)) in device.iter().zip(&depths) {
+            let deepest = points.iter().map(|p| p.2).fold(f64::NEG_INFINITY, f64::max);
+            let centre = points.iter().map(|p| p.0).sum::<Vec3>() / points.len().max(1) as f64;
+            let spread = (points.iter())
+                .map(|p| (p.0 - centre).length())
+                .fold(0.0, f64::max);
+            if !(deepest < exact + 2e-5 && deepest > exact - 2e-5 - 1e-3 * spread) {
+                wrong.push((unconverged, angle, depth, exact, deepest, spread));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Ridge pairs from parallel to 0.1 rad apart in both orders, their EPA
+/// result left unconverged, with each pair's angle, ridge overlap and depth.
+fn near_parallel_ridges() -> (ModelBuilder, Injected, Vec<(f64, f64, f64)>) {
+    let mut builder = ModelBuilder::new();
+    let mut injected = Injected::default();
+    let mut depths = Vec::new();
+    for angle in [0.0, 1e-5, 1e-4, 1e-3, 0.019, 0.021, 0.1] {
+        let shallow = 0.2 * 5.0 * f64::sin(angle);
+        let list = if shallow > 0.0 && shallow < 1e-3 {
+            vec![1e-3, shallow]
+        } else {
+            vec![1e-3]
+        };
+        for depth in list {
+            let (a, b) = placed_ridges(&mut builder, (angle, depth), (5.0, 5.0), 0.0, 0.0);
+            let exact = box_pair_depth(a, b, 0.0).0;
+            depths.extend([(angle, depth, exact); 2]);
+            injected.push_unconverged(&format!("{angle} {depth}"), a, b);
+        }
+    }
+    (builder, injected, depths)
+}
+
+/// Box ridges 1 mm deep crossing at 0 to 0.1 rad, of equal lengths, a
+/// 40 cm ridge on a 10 m one, 2 m ridges whose overlap starts in the
+/// middle of both, and a 1 m box 20 cm beside the crossing, and 2 m ridges
+/// 8 mm deep whose wedges overlap along their whole length, with EPA's
+/// contact replaced by the box face along which they overlap least: the
+/// device takes the same edge contacts and raised face contacts as the CPU.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn injected_crossing_box_ridges_match_cpu() {
+    let mut builder = ModelBuilder::new();
+    let mut injected = Injected::default();
+    let shapes = [
+        ((5.0, 4.9), 0.0, 0.0),
+        ((5.0, 0.2), 0.0, 0.0),
+        ((1.0, 1.0), 0.5, 0.5),
+        ((5.0, 0.5), 0.0, 0.2),
+    ];
+    for (lengths, cross, offset) in shapes {
+        for angle in [0.0, 1e-4, 1e-3, 0.01, 0.019, 0.021, 0.1] {
+            let (a, b) = placed_ridges(&mut builder, (angle, 1e-3), lengths, cross, offset);
+            let (normal, point) = least_face(a, b);
+            injected.push(&format!("{lengths:?} {cross} {angle}"), a, b, normal, point);
+        }
+    }
+    let (a, b) = placed_ridges(&mut builder, (7e-3, 8e-3), (1.0, 1.0), 0.0, 0.0);
+    let (normal, point) = least_face(a, b);
+    for out in injected.push("deep crossing", a, b, normal, point) {
+        assert_eq!(out.len(), 3, "{out:?}");
+    }
+    injected.assert_device_matches(builder, 4e-5);
+}
+
+/// Two 2 m box ridges crossing at 0.1 rad, 1 mm deep, their overlap
+/// starting in the middle of both, and two at 7e-3 rad, 8 mm deep, with
+/// EPA's contact replaced by the box face along which they overlap least.
+/// That face also holds a side ridge 14 cm from the touching one and
+/// parallel to it, with the same edge axis: in both orders every loaded
+/// device point lies within √2 times the depth of both touching ridges, as
+/// far as the overlap of the two ridge wedges reaches.
+/// Least distance `points` reach from `centre` over the directions across
+/// `up`: above zero, they hold a body with its mass at `centre` level.
+fn support_reach(points: &[(Vec3, Vec3, f64)], centre: Vec3, up: Vec3) -> f64 {
+    let side = up.any_orthonormal_vector();
+    let across = up.cross(side);
+    (0..360)
+        .map(|k| {
+            let (sin, cos) = f64::from(k).to_radians().sin_cos();
+            let d = side * cos + across * sin;
+            (points.iter())
+                .map(|p| (p.0 - centre).dot(d))
+                .fold(f64::NEG_INFINITY, f64::max)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Equal boxes stacked with their sides in line or nearly so. On both
+/// backends every point has the stack's depth and normal, and the points
+/// reach as far around the upper box's centre as the shared face does.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn equal_boxes_stacked_in_line_are_held_level_on_both_backends() {
+    use molla_geometry::ShapePair;
+    use molla_math::Quat;
+    let sink = 1e-3;
+    let frames = [
+        Transform::IDENTITY,
+        Transform::new(
+            Vec3::new(3.0, 1.0, -2.0),
+            Quat::from_axis_angle(Vec3::new(1.0, 2.0, 3.0).normalize(), 0.7),
+        ),
+    ];
+    let mut builder = ModelBuilder::new();
+    let (mut pairs, mut cases) = (Vec::new(), Vec::new());
+    for frame in frames {
+        let up = frame.rotation * Vec3::Y;
+        for half in [Vec3::splat(0.2), Vec3::new(0.3, 0.1, 0.15)] {
+            for shift in [Vec3::ZERO, Vec3::X * half.x * 0.5, Vec3::Z * half.z * 0.5] {
+                for turn in [0.0, 1e-6, 1e-5, 1e-4, 1e-3] {
+                    let local = Transform::new(
+                        shift + Vec3::Y * (2.0 * half.y - sink),
+                        Quat::from_rotation_y(turn),
+                    );
+                    let lower = placed_box(&mut builder, half, frame);
+                    let upper = placed_box(&mut builder, half, frame.compose(&local));
+                    let reach = (half.x - shift.x).min(half.z - shift.z);
+                    let slack = 2.0 * turn * half.x + 2e-5;
+                    for (x, y, sign) in [(lower, upper, 1.0), (upper, lower, -1.0)] {
+                        pairs.push(ShapePair { a: x.0.0, b: y.0.0 });
+                        let label = format!("{half:?} {shift:?} {turn} {sign}");
+                        cases.push((label, x, y, upper.2.position, up * sign, reach - slack));
+                    }
+                }
+            }
+        }
+    }
+    let mut model = builder.build().unwrap();
+    let device = device_manifolds(&mut model, &pairs, None);
+    let mut wrong = Vec::new();
+    for (device, (label, x, y, centre, normal, reach)) in device.iter().zip(&cases) {
+        let mut cpu = Vec::new();
+        molla_geometry::convex_manifold(&placed_convex(*x), &placed_convex(*y), 0.0, &mut cpu);
+        for (backend, points) in [("cpu", &reported(&cpu)), ("device", device)] {
+            let level = points
+                .iter()
+                .all(|p| (p.2 - sink).abs() < 2e-5 && (p.1 - *normal).length() < 1e-5);
+            let held = support_reach(points, *centre, *normal);
+            if points.is_empty() || !level || held < *reach {
+                wrong.push(format!("{backend} {label}: {held} of {reach}, {points:?}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// Crossing ridges of equal length, whose end faces lie in one plane: the
+/// backends may keep different corners there, but the deepest depth, the
+/// normals and both ends of the contact agree.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn injected_equal_box_ridges_agree_in_depth_normal_and_ends() {
+    let mut builder = ModelBuilder::new();
+    let mut injected = Injected::default();
+    for length in [1.0, 5.0] {
+        for angle in [0.0, 1e-5, 1e-4, 1e-3] {
+            let lengths = (length, length);
+            let (a, b) = placed_ridges(&mut builder, (angle, 1e-3), lengths, 0.0, 0.0);
+            let (normal, point) = least_face(a, b);
+            injected.push(&format!("{length} {angle}"), a, b, normal, point);
+        }
+    }
+    let mut model = builder.build().unwrap();
+    let device = device_manifolds(&mut model, &injected.pairs, Some(&injected.contacts));
+    let summary = |points: &[(Vec3, Vec3, f64)]| {
+        let over = |f: &dyn Fn(&(Vec3, Vec3, f64)) -> f64| {
+            points.iter().map(f).fold(f64::NEG_INFINITY, f64::max)
+        };
+        [over(&|p| p.2), over(&|p| p.0.x), over(&|p| -p.0.x)]
+    };
+    let mut wrong = Vec::new();
+    for ((device, cpu), label) in (device.iter().zip(&injected.expected)).zip(&injected.labels) {
+        let (got, want) = (summary(device), summary(cpu));
+        let normal = cpu[0].1;
+        let turned = (device.iter().chain(cpu)).any(|p| (p.1 - normal).length() > 1e-5);
+        if turned || got.iter().zip(&want).any(|(g, w)| !((g - w).abs() < 2e-5)) {
+            wrong.push(format!(
+                "{label}: {got:?} vs {want:?}, {device:?} vs {cpu:?}"
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn injected_edge_contacts_take_the_touching_ridges_over_parallel_ones() {
+    use molla_math::Quat;
+    let mut builder = ModelBuilder::new();
+    let mut injected = Injected::default();
+    let top = 0.1 * 2f64.sqrt();
+    let mut lines = Vec::new();
+    for ((angle, depth), cross, offset) in [((0.1, 1e-3), 0.5, 0.5), ((7e-3, 8e-3), 0.0, 0.0)] {
+        let (a, b) = placed_ridges(&mut builder, (angle, depth), (1.0, 1.0), cross, offset);
+        let (normal, point) = least_face(a, b);
+        injected.push(&format!("{angle}"), a, b, normal, point);
+        let along_b = Quat::from_rotation_y(angle) * Vec3::X;
+        let ridges = [
+            (Vec3::new(0.0, top, 0.0), Vec3::X),
+            (Vec3::new(cross, top - depth, 0.0), along_b),
+        ];
+        lines.extend([(ridges, depth * 2f64.sqrt() + 1e-5); 2]);
+    }
+    let mut model = builder.build().unwrap();
+    let device = device_manifolds(&mut model, &injected.pairs, Some(&injected.contacts));
+    let apart = |p: Vec3, (o, d): (Vec3, Vec3)| ((p - o) - d * (p - o).dot(d)).length();
+    for (slot, points) in device.iter().enumerate() {
+        assert!(!points.is_empty(), "{}", injected.labels[slot]);
+        for p in points.iter().filter(|p| p.2 > 0.0) {
+            let (ridges, reach) = lines[slot];
+            let far = ridges.map(|line| apart(p.0, line));
+            assert!(
+                far.iter().all(|d| *d <= reach),
+                "{}: {far:?} {points:?}",
+                injected.labels[slot]
+            );
+        }
+    }
 }
 
 /// The captured running-bond bricks of brick_wall: aligned to 1e-12 rad,
@@ -3115,4 +3620,49 @@ fn rebuilt_resident_filters_follow_scene_breaks_repairs_and_compaction() {
     desc.sensor = false;
     scene.replace_collider(cb, desc).unwrap();
     check(&mut scene, 1, "re-enabled solid collider");
+}
+
+/// Box faces touching to rounding, with GJK and EPA on the device: every pair keeps the four
+/// points the CPU keeps, none with a negative depth.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn box_faces_touching_to_rounding_give_four_points_on_device() {
+    let mut builder = ModelBuilder::new();
+    let touching = scenes::touching_boxes(&mut builder, &[-1e-12, 0.0, 1e-12]);
+    let mut model = builder.build().unwrap();
+    let pairs: Vec<_> = touching
+        .iter()
+        .map(|t| molla_geometry::ShapePair {
+            a: t.shapes[0].0,
+            b: t.shapes[1].0,
+        })
+        .collect();
+    let device = device_manifolds(&mut model, &pairs, None);
+    let mut wrong = Vec::new();
+    for (pair, points) in touching.iter().zip(&device) {
+        let depths: Vec<_> = points.iter().map(|p| p.2).collect();
+        if points.len() != 4 || depths.iter().any(|&d| !(0.0..=4e-5).contains(&d)) {
+            wrong.push((&pair.label, pair.gap, depths));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong, {:?}", wrong.len(), wrong[0]);
+}
+
+/// Boxes 1 mm apart, at the origin and 40 m from it, stay out of contact on the device.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn box_faces_a_millimetre_apart_do_not_touch_on_device() {
+    let mut builder = ModelBuilder::new();
+    let apart = scenes::touching_boxes(&mut builder, &[1e-3]);
+    let mut model = builder.build().unwrap();
+    let pairs: Vec<_> = apart
+        .iter()
+        .map(|t| molla_geometry::ShapePair {
+            a: t.shapes[0].0,
+            b: t.shapes[1].0,
+        })
+        .collect();
+    for (pair, points) in apart.iter().zip(device_manifolds(&mut model, &pairs, None)) {
+        assert!(points.is_empty(), "{}: {points:?}", pair.label);
+    }
 }

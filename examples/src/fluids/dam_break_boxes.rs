@@ -311,6 +311,10 @@ impl Scene for DamBreak {
         canvas.text(format!("front speed measured   {speed} m/s"));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.world) && self.water.finite(),

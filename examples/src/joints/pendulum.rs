@@ -142,6 +142,10 @@ impl Scene for Pendulum {
         }
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         let energy = rigid::energy(&self.world, &[self.bob])?;
         Ok(Sample {

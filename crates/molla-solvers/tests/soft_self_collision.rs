@@ -21,7 +21,12 @@ fn flat_swinging_sheet_moves_as_without_self_contact() {
 
 #[test]
 fn sheets_of_one_mesh_rest_on_each_other_as_two_meshes_do() {
-    checks::stacked(false, 1.0e-12);
+    checks::stacked(false, 1.0e-12, [1.0e-12; 2]);
+}
+
+#[test]
+fn two_stiffly_meeting_cloths_land_straight_down() {
+    checks::stacked_straight();
 }
 
 #[test]

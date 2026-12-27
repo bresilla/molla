@@ -1,5 +1,6 @@
+use crate::vbd_air::Air;
 use molla_core::{Error, Result};
-use molla_math::{SpatialVector, Transform};
+use molla_math::{SpatialVector, Transform, Vec3};
 use molla_sim::{Model, ShapeGeometry, State};
 
 fn invalid(name: &str) -> Error {
@@ -76,6 +77,71 @@ pub(super) fn preflight(model: &Model, input: &State, output: &State) -> Result<
         return Err(invalid("body inverse mass or inertia"));
     }
     Ok(())
+}
+
+/// Gravity shared by the model's worlds.
+pub(super) fn gravity(model: &Model) -> Result<Vec3> {
+    let gravity = model.gravity.host()?;
+    let Some(&first) = gravity.first() else {
+        return Err(invalid("gravity length"));
+    };
+    if !first.is_finite() {
+        return Err(invalid("gravity"));
+    }
+    if gravity.iter().any(|g| *g != first) {
+        return Err(Error::Solver(
+            "barrier solver: worlds with different gravity are not integrated".into(),
+        ));
+    }
+    Ok(first)
+}
+
+/// Checks the applied forces and the air of a step.
+pub(super) fn loads(
+    model: &Model,
+    input: &State,
+    output: &State,
+    air: &Air,
+    gpu: bool,
+) -> Result<()> {
+    let np = model.particle_count;
+    let forces = input.particle_f.host()?;
+    length(forces.len(), np, "input particle forces length")?;
+    length(
+        output.particle_f.host()?.len(),
+        np,
+        "output particle forces length",
+    )?;
+    if forces.iter().any(|f| !f.is_finite()) {
+        return Err(invalid("particle forces"));
+    }
+    if !air.is_valid() {
+        return Err(invalid("air"));
+    }
+    let wrenches = input.body_f.host()?;
+    let refused = [
+        (
+            gpu && forces.iter().any(|f| *f != Vec3::ZERO),
+            "particle forces on the GPU",
+        ),
+        (gpu && !air.is_still(), "air on the GPU"),
+        (
+            !air.is_still() && model.membrane_count == 0,
+            "air without cloth membranes",
+        ),
+        (
+            wrenches.iter().any(|w| *w != SpatialVector::ZERO),
+            "body wrenches",
+        ),
+    ];
+    let named: Vec<&str> = refused.iter().filter(|t| t.0).map(|t| t.1).collect();
+    if named.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Solver(format!(
+        "barrier solver: unsupported loads: {}",
+        named.join(", ")
+    )))
 }
 
 /// Model terms the barrier solve has no energy for.

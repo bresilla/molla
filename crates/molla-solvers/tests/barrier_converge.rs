@@ -8,7 +8,9 @@ use molla_math::{
     constitutive::{ElasticMaterial, ElasticModel},
 };
 use molla_sim::{Contacts, ElasticElement, ModelBuilder};
-use molla_solvers::barrier_contact::{BarrierParams, BarrierShell, BarrierSpring};
+use molla_solvers::barrier_contact::{
+    BarrierFriction, BarrierObstacle, BarrierParams, BarrierShell, BarrierSpring, BarrierTet,
+};
 use molla_solvers::{BarrierSolver, Solver};
 
 /// Triangulated `n`×`n` patch in the plane y = `y`, with its springs and triangles.
@@ -179,6 +181,83 @@ fn the_energy_curves_as_the_unprojected_hessian() {
     );
 }
 
+/// The Hessian of a patch gripped between a pinned patch and a plane, slipping in the stick well
+/// and past it, with a volume spring near its rest volume, matches central differences of the
+/// gradient.
+#[test]
+fn the_hessian_of_gripped_layers_matches_differences_of_the_gradient() {
+    let (shell, top) = two_layers();
+    let mut shell = shell
+        .with_friction(BarrierFriction::uniform(0.4))
+        .unwrap()
+        .with_tets(vec![BarrierTet {
+            ids: [0, 1, 5, top as u32 + 8],
+            kv: 1.0e16,
+        }]);
+    shell.obstacles = vec![BarrierObstacle::HalfSpace {
+        n: -Vec3::Y,
+        offset: -1.2e-3,
+    }];
+    let h = 1.0 / 240.0;
+    shell.rebuild_friction_lag(h);
+    let well = shell.params.friction_epsv * h;
+    let mut x = shell.positions.clone();
+    for (i, p) in x[..top].iter_mut().enumerate() {
+        *p += Vec3::new(0.6, 0.0, 0.8) * (well * [0.3, 1.5, 3.0][i % 3]);
+    }
+    let v = direction(&shell);
+    let mut product = vec![Vec3::ZERO; x.len()];
+    shell
+        .fd_probe_hessian_mul_unprojected(&x, h, &v, &mut product)
+        .unwrap();
+    let step = 1.0e-9;
+    let shifted = |sign: Real| -> Vec<Vec3> {
+        let moved: Vec<Vec3> = x
+            .iter()
+            .zip(&v)
+            .map(|(p, d)| *p + *d * (sign * step))
+            .collect();
+        let mut g = vec![Vec3::ZERO; x.len()];
+        shell.fd_probe_gradient(&moved, &x, h, &mut g);
+        g
+    };
+    let (up, down) = (shifted(1.0), shifted(-1.0));
+    let scale = product[..top].iter().map(|p| p.length()).sum::<Real>() / top as Real;
+    let worst = (0..top)
+        .map(|i| ((up[i] - down[i]) / (2.0 * step) - product[i]).length())
+        .fold(0.0, Real::max);
+    eprintln!("gripped layers: worst {worst:.3e} of {scale:.3e}");
+    assert!(worst < 1.0e-5 * scale, "off by {worst:e} of {scale:e}");
+}
+
+/// A shell that has already stepped moves as a fresh one in the same state after a spring is
+/// tied to another vertex, and after a vertex is pinned.
+#[test]
+fn a_changed_mesh_steps_as_a_fresh_shell() {
+    let h = 1.0 / 240.0;
+    let retie = |shell: &mut BarrierShell| {
+        let a = shell.positions[shell.springs[3].a as usize];
+        shell.springs[3].b = 12;
+        shell.springs[3].rest = a.distance(shell.positions[12]);
+    };
+    let pin = |shell: &mut BarrierShell| shell.pin_vertices(&[24]);
+    let changes: [&dyn Fn(&mut BarrierShell); 2] = [&retie, &pin];
+    for change in changes {
+        let (mut used, _) = two_layers();
+        used.step(h).unwrap();
+        let (mut fresh, _) = two_layers();
+        fresh.positions = used.positions.clone();
+        fresh.velocities = used.velocities.clone();
+        let before = used.positions[0];
+        for shell in [&mut used, &mut fresh] {
+            change(shell);
+            shell.step(h).unwrap();
+        }
+        assert!(used.positions[0].distance(before) > 1.0e-6);
+        assert_eq!(used.positions, fresh.positions);
+    }
+}
+
 /// A free 6 x 6 patch of 1 kPa membranes and springs pressed to 90% of its width, with a
 /// 1 mm out-of-plane ripple.
 fn pressed_patch() -> BarrierShell {
@@ -311,7 +390,7 @@ fn total_energy(shell: &BarrierShell, h: Real) -> Real {
         .filter(|&i| !shell.pinned[i])
         .map(|i| {
             0.5 * shell.masses[i] * shell.velocities[i].length_squared()
-                - shell.masses[i] * shell.params.gravity.dot(x[i])
+                - shell.masses[i] * shell.gravity.dot(x[i])
         })
         .sum();
     motion + shell.fd_probe_energy(x, x, h) / (h * h)

@@ -53,6 +53,7 @@
   - [EPA](./geometry/epa.md)
   - [MPR](./geometry/mpr.md)
 - [Contact reduction](./geometry/contact_reduction.md)
+- [Block terrain](./geometry/block_field.md)
 - [Sparse grids (NanoVDB-equivalent)](./geometry/sparse_grid.md)
 - [Marching cubes & SDF baking](./geometry/sdf.md)
 - [Mesh decimation](./geometry/decimate.md)
@@ -87,6 +88,7 @@
 - [Granular media](./solvers/granular.md)
 - [Barrier-Newton contact (IPC)](./solvers/barrier_newton.md)
 - [Rigid impacts](./solvers/impacts.md)
+- [Convex constraint solver](./solvers/convex_constraints.md)
 - [Fluids coupled to rigid bodies](./solvers/sph_coupling.md)
 
 ---
@@ -160,6 +162,7 @@
 
 - [molla-vehicle overview](./vehicle/overview.md)
 - [molla-combustion overview](./combustion/overview.md)
+- [molla-electric overview](./electric/overview.md)
 - [molla-fuelcell overview](./fuelcell/overview.md)
 
 ---
@@ -188,6 +191,9 @@
     - [Drone flight](./examples/drone_flight.md)
     - [Agricultural spray](./examples/ag_spray.md)
   - [Cable lab](./examples/cable_lab.md)
+  - [Humanoids on stepped hills](./examples/humanoid_hills.md)
+  - [Inside an electric motor](./examples/motor_field.md)
+  - [From battery to wheels](./examples/battery_to_wheels.md)
   - [Inside a fuel cell](./examples/hydrogen_cell.md)
 
 ---

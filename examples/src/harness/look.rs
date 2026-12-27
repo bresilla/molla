@@ -3,8 +3,8 @@
 use super::panel::{self, Panel};
 use super::tone;
 use crate::render::draw::{Camera, Surface, Triangle};
-pub use crate::render::studio::tile;
 use crate::render::studio::{self, Floor, Grain};
+pub use crate::render::studio::{Fog, tile};
 use eframe::egui::{self, Align2, Color32, FontId};
 use molla_math::{Quat, Transform, Vec3};
 use std::f64::consts::{PI, TAU};
@@ -160,6 +160,8 @@ pub struct Canvas {
     pub grains: Vec<Grain>,
     pub hud: Vec<String>,
     pub panels: Vec<Panel>,
+    /// Share of the picture's width that the panels take, in place of one half.
+    pub side: Option<f32>,
     /// What the camera looks at in place of the target of the scene view; it follows smoothly.
     pub focus: Option<Vec3>,
     /// Number of what `focus` belongs to: a new one passes the camera over to it smoothly.
@@ -173,6 +175,8 @@ pub struct Canvas {
     pub tile: Option<f64>,
     /// The scene draws all of its ground itself: leave out the level floor.
     pub relief: bool,
+    /// Fog around a place of the scene.
+    pub fog: Option<Fog>,
     /// Ranges of `triangles` that are not the subject: ground, trails, paths and theory.
     pub notes: Vec<Range<usize>>,
     /// Ranges of `triangles` that the scene is about.
@@ -245,7 +249,8 @@ impl Canvas {
         self.grain_heroes.push(first_grain..self.grains.len());
     }
 
-    /// Show `panel` beside the 3-D view; with any panel the view takes the left half.
+    /// Show `panel` beside the 3-D view; with any panel the view takes the left half, or what
+    /// `side` leaves of the width.
     pub fn panel(&mut self, panel: Panel) {
         self.panels.push(panel);
     }
@@ -254,6 +259,15 @@ impl Canvas {
     pub fn panel_with(&mut self, make: impl FnOnce() -> Panel) {
         if !self.repeats {
             self.panel(make());
+        }
+    }
+
+    /// Share of the picture's width that the 3-D view takes.
+    pub fn view_share(&self) -> f32 {
+        if self.panels.is_empty() {
+            1.0
+        } else {
+            1.0 - self.side.unwrap_or(0.5)
         }
     }
 
@@ -272,12 +286,14 @@ impl Canvas {
                 .collect(),
             hud: self.hud.clone(),
             panels: self.panels.clone(),
+            side: self.side,
             focus: self.focus,
             subject: self.subject,
             locked: self.locked,
             camera: self.camera,
             tile: self.tile,
             relief: self.relief,
+            fog: self.fog,
             notes: self.notes.clone(),
             heroes: self.heroes.clone(),
             grains: self.grains.clone(),
@@ -560,13 +576,14 @@ const ACRONYMS: [(&str, &str); 20] = [
 ];
 
 /// Titles in plain words of scenes whose names do not say what is shown.
-const TITLES: [(&str, &str); 113] = [
+const TITLES: &[(&str, &str)] = &[
     ("ag_spray", "Orchard spraying"),
     ("arm_fleet", "Ten thousand robot arms"),
     ("arm_ik", "Arm tracing a figure eight"),
     ("arm_swarm", "Twelve arms practise"),
     ("asteroid_bounce", "Bouncing on an asteroid"),
     ("bale_loader", "Stacking straw bales"),
+    ("battery_to_wheels", "From battery to wheels"),
     ("boat_waves", "Boat in waves"),
     ("brick_wall", "Wrecking ball and loose bricks"),
     ("brick_wall_gpu", "Brick wall on the GPU"),
@@ -581,14 +598,17 @@ const TITLES: [(&str, &str); 113] = [
     ("car_converter", "Automatic gearbox"),
     ("cargo_bridge_gpu", "Cargo bridge on the GPU"),
     ("cartpole", "Cart and pole"),
+    ("cardan_shafts", "Shaft with two joints"),
     ("chain_stairs", "Chain down the stairs"),
     ("cloth_snap", "Cloth stopping fast patches"),
     ("cloth_swing", "Two swinging ribbons"),
     ("cloth_table", "Tablecloth on a turning table"),
     ("collision_pour", "Pouring mixed shapes"),
+    ("cone_variator", "Gear change without steps"),
     ("convex_pile", "Pile of odd shapes"),
     ("cord_fringe", "A fringe of 90 cords"),
     ("dam_break_boxes", "Dam break with crates"),
+    ("debris_net", "Net for space junk"),
     ("depth_to_mesh", "From depth images to a 3D surface"),
     ("diesel_pto", "Diesel engine under load"),
     ("diff_split_mu", "One side on ice"),
@@ -599,6 +619,7 @@ const TITLES: [(&str, &str); 113] = [
     ("engine_layouts", "Six engines, one speed"),
     ("engine_rotary", "Inside a rotary engine"),
     ("flags", "Three flags in a gusting breeze"),
+    ("flyball_governor", "Governor that keeps the speed"),
     ("force_torque_wrist", "A robot that feels how hard it wipes"),
     ("four_bar", "Four-bar linkage"),
     ("fuel_to_wheels", "From fuel to wheels"),
@@ -606,6 +627,7 @@ const TITLES: [(&str, &str); 113] = [
     ("gripper_pick", "Gripper that holds by friction"),
     ("gyro_tops", "Spinning tops"),
     ("hexapod_terrain", "Six-legged robot on rough ground"),
+    ("humanoid_hills", "200 humanoids learn to walk"),
     ("hydrogen_cell", "Inside a fuel cell"),
     ("ik_arm", "Arm reaching four targets"),
     ("ilqr_arm", "7-joint arm reach"),
@@ -617,8 +639,11 @@ const TITLES: [(&str, &str); 113] = [
     ("lidar_mapping", "Mapping a yard with a lidar"),
     ("lidar_presets", "Six laser scanners in one hall"),
     ("long_chain", "Long chain on the GPU"),
+    ("mud_stuck", "Loaded car stuck in mud"),
+    ("motor_field", "Inside an electric motor"),
     ("muscle_arm", "Arm moved by muscles"),
     ("newtons_cradle", "Newton's cradles"),
+    ("orchard_wind", "Apple trees in the wind"),
     ("osc_arm", "Arm steering its tool"),
     ("parallel_robot", "Delta robot drawing"),
     ("planetary_lander", "Landing on the moon"),
@@ -626,6 +651,8 @@ const TITLES: [(&str, &str); 113] = [
     ("quadruped_walk", "Four-legged walker"),
     ("radar_traffic", "Car radar in traffic"),
     ("radar_vs_lidar", "Radar and laser scanner"),
+    ("rain_fog_drive", "Laser and radar in rain and fog"),
+    ("crop_row_way", "Finding the way between crop rows"),
     ("ragdoll_stairs", "Ragdolls on the stairs"),
     ("raycast_storm", "Storm of laser rays"),
     ("robot_sorting_cell", "Sorting from a moving belt"),
@@ -634,6 +661,7 @@ const TITLES: [(&str, &str); 113] = [
     ("sand_castle", "Dry and damp castles"),
     ("sand_collapse", "Falling column"),
     ("sand_collapse_gate", "Lifting gate"),
+    ("sand_drift", "Car sliding sideways in sand"),
     ("sand_excavator", "Digger bucket in sand"),
     ("sand_field", "Car on sand"),
     ("sand_footprint", "Shoe print"),
@@ -895,7 +923,7 @@ pub fn paint(
     let (view, panels) = if canvas.panels.is_empty() {
         (rect, None)
     } else {
-        let split = rect.left() + rect.width() * 0.5;
+        let split = rect.left() + rect.width() * canvas.view_share();
         let (view, mut right) = rect.split_left_right_at_x(split);
         painter.rect_filled(right, 0.0, tone::SIDE);
         right.min.y += 24.0;
@@ -907,6 +935,7 @@ pub fn paint(
         tile: canvas.tile.unwrap_or(setup.tile),
         origin: Vec3::ZERO,
         level: !canvas.relief,
+        fog: canvas.fog,
     };
     studio::paint_grains(
         &painter,
