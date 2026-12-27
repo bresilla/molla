@@ -17,6 +17,7 @@
 pub mod driveline;
 pub mod engine_model;
 pub mod real_tire;
+pub mod shaft_line;
 pub mod soil;
 pub mod soil_state;
 pub mod terrain;
@@ -29,6 +30,7 @@ pub use driveline::{
     ackermann,
 };
 pub use engine_model::{CrankDrive, EngineModel, EngineRun};
+pub use shaft_line::{ShaftLine, ShaftStage, StageKind, StageState};
 pub use soil_state::{
     SoilMaterialId, SoilParticleId, SoilRegionId, SoilRegionRequest, SoilResidencyLimits,
     SoilResidencyPlan, SoilStateError, SoilTileClaims, SoilTileCoord, SoilTileLayout,
