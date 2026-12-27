@@ -17,7 +17,7 @@ pub const SPEC: Spec = Spec {
     name: "six_turns",
     about: "Six small vehicles of equal weight drive out and come back, each with its own way of turning.",
     look_for: "the paths on the ground: a wide arc, a tight arc, a slide to the side without any turn, and a turn on the spot. The vehicle with fixed wheels must drag them sideways and needs by far the most energy.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 11.0, 0.95, 0.58)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 10.8, 1.27, 0.60)),
     seconds: 21.5,
     limits: Limits {
         budget: 900.0,
@@ -47,7 +47,7 @@ const RIDE: f64 = 0.17;
 const WIDE: f64 = 1.05;
 const TIGHT: f64 = 0.52;
 const HINGED: f64 = 0.72;
-const SPACING: f64 = 1.9;
+const SPACING: f64 = 1.7;
 const DRIVE_TORQUE: f64 = 25.0;
 const DRIVE_GAINS: [f64; 2] = [3.0, 20.0];
 const STEER_RATE: f64 = 2.5;
@@ -153,6 +153,19 @@ impl Kind {
         }
     }
 
+    /// Times in the plan at which the way out ends and the way back begins.
+    fn round(self) -> [f64; 2] {
+        let seconds = match self {
+            Self::Front => PI * WIDE / SPEED / 0.8,
+            Self::Four | Self::Skid => PI * TIGHT / SPEED / 0.88,
+            Self::Hinge => PI * HINGED / SPEED / 0.65,
+            Self::Slide => 0.8 + 0.8 + 2.0 * TIGHT / SPEED * 1.25 + 0.8,
+            Self::Spot => 0.8 + 0.6 + PI / 1.2 * 1.25 + 0.6,
+        };
+        let out = 1.4 + (OUT - 0.2) / SPEED;
+        [out, out + seconds]
+    }
+
     fn steers(self, front: bool) -> bool {
         match self {
             Self::Front => front,
@@ -192,6 +205,12 @@ struct Cart {
     /// Power of all motors now, smoothed (W), and the work of drive and steering (J).
     power: f64,
     work: f64,
+    /// Work before, during and after the turn, by its times in the plan, and the same with the
+    /// braking of single wheels taken off (J).
+    legs: [[f64; 2]; 3],
+    round: [f64; 2],
+    /// Angle turned back and forth after the turn (rad).
+    wobble: f64,
     /// Work and turned angle over the middle of the turn.
     steady: [f64; 2],
     home: Option<f64>,
@@ -300,6 +319,9 @@ impl Cart {
             trail: Vec::new(),
             power: 0.0,
             work: 0.0,
+            legs: [[0.0; 2]; 3],
+            round: kind.round(),
+            wobble: 0.0,
             steady: [0.0; 2],
             home: None,
         })
@@ -374,6 +396,12 @@ impl Cart {
         self.work += power * h;
         self.power += (power - self.power) * h / 0.15;
         let turn = world.scene.body_velocity(self.parts[0])?.angular.y;
+        let leg = self.round.iter().filter(|t| self.pilot.clock > **t).count();
+        self.legs[leg][0] += power * h;
+        self.legs[leg][1] += net * h;
+        if leg == 2 {
+            self.wobble += turn.abs() * h;
+        }
         if self.kind == Kind::Skid && (0.25 * PI..0.75 * PI).contains(&yaw.abs()) {
             self.steady[0] += net * h;
             self.steady[1] += turn.abs() * h;
@@ -447,7 +475,7 @@ impl Race {
     fn panel(&self) -> Panel {
         let (width, height) = (560, 960);
         let mut sheet = Sheet::new(width, height).with_letters(21.0);
-        let most = 400.0;
+        let most = 650.0;
         sheet.text(24, 18, "energy used so far", tone::INK);
         for (k, ((_, cart), (_, name, colour))) in self.carts.iter().zip(FLEET).enumerate() {
             let top = 58 + 76 * k;
@@ -529,11 +557,25 @@ impl Scene for Race {
         canvas.side = Some(0.3);
         canvas.panel(self.panel());
         canvas.text("same weight, same wheels, same speed: 0.5 m/s");
-        canvas.focus = Some(Vec3::new(1.6, 0.0, 0.1));
+        canvas.focus = Some(Vec3::new(1.5, 0.0, 0.45));
     }
 
     fn rows(&self) -> Option<RowTotals> {
-        self.carts.first().map(|(world, _)| world.row_totals())
+        let mut all = RowTotals::default();
+        for (world, _) in &self.carts {
+            let one = world.row_totals();
+            all.steps += one.steps;
+            all.unconverged += one.unconverged;
+            all.rows_unconverged += one.rows_unconverged;
+            all.newton_unconverged += one.newton_unconverged;
+            all.impacts_unconverged += one.impacts_unconverged;
+            all.stalled_moves += one.stalled_moves;
+            all.solves += one.solves;
+            all.exact += one.exact;
+            all.residual = all.residual.max(one.residual);
+            all.newton_error = all.newton_error.max(one.newton_error);
+        }
+        Some(all)
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -555,6 +597,11 @@ impl Scene for Race {
             let turn = wrap(yaw - wanted).abs().to_degrees();
             out.push(Check::at_most(format!("{name}: heading at the end off"), turn, 3.0, "deg"));
             out.push(Check::note(format!("{name}: energy"), cart.work, "J"));
+            for (leg, [used, net]) in ["out", "turn", "back"].into_iter().zip(cart.legs) {
+                out.push(Check::note(format!("{name}: {leg}, used"), used, "J"));
+                out.push(Check::note(format!("{name}: {leg}, drives alone, net"), net, "J"));
+            }
+            out.push(Check::note(format!("{name}: turning on the way back"), cart.wobble, "rad"));
         }
         let skid = &self.carts[3].1;
         let measured = skid.steady[0] / skid.steady[1].max(1e-9);

@@ -64,7 +64,16 @@ struct Drive {
 }
 
 fn build() -> Result<Box<dyn Scene>> {
-    Ok(Box::new(Drive::new(FRICTION, Part::Rocks)?))
+    let part = match std::env::var("ROVER_PART").as_deref() {
+        Ok("swing") => Part::Swing,
+        Ok("spin") => Part::Spin,
+        Ok("logs") => Part::Logs,
+        Ok("down") => Part::Down,
+        Ok("up") => Part::Up,
+        Ok("plank") => Part::Plank,
+        _ => Part::Rocks,
+    };
+    Ok(Box::new(Drive::new(FRICTION, part)?))
 }
 
 impl Drive {
