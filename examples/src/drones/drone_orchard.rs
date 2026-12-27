@@ -45,7 +45,15 @@ fn paint(ui: &mut egui::Ui, world: &Orchard, view: &mut draw::Camera, waves: boo
     } else {
         foliage.extend(drone_asset::mesh(&world.drone, palette::CORAL));
     }
-    branch_draw::paint_cinematic_leaves(ui, &world.tree.model, view, camera(), foliage, leaves);
+    branch_draw::paint_cinematic_leaves(
+        ui,
+        &world.tree.model,
+        view,
+        camera(),
+        foliage,
+        leaves,
+        Some(palette::CORAL),
+    );
     if let Some(spray) = &world.spray {
         let points: Vec<_> = spray
             .parcels
