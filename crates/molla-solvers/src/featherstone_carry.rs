@@ -81,6 +81,7 @@ impl<'a> Carried<'a> {
         moved.id.clone_from(&source.id);
         moved.law_force.clone_from(&source.law_force);
         moved.impacting.clone_from(&source.impacting);
+        moved.resting.clone_from(&source.resting);
         Ok(Self {
             source,
             found,

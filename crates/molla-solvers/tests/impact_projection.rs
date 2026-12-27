@@ -1,4 +1,4 @@
-use molla_math::{Mat3, SpatialVector, Transform, Vec3};
+use molla_math::{Mat3, Quat, SpatialVector, Transform, Vec3};
 use molla_sim::runtime::{BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry, RigidScene};
 use molla_sim::{BodyParams, ColliderMass, ContactMaterial, MassProperties};
 use molla_solvers::rigid_world::RigidWorld;
@@ -301,4 +301,107 @@ fn a_cube_striking_a_row_against_a_wall_is_pushed_back_alone() {
         deepened <= 1e-5,
         "a contact of the row deepened by {deepened} m"
     );
+}
+
+#[test]
+fn stacks_released_touching_do_not_creep_sideways() {
+    for (masses, rate) in [
+        (vec![MASS; 5], 60.0),
+        (vec![MASS; 8], 60.0),
+        (vec![MASS; 8], 120.0),
+        (vec![100.0, 1.0, 100.0], 60.0),
+    ] {
+        let (mut world, cubes) = stack(&masses, 0.0);
+        for _ in 0..(4.0 * rate) as usize {
+            world.step(1.0 / rate).unwrap();
+        }
+        for (i, &cube) in cubes.iter().enumerate() {
+            let at = world.scene.body_pose(cube).unwrap().position;
+            let drift = at.x.hypot(at.z);
+            assert!(
+                drift < 1e-9,
+                "{masses:?} at {rate} Hz: cube {i} moved {drift:e} m sideways"
+            );
+        }
+    }
+}
+
+/// Way down the slope and sideways of every cube of a stack on ground tilted by
+/// `degrees`, from 1 s to 4 s after its release.
+fn creep_on_a_slope(count: usize, degrees: f64, rate: f64) -> f64 {
+    let turn = Quat::from_axis_angle(Vec3::Z, degrees.to_radians());
+    let mut scene = RigidScene::new().unwrap();
+    scene.set_gravity(-Vec3::Y * G).unwrap();
+    let mut ground = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(20.0, 0.5, 20.0),
+    });
+    ground.pose = Transform::new(turn * (Vec3::NEG_Y * 0.5), turn);
+    ground.friction = 0.8;
+    scene.insert_collider(ground).unwrap();
+    let cubes: Vec<_> = (0..count)
+        .map(|i| {
+            let at = turn * (Vec3::Y * (HALF + i as f64 * 2.0 * HALF));
+            let body = cube(&mut scene, at, MASS, Vec3::ZERO);
+            scene.set_body_pose(body, Transform::new(at, turn)).unwrap();
+            body
+        })
+        .collect();
+    let mut world = world(scene);
+    let places = |world: &RigidWorld| -> Vec<Vec3> {
+        cubes
+            .iter()
+            .map(|&b| turn.inverse() * world.scene.body_pose(b).unwrap().position)
+            .collect()
+    };
+    let mut run = |seconds: f64| {
+        for _ in 0..(seconds * rate) as usize {
+            world.step(1.0 / rate).unwrap();
+        }
+        places(&world)
+    };
+    let (early, late) = (run(1.0), run(3.0));
+    let ways = early
+        .iter()
+        .zip(&late)
+        .map(|(a, b)| (*a - *b).x.hypot((*a - *b).z));
+    ways.fold(0.0, f64::max)
+}
+
+#[test]
+fn stacks_below_the_friction_angle_do_not_creep_down_a_slope() {
+    let mut wrong = Vec::new();
+    for (count, degrees) in [(5, 5.0), (8, 3.0), (2, 20.0)] {
+        for rate in [60.0, 120.0] {
+            let creep = creep_on_a_slope(count, degrees, rate);
+            println!("{count} cubes on {degrees} degrees at {rate} Hz: {creep:e} m in 3 s");
+            if !(creep < 1e-9) {
+                wrong.push((count, degrees, rate, creep));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn a_box_placed_touching_sinks_into_its_support_without_a_hop() {
+    for rate in [60.0, 240.0] {
+        let (mut world, cubes) = stack(&[MASS], 0.0);
+        let mut heights = Vec::new();
+        for _ in 0..(2.0 * rate) as usize {
+            world.step(1.0 / rate).unwrap();
+            heights.push(world.scene.body_pose(cubes[0]).unwrap().position.y - HALF);
+        }
+        let lowest = heights.iter().copied().fold(0.0, f64::min);
+        let highest = heights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let (fall, rest) = (G / (rate * rate), static_depth(&[MASS], 0));
+        println!(
+            "{rate} Hz: first step {:e} m, lowest {lowest:e}, highest {highest:e}, end {:e}; free fall {fall:e}, static depth {rest:e}",
+            heights[0],
+            heights.last().unwrap()
+        );
+        assert!((heights[0] + fall).abs() < 1e-12, "{} m", heights[0]);
+        assert!(lowest >= -(fall + rest) - 1e-12, "{lowest} m");
+        assert!(highest <= 0.0, "hopped to {highest} m");
+        assert!((heights.last().unwrap() + rest).abs() < 1e-3 * rest);
+    }
 }

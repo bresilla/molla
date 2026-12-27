@@ -304,6 +304,8 @@ impl ImpactCache {
         }
         contacts.impacting.clear();
         contacts.impacting.resize(count, false);
+        contacts.resting.clear();
+        contacts.resting.resize(count, false);
         let shape_flags = model.shape_flags.host()?;
         let body_flags = model.body_flags.host()?;
         let mut groups = BTreeMap::<[ColliderHandle; 2], Vec<Sample>>::new();
@@ -463,7 +465,8 @@ impl ImpactCache {
                         .collect()
                 }
             };
-            let offset = if old.is_none() && fresh.iter().any(|&f| f) {
+            let touched = old.is_some();
+            let offset = if !touched && fresh.iter().any(|&f| f) {
                 samples.iter().map(|s| s.depth).fold(0., Real::max)
             } else {
                 0.
@@ -481,6 +484,7 @@ impl ImpactCache {
                 let own = if fresh { sample.depth } else { 0. };
                 contacts.depth.host_mut()?[sample.row] = (sample.depth - offset.max(own)).max(0.);
                 contacts.impacting[sample.row] = fresh;
+                contacts.resting[sample.row] = touched && !fresh;
             }
             self.samples.extend(samples);
         }

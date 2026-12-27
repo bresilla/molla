@@ -185,6 +185,25 @@ then, not where they first touched. It grows with the overlap, here 18.5 mm with
 substep and 0.27 mm with 8. A hit overlaps by at most its closing speed times the
 substep, so choose substeps that keep this below 1 % of the smaller body's size.
 
+## Contacts at depth zero
+
+The position projection leaves many resting points at a depth of exactly
+zero. A point without depth has no spring force yet, but it can still be
+pressed in within the substep. It therefore gets its normal row and its
+friction when both of these hold:
+
+- its pair already touched in the previous substep, and
+- the impact did not take the point as a new one.
+
+A new point must not have a row. Its spring would brake the body before the
+impact, which would then return the restitution of too small a speed.
+
+Without this rule only the points that round to a depth above zero carry the
+load, off the middle of the face. A stack of five 10 kg cubes then creeps
+sideways at 60 Hz by 0.055 mm in 4 s, and one of eight by 3.3 mm. With it,
+both stay within 1e-9 m. On the GPU, `publish_rows` in
+`shaders/impact_episodes.wgsl` marks such rows as loaded.
+
 ## Stalled impacts
 
 When the velocity response or the position projection of an impact does not

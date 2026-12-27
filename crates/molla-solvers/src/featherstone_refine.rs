@@ -428,8 +428,7 @@ impl Refiner {
         }
         let children = &model.joint_child.host()?[joints.clone()];
         let held = contacts.iter().any(|contact| {
-            contact.normal_force > 0.0
-                && !contact.law_owned
+            contact.solved()
                 && contact
                     .bodies
                     .into_iter()

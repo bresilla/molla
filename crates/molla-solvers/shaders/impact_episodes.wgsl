@@ -1,6 +1,6 @@
 struct Row { point: vec4<f32>, normal: vec4<f32>, coefficients: vec4<f32>, endpoints: vec4<u32>,
     relative: vec4<f32>, surface: vec4<f32>, force: vec4<f32>, penalty: vec4<f32> }
-struct Episode { key: vec2<u32>, onset: u32, pad: u32, normal: vec4<f32> }
+struct Episode { key: vec2<u32>, onset: u32, retained: u32, normal: vec4<f32> }
 struct Params { rows: u32, shapes: u32, capacity: u32, source_capacity: u32, speed: f32, similarity: f32, pad0: u32, pad1: u32 }
 @group(0) @binding(0) var<storage, read_write> rows: array<Row>;
 @group(0) @binding(1) var<storage, read> identities: array<u32>;
@@ -13,6 +13,8 @@ struct Params { rows: u32, shapes: u32, capacity: u32, source_capacity: u32, spe
 @group(0) @binding(8) var<uniform> u: Params;
 const FAULT: u32 = 536870912u;
 const NONE: u32 = 0xffffffffu;
+// Normal force that marks a row without depth as loaded, the smallest normal f32.
+const LOADED: f32 = 1.17549435e-38;
 
 fn finite(v: vec4<f32>) -> bool { return all(v == v) && all(abs(v) <= vec4<f32>(3.4028234e38)); }
 fn hash(key: vec2<u32>) -> u32 {
@@ -100,7 +102,7 @@ fn classify(@builtin(global_invocation_id) id: vec3<u32>) {
         if all(old.key == k) { retained = dot(old.normal.xyz,normal) > u.similarity; break; }
     }
     let onset = !retained && atomicLoad(&scratch[u.capacity+slot]) != 0u;
-    next[slot] = Episode(k,u32(onset),0u,vec4<f32>(normal,0.0));
+    next[slot] = Episode(k,u32(onset),u32(retained),vec4<f32>(normal,0.0));
 }
 
 @compute @workgroup_size(64)
@@ -116,6 +118,9 @@ fn publish_rows(@builtin(global_invocation_id) id: vec3<u32>) {
         rows[i].normal.w = 0.0; rows[i].force = vec4<f32>(0.0);
     } else { row.coefficients.z = 0.0; }
     impacts[i] = row;
+    if next[slot].retained != 0u && row.point.w == 0.0 && row.normal.w == 0.0 && any(row.penalty.xy > vec2<f32>(0.0)) {
+        rows[i].normal.w = LOADED;
+    }
 }
 
 @compute @workgroup_size(64)
