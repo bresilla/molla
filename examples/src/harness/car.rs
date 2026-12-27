@@ -86,6 +86,8 @@ pub struct MachineSpec {
     pub wheel_mass: f64,
     pub wheel_inertia: f64,
     pub radius: f64,
+    /// Radius of the front wheels, if it is another one.
+    pub front_radius: Option<f64>,
     pub width: f64,
     pub wheelbase: f64,
     /// Chassis centre of mass ahead of the rear axle.
@@ -99,6 +101,11 @@ pub struct MachineSpec {
 impl MachineSpec {
     pub fn total_mass(&self) -> f64 {
         self.chassis_mass + 4.0 * self.wheel_mass
+    }
+
+    /// Radius of the wheels of the front or rear axle.
+    pub fn wheel_radius(&self, front: bool) -> f64 {
+        self.front_radius.filter(|_| front).unwrap_or(self.radius)
     }
 
     /// Static load on one wheel of the front or rear axle.
@@ -189,12 +196,13 @@ pub fn build_in(
     let mut knuckles = Vec::new();
     for (front, z) in [(true, -1.0), (true, 1.0), (false, -1.0), (false, 1.0)] {
         let load = spec.wheel_load(front);
-        let normal_stiffness = load / (0.015 * spec.radius);
+        let radius = spec.wheel_radius(front);
+        let normal_stiffness = load / (0.015 * radius);
         let along = if front { spec.wheelbase } else { 0.0 };
         let hub = rear_axle
             + Vec3::new(
                 along,
-                spec.radius - load / normal_stiffness,
+                radius - load / normal_stiffness,
                 z * 0.5 * spec.track,
             );
         let wheel_mass = if front {
@@ -241,10 +249,10 @@ pub fn build_in(
                 local_heading: Vec3::X,
                 local_hub: Vec3::ZERO,
                 spin_sign: 1.0,
-                radius: spec.radius,
+                radius,
                 normal_stiffness,
                 normal_damping: 0.4 * (normal_stiffness * load / G).sqrt(),
-                tire: (spec.tyre)(spec.radius, load),
+                tire: (spec.tyre)(radius, load),
             },
         )?;
         wheels.push(VehicleWheel {
@@ -300,7 +308,10 @@ impl Machine {
             let spin = world.scene.body_pose(w.body)?.rotation * -Vec3::Z;
             world.scene.set_body_velocity(
                 w.body,
-                SpatialVector::new(v, spin * (speed / self.spec.radius)),
+                SpatialVector::new(
+                    v,
+                    spin * (speed / self.spec.wheel_radius(w.steer.is_some())),
+                ),
             )?;
         }
         Ok(())
@@ -363,24 +374,25 @@ impl Machine {
             let Ok(w) = world.scene.body_pose(wheel.body) else {
                 continue;
             };
+            let radius = self.spec.wheel_radius(wheel.steer.is_some());
             let axle = w.rotation * Vec3::Z * (0.5 * self.spec.width);
             canvas.cylinder(
                 w.position - axle,
                 w.position + axle,
-                self.spec.radius,
+                radius,
                 palette::GRAPHITE,
             );
             canvas.cylinder(
                 w.position - axle * 1.02,
                 w.position + axle * 1.02,
-                0.55 * self.spec.radius,
+                0.55 * radius,
                 palette::STEEL,
             );
-            let spoke = w.rotation * Vec3::X * (0.8 * self.spec.radius);
+            let spoke = w.rotation * Vec3::X * (0.8 * radius);
             canvas.cylinder(
                 w.position - spoke + axle * 1.05,
                 w.position + spoke + axle * 1.05,
-                0.05 * self.spec.radius,
+                0.05 * radius,
                 palette::AMBER,
             );
         }
@@ -429,10 +441,9 @@ impl Machine {
                 }
                 time += s.dt;
             }
-            let under = world
-                .scene
-                .body_pose(wheel.body)
-                .map(|pose| pose.position - Vec3::Y * self.spec.radius);
+            let under = world.scene.body_pose(wheel.body).map(|pose| {
+                pose.position - Vec3::Y * self.spec.wheel_radius(wheel.steer.is_some())
+            });
             let Some(point) = point.or(under.ok()) else {
                 continue;
             };

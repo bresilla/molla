@@ -73,6 +73,7 @@ fn truck_spec() -> MachineSpec {
         wheel_mass: 110.0,
         wheel_inertia: 13.0,
         radius: 0.5,
+        front_radius: None,
         width: 0.42,
         wheelbase: WHEELBASE,
         com_ahead: 2.3,
