@@ -288,6 +288,9 @@ impl Scene for Drift {
         canvas.reserve(["ahead     14.0 m/s", "sideways  14.0 m/s", &slow]);
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.ride.world.row_totals())
+    }
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: self.ride.sand.finite(),

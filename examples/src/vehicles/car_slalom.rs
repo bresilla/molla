@@ -245,6 +245,10 @@ impl Scene for Slalom {
         }
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.world),

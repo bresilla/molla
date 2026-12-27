@@ -421,6 +421,10 @@ impl Scene for ConvexPile {
         ));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         let mut low = POUR;
         for (i, &(_, kind)) in self.bodies.iter().enumerate() {

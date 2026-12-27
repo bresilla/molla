@@ -545,6 +545,10 @@ impl Scene for Orchard {
         canvas.text(format!("the middle tree bends    {bend:5.1} deg"));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.world),

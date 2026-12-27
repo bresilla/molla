@@ -481,6 +481,10 @@ impl Scene for Thresher {
         ));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.crop.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.crop.world),

@@ -37,6 +37,7 @@ pub mod water;
 use crate::render::draw::Camera;
 pub use checks::{Check, Sample};
 pub use look::Canvas;
+use molla_solvers::RowTotals;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -134,6 +135,10 @@ pub trait Scene {
     fn draw(&self, canvas: &mut Canvas);
     /// Generic per-frame sample.
     fn sample(&self) -> Result<Sample>;
+    /// Constraint solves of the scene's rigid world so far.
+    fn rows(&self) -> Option<RowTotals> {
+        None
+    }
     /// Scene-specific invariants over everything stepped so far.
     fn checks(&self) -> Vec<Check>;
 }
@@ -150,6 +155,7 @@ pub mod prelude {
     pub use molla_math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};
     pub use molla_sim::JointType;
     pub use molla_sim::runtime::{BodyHandle, ColliderGeometry, JointHandle};
+    pub use molla_solvers::RowTotals;
     pub use molla_solvers::rigid_world::RigidWorld;
 }
 

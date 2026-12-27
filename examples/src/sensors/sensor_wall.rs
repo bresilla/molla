@@ -504,6 +504,10 @@ impl Scene for SensorWall {
         canvas.text(format!("turns of the bar       {turns:5.1}"));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.world),
