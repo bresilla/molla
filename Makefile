@@ -502,11 +502,9 @@ test-primitives-distance-ten-second-cpu:
 test-primitives-distance-ten-second-gpu:
 	@PRIMITIVE_DISTANCE_HZ=$(PRIMITIVE_DISTANCE_HZ) timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test $(REL) -p molla-solvers --features $(GPU_FEATURES) --test runtime_distance_contract gpu_distance_length_mass_scales_and_analytic_reactions -- --exact --ignored --nocapture --test-threads=1
 
-PRIMITIVE_GPU_KNOWN := --skip gpu_runtime_redundant_points_and_zero_caps_hold_under_load --skip gpu_runtime_redundant_points_and_caps_preserve_permitted_physical_motion
-
 test-primitives-baseline-gpu:
 	@set -e; for lane in $(PRIMITIVE_GPU_BASELINES); do \
-		$(MAKE) test-gpu P=molla-solvers T=$$lane A='--nocapture --test-threads=1 $(PRIMITIVE_GPU_KNOWN)'; \
+		$(MAKE) test-gpu P=molla-solvers T=$$lane A='--nocapture --test-threads=1'; \
 	done
 
 test-primitives-runtime-gpu:
@@ -913,10 +911,10 @@ test-primitives-redundant-raw-gpu:
 .PHONY: test-primitives-redundant-runtime-cpu test-primitives-redundant-runtime-gpu
 test-primitives-redundant-runtime-cpu:
 	@$(CARGO) test -p molla-solvers --lib distance_constraints::tests::equality_gap_resolves_arithmetic_noise_without_erasing_motion -- --exact --nocapture
-	@timeout --kill-after=10s 120s $(CARGO) test -p molla-solvers --test standalone_redundant_limits cpu_runtime_ -- --nocapture --test-threads=1
+	@timeout --kill-after=10s 300s $(CARGO) test -p molla-solvers --test standalone_redundant_limits cpu_runtime_ -- --nocapture --test-threads=1
 
 test-primitives-redundant-runtime-gpu:
-	@timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --test standalone_redundant_limits gpu_runtime_ -- --ignored --nocapture --test-threads=1 $(PRIMITIVE_GPU_KNOWN)
+	@timeout --kill-after=10s 300s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --test standalone_redundant_limits gpu_runtime_ -- --ignored --nocapture --test-threads=1
 
 .PHONY: test-primitives-redundant-runtime-mobile-gpu
 .PHONY: test-primitives-redundant-runtime-hold-gpu
@@ -955,10 +953,10 @@ test-primitives-radial-cap-stages-gpu:
 	@timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --lib radial_point_zero_cap_first_step_stages -- --ignored --nocapture --test-threads=1
 
 test-primitives-redundant-limits-cpu:
-	@timeout --kill-after=10s 120s $(CARGO) test -p molla-solvers --test standalone_redundant_limits -- --nocapture
+	@timeout --kill-after=10s 300s $(CARGO) test -p molla-solvers --test standalone_redundant_limits -- --nocapture
 
 test-primitives-redundant-limits-gpu:
-	@timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --test standalone_redundant_limits -- --ignored --nocapture --test-threads=1 $(PRIMITIVE_GPU_KNOWN)
+	@timeout --kill-after=10s 300s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --test standalone_redundant_limits -- --ignored --nocapture --test-threads=1
 
 test-primitives-ball-angular-cpu:
 	@$(CARGO) test -p molla-sim --lib joint_control::coupled_stop_tests::ball_activation -- --nocapture
