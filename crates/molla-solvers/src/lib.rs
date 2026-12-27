@@ -41,6 +41,7 @@ pub mod convex_constraints;
 pub mod convex_island_gpu;
 #[cfg(feature = "gpu")]
 pub mod coulomb_disk_gpu;
+pub mod cord_net;
 pub mod coupling;
 pub mod crba;
 pub mod devices;
