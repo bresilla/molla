@@ -713,4 +713,96 @@ mod tests {
         let swapped = ids.assign(&model, &state, &[manifold(1, 0, near)]);
         assert_eq!(swapped, vec![3]);
     }
+
+    /// A box ridge crossing a box ridge 1 mm deep, the upper box turned about
+    /// the vertical through the crossing from square to 0.5 degrees short of
+    /// parallel in steps of 0.05 degrees: the manifold keeps the crossing at
+    /// the exact depth, no point carrying a fifth of it enters or leaves the
+    /// manifold or changes its identifier between steps, and the total push
+    /// moves by less than a fifth of the depth per step.
+    #[test]
+    fn crossing_box_ridges_turning_toward_parallel_keep_their_loaded_contacts() {
+        use crate::manifold::{Convex, convex_manifold};
+        use molla_math::Quat;
+        use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, SQRT_2};
+        let half = Vec3::new(0.2, 0.2, 0.3);
+        let depth = 1e-3;
+        let reach = (half.x + half.y) * SQRT_2 - depth;
+        let geometry = ShapeGeometry::Box { half_extents: half };
+        let lower = Transform::new(Vec3::ZERO, Quat::from_rotation_z(FRAC_PI_4));
+        let a = Convex::new(geometry, lower, &[], None);
+        let mut model = Model::empty();
+        model.shape_count = 2;
+        model.shape_body = Buffer::from_vec(vec![-1, -1], BufferUsage::Storage);
+        model.shape_transform = Buffer::from_vec(vec![lower; 2], BufferUsage::Storage);
+        model.shape_geometry = vec![geometry; 2];
+        let state = model.state().unwrap();
+        let mut ids = ContactIds::default();
+        let (mut before, mut problems) = (None::<(Vec<(u32, Real)>, Vec3)>, Vec::new());
+        for step in 0..=1790 {
+            let turn = (step as Real * 0.05).to_radians();
+            let rotation =
+                Quat::from_rotation_y(FRAC_PI_2 + turn) * Quat::from_rotation_z(FRAC_PI_4);
+            let upper = Transform::new(Vec3::Y * reach, rotation);
+            let b = Convex::new(geometry, upper, &[], None);
+            let mut points = Vec::new();
+            convex_manifold(&a, &b, 2e-3, &mut points);
+            let deepest = points
+                .iter()
+                .map(|c| -c.separation)
+                .fold(Real::MIN, Real::max);
+            if (deepest - depth).abs() > 1e-9 {
+                problems.push(format!("{step}: deepest {deepest}"));
+            }
+            let manifolds: Vec<ContactManifold> = points
+                .iter()
+                .map(|c| ContactManifold {
+                    normal: c.normal,
+                    depth: -c.separation,
+                    separation: c.separation,
+                    ..manifold(0, 1, c.midpoint())
+                })
+                .collect();
+            let now: Vec<(u32, Real)> = ids
+                .assign(&model, &state, &manifolds)
+                .into_iter()
+                .zip(points.iter().map(|c| c.separation))
+                .collect();
+            let push = points
+                .iter()
+                .filter(|c| c.separation < 0.0)
+                .fold(Vec3::ZERO, |sum, c| sum + c.normal * -c.separation);
+            if let Some((last, last_push)) = &before {
+                let held = |set: &[(u32, Real)], id: u32| set.iter().any(|&(k, _)| k == id);
+                let loaded = |set: &[(u32, Real)]| -> Vec<u32> {
+                    set.iter()
+                        .filter(|&&(_, s)| s < -0.2 * depth)
+                        .map(|&(k, _)| k)
+                        .collect()
+                };
+                let entered: Vec<u32> = loaded(&now)
+                    .into_iter()
+                    .filter(|&k| !held(last, k))
+                    .collect();
+                let left: Vec<u32> = loaded(last)
+                    .into_iter()
+                    .filter(|&k| !held(&now, k))
+                    .collect();
+                if !entered.is_empty()
+                    || !left.is_empty()
+                    || (push - *last_push).length() > 0.2 * depth
+                {
+                    problems.push(format!(
+                        "{step}: entered {entered:?} left {left:?} push {push} from {last_push}"
+                    ));
+                }
+            }
+            before = Some((now, push));
+        }
+        assert!(
+            problems.is_empty(),
+            "{} steps: {problems:?}",
+            problems.len()
+        );
+    }
 }
