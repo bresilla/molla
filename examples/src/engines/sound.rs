@@ -46,10 +46,23 @@ impl Track {
                 *sum += share * *soft;
             }
         }
+        self.hear(h, rate, now);
+    }
+
+    /// Adds `h` seconds in which these pressures in Pa were heard at the left ear, the right ear
+    /// and from all sources equally, while the machine fired `rate` times a second.
+    pub fn hear(&mut self, h: f64, rate: f64, pressure: [f64; 3]) {
         let time = self.time();
-        self.heard.push((time + h, now));
+        self.heard.push((time + h, pressure));
         self.fired
             .push(self.fired.last().unwrap_or(&0.0) + h * rate);
+    }
+
+    /// The last `seconds` in even steps, `rate` a second.
+    pub fn last(&self, seconds: f64, rate: f64) -> Vec<[f64; 3]> {
+        let from = self.time() - seconds;
+        let count = (seconds * rate) as usize;
+        self.at((0..count).map(|k| from + k as f64 / rate))
     }
 
     /// Simulated time so far.

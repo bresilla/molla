@@ -142,7 +142,7 @@ pub(crate) fn react_scalar_stops(
         passes: 1,
         exact: 1,
         residual,
-        converged: settled && residual <= SCALAR_TOLERANCE,
+        rows_converged: settled && residual <= SCALAR_TOLERANCE,
         ..RowSolveStats::default()
     })
 }
@@ -242,7 +242,7 @@ fn react_mixed_stops(
     let incoming = pass(acceleration, false, Reaction::Measure)?;
     if incoming.residual <= MIXED_TOLERANCE {
         stats.residual = incoming.residual;
-        stats.converged = true;
+        stats.rows_converged = true;
         stats.aliased = aliased_joints(model, articulation, &incoming.rates, dt)?;
         return Ok(stats);
     }
@@ -364,7 +364,7 @@ fn react_mixed_stops(
     }
     stats.solves = stats.passes;
     stats.residual = last.residual;
-    stats.converged = last.residual <= MIXED_TOLERANCE;
+    stats.rows_converged = last.residual <= MIXED_TOLERANCE;
     stats.aliased = aliased_joints(model, articulation, &last.rates, dt)?;
     Ok(stats)
 }

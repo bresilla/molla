@@ -103,6 +103,35 @@ impl Collider {
         (d, q * n)
     }
 
+    /// World-axis box around the collider; `None` for shapes without an extent
+    /// and for a [`ColliderShape::Grid`] whose grid is missing from `grids`.
+    pub fn bounds(&self, grids: &[SdfGrid]) -> Option<(Vec3, Vec3)> {
+        let (centre, half) = match self.shape {
+            ColliderShape::HalfSpace => return None,
+            ColliderShape::Sphere { radius } => (Vec3::ZERO, Vec3::splat(radius)),
+            ColliderShape::Box { half_extents } => (Vec3::ZERO, Vec3::from(half_extents)),
+            ColliderShape::Capsule {
+                radius,
+                half_height,
+            } => (Vec3::ZERO, Vec3::new(radius, half_height + radius, radius)),
+            ColliderShape::Cylinder {
+                radius,
+                half_height,
+            } => (Vec3::ZERO, Vec3::new(radius, half_height, radius)),
+            ColliderShape::Grid { sdf } => {
+                let g = grids.get(sdf.0 as usize)?;
+                let n = Vec3::from(g.dims.map(|d| (d - 1) as f32));
+                let half = 0.5 * g.cell * n;
+                (Vec3::from(g.origin) + half, half)
+            }
+        };
+        let turn = glam::Mat3::from_quat(Quat::from_array(self.rotation).normalize());
+        let reach =
+            turn.x_axis.abs() * half.x + turn.y_axis.abs() * half.y + turn.z_axis.abs() * half.z;
+        let middle = Vec3::from(self.position) + turn * centre;
+        Some((middle - reach, middle + reach))
+    }
+
     /// Rigid velocity of the collider surface at world point `x`.
     pub fn velocity_at(&self, x: Vec3) -> Vec3 {
         Vec3::from(self.linear_velocity)
@@ -251,6 +280,19 @@ pub(crate) struct GpuCollider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounds_hold_a_turned_box() {
+        let half_extents = [0.2, 0.1, 0.3];
+        let turn = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let c = Collider::new(ColliderShape::Box { half_extents }, [1.0, 2.0, 3.0])
+            .with_rotation(turn.to_array());
+        let (lo, hi) = c.bounds(&[]).unwrap();
+        assert!((lo - Vec3::new(0.9, 1.8, 2.7)).length() < 1e-5, "{lo}");
+        assert!((hi - Vec3::new(1.1, 2.2, 3.3)).length() < 1e-5, "{hi}");
+        let plane = Collider::new(ColliderShape::HalfSpace, [0.0; 3]);
+        assert!(plane.bounds(&[]).is_none());
+    }
 
     #[test]
     fn sphere_and_box_distances() {

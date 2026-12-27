@@ -1,4 +1,3 @@
-use super::gpu_clock::{GpuClock, timed_engine};
 use super::solids::{Shape, Solid, nearest};
 use crate::harness::cloud::CloudImage;
 use crate::harness::prelude::*;
@@ -9,17 +8,16 @@ use molla_sensors::SensorScene;
 use molla_sensors::raycast::{RayHit, Raycaster};
 use molla_sim::{BodyParams, Model, ModelBuilder, State};
 use std::f64::consts::TAU;
-use std::time::Instant;
 
 pub const SPEC: Spec = Spec {
     name: "raycast_storm",
-    about: "Four scanners fire a million rays a frame into a ring of moving solids (set orbits).",
-    look_for: "thousands of blocks, balls and drums orbit a planet, inner lanes faster; on the right is the same instant drawn only from ray hits, one colour per scanner, with dark shadows where solids block the rays; the plot shows rays per second.",
+    about: "Four scanners fire a million rays a frame at solids that circle on fixed paths.",
+    look_for: "thousands of blocks, balls and drums orbit a planet, inner lanes faster; on the right is the same instant drawn only from ray hits, one colour per scanner, with dark shadows where solids block the rays; the plot shows the work of one ray: a search tree of boxes spares it all but a few of the solids.",
     view: View::Orbit {
-        start: camera([0.0, 1.5, 0.0], 17.5, 0.4, 0.42),
+        start: camera([0.0, 1.5, 0.0], 22.5, 0.4, 0.42),
         rate: 0.04,
     },
-    seconds: 14.0,
+    seconds: 12.0,
     limits: Limits::DEFAULT,
     gpu: true,
     build,
@@ -40,6 +38,8 @@ const LAYERS: usize = 3;
 const PITCH: f64 = 0.36;
 /// Rays per frame compared with a brute-force search over every solid.
 const PROBES: usize = 600;
+/// Every how many rays one counts the boxes and solids it is tested against.
+const COUNTED: usize = 61;
 const TINTS: [Color32; SCANNERS] = [palette::TEAL, palette::AMBER, palette::ROSE, palette::LIME];
 
 struct Orbiter {
@@ -55,7 +55,6 @@ struct Storm {
     orbiters: Vec<Orbiter>,
     solids: Vec<Solid>,
     engine: Engine,
-    clock: Option<GpuClock>,
     scene: SensorScene,
     model: Model,
     state: State,
@@ -63,8 +62,8 @@ struct Storm {
     time: f64,
     hits: Vec<RayHit>,
     probe: usize,
-    /// Time, rays per second with readback, and on the GPU alone.
-    history: Vec<(f64, f64, Option<f64>)>,
+    /// Time, and boxes and solids tested per ray.
+    history: Vec<[f64; 3]>,
     probed: usize,
     wrong: usize,
     range_error: f64,
@@ -153,7 +152,7 @@ fn build() -> Result<Box<dyn Scene>> {
         });
     }
     let model = b.build()?;
-    let (engine, clock) = timed_engine()?;
+    let engine = Engine::new_gpu()?;
     let scene = SensorScene::from_model(&engine, &model, Default::default())?;
     let state = model.state()?;
     let caster = Raycaster::new(&engine, RAYS as u32)?;
@@ -161,7 +160,6 @@ fn build() -> Result<Box<dyn Scene>> {
         orbiters,
         solids,
         engine,
-        clock,
         scene,
         model,
         state,
@@ -176,7 +174,6 @@ fn build() -> Result<Box<dyn Scene>> {
         hit_share: 0.0,
     };
     storm.fire()?;
-    storm.history.clear();
     Ok(Box::new(storm))
 }
 
@@ -223,20 +220,18 @@ impl Storm {
         );
         self.state.upload_to_device(device, queue)?;
         let (origins, directions) = rays(self.time);
-        let mut gpu_rate = None;
-        if let Some(clock) = &self.clock {
-            clock.start(&self.engine)?;
-            self.caster.dispatch_scene(
-                &self.engine,
-                &self.scene,
-                &self.state,
-                &origins,
-                &directions,
-                RANGE,
-            )?;
-            gpu_rate = Some(RAYS as f64 / clock.stop(&self.engine)?);
-        }
-        let start = Instant::now();
+        let some = |all: &[Vec3]| all.iter().copied().step_by(COUNTED).collect::<Vec<_>>();
+        let tests = self.caster.count_scene_tests(
+            &self.engine,
+            &self.scene,
+            &self.state,
+            &some(&origins),
+            &some(&directions),
+            RANGE,
+        )?;
+        let mean =
+            |k: usize| tests.iter().map(|t| f64::from(t[k])).sum::<f64>() / tests.len() as f64;
+        self.history.push([self.time, mean(0), mean(1)]);
         self.hits = self.caster.cast_scene(
             &self.engine,
             &self.scene,
@@ -245,8 +240,6 @@ impl Storm {
             &directions,
             RANGE,
         )?;
-        let rate = RAYS as f64 / start.elapsed().as_secs_f64();
-        self.history.push((self.time, rate, gpu_rate));
         let found = self.hits.iter().filter(|h| h.shape_id.is_some()).count();
         self.hit_share = found as f64 / RAYS as f64;
         for _ in 0..PROBES {
@@ -267,19 +260,7 @@ impl Storm {
     }
 
     /// Median million rays per second: with readback, and on the GPU alone.
-    fn rates(&self) -> (f64, Option<f64>) {
-        let median = |mut rates: Vec<f64>| {
-            rates.sort_by(f64::total_cmp);
-            rates.get(rates.len() / 2).map(|r| 1e-6 * r)
-        };
-        (
-            median(self.history.iter().map(|h| h.1).collect()).unwrap_or(0.0),
-            median(self.history.iter().filter_map(|h| h.2).collect()),
-        )
-    }
-
     fn sheet(&self) -> Panel {
-        let ink = Color32::from_rgb(196, 206, 222);
         let mut sheet = Sheet::default();
         let rows = 700;
         let view = camera([0.0, 1.7, 0.0], 15.5, 0.4 + 0.04 * self.time, 0.55);
@@ -301,38 +282,32 @@ impl Storm {
             image.dot(scanner(k, self.time), 0.3, 8, tint);
         }
         sheet.image(Area(0, 0, FULL.0, rows), (FULL.0, rows), &image.finish(6.0));
-        let line = format!("{RAYS} rays per frame, {} solids", self.solids.len());
-        sheet.text(12, 10, line, ink);
 
         let area = Area(70, 760, 828, 160);
-        let highest = self.history.iter().map(|h| h.1.max(h.2.unwrap_or(0.0)));
-        let top = 1e-6 * highest.fold(0.0, f64::max);
-        let step = [5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0]
+        let top = self.history.iter().map(|h| h[1]).fold(0.0, f64::max);
+        let step = [10.0, 20.0, 50.0, 100.0, 200.0, 500.0]
             .into_iter()
-            .find(|s| 3.0 * s >= top)
-            .unwrap_or(5000.0);
+            .find(|s| 2.8 * s >= top)
+            .unwrap_or(1000.0);
         let axes = Axes {
             x: (0.0, SPEC.seconds),
             y: (0.0, 3.0 * step),
-            x_ticks: &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0],
+            x_ticks: &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0],
             y_ticks: &[0.0, step, 2.0 * step],
         };
         let map = sheet.axes(area, &axes);
-        let gpu = self
-            .history
-            .iter()
-            .filter_map(|&(t, _, r)| Some((t, 1e-6 * r?)));
-        sheet.curve(area, &map, gpu, 2.0, palette::TEAL);
-        let wall = self.history.iter().map(|&(t, r, _)| (t, 1e-6 * r));
-        sheet.curve(area, &map, wall, 2.0, palette::AMBER);
+        for (k, colour) in [(1, palette::TEAL), (2, palette::AMBER)] {
+            let line = self.history.iter().map(|h| (h[0], h[k]));
+            sheet.curve(area, &map, line, 3.0, colour);
+        }
         sheet.text(
             70,
             726,
-            "million rays per second: on the GPU",
+            "boxes of the search tree tested per ray",
             palette::TEAL,
         );
-        sheet.text(520, 726, "with upload and readback", palette::AMBER);
-        sheet.into_panel("the scene as the rays see it")
+        sheet.text(560, 726, "solids tested per ray", palette::AMBER);
+        sheet.into_panel("the scene as the rays see it, a million a frame")
     }
 }
 
@@ -377,15 +352,14 @@ impl Scene for Storm {
                 }
             }
         }
-        let (wall, gpu) = self.rates();
-        let gpu = gpu.map_or("not timed".to_string(), |r| format!("{r:8.1} million/s"));
-        canvas.text(format!("solids         {:8}", self.solids.len()));
-        canvas.text(format!("rays, GPU      {gpu}"));
-        canvas.text(format!("with readback  {wall:8.1} million/s"));
-        canvas.text(format!("hits           {:8.1} %", 100.0 * self.hit_share));
+        let [_, boxes, solids] = self.history.last().copied().unwrap_or_default();
+        canvas.text(format!("solids                 {:8}", self.solids.len()));
+        canvas.text(format!("rays a frame           {RAYS:8}"));
+        canvas.text(format!("boxes tested per ray   {boxes:8.0}"));
+        canvas.text(format!("solids tested per ray  {solids:8.1}"));
         canvas.text(format!(
-            "checked        {:8} rays, {} wrong",
-            self.probed, self.wrong
+            "hits                   {:8.0} %",
+            100.0 * self.hit_share
         ));
         canvas.panel(self.sheet());
     }
@@ -413,7 +387,100 @@ impl Scene for Storm {
                 50.0,
                 "per million",
             ),
+            Check::at_most(
+                "most boxes tested per ray, against testing every solid",
+                self.history.iter().map(|h| h[1]).fold(0.0, f64::max),
+                self.model.shape_count as f64,
+                "",
+            ),
             Check::at_most("worst range error", 1000.0 * self.range_error, 1.0, "mm"),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molla_sensors::SceneRebuildPolicy;
+
+    /// Tests per ray over the film for several ways to keep the hierarchy, two queries a frame as
+    /// in the scene. Prints a table.
+    #[test]
+    #[ignore = "requires GPU; prints measurements"]
+    fn tests_per_ray_over_time() {
+        let orbiters = orbiters();
+        let mut b = ModelBuilder::new();
+        for (pose, shape) in [
+            (
+                Transform::from_translation(-Vec3::Y * 0.5),
+                Shape::Box(Vec3::new(14.0, 0.5, 14.0)),
+            ),
+            (Transform::from_translation(HUB), Shape::Ball(PLANET)),
+        ] {
+            add(&mut b, BodyId::NONE, pose, shape).unwrap();
+        }
+        for o in &orbiters {
+            let body = b.add_body(BodyParams::new().with_pose(o.pose(0.0)));
+            add(&mut b, body, Transform::IDENTITY, o.shape).unwrap();
+        }
+        let model = b.build().unwrap();
+        let engine = Engine::new_gpu().unwrap();
+        let every = |interval, quality_ratio_percent| SceneRebuildPolicy {
+            interval,
+            quality_ratio_percent,
+            ..Default::default()
+        };
+        println!("boxes per ray at 0, 0.5, 1, 1.5, 2, 6, 12 s | mean, most | shapes per ray, mean");
+        for (name, policy) in [
+            ("refit only", every(0, None)),
+            ("once", every(u32::MAX, None)),
+            ("every 64", every(64, None)),
+            ("every 16", every(16, None)),
+            ("every 4", every(4, None)),
+            ("every query", every(1, None)),
+            ("cost + 50 %", every(1, Some(150))),
+            ("cost + 25 %", every(1, Some(125))),
+            ("cost + 10 %", every(1, Some(110))),
+        ] {
+            let mut state = model.state().unwrap();
+            let scene = SensorScene::from_model(&engine, &model, Default::default()).unwrap();
+            let mut caster = Raycaster::new(&engine, RAYS as u32 / 61 + 1).unwrap();
+            caster.set_scene_rebuild_policy(policy).unwrap();
+            let (mut boxes, mut shapes) = (Vec::new(), Vec::new());
+            for frame in 0..=360 {
+                let time = f64::from(frame) / 30.0;
+                let bodies = state.body_q.host_mut().unwrap();
+                for (i, o) in orbiters.iter().enumerate() {
+                    bodies[i] = o.pose(time);
+                }
+                state
+                    .upload_to_device(engine.device().unwrap(), engine.queue().unwrap())
+                    .unwrap();
+                let (origins, directions) = rays(time);
+                let some = |all: Vec<Vec3>| all.into_iter().step_by(61).collect::<Vec<_>>();
+                let (origins, directions) = (some(origins), some(directions));
+                for _ in 0..2 {
+                    let tests = caster
+                        .count_scene_tests(&engine, &scene, &state, &origins, &directions, RANGE)
+                        .unwrap();
+                    let mean = |k: usize| {
+                        tests.iter().map(|t| f64::from(t[k])).sum::<f64>() / tests.len() as f64
+                    };
+                    boxes.push(mean(0));
+                    shapes.push(mean(1));
+                }
+            }
+            let at: Vec<String> = [0, 15, 30, 45, 60, 180, 360]
+                .map(|frame| format!("{:7.1}", boxes[2 * frame]))
+                .to_vec();
+            let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+            let most = boxes.iter().copied().fold(0.0, f64::max);
+            println!(
+                "{name:12} {} | {:7.1} {most:7.1} | {:5.1}",
+                at.join(" "),
+                mean(&boxes),
+                mean(&shapes)
+            );
+        }
     }
 }

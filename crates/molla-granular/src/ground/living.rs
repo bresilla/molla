@@ -118,7 +118,7 @@ impl LivingConfig {
             wake_margin: 20.0 * cell,
             load_share: 0.1,
             rest_margin: 4.0 * cell,
-            look_ahead: 0.1,
+            look_ahead: 0.05,
             rest_speed: 0.01,
             rest_time: 0.25,
             spread_speed: 0.05,

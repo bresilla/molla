@@ -121,7 +121,9 @@ fails the step with solver fault 512 and nothing advances.
 When a distance joint contradicts the caps, the GPU solve leaves the whole
 contradiction on the distance row and accepts it up to `2e-5` m/s in
 islands of up to 32 DoFs and `2e-3` m/s in larger ones (times
-`1 + |rhs|`); above that the step fails with fault 512. The f64 CPU runtime
+`1 + |rhs|`); above that the step fails with fault 512. Two capped
+joints in series share the contradiction, and the step then fails below
+that limit too. The f64 CPU runtime
 rejects the same contradiction from `1e-11` m/s on, so a model can fail on
 the CPU and run on the GPU. The CPU verdict is the one to trust.
 

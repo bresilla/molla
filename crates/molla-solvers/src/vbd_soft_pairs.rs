@@ -2,7 +2,7 @@
 //! division-plane rooms, the per-particle travel bound between detections and the ramped
 //! stiffness of each pair.
 
-use crate::geometry::SoftBvh;
+use crate::geometry::{NO_EDGE, SoftBvh};
 use crate::math::{Real, Vec3};
 use crate::sim::Model;
 use crate::vbd::bodies::ContactLaw;
@@ -668,32 +668,23 @@ pub(crate) fn gather_pairs(
             }
         }
         if !edges.is_empty() {
-            let mut lookup: HashMap<(u32, u32), u32> = HashMap::with_capacity(edges.len());
             let mut edge_surface = vec![0usize; edges.len()];
             for (s_idx, s) in model.soft_surfaces.iter().enumerate() {
                 let lo = s.edge_offset as usize;
                 edge_surface[lo..lo + s.edge_count as usize].fill(s_idx);
             }
-            for (i, e) in edges.iter().enumerate() {
-                lookup.insert((e[0].min(e[1]), e[0].max(e[1])), i as u32);
-            }
-            let mut seen: Vec<u32> = Vec::new();
+            let mut seen = vec![NO_EDGE; edges.len()];
             for (ea, e) in edges.iter().enumerate() {
                 let s_a = edge_surface[ea];
                 let surf = &model.soft_surfaces[s_a];
                 let (p0, p1) = (start[e[0] as usize], start[e[1] as usize]);
                 let reach_a = reach[e[0] as usize].max(reach[e[1] as usize]);
-                seen.clear();
                 for tri in bvh.query_segment(p0, p1, query + reach_a) {
-                    let t = tris[tri as usize];
-                    for (u, w) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-                        let Some(&eb) = lookup.get(&(u.min(w), u.max(w))) else {
-                            continue;
-                        };
-                        if eb as usize <= ea || seen.contains(&eb) {
+                    for eb in bvh.tri_edges[tri as usize] {
+                        if eb == NO_EDGE || eb as usize <= ea || seen[eb as usize] == ea as u32 {
                             continue;
                         }
-                        seen.push(eb);
+                        seen[eb as usize] = ea as u32;
                         let f = edges[eb as usize];
                         if e.iter().any(|i| f.contains(i)) {
                             continue;

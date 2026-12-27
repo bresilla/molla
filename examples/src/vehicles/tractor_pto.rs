@@ -147,7 +147,7 @@ impl Scene for Mower {
             };
             self.tractor.vehicle.apply(&mut self.world, input, h)?;
             let vehicle = &mut self.tractor.vehicle;
-            let mut spin = 0.0;
+            let (mut spin, mut held, mut driven) = (0.0, 0.0, 0.0);
             self.world.step_with_forces(
                 h,
                 |_, _| false,
@@ -158,15 +158,17 @@ impl Scene for Mower {
                     spin = (twists[drum].angular - twists[frame].angular).dot(axle);
                     wrenches[drum].angular -= axle * (CUT * spin);
                     wrenches[frame].angular += axle * (CUT * spin);
+                    let most = engaged * PTO.capacity;
+                    held += h * most * PTO.ratio * PTO.passing(most, spin);
+                    driven += h;
                     vehicle.drive(state, h, wrenches)
                 },
             )?;
             self.spin = spin;
             self.angle += spin * h;
             self.time += h;
-            let held = engaged * PTO.capacity * PTO.ratio * PTO.efficiency;
             if held > 0.0 {
-                let over = self.tractor.vehicle.pto_torque().abs() / held - 1.0;
+                let over = self.tractor.vehicle.pto_torque().abs() * driven / held - 1.0;
                 self.worst_cap = self.worst_cap.max(over);
                 if over > -1e-9 {
                     self.slipping += 1;

@@ -16,6 +16,7 @@ hover force gives a **5.6 kg** configuration, approximately 54.9 N total thrust,
 or 2.15 times the previous level-10 hover load.
 The level is not a percentage of the original force or a linear airspeed scale.
 The same physical force reacts on the air, so flight and downwash remain coupled.
+The leaf stems are made weaker than real ones so that you can see the air tear leaves off.
 Leaf attachment thresholds are **67% of the original strength**, retuned from
 57% to limit extra shedding under the new mixed gusts. This changes
 release loads, not spring stiffness, damping, mass or falling-leaf dynamics.

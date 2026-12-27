@@ -11,7 +11,7 @@ pub const TUNNEL_DEPTH: f64 = 0.01;
 pub const ROW_RESIDUAL: f64 = 0.3 * RowTotals::SOFTENING;
 
 /// Largest Newton error of a constraint solve.
-pub const NEWTON_ERROR: f64 = 1e-8;
+pub const NEWTON_ERROR: f64 = RowTotals::NEWTON_ACCEPTED;
 
 /// The checks of a scene's constraint solves and a line about them.
 pub fn solves(rows: &RowTotals) -> (Vec<Check>, String) {
@@ -37,9 +37,12 @@ pub fn solves(rows: &RowTotals) -> (Vec<Check>, String) {
         format!("no constraint rows in {} steps", rows.steps)
     } else {
         format!(
-            "{} of {} steps unconverged, {}",
+            "{} of {} steps unconverged ({} in rows, {} in Newton, {} in impacts), {}",
             rows.unconverged,
             rows.steps,
+            rows.rows_unconverged,
+            rows.newton_unconverged,
+            rows.impacts_unconverged,
             if exact {
                 "exact rows checked"
             } else {
@@ -296,6 +299,10 @@ mod tests {
         let rows = |solves, exact, residual, newton_error| RowTotals {
             steps: 9,
             unconverged: 1,
+            rows_unconverged: 1,
+            newton_unconverged: 0,
+            impacts_unconverged: 0,
+            stalled_moves: 0,
             solves,
             exact,
             residual,

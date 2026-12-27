@@ -134,6 +134,9 @@ fn mean_steps(
                 count[i] += 1.0;
             }
         }
+        if count.iter().all(|c| *c == 0.0) {
+            break;
+        }
         for p in (0..n).filter(|&p| count[p] > 0.0) {
             mean[p] = sum[p] / count[p];
         }

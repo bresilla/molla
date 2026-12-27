@@ -1,5 +1,7 @@
 #![cfg(feature = "gpu")]
 
+#[path = "support/drag_arm.rs"]
+mod drag_arm;
 #[path = "support/hardware_engine.rs"]
 mod hardware_engine;
 
@@ -537,4 +539,19 @@ fn mixed_distance_contact_break_continues_remaining_substeps() {
     assert_eq!(world.contact_pairs()[0].points.len(), 2);
     assert_eq!(world.gpu_diagnostics().unwrap().model_compilations, 3);
     assert!(world.scene.body_velocity(b).unwrap().linear.is_finite());
+}
+
+/// Friction that raises its own normal force, in a group with and without a joint stop.
+#[test]
+#[ignore = "requires GPU; run via make test-primitives-mixed-contacts-gpu"]
+fn friction_follows_the_load_it_adds_with_and_without_a_joint_stop() {
+    let engine = hardware_engine::engine();
+    for stopped in [false, true] {
+        let arm = drag_arm::DragArm::new(stopped);
+        let scene = arm.scene.fork().unwrap();
+        let mut world = RigidWorld::from_scene_gpu(scene, engine.clone()).unwrap();
+        let error = arm.braking_error(&mut world, 60, 1.0 / 240.0);
+        eprintln!("stopped {stopped}: off by {error:e}");
+        assert!(error <= 1e-3, "stopped {stopped}: braking off by {error:e}");
+    }
 }

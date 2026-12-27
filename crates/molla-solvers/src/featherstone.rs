@@ -1732,7 +1732,7 @@ impl FeatherstoneSolver {
                 Err(Error::Solver(message)) if message.contains("did not converge") => {
                     // The impact stands and its bodies stay where they are.
                     projected.joint_qd.host_mut()?.fill(0.);
-                    readings.rows.stalled_impacts += 1;
+                    readings.rows.stalled_moves += 1;
                 }
                 Err(e) => {
                     return Err(Error::Solver(format!(
