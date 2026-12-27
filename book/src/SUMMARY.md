@@ -160,6 +160,7 @@
 
 - [molla-vehicle overview](./vehicle/overview.md)
 - [molla-combustion overview](./combustion/overview.md)
+- [molla-fuelcell overview](./fuelcell/overview.md)
 
 ---
 
@@ -187,6 +188,7 @@
     - [Drone flight](./examples/drone_flight.md)
     - [Agricultural spray](./examples/ag_spray.md)
   - [Cable lab](./examples/cable_lab.md)
+  - [Inside a fuel cell](./examples/hydrogen_cell.md)
 
 ---
 

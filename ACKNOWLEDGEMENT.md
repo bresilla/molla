@@ -842,6 +842,68 @@ pressure trace and residual gas fractions, read from its figures and used for co
 
 Molla's implementation is original; no program code is copied from these sources.
 
+### [50] Fuel cells, hydrogen tanks and hydrogen engines
+
+**Vetter, R. and Schumacher, J. O. (2019). _Free open reference implementation of a two-phase
+PEM fuel cell model_. Computer Physics Communications 234, 223–234.**
+[Preprint](https://arxiv.org/abs/1811.09811). Source of the coefficients of the cell model:
+exchange currents, conductivity and diffusion of water in the membrane, gas diffusion,
+saturation pressure. No code is taken from their program.
+
+**Springer, T. E., Zawodzinski, T. A. and Gottesfeld, S. (1991). _Polymer electrolyte fuel cell
+model_. Journal of The Electrochemical Society 138, 2334.** Water uptake and drag of the membrane.
+**Neyerlin, K. C. et al. (2006).** Exchange current of the oxygen reaction. Neither paper was
+available: their formulas are quoted from Vetter and Schumacher.
+
+**Zawodzinski, T. A. et al. _Water transport properties of fuel cell ionomers_. Los Alamos
+National Laboratory** ([OSTI 5413080](https://www.osti.gov/servlets/purl/5413080)). Measured
+conductivity of the membrane, used for comparison.
+
+**Vetter, R. and Schumacher, J. O. (2018). _Experimental parameter uncertainty in PEM fuel cell
+modeling. Part I: Scatter in material parameterization_.** [Preprint](https://arxiv.org/abs/1811.10091). Exchange
+currents with their reference pressure.
+
+**García-Salaberri, P. A. et al. (2024). _Local oxygen transport resistance in polymer electrolyte
+fuel cells: origin, dependencies and mitigation_. Frontiers in Energy Research 12, 1357325.**
+[doi:10.3389/fenrg.2024.1357325](https://doi.org/10.3389/fenrg.2024.1357325). Resistance of the
+ionomer film on the platinum.
+
+**Takahashi, T. et al. (2022). _Accelerated durability testing of fuel cell stacks for commercial
+automotive applications: a case study_. Journal of The Electrochemical Society 169, 044523.**
+[doi:10.1149/1945-7111/ac662d](https://doi.org/10.1149/1945-7111/ac662d). Voltage, platinum,
+resistance and conditions of a vehicle stack, read from its figure 8 and table III.
+
+**Lohse-Busch, H. et al. _Automotive fuel cell stack and system efficiency and fuel consumption
+based on vehicle testing on a chassis dynamometer at minus 18 °C to positive 35 °C
+temperatures_** (accepted manuscript, [OSTI 1606353](https://www.osti.gov/servlets/purl/1606353)).
+Efficiency of the stack and of the system and power of the compressor, read from its figure 5.
+
+**Borup, R. et al. (2018). _FC-PAD: Fuel Cell Performance and Durability Consortium_. United
+States Department of Energy, Annual Merit Review, FC135.**
+[Slides](https://www.hydrogen.energy.gov/pdfs/review18/fc135_borup_2018_o.pdf). One measured
+curve of a single cell, to which two numbers are fitted, and the thickness of the membrane,
+platinum content and grain size of the cell of a production car.
+
+**Thompson, S. T. et al. (2018). _Direct hydrogen fuel cell electric vehicle cost analysis_.
+Journal of Power Sources** ([OSTI 1489250](https://www.osti.gov/servlets/purl/1489250)).
+Total area of the cells of that car.
+
+**Lemmon, E. W., Huber, M. L. and Leachman, J. W. (2008). _Revised standardized equation for
+hydrogen gas densities for fuel consumption applications_. Journal of Research of the National
+Institute of Standards and Technology 113, 341–350.**
+[doi:10.6028/jres.113.028](https://doi.org/10.6028/jres.113.028). Density of hydrogen.
+**NIST Chemistry WebBook, SRD 69.** Tabulated density, energy and entropy, used for comparison.
+
+**Mohamed, M. et al. (2024). _A comprehensive experimental investigation of NOx emission
+characteristics in hydrogen engine using an ultra-fast crank domain measurement_. Energies 17, 4141.**
+[doi:10.3390/en17164141](https://doi.org/10.3390/en17164141). Cylinder pressure of an engine
+running on hydrogen, read from its figure 7. **Mohamed, M. et al. (2024). _Hydrogen engine
+insights_. SAE 2024-01-2611**
+(accepted manuscript). Burning times of the same engine over the excess air.
+
+The seepage of hydrogen through the membrane follows a formula from general knowledge that was
+not checked against its source.
+
 ## Citation and attribution notes
 
 Suggested short attribution:
