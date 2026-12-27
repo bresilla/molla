@@ -13,7 +13,7 @@ pub const SPEC: Spec = Spec {
     about: "The box is long and narrow. A fixed spout spills over the side, a moving one fills it.",
     look_for: "under the fixed spout the cone reaches the long sides and grain runs over them onto the floor while both ends stay empty; the moving spout goes back and forth, fills the same box level and loses hardly any.",
     view: View::Orbit {
-        start: camera([-0.35, 0.75, 0.25], 8.0, -0.09, 0.52),
+        start: camera([-0.25, 0.75, 0.25], 8.3, -0.09, 0.52),
         rate: 0.0075,
     },
     seconds: 27.0,
