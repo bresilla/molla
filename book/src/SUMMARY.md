@@ -198,6 +198,7 @@
   - [From battery to wheels](./examples/battery_to_wheels.md)
   - [Wind lifts a weight](./examples/wind_lifts.md)
   - [Inside a fuel cell](./examples/hydrogen_cell.md)
+  - [Fuel cell tractor in the hills](./examples/tractor_hydrogen.md)
 
 ---
 

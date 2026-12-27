@@ -695,6 +695,7 @@ const TITLES: &[(&str, &str)] = &[
     ("tracked_obstacles", "Tracked carrier on an obstacle course"),
     ("tracked_skid_steer", "Tracked dozer"),
     ("tractor_hst", "Tractor driven by oil"),
+    ("tractor_hydrogen", "Fuel cell tractor in the hills"),
     ("tractor_plough", "Tractor ploughs up a hill"),
     ("tractor_pto", "Tractor with a mower"),
     ("truck_trailer", "Truck with a trailer"),
