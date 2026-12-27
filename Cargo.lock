@@ -1761,6 +1761,7 @@ dependencies = [
  "molla-compute",
  "molla-compute-primitives",
  "molla-core",
+ "naga 30.0.0",
  "pollster",
  "tracing",
  "wgpu 30.0.0",

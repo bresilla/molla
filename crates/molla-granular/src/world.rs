@@ -19,7 +19,7 @@ use crate::{MAX_TAG, MaterialId, Particle};
 
 const WG: u32 = 128;
 const MAX_MATERIALS: usize = 16;
-const MAX_COLLIDERS: usize = 64;
+const MAX_COLLIDERS: usize = 32 * crate::grid::MASK_WORDS as usize;
 const PARAM_STRIDE: u64 = 256;
 const SORT_BUCKET: u32 = 1 << 15;
 const SUBMIT_CHUNK: u32 = 16;
@@ -203,6 +203,15 @@ fn bind_group(
     })
 }
 
+fn shader_source(native: bool) -> String {
+    format!(
+        "const MASK_WORDS: u32 = {}u;\n{}{}",
+        crate::grid::MASK_WORDS,
+        shader_prelude(native),
+        include_str!("../shaders/granular.wgsl")
+    )
+}
+
 fn shader_prelude(native: bool) -> &'static str {
     if native {
         "alias GridAtom = atomic<f32>;\n\
@@ -241,6 +250,7 @@ struct Pipelines {
     args: wgpu::ComputePipeline,
     link: wgpu::ComputePipeline,
     p2g: wgpu::ComputePipeline,
+    masks: wgpu::ComputePipeline,
     grid: wgpu::ComputePipeline,
     g2p: wgpu::ComputePipeline,
     body: wgpu::ComputePipeline,
@@ -328,11 +338,7 @@ impl GranularWorld {
             )));
         }
 
-        let source = format!(
-            "{}{}",
-            shader_prelude(native_atomics),
-            include_str!("../shaders/granular.wgsl")
-        );
+        let source = shader_source(native_atomics);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("molla::granular"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -366,7 +372,7 @@ impl GranularWorld {
         });
         let layout_grid = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("granular grid"),
-            entries: &(0..8).map(|b| layout_entry(b, false)).collect::<Vec<_>>(),
+            entries: &(0..9).map(|b| layout_entry(b, false)).collect::<Vec<_>>(),
         });
         let layout_sort = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("granular sort"),
@@ -398,6 +404,7 @@ impl GranularWorld {
             args: pipeline("grid_args"),
             link: pipeline("link_blocks"),
             p2g: pipeline("p2g"),
+            masks: pipeline("collider_masks"),
             grid: pipeline("grid_update"),
             g2p: pipeline("g2p"),
             body: pipeline("body_update"),
@@ -1321,6 +1328,11 @@ impl GranularWorld {
                 dispatch_groups(pass, self.count.div_ceil(WG));
             }
             Stage::Grid => {
+                if !self.colliders.is_empty() || !self.bodies.is_empty() {
+                    pass.set_pipeline(&self.pipelines.masks);
+                    pass.dispatch_workgroups_indirect(&self.grid.indirect, 0);
+                    molla_core::gpu_metrics::record_dispatch();
+                }
                 pass.set_pipeline(&self.pipelines.grid);
                 pass.dispatch_workgroups_indirect(&self.grid.indirect, 0);
                 molla_core::gpu_metrics::record_dispatch();
@@ -1728,5 +1740,25 @@ pub struct StepProfile {
 impl StepProfile {
     pub fn total_ms(&self) -> f64 {
         self.sort_ms + self.blocks_ms + self.p2g_ms + self.grid_ms + self.g2p_ms
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shader_validates_with_and_without_float_atomics() {
+        for native in [true, false] {
+            let source = shader_source(native);
+            let module = naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        }
     }
 }

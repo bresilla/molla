@@ -5,6 +5,9 @@
 /// Grid nodes per block.
 pub(crate) const BLOCK_NODES: u64 = 64;
 
+/// Words of the per-block mask of nearby colliders, one bit per collider.
+pub(crate) const MASK_WORDS: u64 = 16;
+
 /// Sparse grid occupancy and memory after the last step.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GridUsage {
@@ -34,6 +37,7 @@ pub(crate) struct BlockGrid {
     pub table: wgpu::Buffer,
     pub keys: wgpu::Buffer,
     pub links: wgpu::Buffer,
+    pub masks: wgpu::Buffer,
     pub counters: wgpu::Buffer,
     pub args: wgpu::Buffer,
     pub indirect: wgpu::Buffer,
@@ -74,6 +78,12 @@ impl BlockGrid {
             table: buffer(device, "granular block table", u64::from(table_len) * 8, rw),
             keys: buffer(device, "granular block keys", u64::from(capacity) * 4, rw),
             links: buffer(device, "granular block links", u64::from(capacity) * 32, rw),
+            masks: buffer(
+                device,
+                "granular collider masks",
+                u64::from(capacity) * MASK_WORDS * 4,
+                rw,
+            ),
             counters: buffer(device, "granular block counters", 16, rw),
             args: buffer(device, "granular grid args", 16, rw),
             indirect: buffer(
@@ -93,11 +103,14 @@ impl BlockGrid {
 
     pub fn bytes(&self) -> u64 {
         let nodes = u64::from(self.capacity) * BLOCK_NODES;
-        nodes * 32 + u64::from(self.table_len) * 8 + u64::from(self.capacity) * 36 + 4 * 16
+        nodes * 32
+            + u64::from(self.table_len) * 8
+            + u64::from(self.capacity) * (36 + MASK_WORDS * 4)
+            + 4 * 16
     }
 
     /// Bind group 2: atoms, node velocities, `wrench`, table, block keys,
-    /// counters, args and block links.
+    /// counters, args, block links and collider masks.
     pub fn bind_group(
         &self,
         device: &wgpu::Device,
@@ -113,6 +126,7 @@ impl BlockGrid {
             &self.counters,
             &self.args,
             &self.links,
+            &self.masks,
         ];
         let entries: Vec<_> = buffers
             .iter()

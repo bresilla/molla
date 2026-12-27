@@ -163,11 +163,7 @@ impl CpuGranular {
                 }
             }
             for col in &self.colliders {
-                let mut moved = *col;
-                moved.position =
-                    (Vec3::from(col.position) + Vec3::from(col.linear_velocity) * time).to_array();
-                let spin = glam::Quat::from_scaled_axis(Vec3::from(col.angular_velocity) * time);
-                moved.rotation = (spin * glam::Quat::from_array(col.rotation)).to_array();
+                let moved = col.advanced(time);
                 let (d, n) = moved.distance_in(&self.grids, x);
                 if d > 0.0 {
                     continue;
@@ -203,6 +199,14 @@ impl CpuGranular {
             }
             let c = bm * (4.0 * inv_dx * inv_dx);
             let mut x = p.x + dt * vel;
+            for col in &self.colliders {
+                let (before, after) = (col.advanced(time), col.advanced(time + dt));
+                if let Some((at, n)) = before.contact_in(&after, &self.grids, p.x, x) {
+                    let vb = after.velocity_at(at);
+                    vel = vb + friction_project(vel - vb, n, col.friction);
+                    x = at;
+                }
+            }
             for a in 0..3 {
                 if x[a] < cfg.domain_min[a] {
                     x[a] = cfg.domain_min[a];

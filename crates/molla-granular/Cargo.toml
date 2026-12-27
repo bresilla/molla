@@ -36,6 +36,9 @@ wgpu = { version = "30", optional = true, default-features = false, features = [
     "std",
 ] }
 
+[dev-dependencies]
+naga = { version = "30", features = ["wgsl-in"] }
+
 [[example]]
 name = "sand_bench"
 required-features = ["gpu"]

@@ -67,8 +67,17 @@ let grains = sand.read_particles()?;
 
 `step(dt)` splits `dt` into substeps bounded by the CFL number and
 `max_substep`, encodes them in chunks of 16 per submit, and returns the
-substep count. Colliders and bodies act on grid nodes; `body_load(id)` is the
-mean wrench the medium exerted on a body over the last step, with torque
+substep count. Colliders and bodies act twice per substep: on the grid nodes
+inside them, and on every grain that ends the substep inside one, which goes
+back to the surface on the side it came from (a box to the face its start
+point lay beyond, an SDF grid to the plane touching the surface nearest its
+start point, other shapes to the nearest surface) with its velocity relative
+to the collider projected as at a node. A grain therefore cannot cross a wall
+of any thickness, where the nodes alone let grains through walls under four
+cells. Each active block keeps a mask of the colliders within two cells of it
+over the substep, so both passes visit only nearby colliders; a world holds
+up to 512 colliders and bodies. `body_load(id)` is the mean wrench the medium
+exerted on a body over the last step, nodes and grains together, with torque
 about the collider centre.
 
 Grains pass through a solid thinner than about four cells: the grid holds

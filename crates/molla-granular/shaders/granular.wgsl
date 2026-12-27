@@ -95,6 +95,9 @@ struct SdfHead {
 @group(2) @binding(6) var<storage, read_write> args: array<u32>;
 // links: slots of the 2x2x2 blocks at and above each active block
 @group(2) @binding(7) var<storage, read_write> links: array<u32>;
+// masks: MASK_WORDS words per active block, bit i of word w set when collider
+// 32 w + i comes within reach of the block in this substep
+@group(2) @binding(8) var<storage, read_write> masks: array<u32>;
 
 @group(3) @binding(0) var<storage, read_write> keys: array<u32>;
 @group(3) @binding(1) var<storage, read_write> ids: array<u32>;
@@ -585,30 +588,168 @@ fn grid_update(
         if x[a] <= P.domain_min[a] + eps { v = face_project(v, n, u32(a), 0u); }
         if x[a] >= P.domain_max[a] - eps { v = face_project(v, -n, u32(a), 1u); }
     }
-    for (var i = 0u; i < P.colliders; i++) {
-        let col = colliders[i];
-        let t = select(P.time, 0.0, col.angular.w > 0.5);
-        let center = col.position_kind.xyz + col.linear_friction.xyz * t;
-        let q = quat_mul(spin(col.angular.xyz, t), col.rotation);
-        let arm = x - center;
-        let local = quat_rotate(vec4<f32>(-q.xyz, q.w), arm);
-        let s = local_surface(u32(col.position_kind.w + 0.5), col.dims.xyz, local);
-        if s.distance > 0.0 { continue; }
-        let n = quat_rotate(q, s.normal);
-        let vb = col.linear_friction.xyz + cross(col.angular.xyz, arm);
-        let before = v;
-        v = vb + friction_project(v - vb, n, col.linear_friction.w);
-        let impulse = mass * (before - v);
-        let torque = cross(arm, impulse);
-        let o = 8u * i;
-        wrench_add(o, impulse.x);
-        wrench_add(o + 1u, impulse.y);
-        wrench_add(o + 2u, impulse.z);
-        wrench_add(o + 4u, torque.x);
-        wrench_add(o + 5u, torque.y);
-        wrench_add(o + 6u, torque.z);
+    for (var w = 0u; w < mask_words(); w++) {
+        var bits = masks[s * MASK_WORDS + w];
+        while bits != 0u {
+            let i = 32u * w + countTrailingZeros(bits);
+            bits &= bits - 1u;
+            let col = colliders[i];
+            let pose = pose_at(col, substep_start(col));
+            let arm = x - pose.centre;
+            let local = quat_rotate(vec4<f32>(-pose.q.xyz, pose.q.w), arm);
+            let surface = local_surface(u32(col.position_kind.w + 0.5), col.dims.xyz, local);
+            if surface.distance > 0.0 { continue; }
+            let n = quat_rotate(pose.q, surface.normal);
+            let vb = col.linear_friction.xyz + cross(col.angular.xyz, arm);
+            let before = v;
+            v = vb + friction_project(v - vb, n, col.linear_friction.w);
+            push_wrench(i, arm, mass * (before - v));
+        }
     }
     gv[idx] = vec4<f32>(v, mass);
+}
+
+fn push_wrench(i: u32, arm: vec3<f32>, impulse: vec3<f32>) {
+    let torque = cross(arm, impulse);
+    let o = 8u * i;
+    wrench_add(o, impulse.x);
+    wrench_add(o + 1u, impulse.y);
+    wrench_add(o + 2u, impulse.z);
+    wrench_add(o + 4u, torque.x);
+    wrench_add(o + 5u, torque.y);
+    wrench_add(o + 6u, torque.z);
+}
+
+fn mask_words() -> u32 {
+    return (P.colliders + 31u) / 32u;
+}
+
+// time into the substep at which a collider's pose is taken by the grid update;
+// a body holds the pose it was given for the whole substep
+fn substep_start(col: Collider) -> f32 {
+    return select(P.time, 0.0, col.angular.w > 0.5);
+}
+
+struct Pose {
+    centre: vec3<f32>,
+    q: vec4<f32>,
+}
+
+fn pose_at(col: Collider, t: f32) -> Pose {
+    return Pose(
+        col.position_kind.xyz + col.linear_friction.xyz * t,
+        quat_mul(spin(col.angular.xyz, t), col.rotation),
+    );
+}
+
+// whether a collider comes within `reach` of the box around `centre` while it moves
+// through the substep
+fn collider_near(col: Collider, centre: vec3<f32>, reach: vec3<f32>) -> bool {
+    let pose = pose_at(col, substep_start(col));
+    let kind = u32(col.position_kind.w + 0.5);
+    let sweep = length(col.linear_friction.xyz) * P.dt;
+    if kind == 0u {
+        let n = quat_rotate(pose.q, vec3<f32>(0.0, 1.0, 0.0));
+        return dot(n, centre - pose.centre) - dot(abs(n), reach) <= sweep;
+    }
+    let e = shape_extent(kind, col.dims.xyz, pose.q);
+    let turn = length(col.angular.xyz) * P.dt * (length(e.centre) + length(e.half));
+    let gap = abs(centre - pose.centre - e.centre) - e.half - reach;
+    return all(gap <= vec3<f32>(sweep + turn));
+}
+
+// one mask word per thread for every active block: the colliders within two cells of
+// the block's cells over the substep
+@compute @workgroup_size(16)
+fn collider_masks(
+    @builtin(local_invocation_index) li: u32,
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(num_workgroups) nwg: vec3<u32>,
+) {
+    let s = wid.x + wid.y * nwg.x;
+    if s >= min(atomicLoad(&counters[0]), P.capacity) || li >= mask_words() { return; }
+    let key = block_keys[s];
+    let nb = block_dims();
+    let blk = vec3<u32>(key % nb.x, (key / nb.x) % nb.y, key / (nb.x * nb.y));
+    let centre = P.origin + (vec3<f32>(blk * 4u) + 2.0) * P.dx;
+    let reach = vec3<f32>(4.0 * P.dx);
+    var word = 0u;
+    for (var j = 0u; j < 32u; j++) {
+        let i = 32u * li + j;
+        if i >= P.colliders { break; }
+        if collider_near(colliders[i], centre, reach) { word |= 1u << j; }
+    }
+    masks[s * MASK_WORDS + li] = word;
+}
+
+struct Contact {
+    hit: bool,
+    position: vec3<f32>,
+    velocity: vec3<f32>,
+    arm: vec3<f32>,
+}
+
+// a grain that ends the substep inside collider `i`, or that went through a flat one,
+// put back on the collider's surface: a box returns it to the face its start point lay
+// beyond, a cylinder likewise when that is an end face, and a grid to the plane touching
+// the surface nearest its start point; other shapes to the nearest surface. Its velocity
+// relative to the collider is projected as at a grid node
+fn contact(i: u32, start: vec3<f32>, end: vec3<f32>, vel: vec3<f32>) -> Contact {
+    var out = Contact(false, end, vel, vec3<f32>(0.0));
+    let col = colliders[i];
+    let d = col.dims.xyz;
+    let kind = u32(col.position_kind.w + 0.5);
+    let t0 = substep_start(col);
+    let b = pose_at(col, t0 + P.dt);
+    let l1 = quat_rotate(vec4<f32>(-b.q.xyz, b.q.w), end - b.centre);
+    let s1 = local_surface(kind, d, l1);
+    let flat = kind == 2u || kind == 4u;
+    if s1.distance >= 0.0 && !flat { return out; }
+    let a = pose_at(col, t0);
+    let l0 = quat_rotate(vec4<f32>(-a.q.xyz, a.q.w), start - a.centre);
+    var lp = l1 - s1.distance * s1.normal;
+    var n = s1.normal;
+    var axis = -1;
+    if kind == 2u {
+        let q0 = abs(l0) - d;
+        axis = 2;
+        if q0.x >= q0.y && q0.x >= q0.z {
+            axis = 0;
+        } else if q0.y >= q0.z {
+            axis = 1;
+        }
+    } else if kind == 4u && abs(l0.y) - d.y >= length(l0.xz) - d.x {
+        axis = 1;
+    }
+    var hit = s1.distance < 0.0;
+    if axis >= 0 {
+        let side = select(-1.0, 1.0, l0[axis] >= 0.0);
+        let from_mid = side * l0[axis];
+        let to_mid = side * l1[axis];
+        if !hit && to_mid <= -d[axis] {
+            let middle = mix(l0, l1, from_mid / (from_mid - to_mid));
+            hit = local_surface(kind, d, middle).distance < 0.0;
+        }
+        lp = l1;
+        lp[axis] = side * d[axis];
+        n = vec3<f32>(0.0);
+        n[axis] = side;
+    } else if kind == 5u {
+        let s0 = local_surface(kind, d, l0);
+        let depth = dot(l1 - l0, s0.normal) + s0.distance;
+        if s0.distance >= 0.0 && depth < 0.0 {
+            lp = l1 - depth * s0.normal;
+            n = s0.normal;
+        }
+    }
+    if !hit { return out; }
+    out.hit = true;
+    out.position = quat_rotate(b.q, lp) + b.centre;
+    let nw = quat_rotate(b.q, n);
+    let vb = col.linear_friction.xyz + cross(col.angular.xyz, out.position - b.centre);
+    out.velocity = vb + friction_project(vel - vb, nw, col.linear_friction.w);
+    out.arm = out.position - a.centre;
+    return out;
 }
 
 // ---- rigid bodies -----------------------------------------------------------
@@ -895,6 +1036,22 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     }
     let cmat = bm * (4.0 * P.inv_dx * P.inv_dx);
     var x = xw.xyz + P.dt * vel;
+    let own = slots[0];
+    if own != NO_SLOT {
+        let grain = P.particle_volume * materials[u32(ps[2u * p + 1u].w)].elastic.z;
+        for (var w = 0u; w < mask_words(); w++) {
+            var bits = masks[own * MASK_WORDS + w];
+            while bits != 0u {
+                let i = 32u * w + countTrailingZeros(bits);
+                bits &= bits - 1u;
+                let c = contact(i, xw.xyz, x, vel);
+                if !c.hit { continue; }
+                push_wrench(i, c.arm, grain * (vel - c.velocity));
+                x = c.position;
+                vel = c.velocity;
+            }
+        }
+    }
     for (var a = 0; a < 3; a++) {
         if x[a] < P.domain_min[a] { x[a] = P.domain_min[a]; vel[a] = max(vel[a], 0.0); }
         if x[a] > P.domain_max[a] { x[a] = P.domain_max[a]; vel[a] = min(vel[a], 0.0); }
