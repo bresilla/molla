@@ -37,8 +37,8 @@ use crate::math::{
     spatial_cross_dual,
 };
 use crate::sim::{
-    BodyFlags, Contacts, Control, EqualityType, JointTargetMode, JointType, Model, State,
-    eval_body_velocities, eval_fk,
+    BodyFlags, Contacts, Control, JointTargetMode, JointType, Model, State, eval_body_velocities,
+    eval_fk,
 };
 
 use super::Solver;
@@ -490,18 +490,6 @@ impl FeatherstoneSolver {
                 &mut qd,
             )?;
         }
-        let selected_joints = selected.map(|mask| {
-            let mut joints = vec![true; model.joint_count];
-            for (art, &active) in mask.iter().enumerate() {
-                if model.articulation_count == 0 {
-                    joints.fill(active);
-                } else {
-                    joints[starts[art] as usize..starts[art + 1] as usize].fill(active);
-                }
-            }
-            joints
-        });
-        apply_joint_equalities(model, &mut q, &mut qd, selected_joints.as_deref())?;
         state_out.joint_q.host_mut()?.copy_from_slice(&q);
         state_out.joint_qd.host_mut()?.copy_from_slice(&qd);
         drift_kinematic(model, state_in, dt, state_out)?;
@@ -1070,18 +1058,10 @@ impl Solver for FeatherstoneSolver {
         state_out: &mut State,
     ) -> Result<()> {
         crate::require_no_elastic_elements(model)?;
-        let consumes = if self.is_gpu() {
-            crate::Consumes {
-                joints: &crate::ALL_JOINT_TYPES,
-                equalities: &[],
-                contacts: false,
-            }
-        } else {
-            crate::Consumes {
-                joints: &crate::ALL_JOINT_TYPES,
-                equalities: &[EqualityType::Joint],
-                contacts: true,
-            }
+        let consumes = crate::Consumes {
+            joints: &crate::ALL_JOINT_TYPES,
+            equalities: &[],
+            contacts: !self.is_gpu(),
         };
         crate::require_consumable("FeatherstoneSolver", model, contacts, consumes)?;
         self.step_unchecked(model, state_in, control, contacts, dt, state_out)
@@ -2259,11 +2239,9 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
 
     // Snapshot input + run FK so `state_out.body_q` reflects the
     // input poses (we'll integrate q,qd below and re-FK at the end).
-    let mut q_in = state_in.joint_q.host()?.to_vec();
-    let mut qd_in = state_in.joint_qd.host()?.to_vec();
+    let q_in = state_in.joint_q.host()?.to_vec();
+    let qd_in = state_in.joint_qd.host()?.to_vec();
 
-    let active_joints = activation.map(|active| active.joints.as_slice());
-    apply_joint_equalities(model, &mut q_in, &mut qd_in, active_joints)?;
     state_out.joint_q.host_mut()?.copy_from_slice(&q_in);
     state_out.joint_qd.host_mut()?.copy_from_slice(&qd_in);
     state_out
@@ -3418,7 +3396,6 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     }
 
     let _finalize_span = tracing::debug_span!("aba_finalize").entered();
-    apply_joint_equalities(model, &mut q_new, &mut qd_new, active_joints)?;
     state_out.joint_q.host_mut()?.copy_from_slice(&q_new);
     state_out.joint_qd.host_mut()?.copy_from_slice(&qd_new);
     drift_kinematic(model, state_in, dt, state_out)?;
@@ -3464,59 +3441,6 @@ pub(crate) fn coast(model: &Model, state: &State, dt: Real) -> Result<State> {
     out.joint_q.host_mut()?.copy_from_slice(&q);
     eval_fk(model, &mut out)?;
     Ok(out)
-}
-
-/// Driver-authoritative joint coupling (the driver gets no reaction force):
-/// for each enabled `EqualityType::Joint` row in order, `q[driven] = poly(q[driver])`
-/// and `qd[driven] = poly'(q[driver]) * qd[driver]`. Rows whose driven joint is
-/// inactive in `active_joints` are skipped.
-pub(crate) fn apply_joint_equalities(
-    model: &Model,
-    q: &mut [Real],
-    qd: &mut [Real],
-    active_joints: Option<&[bool]>,
-) -> Result<()> {
-    if model.equality_count == 0 {
-        return Ok(());
-    }
-    let count = model.equality_count;
-    let kinds = model.equality_type.host()?;
-    let enabled = model.equality_enabled.host()?;
-    let drivers = model.equality_joint_driver.host()?;
-    let driven = model.equality_joint_driven.host()?;
-    let coefficients = model.equality_polycoef.host()?;
-    if [kinds.len(), enabled.len(), drivers.len(), driven.len()]
-        .into_iter()
-        .any(|len| len < count)
-        || coefficients.len() < count * 5
-    {
-        return Err(Error::Solver("joint equality arrays are incomplete".into()));
-    }
-    let coord_offset = model.joint_coord_offset.host()?;
-    let dof_offset = model.joint_dof_offset.host()?;
-    for row in 0..count {
-        if enabled[row] == 0 || kinds[row] != EqualityType::Joint as u32 {
-            continue;
-        }
-        let (Ok(target), Ok(source)) =
-            (usize::try_from(driven[row]), usize::try_from(drivers[row]))
-        else {
-            continue;
-        };
-        if target >= model.joint_count || source >= model.joint_count {
-            continue;
-        }
-        if active_joints.is_some_and(|active| !active[target]) {
-            continue;
-        }
-        let c = &coefficients[row * 5..row * 5 + 5];
-        let x = q[coord_offset[source] as usize];
-        let value = (((c[4] * x + c[3]) * x + c[2]) * x + c[1]) * x + c[0];
-        let slope = ((4.0 * c[4] * x + 3.0 * c[3]) * x + 2.0 * c[2]) * x + c[1];
-        q[coord_offset[target] as usize] = value;
-        qd[dof_offset[target] as usize] = slope * qd[dof_offset[source] as usize];
-    }
-    Ok(())
 }
 
 fn drift_kinematic(model: &Model, input: &State, dt: Real, output: &mut State) -> Result<()> {
@@ -4802,9 +4726,10 @@ mod tests {
         assert!(drift < 0.05, "substep result diverged: {drift}");
     }
 
-    /// Joint equality row (`q_driven = -q_driver`).
+    /// A joint equality row (`q_driven = -q_driver`) is refused by name, and the rigid world
+    /// holds it.
     #[test]
-    fn joint_equality_couples_two_joints() {
+    fn joint_equality_is_left_to_the_rigid_world() {
         let mut b = ModelBuilder::new();
         let l0 = b.add_body(BodyParams::new().with_spatial_inertia(SpatialInertia {
             mass: 1.0,
@@ -4844,11 +4769,20 @@ mod tests {
         s_a.joint_q.host_mut().unwrap()[0] = 0.5;
         let control = model.control();
         let contacts = Contacts::with_capacity(0);
-        let mut solver = FeatherstoneSolver::new_cpu();
+        let err = FeatherstoneSolver::new_cpu()
+            .step(&model, &s_a, &control, &contacts, 0.001, &mut s_b)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("FeatherstoneSolver cannot integrate equality row 0 (Joint)"),
+            "{err}"
+        );
+        let mut world = crate::rigid_world::RigidWorld::from_model(&model).unwrap();
         for _ in 0..200 {
-            solver
-                .step(&model, &s_a, &control, &contacts, 0.001, &mut s_b)
-                .unwrap();
+            Solver::step(
+                &mut world, &model, &s_a, &control, &contacts, 0.001, &mut s_b,
+            )
+            .unwrap();
             std::mem::swap(&mut s_a, &mut s_b);
         }
         let q = s_a.joint_q.host().unwrap();

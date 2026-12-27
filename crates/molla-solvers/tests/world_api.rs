@@ -154,8 +154,20 @@ fn solvers_reject_unsupported() {
         .expect("XPBD steps a Free joint, contacts and Connect");
     step(&mut XpbdSolver::new_cpu(), &resting, &contacts).expect("XPBD steps contacts");
     step(&mut VbdSolver::new_cpu(), &resting, &contacts).expect("VBD steps pipeline contacts");
-    step(&mut FeatherstoneSolver::new_cpu(), &joint_row(), &none)
-        .expect("Featherstone steps a Joint row");
+    let coupled = joint_row();
+    assert_rejects(
+        &mut featherstone,
+        "FeatherstoneSolver",
+        "equality row 0 (Joint)",
+        &coupled,
+        &none,
+    );
+    step(
+        &mut RigidWorld::from_model(&coupled).unwrap(),
+        &coupled,
+        &none,
+    )
+    .expect("RigidWorld steps a Joint row");
 }
 
 const LINK: Real = 0.5;

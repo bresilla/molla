@@ -17,8 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// How close (m or rad) a joint stop must come within one step to be a row.
 const STOP_REACH: Real = 0.02;
-/// Angular limit violation, over one radian plus the step's rotation, that
-/// the common prediction accepts.
+/// Angular limit violation, over one radian plus the step's rotation, or curved
+/// coupling gap over its scale, that the common prediction accepts.
 const PREDICTION_TOLERANCE: Real = 1e-12;
 /// Solves of the common response per step while predicting angular limits.
 const PREDICTION_PASSES: usize = 16;
@@ -40,6 +40,9 @@ pub(crate) fn needed(scene: &RigidScene) -> Result<bool> {
                 && distance_constraints::enabled(scene, id, j)
         })
     {
+        return Ok(true);
+    }
+    if distance_constraints::has_couplings(model)? {
         return Ok(true);
     }
     if model.shape_count == 0 && !model.requires_angular_lock_rows()? {
@@ -156,12 +159,20 @@ pub(crate) fn apply(
             }
         }
     }
-    if angular.is_empty() {
+    let arts: Vec<_> = (0..model.articulation_count)
+        .filter(|&a| selected.is_none_or(|mask| mask[a]))
+        .collect();
+    let curved = distance_constraints::curved_couplings(model, &arts)?;
+    if angular.is_empty() && !curved {
         return apply_iteration(
             scene, input, output, dt, forces, selected, None, seed, implicit, efforts, loops,
         );
     }
-    let stops = react_angular_stops(scene, input, output, dt, selected)?;
+    let stops = if angular.is_empty() {
+        RowSolveStats::default()
+    } else {
+        react_angular_stops(scene, input, output, dt, selected)?
+    };
     let base = output.joint_qd.host()?.to_vec();
     let mut prediction = base.clone();
     let original_forces = forces.to_vec();
@@ -199,6 +210,15 @@ pub(crate) fn apply(
                 }
                 residual = residual.max(-row.error / (1. + travel));
             }
+        }
+        if curved {
+            residual = residual.max(distance_constraints::coupling_residual(
+                model,
+                input,
+                &arts,
+                &prediction,
+                dt,
+            )?);
         }
         if residual <= PREDICTION_TOLERANCE || pass + 1 == PREDICTION_PASSES {
             readings.rows.absorb(stops);

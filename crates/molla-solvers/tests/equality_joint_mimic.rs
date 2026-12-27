@@ -1,14 +1,18 @@
-//! `EqualityType::Joint` rows on CPU Featherstone: after every step the
-//! driven joint satisfies `q = poly(q_driver)` and
-//! `qd = poly'(q_driver) * qd_driver` under gravity, a PD drive on the
-//! driver and floor contacts. The convex constraint solver holds the same
+//! `EqualityType::Joint` rows in the rigid world: after every step the driven joint
+//! satisfies `q = poly(q_driver)`, its rate the secant of `poly` over the last substep
+//! (the tangent `poly'(q_driver) * qd_driver` for a linear coupling), under gravity, a PD
+//! drive on the driver and floor contacts. The convex constraint solver holds the same
 //! rows softly.
 
 use molla_core::{BodyId, JointId};
 use molla_geometry::CollisionPipeline;
 use molla_math::{Real, SpatialInertia, Transform, Vec3};
 use molla_sim::{BodyParams, Contacts, JointTargetMode, Model, ModelBuilder, State, eval_fk};
-use molla_solvers::{ConvexConstraintSolver, ConvexSolverConfig, FeatherstoneSolver, Solver};
+use molla_solvers::rigid_world::RigidWorld;
+use molla_solvers::{ConvexConstraintSolver, ConvexSolverConfig, Solver};
+
+/// Substeps of a rigid world step.
+const SUBSTEPS: Real = 8.0;
 
 #[derive(Copy, Clone)]
 enum Kind {
@@ -22,6 +26,13 @@ fn poly(c: [Real; 5], x: Real) -> Real {
 
 fn slope(c: [Real; 5], x: Real) -> Real {
     c[1] + 2.0 * c[2] * x + 3.0 * c[3] * x * x + 4.0 * c[4] * x * x * x
+}
+
+/// `poly(x - lag) - poly(x) + lag * poly'(x)`: the tangent at `x` over `lag` less the secant.
+fn secant_rest(c: [Real; 5], x: Real, lag: Real) -> Real {
+    let bend = 2.0 * c[2] + 6.0 * c[3] * x + 12.0 * c[4] * x * x;
+    let jerk = 6.0 * c[3] + 24.0 * c[4] * x;
+    bend / 2.0 * lag * lag - jerk / 6.0 * lag.powi(3) + c[4] * lag.powi(4)
 }
 
 fn add_joint(b: &mut ModelBuilder, kind: Kind, x: Real) -> JointId {
@@ -58,15 +69,35 @@ fn coordinates(model: &Model, state: &State, joint: JointId) -> (Real, Real) {
     )
 }
 
-fn assert_coupled(model: &Model, state: &State, driver: JointId, driven: JointId, c: [Real; 5]) {
+/// The coupling holds at `state` after a rigid world step of `dt`: the gap to 1e-12, and the
+/// driven rate against the secant of the last substep. A curved coupling closes each substep
+/// end to its prediction tolerance relative to the scale `1 + |q| + |poly|`, which bounds the
+/// secant rate error by twice that over the substep.
+fn assert_coupled(
+    model: &Model,
+    state: &State,
+    driver: JointId,
+    driven: JointId,
+    c: [Real; 5],
+    dt: Real,
+) {
+    let h = dt / SUBSTEPS;
     let (q_driver, qd_driver) = coordinates(model, state, driver);
     let (q_driven, qd_driven) = coordinates(model, state, driven);
-    let q_error = (q_driven - poly(c, q_driver)).abs();
-    let qd_error = (qd_driven - slope(c, q_driver) * qd_driver).abs();
+    let curved = c[2..].iter().any(|&c| c != 0.0);
+    let scale = if curved {
+        1.0 + q_driven.abs() + poly(c, q_driver).abs()
+    } else {
+        1.0
+    };
+    let rate_bound = if curved { 2e-12 / h } else { 1e-12 };
+    let q_error = (q_driven - poly(c, q_driver)).abs() / scale;
+    let rest = secant_rest(c, q_driver, h * qd_driver);
+    let qd_error = (qd_driven - slope(c, q_driver) * qd_driver + rest / h).abs() / scale;
     assert!(
-        q_error < 1e-12 && qd_error < 1e-12,
+        q_error <= 1e-12 && qd_error <= rate_bound,
         "coupling broke: driver=({q_driver}, {qd_driver}) driven=({q_driven}, {qd_driven}) \
-         q_error={q_error:e} qd_error={qd_error:e}"
+         q_error={q_error:e} qd_error={qd_error:e} over {rate_bound:e}"
     );
 }
 
@@ -81,14 +112,21 @@ fn drive_and_check(kind: Kind, c: [Real; 5], target: Real, steps: usize) -> Real
     control.joint_target_kp.host_mut().unwrap()[dof] = 80.0;
     control.joint_target_kd.host_mut().unwrap()[dof] = 4.0;
     let contacts = Contacts::with_capacity(0);
-    let mut solver = FeatherstoneSolver::new_cpu();
+    let mut solver = RigidWorld::from_model(&model).unwrap();
     let mut a = model.state().unwrap();
     let mut b = model.state().unwrap();
     for _ in 0..steps {
-        solver
-            .step(&model, &a, &control, &contacts, 1.0 / 240.0, &mut b)
-            .unwrap();
-        assert_coupled(&model, &b, driver, driven, c);
+        Solver::step(
+            &mut solver,
+            &model,
+            &a,
+            &control,
+            &contacts,
+            1.0 / 240.0,
+            &mut b,
+        )
+        .unwrap();
+        assert_coupled(&model, &b, driver, driven, c, 1.0 / 240.0);
         std::mem::swap(&mut a, &mut b);
     }
     coordinates(&model, &a, driver).0
@@ -119,8 +157,8 @@ fn offset_coupling_holds_from_the_first_step() {
 }
 
 /// Two pendulums whose bobs scrape the floor at the bottom of the swing;
-/// the driven one starts off the coupling and is released by gravity
-/// together with the driver.
+/// the driven one starts off the coupling, is placed on it by the first
+/// step and is released by gravity together with the driver.
 #[test]
 fn coupling_survives_floor_contacts() {
     let c = [0.0, 1.0, 0.0, 0.0, 0.0];
@@ -164,15 +202,23 @@ fn coupling_survives_floor_contacts() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(64);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = FeatherstoneSolver::new_cpu();
+    let mut solver = RigidWorld::from_model(&model).unwrap();
+    let none = Contacts::with_capacity(0);
     let (mut max_contacts, mut min_q) = (0_u32, Real::INFINITY);
     for _ in 0..240 {
         pipeline.collide(&model, &s_a, &mut contacts).unwrap();
         max_contacts = max_contacts.max(contacts.count);
-        solver
-            .step(&model, &s_a, &control, &contacts, 1.0 / 240.0, &mut s_b)
-            .unwrap();
-        assert_coupled(&model, &s_b, driver, driven, c);
+        Solver::step(
+            &mut solver,
+            &model,
+            &s_a,
+            &control,
+            &none,
+            1.0 / 240.0,
+            &mut s_b,
+        )
+        .unwrap();
+        assert_coupled(&model, &s_b, driver, driven, c, 1.0 / 240.0);
         min_q = min_q.min(coordinates(&model, &s_b, driver).0);
         std::mem::swap(&mut s_a, &mut s_b);
     }

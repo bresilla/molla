@@ -243,7 +243,12 @@ pub(crate) fn require_consumable(
             if !consumes.equalities.iter().any(|&t| t as u32 == kind) {
                 let name = EqualityType::from_u32(kind)
                     .map_or_else(|| format!("type {kind}"), |t| format!("{t:?}"));
-                return reject(format!("equality row {row} ({name})"));
+                let instead = if kind == EqualityType::Joint as u32 {
+                    "; joint couplings step in RigidWorld, or softly in ConvexConstraintSolver"
+                } else {
+                    ""
+                };
+                return reject(format!("equality row {row} ({name}){instead}"));
             }
         }
     }

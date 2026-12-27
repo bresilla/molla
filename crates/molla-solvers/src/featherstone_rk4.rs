@@ -1,6 +1,6 @@
 use super::activation::ActiveSet;
 use super::carry::Carried;
-use super::{JointEffort, apply_joint_equalities, clamp_joint_pos, clamp_or_passthrough};
+use super::{JointEffort, clamp_joint_pos, clamp_or_passthrough};
 use super::{cpu_euler_step, integration, joint_type_from_u32};
 use crate::core::Result;
 use crate::joint_mass::MassSeed;
@@ -227,10 +227,8 @@ pub(super) fn step<'m>(
     if model.joint_count == 0 {
         return Ok(());
     }
-    let active_joints = stages.activation.map(|active| active.joints.as_slice());
-    let mut q0 = state_in.joint_q.host()?.to_vec();
-    let mut v0 = state_in.joint_qd.host()?.to_vec();
-    apply_joint_equalities(model, &mut q0, &mut v0, active_joints)?;
+    let q0 = state_in.joint_q.host()?.to_vec();
+    let v0 = state_in.joint_qd.host()?.to_vec();
 
     let mut slope = accelerations(state_out.joint_qd.host()?, &v0, dt);
     if let Some(recorded) = recorded.as_deref_mut() {
@@ -318,7 +316,6 @@ pub(super) fn step<'m>(
         stages.bound(&advancing, &mut q, &mut qd)?;
         stages.stop(state_in, &advancing, &q, &mut qd)?;
     }
-    apply_joint_equalities(model, &mut q, &mut qd, active_joints)?;
     state_out.joint_q.host_mut()?.copy_from_slice(&q);
     state_out.joint_qd.host_mut()?.copy_from_slice(&qd);
     if !stages.defer_constraints {

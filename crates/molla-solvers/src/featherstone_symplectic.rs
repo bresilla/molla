@@ -1,7 +1,5 @@
 use super::rk4::{Stages, keep_euler};
-use super::{
-    JointEffort, MAX_JOINT_DOFS, apply_joint_equalities, build_motion_subspace, joint_type_from_u32,
-};
+use super::{JointEffort, MAX_JOINT_DOFS, build_motion_subspace, joint_type_from_u32};
 use crate::analysis::articulations;
 use crate::core::Result;
 use crate::joint_mass::MassSeed;
@@ -154,8 +152,6 @@ fn settle(
     let model = stages.model;
     let advancing = stages.advancing()?;
     keep_euler(model, &advancing, euler, &mut q, &mut qd)?;
-    let active_joints = stages.activation.map(|active| active.joints.as_slice());
-    apply_joint_equalities(model, &mut q, &mut qd, active_joints)?;
     out.joint_q.host_mut()?.copy_from_slice(&q);
     out.joint_qd.host_mut()?.copy_from_slice(&qd);
     if !defer {
@@ -416,10 +412,8 @@ fn solve(
 ) -> Result<Solve> {
     let model = stages.model;
     let h = stages.dt;
-    let active_joints = stages.activation.map(|active| active.joints.as_slice());
-    let mut q0 = state.joint_q.host()?.to_vec();
-    let mut v0 = state.joint_qd.host()?.to_vec();
-    apply_joint_equalities(model, &mut q0, &mut v0, active_joints)?;
+    let q0 = state.joint_q.host()?.to_vec();
+    let v0 = state.joint_qd.host()?.to_vec();
     let acceleration: Vec<Real> = euler
         .joint_qd
         .host()?

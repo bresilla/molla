@@ -352,6 +352,16 @@ impl FeatherstoneSolver {
         if self.is_gpu() {
             return Err(invalid("articulation activation requires CPU Featherstone"));
         }
+        crate::require_consumable(
+            "FeatherstoneSolver",
+            model,
+            contacts,
+            crate::Consumes {
+                joints: &crate::ALL_JOINT_TYPES,
+                equalities: &[],
+                contacts: true,
+            },
+        )?;
         if !dt.is_finite() || dt <= 0.0 {
             return Err(invalid("step dt must be positive and finite"));
         }

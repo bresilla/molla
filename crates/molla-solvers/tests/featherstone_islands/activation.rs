@@ -391,13 +391,13 @@ fn immovable_contact_does_not_require_matching_activation() {
 }
 
 #[test]
-fn mimic_dependencies_are_closed_and_inactive_coordinates_retained() {
+fn active_stepping_refuses_joint_couplings_by_name() {
     let (mut model, input, control) = fixture_with_mimic(&[3, 4], true);
     let contacts = Contacts::with_capacity(0);
     let mut output = input.clone_host().unwrap();
     let mut solver = FeatherstoneSolver::new_cpu().with_substeps(2);
-    assert!(
-        solver
+    for mask in [[true, false], [false; 2], [true; 2]] {
+        let err = solver
             .step_active_articulations(
                 &model,
                 &input,
@@ -405,39 +405,16 @@ fn mimic_dependencies_are_closed_and_inactive_coordinates_retained() {
                 &contacts,
                 0.01,
                 &mut output,
-                &[true, false]
+                &mask,
             )
-            .is_err()
-    );
-    assert_state(&output, &input);
-    solver
-        .step_active_articulations(
-            &model,
-            &input,
-            &control,
-            &contacts,
-            0.01,
-            &mut output,
-            &[false; 2],
-        )
-        .unwrap();
-    assert_state(&output, &input);
-    let mut expected = input.clone_host().unwrap();
-    solver
-        .step(&model, &input, &control, &contacts, 0.01, &mut expected)
-        .unwrap();
-    solver
-        .step_active_articulations(
-            &model,
-            &input,
-            &control,
-            &contacts,
-            0.01,
-            &mut output,
-            &[true; 2],
-        )
-        .unwrap();
-    assert_state(&output, &expected);
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("FeatherstoneSolver cannot integrate equality row 0 (Joint)"),
+            "{err}"
+        );
+        assert_state(&output, &input);
+    }
     model.equality_enabled.host_mut().unwrap()[0] = 0;
     solver
         .step_active_articulations(
@@ -718,8 +695,7 @@ fn selective_articulation_scaling() {
         let (model, input, control) = fixture(&(0..count).collect::<Vec<_>>());
         let mut output = input.clone_host().unwrap();
         let contacts = Contacts::with_capacity(0);
-        let mut solver = FeatherstoneSolver::new_cpu()
-            .with_stable_motor_feedback(true);
+        let mut solver = FeatherstoneSolver::new_cpu().with_stable_motor_feedback(true);
         let masks: Vec<Vec<_>> = [0, 1, count]
             .into_iter()
             .map(|enabled| (0..count).map(|i| i < enabled).collect())

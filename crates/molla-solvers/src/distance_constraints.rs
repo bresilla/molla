@@ -10,7 +10,7 @@ use crate::{
 use molla_core::{Error, Result};
 use molla_math::{Quat, Real, SpatialVector, Vec3};
 use molla_sim::runtime::{DistanceLimits, JointDesc, JointHandle, RigidScene};
-use molla_sim::{JointType, State};
+use molla_sim::{EqualityType, JointType, State};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -675,6 +675,149 @@ pub(crate) fn scalar_rows_with_prediction(
                 }
             }
         }
+    }
+    coupling_rows(model, input, arts, dt, prediction, rows)
+}
+
+/// An enabled `q_driven = poly(q_driver)` coupling between two enabled one-dof joints.
+struct Coupling {
+    driven: usize,
+    driver: usize,
+    c: [Real; 5],
+}
+
+impl Coupling {
+    fn value(&self, x: Real) -> Real {
+        let c = &self.c;
+        (((c[4] * x + c[3]) * x + c[2]) * x + c[1]) * x + c[0]
+    }
+
+    fn slope(&self, x: Real) -> Real {
+        let c = &self.c;
+        ((4.0 * c[4] * x + 3.0 * c[3]) * x + 2.0 * c[2]) * x + c[1]
+    }
+}
+
+/// The couplings of `model` whose driven joint lies in `arts`, or all with `None`.
+fn couplings(model: &molla_sim::Model, arts: Option<&[usize]>) -> Result<Vec<Coupling>> {
+    if model.equality_count == 0 {
+        return Ok(Vec::new());
+    }
+    let starts = model.articulation_start.host()?;
+    let mut selected = vec![arts.is_none(); model.joint_count];
+    for &art in arts.unwrap_or_default() {
+        selected[starts[art] as usize..starts[art + 1] as usize].fill(true);
+    }
+    let kinds = model.equality_type.host()?;
+    let enabled = model.equality_enabled.host()?;
+    let joints = model.joint_enabled.host()?;
+    let drivers = model.equality_joint_driver.host()?;
+    let driven = model.equality_joint_driven.host()?;
+    let coefficients = model.equality_polycoef.host()?;
+    let offsets = model.joint_dof_offset.host()?;
+    let mut found = Vec::new();
+    for e in 0..model.equality_count {
+        if enabled[e] == 0 || kinds[e] != EqualityType::Joint as u32 {
+            continue;
+        }
+        let (Ok(target), Ok(source)) = (usize::try_from(driven[e]), usize::try_from(drivers[e]))
+        else {
+            continue;
+        };
+        if !selected[target] || joints[target] == 0 || joints[source] == 0 {
+            continue;
+        }
+        if [target, source]
+            .iter()
+            .any(|&joint| offsets[joint + 1] - offsets[joint] != 1)
+        {
+            return Err(Error::Solver("joint couplings need one-dof joints".into()));
+        }
+        let c = &coefficients[5 * e..5 * e + 5];
+        found.push(Coupling {
+            driven: target,
+            driver: source,
+            c: [c[0], c[1], c[2], c[3], c[4]],
+        });
+    }
+    Ok(found)
+}
+
+/// Whether `model` holds an enabled joint coupling.
+pub(crate) fn has_couplings(model: &molla_sim::Model) -> Result<bool> {
+    Ok(!couplings(model, None)?.is_empty())
+}
+
+/// Whether a coupling driven in `arts` has a polynomial of degree two or more.
+pub(crate) fn curved_couplings(model: &molla_sim::Model, arts: &[usize]) -> Result<bool> {
+    Ok(couplings(model, Some(arts))?
+        .iter()
+        .any(|coupling| coupling.c[2..].iter().any(|&c| c != 0.0)))
+}
+
+/// Largest coupling gap, over its scale, left after an Euler step of `dt` at `rates`.
+pub(crate) fn coupling_residual(
+    model: &molla_sim::Model,
+    input: &State,
+    arts: &[usize],
+    rates: &[Real],
+    dt: Real,
+) -> Result<Real> {
+    let coordinates = model.joint_coord_offset.host()?;
+    let offsets = model.joint_dof_offset.host()?;
+    let q = input.joint_q.host()?;
+    let mut residual: Real = 0.0;
+    for coupling in couplings(model, Some(arts))? {
+        let at =
+            |joint: usize| q[coordinates[joint] as usize] + dt * rates[offsets[joint] as usize];
+        let (follower, value) = (at(coupling.driven), coupling.value(at(coupling.driver)));
+        residual = residual.max((follower - value).abs() / (1.0 + follower.abs() + value.abs()));
+    }
+    Ok(residual)
+}
+
+/// Bilateral rows `q_driven = poly(q_driver)` of the couplings driven in `arts`: the driven
+/// rate with coefficient 1 and the driver's with `-poly'`, closing the coordinate gap over
+/// `dt` with the polynomial's curvature along the step the predicted rates take.
+fn coupling_rows(
+    model: &molla_sim::Model,
+    input: &State,
+    arts: &[usize],
+    dt: Real,
+    prediction: Option<&[Real]>,
+    rows: &mut Vec<Row>,
+) -> Result<()> {
+    let coordinates = model.joint_coord_offset.host()?;
+    let offsets = model.joint_dof_offset.host()?;
+    let (q, qd) = (input.joint_q.host()?, input.joint_qd.host()?);
+    for coupling in couplings(model, Some(arts))? {
+        let x = q[coordinates[coupling.driver] as usize];
+        let (dof, driver_dof) = (
+            offsets[coupling.driven] as usize,
+            offsets[coupling.driver] as usize,
+        );
+        let (v, ahead) = (
+            qd[driver_dof],
+            prediction.map_or(qd[driver_dof], |rates| rates[driver_dof]),
+        );
+        let (value, slope) = (coupling.value(x), coupling.slope(x));
+        let follower = q[coordinates[coupling.driven] as usize];
+        let scale = 1.0 + follower.abs() + value.abs();
+        let bend = coupling.value(x + dt * ahead) - value - dt * slope * ahead;
+        rows.push(Row {
+            joint: None,
+            cone: false,
+            rigid: false,
+            bound: DistanceBound::Equality,
+            direction: Vec3::ZERO,
+            ends: Vec::new(),
+            direct: vec![(dof, 1.0), (driver_dof, -slope)],
+            target: equality_gap(value - follower, scale) / dt,
+            rate: qd[dof] - slope * v,
+            feedback: None,
+            velocity_only: false,
+            curvature: -equality_gap(bend, scale),
+        });
     }
     Ok(())
 }

@@ -185,6 +185,30 @@ fn run_featherstone_smoke(model: &Model, label: &str) {
     assert_counts_match(model, &s_a, label);
 }
 
+/// Run the rigid world, which collides on its own, for scenes with joint couplings.
+fn run_rigid_world_smoke(model: &Model, label: &str) {
+    let mut s_a = model.state().expect("state_a");
+    let mut s_b = model.state().expect("state_b");
+    let control = model.control();
+    let contacts = Contacts::with_capacity(0);
+    let mut solver = molla::solvers::rigid_world::RigidWorld::from_model(model).expect("world");
+    for _ in 0..SMOKE_STEPS {
+        Solver::step(
+            &mut solver,
+            model,
+            &s_a,
+            &control,
+            &contacts,
+            SMOKE_DT,
+            &mut s_b,
+        )
+        .expect("rigid world step");
+        std::mem::swap(&mut s_a, &mut s_b);
+    }
+    assert_no_nan_or_escape(&s_a, label);
+    assert_counts_match(model, &s_a, label);
+}
+
 /// Run VBD on CPU with no rigid contacts (VBD collides particles against
 /// the model shapes itself). Soft scenes get fewer substeps (60 = 0.25 s)
 /// since the particle workload is heavier.
@@ -2357,7 +2381,7 @@ fn build_fourbar_smoke() -> Model {
 
 #[test]
 fn scene_39_fourbar_smoke() {
-    run_featherstone_smoke(&build_fourbar_smoke(), "39 FourBar");
+    run_rigid_world_smoke(&build_fourbar_smoke(), "39 FourBar");
 }
 
 // ── Scene 40: DiffBall (kinematic projectile + target — host-driven) ─

@@ -254,21 +254,23 @@ fn geared_pair(polycoef: [Real; 5]) -> (Model, usize, usize) {
     (model, driver, driven)
 }
 
-fn gear_error(solver: &mut dyn Solver, polycoef: [Real; 5]) -> Real {
+/// Largest coupling gap, and largest error of the driven rate against the last substep's
+/// secant of the polynomial, over 1200 steps from a driver at 0.7 rad; a curved gear's
+/// errors are taken over the scale its prediction tolerance is relative to.
+fn gear_error(solver: &mut dyn Solver, polycoef: [Real; 5]) -> (Real, Real) {
     let (model, driver, driven) = geared_pair(polycoef);
-    let poly = |q: Real| polycoef.iter().rev().fold(0.0, |acc, &c| acc * q + c);
-    let slope = |q: Real| {
-        polycoef[1]
-            + 2.0 * polycoef[2] * q
-            + 3.0 * polycoef[3] * q * q
-            + 4.0 * polycoef[4] * q * q * q
-    };
+    let c = polycoef;
+    let poly = |q: Real| c.iter().rev().fold(0.0, |acc, &c| acc * q + c);
+    let slope = |q: Real| c[1] + 2.0 * c[2] * q + 3.0 * c[3] * q * q + 4.0 * c[4] * q * q * q;
+    let bend = |q: Real| 2.0 * c[2] + 6.0 * c[3] * q + 12.0 * c[4] * q * q;
+    let jerk = |q: Real| 6.0 * c[3] + 24.0 * c[4] * q;
+    let h = DT / RIGID_SUBSTEPS as Real;
     let mut s0 = model.state().unwrap();
     let mut s1 = model.state().unwrap();
     s0.joint_q.host_mut().unwrap()[driver] = 0.7;
     let control = model.control();
     let contacts = Contacts::with_capacity(0);
-    let mut worst: Real = 0.0;
+    let (mut gap, mut rate): (Real, Real) = (0.0, 0.0);
     let mut travel: Real = 0.0;
     for _ in 0..1200 {
         solver
@@ -277,32 +279,60 @@ fn gear_error(solver: &mut dyn Solver, polycoef: [Real; 5]) -> Real {
         std::mem::swap(&mut s0, &mut s1);
         let q = s0.joint_q.host().unwrap();
         let qd = s0.joint_qd.host().unwrap();
-        worst = worst
-            .max((q[driven] - poly(q[driver])).abs())
-            .max((qd[driven] - slope(q[driver]) * qd[driver]).abs());
+        let (x, lag) = (q[driver], h * qd[driver]);
+        let scale = if c[2..].iter().all(|&c| c == 0.0) {
+            1.0
+        } else {
+            1.0 + q[driven].abs() + poly(x).abs()
+        };
+        let rest = bend(x) / 2.0 * lag * lag - jerk(x) / 6.0 * lag.powi(3) + c[4] * lag.powi(4);
+        gap = gap.max((q[driven] - poly(x)).abs() / scale);
+        rate = rate.max((qd[driven] - slope(x) * qd[driver] + rest / h).abs() / scale);
         travel = travel.max((q[driver] - 0.7).abs());
     }
     assert!(travel > 0.5, "driver did not swing: {travel}");
-    worst
+    (gap, rate)
 }
 
+/// Plain Featherstone refuses a gear by name; the rigid world closes it each substep, the
+/// driven rate being the secant the Euler step of its coordinate takes.
 #[test]
-fn joint_equality_gear_is_exact_under_featherstone_and_rigid_world() {
+fn joint_equality_gear_is_exact_under_the_rigid_world() {
+    let h = DT / RIGID_SUBSTEPS as Real;
     for polycoef in [[0.0, -2.0, 0.0, 0.0, 0.0], [0.1, 0.5, 0.3, 0.0, 0.0]] {
-        let mut featherstone = FeatherstoneSolver::new_cpu().with_substeps(8);
-        let error = gear_error(&mut featherstone, polycoef);
-        eprintln!("featherstone gear error {error:e} for {polycoef:?}");
-        assert!(
-            error < 1e-12,
-            "featherstone gear error {error:e} for {polycoef:?}"
-        );
         let (model, _, _) = geared_pair(polycoef);
-        let mut world = RigidWorld::from_model(&model).unwrap();
-        let error = gear_error(&mut world, polycoef);
-        eprintln!("rigid world gear error {error:e} for {polycoef:?}");
+        let mut s1 = model.state().unwrap();
+        let err = FeatherstoneSolver::new_cpu()
+            .step(
+                &model,
+                &model.state().unwrap(),
+                &model.control(),
+                &Contacts::with_capacity(0),
+                DT,
+                &mut s1,
+            )
+            .unwrap_err();
         assert!(
-            error < 1e-12,
-            "rigid world gear error {error:e} for {polycoef:?}"
+            err.to_string()
+                .contains("FeatherstoneSolver cannot integrate equality row 0 (Joint)"),
+            "{err}"
+        );
+        let mut world = RigidWorld::from_model(&model).unwrap();
+        let (gap, rate) = gear_error(&mut world, polycoef);
+        eprintln!("rigid world gear gap {gap:e}, rate error {rate:e} for {polycoef:?}");
+        // Each end of a substep closes to the prediction tolerance; a linear gear has no secant.
+        let rate_bound = if polycoef[2..].iter().all(|&c| c == 0.0) {
+            1e-12
+        } else {
+            2e-12 / h
+        };
+        assert!(
+            gap <= 1e-12,
+            "rigid world gear gap {gap:e} for {polycoef:?}"
+        );
+        assert!(
+            rate <= rate_bound,
+            "rigid world gear rate error {rate:e} over {rate_bound:e} for {polycoef:?}"
         );
     }
 }
