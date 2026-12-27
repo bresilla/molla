@@ -132,6 +132,18 @@ the grains gain. Proxies are not held inside the domain box, so a vehicle can
 drive in over ground that only the rigid world knows. The `sand_drift` and
 `mud_stuck` examples drive whole cars this way.
 
+`mud_stuck` compares the torque the clay puts on the spinning rear wheels with
+two estimates. Slow wheels are taken as the drum a shear vane cuts out: the
+strength of the clay over the buried tread and sides. At full gas the torque
+that brings the mud between the lugs to the speed of the rim is added, density
+times tread width times lug height times speed squared times radius. That only
+a layer as high as the lugs is carried along is an assumption.
+Both estimates hold for a wheel pressed into clay all round. The slow one is a
+check, within 35 %. At full gas the wheels turn in the hollow they have cut, so
+that value is reported without a limit, as is the mass of mud thrown back, for
+which there is no measurement to compare with. The strength of the clay, 5 kPa,
+is chosen, not measured.
+
 ## Wheel on medium sand against Agarwal et al. 2019
 
 `make test-granular-agarwal` drives wheel C of Agarwal, Senatore, Zhang,
@@ -274,6 +286,20 @@ change in pull. The finer grid builds a bow wave 1.5 to 2.2 times higher ahead
 of the wheel. The time step, the end wall, the slab width, the elastic
 stiffness, a whole-cell contact offset and the number of grains per cell
 each move pull by 1.5 N or less.
+
+How deep a body sinks depends on the cell size as long as the cells are coarse
+against it. A locked wheel 0.6 m across and 0.24 m wide that carries 150 kg on
+a 0.32 m bed of `dry_sand()` comes to rest at
+
+| cell | sinkage | cells across the tread |
+|---|---|---|
+| 5 cm | 110 mm | 4.8 |
+| 3.5 cm | 78 mm | 6.9 |
+| 2.5 cm | 78 mm | 9.6 |
+
+so the wheel needs about seven cells across its tread. In these runs a wheel
+held by its brake sinks like a locked one, and both stand still after about
+three seconds. A measured sinkage has not been compared with these.
 
 Errors grow with load. An earlier plane-strain lane, with the friction angle
 fitted on the slab to 21.75 deg, ran all nine slips at four loads. Mean
