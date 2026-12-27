@@ -380,6 +380,6 @@ fn epa_manifold(i: u32) {
         let towards = unit_or_zero(world_xf_of(pair_b[i]).position.xyz - centre_a);
         let start = select(towards, vec3<f32>(0.0, 1.0, 0.0), all(towards == vec3<f32>(0.0)));
         write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_NONE);
-        convex_manifold(i, start, centre_a, pair_skin(i));
+        convex_manifold(i, box_start(pair_a[i], pair_b[i], start, centre_a), centre_a, pair_skin(i));
     }
 }

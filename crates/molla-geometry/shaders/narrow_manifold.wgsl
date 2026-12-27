@@ -1,6 +1,7 @@
 // Device contact manifolds: supporting features of both cores clipped
 // against each other along a separating face normal when one qualifies,
-// the witness added where `feature_contacts` allows, and the result
+// the witness added where `feature_contacts` allows, or the edge contact
+// of a feature edge pair that separates the pair better, and the result
 // reduced to at most four points. Mirrors `manifold.rs`.
 
 const MANIFOLD_POINTS: u32 = 4u;
@@ -16,6 +17,9 @@ const FACE_TIE: f32 = 1e-3;
 // Depth, as a fraction of the pair's size, that a face axis must save over
 // the current normal to replace it.
 const FACE_PASS: f32 = 1e-5;
+// Sine between two edges below which their cross product gives way to the
+// offset between them as their separating axis.
+const EDGE_CROSS_FLOOR: f32 = 1e-5;
 
 @group(2) @binding(1) var<storage, read_write> manifold_points: array<f32>;
 @group(2) @binding(2) var<storage, read_write> manifold_counts: array<atomic<u32>>;
@@ -755,19 +759,193 @@ fn face_pass(ca: Core, cb: Core, start: vec3<f32>) -> vec3<f32> {
     return best;
 }
 
-// Of the supporting faces of A along `n` and of B against it, the one that
-// separates the pair best, A's unless B's is better by FACE_TIE of the
-// smaller shape: its normal when it separates the pair as well as `n` within
-// that margin, otherwise `n`.
-fn separating_face(sa: u32, sb: u32, ca: Core, cb: Core, ra: f32, rb: f32, n: vec3<f32>, origin: vec3<f32>,
+// The start normal of a pair whose EPA result is missing: for two boxes,
+// `start` or the face normal or edge-pair axis along which they overlap
+// least, a face winning ties; `start` for any other pair.
+fn box_start(sa: u32, sb: u32, start: vec3<f32>, origin: vec3<f32>) -> vec3<f32> {
+    let scale = max(core_extent(shape_geom_kind[sa], shape_geom_data[sa].xyz),
+        core_extent(shape_geom_kind[sb], shape_geom_data[sb].xyz));
+    if (!(scale > 0.0) || scale > 3.4028234e38) { return start; }
+    let ca = framed_core(sa, origin, scale);
+    let cb = framed_core(sb, origin, scale);
+    if (ca.kind != KIND_BOX || cb.kind != KIND_BOX) { return start; }
+    var best = face_pass(ca, cb, start);
+    var least = core_depth(ca, cb, best);
+    for (var k = 0u; k < 9u; k += 1u) {
+        var edge_a = vec3<f32>(0.0);
+        var edge_b = vec3<f32>(0.0);
+        edge_a[k / 3u] = 1.0;
+        edge_b[k % 3u] = 1.0;
+        let across = cross(quat_rotate(ca.rotation, edge_a), quat_rotate(cb.rotation, edge_b));
+        if (length(across) <= EDGE_CROSS_FLOOR) { continue; }
+        for (var side = 0u; side < 2u; side += 1u) {
+            let axis = normalize(across) * select(1.0, -1.0, side == 1u);
+            let depth = core_depth(ca, cb, axis);
+            if (depth < least - FACE_PASS) {
+                best = axis;
+                least = depth;
+            }
+        }
+    }
+    return best;
+}
+
+// An edge of A and an edge of B with the unit axis between them, from A
+// toward B, and the pair's separation along it; `found` is false for none.
+struct EdgeAxis { normal: vec3<f32>, separation: f32, a0: vec3<f32>, a1: vec3<f32>, b0: vec3<f32>,
+    b1: vec3<f32>, found: bool }
+
+// Unit axis across edges `a0 a1` and `b0 b1`: their cross product without
+// its part along the edges' mean direction, or, when the sine between them
+// is below EDGE_CROSS_FLOOR, the offset between their closest points
+// without its part along edge a. Zero when that vanishes.
+fn edge_axis(a0: vec3<f32>, a1: vec3<f32>, b0: vec3<f32>, b1: vec3<f32>) -> vec3<f32> {
+    let da = unit_or_zero(a1 - a0);
+    let db = unit_or_zero(b1 - b0);
+    if (all(da == vec3<f32>(0.0)) || all(db == vec3<f32>(0.0))) { return vec3<f32>(0.0); }
+    let c = cross(da, db);
+    if (length(c) > EDGE_CROSS_FLOOR) {
+        let mean = unit_or_zero(da + db * select(-1.0, 1.0, dot(da, db) >= 0.0));
+        return unit_or_zero(c - mean * dot(c, mean));
+    }
+    let q = capsule_closest(a0, a1, b0, b1);
+    let offset = q.b - q.a;
+    return unit_or_zero(offset - da * dot(offset, da));
+}
+
+// Farthest reach of feature `f` along `m`.
+fn feature_reach(f: Feature, m: vec3<f32>) -> f32 {
+    var g = f;
+    var reach = -3.4028234e38;
+    for (var k = 0u; k < g.count; k += 1u) {
+        reach = max(reach, dot(g.p[k], m));
+    }
+    return reach;
+}
+
+// The edge pair of features `fa` of A and `fb` of B whose axis, in the
+// orientation that separates better, separates the framed cores best and
+// better than `least`, among the pairs whose edges lie within `tolerance`
+// of the cores' supports along that axis. Only box faces reach here, four
+// edges each.
+fn edge_bound(fa: Feature, fb: Feature, ca: Core, cb: Core, ra: f32, rb: f32, least: f32,
+    tolerance: f32) -> EdgeAxis {
+    var best: EdgeAxis;
+    best.found = false;
+    best.separation = least;
+    var ga = fa;
+    var gb = fb;
+    for (var i = 0u; i < ga.count; i += 1u) {
+        let a0 = ga.p[i];
+        let a1 = ga.p[(i + 1u) % ga.count];
+        for (var j = 0u; j < gb.count; j += 1u) {
+            let b0 = gb.p[j];
+            let b1 = gb.p[(j + 1u) % gb.count];
+            let axis = edge_axis(a0, a1, b0, b1);
+            if (all(axis == vec3<f32>(0.0))) { continue; }
+            let q = capsule_closest(a0, a1, b0, b1);
+            for (var k = 0u; k < 2u; k += 1u) {
+                let normal = axis * select(1.0, -1.0, k == 1u);
+                let gap = dot(q.b - q.a, normal);
+                let beyond = max(feature_reach(fa, normal) - dot(q.a, normal),
+                    dot(q.b, normal) + feature_reach(fb, -normal));
+                if (gap - ra - rb <= best.separation || beyond > tolerance) { continue; }
+                let core_sep = -core_depth(ca, cb, normal);
+                let separation = core_sep - ra - rb;
+                if (gap - core_sep > tolerance || separation <= best.separation) { continue; }
+                best = EdgeAxis(normal, separation, a0, a1, b0, b1, true);
+            }
+        }
+    }
+    return best;
+}
+
+// Distance along unit `m` from `p` to where the line through it enters the
+// box core `c`, negative when `p` lies inside; 3.4e38 when it misses.
+fn box_entry(c: Core, p: vec3<f32>, m: vec3<f32>) -> f32 {
+    var local_p = quat_rotate(quat_conj(c.rotation), p - c.position);
+    var local_m = quat_rotate(quat_conj(c.rotation), m);
+    var size = c.data;
+    var enter = -3.4028234e38;
+    var leave = 3.4028234e38;
+    for (var k = 0u; k < 3u; k += 1u) {
+        if (local_m[k] == 0.0) {
+            if (abs(local_p[k]) > size[k]) { return 3.4028234e38; }
+            continue;
+        }
+        let t0 = (-size[k] - local_p[k]) / local_m[k];
+        let t1 = (size[k] - local_p[k]) / local_m[k];
+        enter = max(enter, min(t0, t1));
+        leave = min(leave, max(t0, t1));
+    }
+    if (enter > leave) { return 3.4028234e38; }
+    return enter;
+}
+
+// Contact of an edge pair of two box cores along its axis: the closest
+// points of the edges at the pair's separation, and at each end of the
+// edges' overlap the vertex of the edge ending there with its gap to the
+// other box along the axis.
+fn edge_contacts(e: EdgeAxis, ca: Core, cb: Core, max_dist: f32) {
+    let n = e.normal;
+    let q = capsule_closest(e.a0, e.a1, e.b0, e.b1);
+    if (e.separation <= max_dist) { push_contact(q.a, n, e.separation); }
+    let length_a = length(e.a1 - e.a0);
+    let axis = (e.a1 - e.a0) / length_a;
+    var b_low = e.b0;
+    var b_high = e.b1;
+    if (dot(e.b0 - e.a0, axis) > dot(e.b1 - e.a0, axis)) {
+        b_low = e.b1;
+        b_high = e.b0;
+    }
+    let low = dot(b_low - e.a0, axis);
+    let high = dot(b_high - e.a0, axis);
+    if (!(min(high, length_a) > max(low, 0.0))) { return; }
+    for (var k = 0u; k < 2u; k += 1u) {
+        let vertex_a = select(e.a0, e.a1, k == 1u);
+        let vertex_b = select(b_low, b_high, k == 1u);
+        let on_a = select(low <= 0.0, high >= length_a, k == 1u);
+        var point_a = vertex_a;
+        var gap = box_entry(cb, vertex_a, n);
+        if (!on_a) {
+            gap = box_entry(ca, vertex_b, -n);
+            point_a = vertex_b - n * gap;
+        }
+        if (gap < 3.4028234e38) {
+            let separation = max(gap, e.separation);
+            if (separation <= max_dist) { push_contact(point_a, n, separation); }
+        }
+    }
+}
+
+// Set by `separating_axis`: whether the pair's separation is bounded, the
+// bound, and the edge pair that gives the normal when one does.
+var<private> bounded: bool;
+var<private> bound_sep: f32;
+var<private> edge_won: bool;
+var<private> won_edge: EdgeAxis;
+
+// The axis a box pair's manifold is taken along, from the supporting
+// features of A along `n` and of B against it. Each face normal and
+// edge-pair axis of the features bounds the separation from below; the
+// bound is the largest of them and `n`'s. The face, A's unless B's is better
+// by FACE_TIE of the smaller shape, gives the normal when it reaches the
+// bound within that margin; else an edge pair that beats `n` by more than
+// the margin gives an edge contact; else `n` stays. Edge pairs count only
+// when their edges lie on the cores' supports along their axis, within the
+// margin. Other pairs keep `n` unbounded.
+fn separating_axis(sa: u32, sb: u32, ca: Core, cb: Core, ra: f32, rb: f32, n: vec3<f32>, origin: vec3<f32>,
     scale: f32) -> vec3<f32> {
+    bounded = false;
+    edge_won = false;
     let fa = framed_feature(sa, n, origin, scale);
     let fb = framed_feature(sb, -n, origin, scale);
     if (fa.count < 3u || fb.count < 3u) { return n; }
+    let witness = -core_depth(ca, cb, n) - ra - rb;
     let face_a = polygon_normal(fa, n);
     let face_b = -polygon_normal(fb, -n);
-    let sep_a = -core_depth(ca, cb, face_a);
-    let sep_b = -core_depth(ca, cb, face_b);
+    let sep_a = -core_depth(ca, cb, face_a) - ra - rb;
+    let sep_b = -core_depth(ca, cb, face_b) - ra - rb;
     let tolerance = FACE_TIE * min(core_span(ca) + 2.0 * ra, core_span(cb) + 2.0 * rb);
     var face = face_a;
     var separation = sep_a;
@@ -775,8 +953,16 @@ fn separating_face(sa: u32, sb: u32, ca: Core, cb: Core, ra: f32, rb: f32, n: ve
         face = face_b;
         separation = sep_b;
     }
-    if (separation < -core_depth(ca, cb, n) - tolerance) { return n; }
-    return face;
+    let edge = edge_bound(fa, fb, ca, cb, ra, rb, max(witness, separation), tolerance);
+    bounded = true;
+    bound_sep = max(witness, max(separation, edge.separation));
+    if (separation >= bound_sep - tolerance) { return face; }
+    if (edge.found && edge.separation > witness + tolerance) {
+        edge_won = true;
+        won_edge = edge;
+        return edge.normal;
+    }
+    return n;
 }
 
 // Manifold of an overlapping convex pair from its EPA contact: `start`
@@ -805,17 +991,17 @@ fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, skin: vec2<f32>
         normal = refine_normal(ca, cb, normal, -normal * ra);
         witness = refined_witness + normal * ra;
     }
-    var lifted = false;
-    var depth = 0.0;
+    bounded = false;
+    edge_won = false;
     if (!curved) {
-        let before = normal;
-        normal = separating_face(sa, sb, ca, cb, ra, rb, normal, point_a, scale);
-        lifted = any(normal != before);
-        depth = -core_depth(ca, cb, before) - ra - rb;
+        normal = separating_axis(sa, sb, ca, cb, ra, rb, normal, point_a, scale);
     }
     let separation = -core_depth(ca, cb, normal) - ra - rb;
     raw_count = 0u;
-    if (separation <= skin.y / scale) {
+    if (edge_won) {
+        edge_contacts(won_edge, ca, cb, skin.y / scale);
+        reduce_contacts();
+    } else if (separation <= skin.y / scale) {
         let fa = framed_feature(sa, normal, point_a, scale);
         let fb = framed_feature(sb, -normal, point_a, scale);
         if (fa.count == 1u) {
@@ -825,7 +1011,7 @@ fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, skin: vec2<f32>
         }
         feature_contacts(fa, fb, ca, cb, normal, ra, rb, skin.y / scale, witness, separation, curved,
             core_point(ca, normal), core_point(cb, -normal));
-        if (lifted) { lift_contacts(depth, skin.y / scale); }
+        if (bounded) { lift_contacts(bound_sep, skin.y / scale); }
         reduce_contacts();
     }
     emit_contacts(i, false, skin.x, point_a, vec3<f32>(0.0), scale);
