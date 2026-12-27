@@ -6,7 +6,9 @@
 
 use molla_compute::Engine;
 use molla_granular::ground::{GivenGround, GivenSurface, GroundLayer, LivingConfig, LivingGround};
-use molla_granular::{BodyId, DrivenWheel, GranularConfig, GranularMaterial, MaterialId};
+use molla_granular::{
+    BodyId, DrivenWheel, GranularConfig, GranularMaterial, MaterialId, Variation,
+};
 
 const CELL: f32 = 0.02;
 const DEPTH: u32 = 20;
@@ -20,6 +22,16 @@ fn engine() -> Engine {
 }
 
 fn ground(engine: &Engine, half: [f32; 2], seed: u32, always: bool) -> LivingGround {
+    ground_of(engine, half, seed, always, GranularMaterial::dry_sand())
+}
+
+fn ground_of(
+    engine: &Engine,
+    half: [f32; 2],
+    seed: u32,
+    always: bool,
+    material: GranularMaterial,
+) -> LivingGround {
     let bottom = -(DEPTH as f32) * 0.5 * CELL - 4.0 * CELL;
     let mut cfg = GranularConfig::new([-half[0], bottom, -half[1]], [half[0], 0.5, half[1]]);
     cfg.cell_size = CELL;
@@ -42,7 +54,7 @@ fn ground(engine: &Engine, half: [f32; 2], seed: u32, always: bool) -> LivingGro
         living.wake_margin = 25.0 * CELL;
         living.rest_time = f32::INFINITY;
     }
-    LivingGround::new(engine, cfg, living, &[GranularMaterial::dry_sand()]).unwrap()
+    LivingGround::new(engine, cfg, living, &[material]).unwrap()
 }
 
 struct Track {
@@ -220,7 +232,11 @@ fn a_larger_world_costs_no_time_and_no_memory() {
 fn grains_leave_and_return_with_their_state() {
     use molla_granular::ground::{GrainHost, HeldGround, Owners, TileKey};
     let engine = engine();
-    let mut g = ground(&engine, [1.28, 0.64], 1, false);
+    let varied = GranularMaterial {
+        variation: Some(Variation::natural(6)),
+        ..GranularMaterial::dry_sand()
+    };
+    let mut g = ground_of(&engine, [1.28, 0.64], 1, false, varied);
     let id = {
         let wheel = DrivenWheel {
             radius: RADIUS,
@@ -239,6 +255,7 @@ fn grains_leave_and_return_with_their_state() {
     }
     assert!(g.world().body_load(id).unwrap().force[1] > 0.0);
     let before = g.world().read_grain_states().unwrap();
+    assert!(before.iter().all(|p| p.variation != 0 && p.material == 0));
     let awake: Vec<TileKey> = g.living().awake().collect();
     let owners = Owners {
         side: g.living().config().ground.side(),
