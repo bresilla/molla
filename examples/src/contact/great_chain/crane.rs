@@ -2,26 +2,32 @@
 //! hook lifts a weight, and a fixed stop tips the hook at the top so that the weight falls.
 
 use crate::harness::prelude::*;
+use crate::harness::rigid::{Part, Solid};
+use crate::render::draw::Camera;
 use molla_electric::{
     Battery, Cell, DriveState, ElectricDrive, FluxMap, Inverter, Iron, Motor, MotorHeat,
 };
 use molla_geometry::raycast_cpu::CpuRaycaster;
 use molla_sensors::{LightEnvironment, LightSensors, LightSource, LightSpec, RigidRays};
-use molla_sim::MassProperties;
 use molla_sim::joint_control::JointAxis;
-use molla_sim::runtime::{BodyDesc, ColliderDesc, ColliderHandle};
+use molla_sim::runtime::{ColliderDesc, ColliderHandle};
 use molla_solvers::coupling::{add_wrench, body_state};
 
 pub const SPEC: Spec = Spec {
     name: "chain_crane",
     about: "A car breaks a light beam. The crane lifts the weight and lets it go at the top.",
     look_for: "the relay closes when the car covers the light sensor; at the top the tail of the hook runs against the fixed stop, the hook tips and the weight falls back onto the beam; the empty hook then opens the switch and the motor stops.",
-    view: View::Fixed(camera([-0.80, 0.88, 0.0], 4.1, 0.32, 0.10)),
+    view: View::Fixed(WIDE),
     seconds: 9.0,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
+
+/// Views of the whole stage, of the hook at the top, and of the fall.
+const WIDE: Camera = camera([-0.85, 0.80, 0.0], 3.3, 0.32, 0.10);
+const HOOK: Camera = camera([-0.02, 1.36, 0.0], 1.35, 0.32, 0.06);
+const DROP: Camera = camera([-0.10, 0.80, 0.0], 2.5, 0.32, 0.10);
 
 const DT: f64 = 1.0 / 300.0;
 const G: f64 = 9.81;
@@ -52,15 +58,15 @@ const ALUMINIUM: f64 = 2700.0;
 /// Counterweight of the tail: a steel ball on the other side, this far under the end of the rope.
 const BALANCE: f64 = 0.018;
 const BALANCE_UNDER: f64 = 0.03;
-/// Rails that guide the weight: radius, room beside the weight, place across the row, and how high
-/// over the place it stands on they begin and end.
+/// Rails that guide the weight, two at each of its corners: radius, room beside the weight, place
+/// along the face, and how high over the place it stands on they begin and end.
 const RAIL: f64 = 0.004;
 const PLAY: f64 = 0.002;
 const RAIL_AT: f64 = 0.034;
 const RAILS: [f64; 2] = [0.065, 1.02];
 const SLIDING: f64 = 0.05;
 /// Room between seat and bar while the weight stands (m).
-const LOOSE: f64 = 0.002;
+const LOOSE: f64 = 0.004;
 /// The stop is this far out from the rope.
 const STOP_AT: f64 = 0.09;
 /// How far the hook rises until its tail meets the stop, and from there until it opens the switch.
@@ -215,57 +221,38 @@ fn hook_parts() -> [(Transform, Vec3); 4] {
     ]
 }
 
-/// Middle of the counterweight from the end of the rope: there the empty hook hangs upright.
-fn balance() -> Vec3 {
-    let turning: f64 = hook_parts()
-        .iter()
-        .map(|(pose, half)| pose.position.x * steel(*half))
-        .sum();
-    Vec3::new(-turning / ball_mass(), -BALANCE_UNDER, 0.0)
-}
-
-fn steel(half: Vec3) -> f64 {
-    STEEL * 8.0 * half.x * half.y * half.z
-}
-
-fn ball_mass() -> f64 {
-    STEEL * 4.0 / 3.0 * std::f64::consts::PI * BALANCE.powi(3)
-}
-
-/// Mass, centre of mass and inertia of the hook with its counterweight.
-fn hook_weight() -> MassProperties {
-    let mut parts: Vec<(Vec3, f64, Mat3)> = hook_parts()
+/// Everything the hook weighs. The counterweight is the last part and sits where the empty hook
+/// hangs upright.
+fn hook_solids() -> Vec<Part> {
+    let part = |pose: Transform, solid: Solid| Part {
+        pose,
+        solid,
+        mass: STEEL * solid.volume(),
+    };
+    let mut parts: Vec<Part> = hook_parts()
         .into_iter()
-        .map(|(pose, half)| {
-            let mass = steel(half);
-            let turn = Mat3::from_quat(pose.rotation);
-            let own = Mat3::from_diagonal(rigid::box_inertia(mass, half));
-            (pose.position, mass, turn * own * turn.transpose())
-        })
+        .map(|(pose, half)| part(pose, Solid::Box(half)))
         .collect();
-    let own = Mat3::from_diagonal(rigid::ball_inertia(ball_mass(), BALANCE));
-    parts.push((balance(), ball_mass(), own));
-    let mass: f64 = parts.iter().map(|p| p.1).sum();
-    let local_com = parts.iter().map(|p| p.0 * p.1).sum::<Vec3>() / mass;
-    let mut inertia = Mat3::ZERO;
-    for (at, m, own) in parts {
-        let r = at - local_com;
-        let away = Mat3::from_diagonal(Vec3::splat(r.length_squared()))
-            - Mat3::from_cols(r * r.x, r * r.y, r * r.z);
-        inertia += own + away * m;
-    }
-    MassProperties {
-        mass,
-        local_com,
-        inertia,
-    }
+    let turning: f64 = parts.iter().map(|p| p.mass * p.pose.position.x).sum();
+    let ball = Solid::Ball(BALANCE);
+    let beside = -turning / (STEEL * ball.volume());
+    parts.push(part(put(Vec3::new(beside, -BALANCE_UNDER, 0.0)), ball));
+    parts
 }
 
-/// Lower and upper end of the four rails around the weight that stands on `at`.
-fn rails(at: Vec3) -> [[Vec3; 2]; 4] {
+/// Middle of the counterweight from the end of the rope.
+fn balance() -> Vec3 {
+    hook_solids().last().map_or(Vec3::ZERO, |p| p.pose.position)
+}
+
+/// Lower and upper ends of the rails around the weight that stands on `at`: of each corner the one
+/// at the side of the weight, then the one before or behind it.
+fn rails(at: Vec3) -> [[[Vec3; 2]; 2]; 4] {
     let beside = WEIGHT_HALF + PLAY + RAIL;
-    [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)]
-        .map(|(x, z)| RAILS.map(|up| at + Vec3::new(x * beside, up, z * RAIL_AT)))
+    [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)].map(|(x, z)| {
+        [(beside, RAIL_AT), (RAIL_AT, beside)]
+            .map(|(a, b)| RAILS.map(|up| at + Vec3::new(x * a, up, z * b)))
+    })
 }
 
 const STOP: Vec3 = Vec3::new(0.012, 0.02, 0.03);
@@ -308,12 +295,8 @@ impl Crane {
         let bar = world.scene.insert_collider(desc)?;
 
         let end = top_of_lift(at) - Vec3::Y * LIFT;
-        let hook_mass = hook_weight();
-        let hook = world.scene.insert_body(BodyDesc {
-            params: molla_sim::BodyParams::new().with_pose(put(end)),
-            additional_mass: Some(hook_mass),
-            ..Default::default()
-        })?;
+        let solids = hook_solids();
+        let hook = rigid::body_of(world, put(end), &solids)?;
 
         let mut parts = Vec::new();
         for (pose, half) in hook_parts() {
@@ -324,7 +307,7 @@ impl Crane {
         desc.pose = put(balance());
         desc.friction = FRICTION;
         world.scene.insert_collider(desc)?;
-        for [low, high] in rails(at) {
+        for [low, high] in rails(at).into_iter().flatten() {
             let mut desc = ColliderDesc::new(ColliderGeometry::Capsule {
                 radius: RAIL,
                 half_height: 0.5 * (high - low).length(),
@@ -336,7 +319,7 @@ impl Crane {
 
         let [stop, hinge, contact] = fittings(at);
         let stop = block(world, None, put(stop), STOP)?;
-        let mass = ALUMINIUM * 8.0 * LEVER.x * LEVER.y * LEVER.z;
+        let mass = ALUMINIUM * Solid::Box(LEVER).volume();
         let lever = rigid::body(
             world,
             put(hinge + Vec3::X * LEVER.x),
@@ -372,7 +355,7 @@ impl Crane {
             drive,
             power,
             drum: [0.0; 2],
-            empty: hook_mass.mass * G,
+            empty: rigid::weigh(&solids).mass * G,
             pull: 0.0,
             reserve: [f64::INFINITY; 2],
             time: 0.0,
@@ -545,7 +528,7 @@ impl Crane {
         let live = if self.relay {
             palette::LIME
         } else {
-            palette::AMBER
+            palette::GRAPHITE
         };
         let mast = Vec3::new(self.at.x + DRUM[0] - 0.03, 0.0, self.at.z - 0.13);
         self.draw_frame(canvas, mast, live);
@@ -589,10 +572,13 @@ impl Crane {
         );
         let brace = [mast.with_y(jib - 0.28), mast.with_y(jib) + Vec3::X * 0.28];
         canvas.capsule(brace[0], brace[1], 0.014, palette::AMBER);
-        for [low, high] in rails(self.at) {
-            canvas.capsule(low, high, RAIL, palette::TEAL);
-            for end in [low, high] {
+        for [side, face] in rails(self.at) {
+            for [low, high] in [side, face] {
+                canvas.capsule(low, high, RAIL, palette::TEAL);
+            }
+            for (end, other) in side.into_iter().zip(face) {
                 let back = end.with_z(mast.z);
+                canvas.cylinder(other, end, 0.004, palette::TEAL);
                 canvas.cylinder(end, back, 0.004, palette::TEAL);
                 canvas.cylinder(back, back.with_x(mast.x), 0.006, palette::TEAL);
             }
@@ -760,6 +746,19 @@ impl Alone {
     }
 }
 
+/// Camera `a` moved towards `b` by the eased share `s`.
+fn blend(a: Camera, b: Camera, s: f64) -> Camera {
+    let s = s.clamp(0.0, 1.0);
+    let s = s * s * (3.0 - 2.0 * s);
+    let mix = |x: f64, y: f64| x + (y - x) * s;
+    Camera {
+        yaw: mix(a.yaw, b.yaw),
+        pitch: mix(a.pitch, b.pitch),
+        distance: mix(a.distance, b.distance),
+        target: a.target.lerp(b.target, s),
+    }
+}
+
 impl Scene for Alone {
     fn step(&mut self, dt: f64) -> Result<()> {
         for _ in 0..(dt / DT).round() as usize {
@@ -770,6 +769,11 @@ impl Scene for Alone {
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::ROBOT);
+        let crane = &self.crane;
+        canvas.camera = Some(match crane.events.dropped {
+            Some(at) => blend(HOOK, DROP, (crane.time - at - 0.1) / 0.5),
+            None => blend(WIDE, HOOK, crane.risen(&self.world) / (0.95 * LIFT)),
+        });
         self.crane.draw(&self.world, canvas);
         canvas.cuboid(put(STAND - Vec3::Y * PLANK.y), PLANK, palette::BRICK);
         for x in [-0.22, 0.22] {
@@ -801,10 +805,9 @@ impl Scene for Alone {
             100.0 * self.crane.seen,
             self.crane.pull
         ));
-        canvas.text(format!(
-            "energy of the fall {} J",
-            reading(e.landed.map(|_| self.blow()), 5, 1)
-        ));
+        if e.landed.is_some() {
+            canvas.text(format!("energy of the fall {:.1} J", self.blow()));
+        }
     }
 
     fn sample(&self) -> Result<Sample> {
