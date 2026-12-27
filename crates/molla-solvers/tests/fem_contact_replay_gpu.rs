@@ -13,6 +13,12 @@ use molla_solvers::soft_rigid_contact::{SoftRigidContact, SoftRigidContactConfig
 use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
 
+#[path = "common/fem_rotor.rs"]
+mod fem_rotor;
+#[path = "common/gpu_readback.rs"]
+#[allow(dead_code)]
+mod readback;
+
 fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
     struct WakeThread(std::thread::Thread);
     impl std::task::Wake for WakeThread {
@@ -189,19 +195,19 @@ fn separated_static_layers_cover_overlap_depth_and_wide_supports() {
 }
 
 #[test]
-#[ignore = "requires MOLLA_CONTACT_FIXTURE and a real GPU through make test-gpu"]
+#[ignore = "requires a real GPU through make test-gpu"]
 fn captured_contact_preparation_completes() {
     replay(false, 1);
 }
 
 #[test]
-#[ignore = "requires MOLLA_CONTACT_FIXTURE and GPU timestamp queries through make test-gpu"]
+#[ignore = "requires a real GPU with timestamp queries through make test-gpu"]
 fn captured_full_contact_profile_preserves_solver_outputs() {
     replay(true, 12);
 }
 
 #[test]
-#[ignore = "requires MOLLA_CONTACT_FIXTURE and GPU timestamp queries through make test-gpu"]
+#[ignore = "requires a real GPU with timestamp queries through make test-gpu"]
 fn captured_single_sweep_profile_preserves_solver_outputs() {
     replay(true, 1);
 }
@@ -264,27 +270,76 @@ fn cooperative_contact_checks_workgroup_limits_and_dimensions() {
     }
 }
 
-fn replay(profile: bool, iterations: u32) {
-    let path = std::path::PathBuf::from(
-        std::env::var_os("MOLLA_CONTACT_FIXTURE").expect("MOLLA_CONTACT_FIXTURE"),
-    );
-    let names = [
-        "positions",
-        "velocities",
-        "inverse_mass",
-        "contacts",
-        "body_poses",
-        "body_com",
-        "jacobians",
-        "mass_matrix",
-        "rigid_velocities",
-        "body_velocities",
-    ];
-    let inputs: Vec<_> = names
-        .iter()
-        .map(|name| std::fs::read(path.join(format!("{name}.bin"))).unwrap())
+/// Inputs of the first contact solve of a falling tetrahedron between the ground and a slab
+/// carried by the rotor, recorded by the solver's own contact snapshot.
+fn recorded_inputs() -> Vec<Vec<u8>> {
+    let engine = std::sync::Arc::new(Engine::new_gpu().unwrap());
+    let mut scene = fem_rotor::scene();
+    scene
+        .soft_state
+        .particle_qd
+        .host_mut()
+        .unwrap()
+        .fill(Vec3::NEG_Y * 0.01);
+    for body in [u32::MAX, 0] {
+        scene
+            .shapes
+            .push(molla_solvers::fem_rigid_gpu::SoftRigidShapeGpu {
+                position: [0.0, -0.1, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                data: [10.0, 0.1, 10.0, 0.85],
+                ids: [1, body, 0, 0],
+            });
+    }
+    let config = fem_rotor::config();
+    let mut system =
+        molla_solvers::fem_rigid_gpu::FemRigidGpuSystem::new(engine.clone(), scene, config)
+            .unwrap();
+    system.set_drive_effort(0, 0.25).unwrap();
+    system.configure_contact_snapshot(true).unwrap();
+    system.step(config.max_substep).unwrap();
+    let inputs: Vec<_> = system
+        .contact_snapshot()
+        .unwrap()
+        .buffers()
+        .map(|(_, buffer)| readback::read(&engine, buffer, buffer.size() as usize))
         .collect();
-    replay_inputs(profile, iterations, inputs);
+    let contacts: &[SoftRigidContactGpu] = bytemuck::cast_slice(&inputs[3]);
+    for ground in [true, false] {
+        assert!(
+            contacts
+                .iter()
+                .any(|c| c.ids[3] != 0 && (c.ids[1] == u32::MAX) == ground)
+        );
+    }
+    inputs
+}
+
+fn replay(profile: bool, iterations: u32) {
+    replay_inputs(profile, iterations, recorded_inputs());
+}
+
+/// The recorded contacts spread in order over a capacity of 385683 slots. The capture tests
+/// run a few contacts only: a scene with that many active contacts has no test in this file.
+#[test]
+#[ignore = "requires a real GPU with timestamp queries through make test-gpu"]
+fn sparse_contacts_in_a_wide_capacity_preserve_solver_outputs() {
+    const SLOTS: usize = 385_683;
+    let mut inputs = recorded_inputs();
+    let recorded: Vec<SoftRigidContactGpu> = bytemuck::cast_slice(&inputs[3]).to_vec();
+    let enabled: Vec<_> = recorded.iter().filter(|c| c.ids[3] != 0).collect();
+    let mut contacts = vec![
+        SoftRigidContactGpu {
+            ids: [0; 4],
+            ..recorded[0]
+        };
+        SLOTS
+    ];
+    for (i, contact) in enabled.iter().enumerate() {
+        contacts[i * (SLOTS - 1) / (enabled.len() - 1)] = **contact;
+    }
+    inputs[3] = bytemuck::cast_slice(&contacts).to_vec();
+    replay_inputs(true, 12, inputs);
 }
 
 #[test]
@@ -462,7 +517,11 @@ fn replay_inputs(profile: bool, iterations: u32, inputs: Vec<Vec<u8>>) {
             .map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         rx.recv().unwrap().unwrap();
-        staging.slice(..).get_mapped_range().expect("mapped GPU buffer range").to_vec()
+        staging
+            .slice(..)
+            .get_mapped_range()
+            .expect("mapped GPU buffer range")
+            .to_vec()
     };
     assert_eq!(read(kernel.status()), 0u32.to_le_bytes());
     let bytes = read(kernel.row_state());
