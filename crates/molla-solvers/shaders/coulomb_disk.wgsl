@@ -1006,7 +1006,7 @@ fn solve_disks(@builtin(global_invocation_id) gid: vec3<u32>) {
             for (var j = 0u; j < n; j += 1u) {
                 let original = solve_entry(island,stride,i,j);
                 let value = original * impulse_scale;
-                if (!finite(value) || (original != 0.0 && impulse_scale > 0.0 && value == 0.0)) { fault(island, NONFINITE); return; }
+                if (!finite(value) || (i == j && original != 0.0 && impulse_scale > 0.0 && value == 0.0)) { fault(island, NONFINITE); return; }
                 swrite(matrix + i * stride + j, value);
                 objective_scale = max(objective_scale, abs(value));
             }
