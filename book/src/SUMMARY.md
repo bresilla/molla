@@ -53,6 +53,7 @@
   - [EPA](./geometry/epa.md)
   - [MPR](./geometry/mpr.md)
 - [Contact reduction](./geometry/contact_reduction.md)
+- [Block terrain](./geometry/block_field.md)
 - [Sparse grids (NanoVDB-equivalent)](./geometry/sparse_grid.md)
 - [Marching cubes & SDF baking](./geometry/sdf.md)
 - [Mesh decimation](./geometry/decimate.md)
