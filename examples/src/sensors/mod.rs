@@ -15,6 +15,7 @@ pub mod marks;
 pub mod props;
 pub mod radar_traffic;
 pub mod radar_vs_lidar;
+pub mod rain_fog_drive;
 pub mod raycast_storm;
 pub mod sensor_arm;
 pub mod sensor_field;
@@ -67,6 +68,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&touch_pad::SPEC),
     Entry::Scene(&sensor_wall::SPEC),
     Entry::Scene(&radar_vs_lidar::SPEC),
+    Entry::Scene(&rain_fog_drive::SPEC),
     Entry::Scene(&sonar_seabed::SPEC),
     Entry::Scene(&raycast_storm::SPEC),
     Entry::Scene(&force_torque_wrist::SPEC),
