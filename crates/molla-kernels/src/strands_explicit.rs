@@ -5,12 +5,13 @@ use molla_core::Result;
 use std::sync::Arc;
 
 pub const SHADER: &str = include_str!("../shaders/strands_explicit.wgsl");
-const ENTRIES: [&str; 5] = [
+const ENTRIES: [&str; 6] = [
     "load_links",
     "integrate",
     "clear_grid",
     "fill_grid",
     "find_pairs",
+    "halt",
 ];
 const BINDINGS: usize = 12;
 
@@ -185,6 +186,19 @@ impl ExplicitDispatch {
             sides,
             groups,
         })
+    }
+
+    /// Encode taking all motion out of the cells of state buffer `side`; returns the other one.
+    pub fn encode_halt(&self, encoder: &mut wgpu::CommandEncoder, side: usize) -> usize {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("strands.explicit.halt"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.program.pipelines[5]);
+        pass.set_bind_group(0, &self.sides[side], &[]);
+        pass.dispatch_workgroups(self.groups[0], 1, 1);
+        molla_core::gpu_metrics::record_dispatch();
+        1 - side
     }
 
     /// Encode `steps` steps that start from state buffer `side`, after a contact search when

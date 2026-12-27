@@ -127,7 +127,7 @@ impl GpuExplicitStrands {
             .collect();
         let count = cells.len();
         let table = (2 * count).next_power_of_two().max(64) as u32;
-        let program = engine.cached_gpu_program("strands-explicit-v1", ExplicitProgram::new)?;
+        let program = engine.cached_gpu_program("strands-explicit-v2", ExplicitProgram::new)?;
         engine.checked_gpu_setup(|device| {
             let storage = wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_SRC
@@ -238,6 +238,16 @@ impl GpuExplicitStrands {
         finite(bytemuck::cast_slice(&records))?;
         let queue = self.queue(engine)?;
         molla_core::gpu_write_buffer!(queue, &self.loads, 0, bytemuck::cast_slice(&records));
+        Ok(())
+    }
+
+    /// Take all motion out of the cells. Repeated while a structure settles under its loads, it
+    /// brings it to rest much sooner than its own damping.
+    pub fn halt(&mut self, engine: &Engine) -> Result<()> {
+        let queue = self.queue(engine)?;
+        let mut encoder = self.owner.create_command_encoder(&Default::default());
+        self.side = self.dispatch.encode_halt(&mut encoder, self.side);
+        queue.submit([encoder.finish()]);
         Ok(())
     }
 

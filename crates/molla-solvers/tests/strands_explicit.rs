@@ -323,6 +323,50 @@ fn dropped_bundle_comes_to_rest_on_the_ground() {
     assert!(solver.damage().iter().all(|&d| d == 0.0));
 }
 
+#[test]
+fn stick_dropped_across_another_stays_on_top_of_it() {
+    let radius = 0.03;
+    let inner = radius * 0.75_f64.sqrt();
+    let stick = |middle: Vec3, half: Vec3| {
+        [middle - half, middle + half]
+            .map(|position| StrandPoint {
+                position,
+                corner: Vec3::Y,
+                radius,
+                joint: false,
+            })
+            .to_vec()
+    };
+    let weave = WeaveDesc {
+        paths: vec![
+            stick(Vec3::Y * inner, Vec3::X * 0.3),
+            stick(Vec3::Y * (3.0 * inner + 0.05), Vec3::Z * 0.3),
+        ],
+        cell_length: 0.6,
+        grain: beech(),
+        pin_below: None,
+        seed: 3,
+    }
+    .build()
+    .unwrap();
+    let mut solver = ExplicitStrands::new(&weave.model, ExplicitConfig::default()).unwrap();
+    while solver.time() < 0.6 {
+        solver.advance(100).unwrap();
+    }
+    let upper = mean_height(
+        &solver,
+        &weave.strands[1]
+            .iter()
+            .map(|&i| i as usize)
+            .collect::<Vec<_>>(),
+    );
+    eprintln!(
+        "upper stick at {upper:.4} m, stacked height {:.4} m",
+        3.0 * inner
+    );
+    assert!((upper - 3.0 * inner).abs() < 0.002);
+}
+
 #[cfg(feature = "gpu")]
 mod gpu {
     use super::*;

@@ -249,6 +249,15 @@ fn integrate(@builtin(global_invocation_id) id: vec3<u32>) {
     next[i] = s;
 }
 
+// Take all motion out of the cells, for coming to rest under a load.
+@compute @workgroup_size(64)
+fn halt(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= params.counts.x { return; }
+    var s = states[id.x];
+    s.velocity = vec4<f32>(0.0); s.momentum = vec4<f32>(0.0); s.omega = vec4<f32>(0.0);
+    next[id.x] = s;
+}
+
 fn box_of(p: vec3<f32>) -> vec3<i32> { return vec3<i32>(floor(p / params.contact.z)); }
 fn bucket(c: vec3<i32>) -> u32 {
     let h = bitcast<vec3<u32>>(c) * vec3<u32>(73856093u, 19349663u, 83492791u);
