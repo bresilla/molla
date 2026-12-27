@@ -184,3 +184,18 @@ fn motor_and_friction_brakes_share_the_whole_braking_torque() {
     assert!(share(0.8, 250.0, 400.0) < 0.6);
     assert!(share(1.0, 250.0, 90.0) < 0.2);
 }
+
+#[test]
+fn the_flux_follows_a_pedal_with_the_time_of_the_controller() {
+    let mut drive = drive();
+    drive.battery = Battery::new(Cell::energy_21700(), 160, 14);
+    let mut state = drive.resting(0.7, 298.15);
+    let start = state.flux[1];
+    drive.advance(&mut state, 0.3, 50.0, drive.response);
+    let early = state.flux[1] - start;
+    drive.advance(&mut state, 0.3, 50.0, 0.1);
+    let share = early / (state.flux[1] - start);
+    println!("after {} s {share:.3} of the way", drive.response);
+    // 1 - 1/e, and the aim moves by a few percent while the voltage of the battery settles.
+    assert!((share - 0.632).abs() < 0.03, "{share}");
+}

@@ -326,7 +326,22 @@ mod tests {
             1.0,
             1e-9,
             0.0,
-            0.999 * cycle,
+            0.375 * cycle,
+            |_, _| {},
+        );
+        // The pulses lie in the middle of the cycle: half of the way is done when B and C join in.
+        let half = 1.0 / 6.0 * SUPPLY * cycle;
+        let gained = bridge.flux[0] - motor.flux.magnets;
+        assert!((gained / half - 1.0).abs() < 1e-6, "{gained} {half}");
+        bridge.advance(
+            &motor,
+            &inverter,
+            SUPPLY,
+            aim,
+            1.0,
+            1e-9,
+            0.0,
+            0.624 * cycle,
             |_, _| {},
         );
         // Phase A is alone on the positive side for half of the cycle: two thirds of the supply.
