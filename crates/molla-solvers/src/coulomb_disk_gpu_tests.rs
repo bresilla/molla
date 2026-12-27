@@ -493,6 +493,51 @@ fn host_kkt(f: &Fixture, rows: &[CoulombDiskSolution]) -> f64 {
 
 #[test]
 #[ignore = "requires GPU; run via make test-primitives-friction-gpu"]
+fn disk_underflow_is_a_fault_on_the_diagonal_only() {
+    let engine = Engine::new_gpu().unwrap();
+    let device = engine.device().unwrap();
+    let queue = engine.queue().unwrap();
+    let sequence = Sequence::new(device, 4096);
+    let cap = 1e-12_f32;
+    let weak = 1e-34_f32;
+    let pair = |diagonal: f32, coupling: f32| {
+        let gram = (0..16)
+            .map(|k| match (k / 4_usize).abs_diff(k % 4) {
+                0 => diagonal,
+                2 => coupling,
+                _ => 0.0,
+            })
+            .collect();
+        let contact = CoulombDiskInput {
+            static_cap: cap,
+            dynamic_cap: cap,
+            initial_velocity: [1.0, 0.0],
+        };
+        let fixture = Fixture {
+            gram,
+            free: vec![0.3, 0.0, 0.0, 0.4],
+            contacts: vec![contact; 2],
+        };
+        (fixture, 1, 2, Some(0))
+    };
+    let frames = [pair(1.0, weak), pair(weak, 0.0)];
+    let solved = sequence.run(device, queue, &frames);
+    let (status, rows, diagnostic) = &solved[0];
+    assert_eq!(*status, 0, "weak coupling: {diagnostic:?}");
+    for (row, expected) in rows.iter().zip([[-cap, 0.0], [0.0, -cap]]) {
+        for (got, expected) in row.impulse.iter().zip(expected) {
+            assert!((got - expected).abs() <= 1e-5 * cap, "{:?}", row.impulse);
+        }
+    }
+    let (status, _, diagnostic) = &solved[1];
+    assert_eq!(
+        *status, FRICTION_FAULT_NONFINITE,
+        "weak diagonal: {diagnostic:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires GPU; run via make test-primitives-friction-gpu"]
 fn rank_deficient_grams_pass_and_indefinite_null_blocks_fail() {
     let engine = Engine::new_gpu().unwrap();
     let device = engine.device().unwrap();
