@@ -72,6 +72,20 @@ only the stem below the lowest leaf gets a wind force of its own. The wind that 
 Leaves ride on `step_cpu_hinged`: the stem keeps its length and only bends and twists, so a leaf stays
 on its twig however hard the wind pulls.
 
+## Forks
+
+The first version of the taller tree lost 211 kg of branches in still air. A tree at rest can be solved
+directly, without steps in time, and that showed why: the forks were too weak. Their bonds carried three to
+five times what beam theory gives there, because the strands of a branch lost hold of each other while they
+moved from a half moon into a round bundle.
+
+Real branches do not have that problem. Every year the wood of the branch forms a collar around its foot,
+and a collar of trunk wood wraps over it (Shigo, 1985). The wood of our trees now swells by half at each
+fork, and a branch takes a longer way to turn. In six limbs of 24 strands at rest under their weight the
+hardest used bond at a fork is at 0.49 of its strength, against 0.95 before. The aim, set beforehand, was at
+most 0.5. The strength of the wood is the same as before. In real forks interlocked grain makes the wood
+itself stronger too; that is left out.
+
 ## The storm
 
 The storm tree is 24.6 m tall on a stem of 56 cm, with a crown 19 to 20 m across. Dominant beeches in four
@@ -91,5 +105,23 @@ the table of Jenkins and others (2003) gives about 4.3 t for a middling beech wi
 Gusts carry a swell of up to 27 % on top, and swinging adds stress. Before the first run the first limb
 was expected at 33 to 40 m/s.
 
+For limbs thicker than 5 cm the Canadian version of the Enhanced Fujita scale gives a gust of 90 km/h, 25
+m/s, with a range of 65 to 110 km/h, 18 to 31 m/s. These are gusts of 3 s at 10 m height.
+
 A film of the storm computes for a long time. With `TREE_SAVE=folder` the scene writes its state every
 half second of its own time, and `TREE_RESUME=folder/12.0.tree` with `record --at 12` goes on from there.
+
+## The trunk that splinters
+
+A rope at 4.30 m bends a trunk of 620 strands. The first strands tear 1.19 m above the ground at a pull of
+172 kN. By hand: the pull is almost level and its lever arm is 4.30 − 1.19 = 3.11 m, which gives a bending
+moment of 535 kN m. The trunk has a radius of 24.5 cm there and so a section modulus of π r³ / 4 = 0.0116 m³.
+The stress in the outermost fibres is 46 MPa.
+
+That is less than the 59 MPa at which green beech breaks in bending, because the weakest strands go first.
+Under a slow pull, solved without any motion, the first joint tears at 81 MPa when all strands are equally
+strong. With the strength scattered by 16 % the first ones tear at 43, 44 and 46 MPa. The 59 MPa of the
+handbook is where a small test piece breaks as a whole.
+
+The panel shows how many strands are still whole at the weakest height. Most strands tear at more than
+one height, and a torn strand still carries load further up and down through its neighbours.

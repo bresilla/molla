@@ -902,6 +902,15 @@ Pull of a wheel from soil strength, size and load, compared with the
   and Morphological Variations of Beechnuts in Four European Beech Populations in
   Croatia*, South-east European Forestry 9(1), 2018: height, stem diameter and
   crown size of dominant beech trees. DOI: <https://doi.org/10.15177/seefor.18-06>
+- R. Grote, *Foliage and branch biomass estimation of coniferous and deciduous tree
+  species*, Silva Fennica 36(4), 2002: mass of the leaves and leafy twigs of
+  beeches.
+- A. L. Shigo, *How tree branches are attached to trunks*, Canadian Journal of
+  Botany 63, 1985: the collars of branch and trunk wood around the foot of a
+  branch.
+- Northern Tornadoes Project, *Enhanced Fujita Scale, Damage Indicators and
+  Degrees of Damage (Canadian Implementation)*, revision 3d, 2026: gusts at which
+  limbs of trees break.
 - E. Virot, A. Ponomarenko, É. Dehandschoewercker, D. Quéré and C. Clanet,
   *Critical wind speed at which trees break*, Physical Review E 93, 023001,
   2016: breakage near 42 m/s, whatever the size of the tree.
