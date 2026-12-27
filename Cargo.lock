@@ -1898,6 +1898,7 @@ name = "molla-vehicle"
 version = "0.0.1"
 dependencies = [
  "molla-combustion",
+ "molla-electric",
  "molla-math",
 ]
 
