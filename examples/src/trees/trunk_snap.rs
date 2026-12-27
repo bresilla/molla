@@ -23,9 +23,9 @@ pub const SPEC: Spec = Spec {
 const SHAPE: TreeShape = TreeShape {
     strands: 620,
     pitch: 0.018,
-    cell: 0.14,
+    cell: 0.16,
     bole: 4.6,
-    crown: 10.0,
+    crown: 8.5,
     flare: [0.45, 0.5],
     side: [0.28, 0.46],
     spread: 0.9,
@@ -80,7 +80,7 @@ fn build() -> Result<Box<dyn Scene>> {
     };
     let mut sim = TreeSim::new(SHAPE.grow(BEECH)?, config)?;
     sim.show_pull = true;
-    sim.settle(2.4)?;
+    sim.settle(1.6)?;
     let near =
         |i: &usize| (sim.tree.model.fibers()[*i].rest.position.y - CABLE).abs() < 0.5 * SHAPE.cell;
     let loop_cells: Vec<usize> = (0..sim.tree.model.fibers().len()).filter(near).collect();
@@ -151,7 +151,7 @@ impl Scene for Snap {
 
     fn step(&mut self, dt: f64) -> Result<()> {
         self.clock += dt * self.slowdown();
-        let rounds = (dt / 2.0e-3).ceil() as usize;
+        let rounds = (dt / 5.0e-3).ceil() as usize;
         let h = dt / rounds as f64;
         for _ in 0..rounds {
             self.follow_loop();

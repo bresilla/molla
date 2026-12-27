@@ -85,6 +85,8 @@ pub struct Leaf {
 
 pub struct BigTree {
     pub model: StrandModel,
+    /// Radius of the foot of the stem (m).
+    pub foot: f64,
     pub strands: Vec<Vec<u64>>,
     pub end_bonds: usize,
     pub seats: Vec<Seat>,
@@ -529,6 +531,7 @@ impl TreeShape {
         }
         Ok(BigTree {
             model: weave.model,
+            foot: self.stem_radius(0.0),
             strands: weave.strands,
             end_bonds: weave.end_bonds,
             seats,

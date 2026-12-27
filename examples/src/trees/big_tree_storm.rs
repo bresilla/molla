@@ -9,9 +9,9 @@ use std::f64::consts::TAU;
 pub const SPEC: Spec = Spec {
     name: "big_tree_storm",
     about: "A rising storm bends a big tree until its wood tears and whole limbs come down.",
-    look_for: "the crown leaning further with every gust, until wood tears along its fibres at a fork and a limb folds over, hangs by a strip and comes down; the pale splintered stubs are left behind. The tree is made of 420 strands of green beech, each running from the root to the tip of a twig, cut into 22 cm cells and glued to each other along the grain.",
-    view: View::Fixed(camera([1.5, 9.3, 0.0], 29.0, 0.5, 0.05)),
-    seconds: 14.0,
+    look_for: "the crown bowing further in each of four gusts, until wood tears along its fibres at a fork and a limb folds over, hangs by a strip and comes down; the pale splintered stubs are left behind. The tree is made of 420 strands of green beech, each running from the root to the tip of a twig, cut into 22 cm cells and joined to each other along the grain. The crown folds together in strong wind, so its drag grows slower than the square of the wind speed, as measured on real trees. Forests break at about 42 m/s (Virot and others, 2016), and so should the big limbs here.",
+    view: View::Fixed(camera([1.2, 9.4, 0.0], 28.0, 0.5, 0.05)),
+    seconds: 24.0,
     limits: Limits {
         budget: 1500.0,
         ..Limits::DEFAULT
@@ -25,7 +25,7 @@ const SHAPE: TreeShape = TreeShape {
     pitch: 0.026,
     cell: 0.22,
     bole: 3.2,
-    crown: 17.0,
+    crown: 14.0,
     flare: [0.45, 0.45],
     side: [0.34, 0.50],
     spread: 1.15,
@@ -34,25 +34,32 @@ const SHAPE: TreeShape = TreeShape {
     lean: 0.0,
     cut: None,
 };
-/// Mean wind at 10 m height: time and speed (s, m/s).
-const WIND: [[f64; 2]; 7] = [
+/// Wind of the gusts at 10 m height: time and speed (s, m/s).
+const WIND: [[f64; 2]; 13] = [
     [0.0, 6.0],
-    [1.5, 10.0],
-    [5.0, 28.0],
-    [7.5, 42.0],
-    [9.5, 44.0],
-    [11.0, 8.0],
-    [14.0, 1.0],
+    [1.2, 12.0],
+    [2.2, 28.0],
+    [3.2, 15.0],
+    [4.3, 35.0],
+    [5.4, 17.0],
+    [6.6, 41.0],
+    [7.8, 19.0],
+    [9.0, 46.0],
+    [10.2, 16.0],
+    [11.2, 5.0],
+    [12.5, 1.5],
+    [15.0, 0.5],
 ];
 /// Limbs count from this mass (kg).
-const LIMB: f64 = 5.0;
+const LIMB: f64 = 30.0;
 
 fn mean_wind(time: f64) -> f64 {
     let i = WIND
         .partition_point(|w| w[0] <= time)
         .clamp(1, WIND.len() - 1);
     let ([t0, a], [t1, b]) = (WIND[i - 1], WIND[i]);
-    a + (b - a) * ((time - t0) / (t1 - t0)).clamp(0.0, 1.0)
+    let u = ((time - t0) / (t1 - t0)).clamp(0.0, 1.0);
+    a + (b - a) * u * u * (3.0 - 2.0 * u)
 }
 
 /// Wind along x with gusts that travel with it.

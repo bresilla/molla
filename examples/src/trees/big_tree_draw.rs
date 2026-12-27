@@ -129,12 +129,21 @@ impl TreeSkin {
                         }
                     }
                 }
-                let outward = pose.rotation * seat.outward;
+                let own = pose.rotation * seat.outward;
+                let outward = [0, 1].map(|end| {
+                    let next = self.along[i][end].filter(|_| !broken[end]);
+                    let turned = next.map_or(own, |other| {
+                        let other = other as usize;
+                        motions[other].pose.rotation * tree.seats[other].outward
+                    });
+                    (own + turned).normalize_or(own)
+                });
                 for k in (0..6).filter(|&k| open[k]) {
                     let ids = [k, (k + 1) % 6, (k + 1) % 6 + 6, k + 6];
                     let ring = ids.map(|v| shape[v].with_z(0.0).normalize_or_zero());
                     let bark = self.bark[i][k] || !self.sides[i][k].iter().any(|&b| torn(b));
-                    let normals = ring.map(|r| {
+                    let normals: [Vec3; 4] = std::array::from_fn(|c| {
+                        let (r, outward) = (ring[c], outward[usize::from(c > 1)]);
                         let own = pose.rotation * r;
                         if seat.outward == Vec3::ZERO {
                             own

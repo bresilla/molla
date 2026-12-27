@@ -2,7 +2,7 @@
 use super::big_tree_draw::TreeSkin;
 use super::big_tree_model::{BigTree, Dice};
 use crate::harness::Result;
-use crate::harness::look::Canvas;
+use crate::harness::look::{Canvas, palette};
 use molla_compute::Engine;
 use molla_math::Vec3;
 use molla_solvers::strands::{CellLoad, ExplicitConfig, ExplicitState, GpuExplicitStrands};
@@ -12,7 +12,7 @@ pub const G: f64 = 9.81;
 const AIR: f64 = 1.2;
 /// Longest time between two searches for touching cells, and between two updates of the loads (s).
 const SEARCH: f64 = 1.0e-3;
-const UPDATE: f64 = 4.0e-3;
+const UPDATE: f64 = 8.0e-3;
 /// Speed at which a loose leaf falls through still air (m/s).
 const LEAF_FALL: f64 = 1.7;
 
@@ -46,6 +46,8 @@ pub struct TreeSim {
     pub time: f64,
     /// Time the solver had run when the scene started (s).
     start: f64,
+    /// Longest time between two updates of the loads (s).
+    update: f64,
     masses: Vec<f64>,
     /// Drag area of the foliage and of the bare wood of every cell (m^2).
     foliage: Vec<f64>,
@@ -113,6 +115,7 @@ impl TreeSim {
             dice,
             time: 0.0,
             start: 0.0,
+            update: UPDATE,
             skin,
             state,
             engine,
@@ -128,7 +131,7 @@ impl TreeSim {
         air: &dyn Fn(Vec3, f64) -> Vec3,
         push: &dyn Fn(usize, &ExplicitState) -> Vec3,
     ) -> Result<()> {
-        let rounds = (dt / UPDATE).ceil().max(1.0) as usize;
+        let rounds = (dt / self.update).ceil().max(1.0) as usize;
         let span = dt / rounds as f64;
         for _ in 0..rounds {
             let mut loads = vec![CellLoad::default(); self.masses.len()];
@@ -206,6 +209,7 @@ impl TreeSim {
     /// then so that it does not swing.
     pub fn settle(&mut self, seconds: f64) -> Result<()> {
         let pause = 0.2;
+        self.update = 0.04;
         for _ in 0..(seconds / pause).round() as usize {
             self.step(pause, &|_, _| Vec3::ZERO, &|_, _| Vec3::ZERO)?;
             self.solver.halt(&self.engine)?;
@@ -213,6 +217,7 @@ impl TreeSim {
         self.state = self.solver.read(&self.engine)?;
         self.start = self.time;
         self.time = 0.0;
+        self.update = UPDATE;
         Ok(())
     }
 
@@ -393,6 +398,9 @@ impl TreeSim {
             self.skin
                 .wood(tree, motions, &self.state.damage, pull.as_deref(), c);
         });
+        let foot = self.tree.foot;
+        let plate = [-0.03, 0.012].map(|y| Vec3::Y * y);
+        canvas.rod(plate[0], plate[1], 1.12 * foot, 64, palette::STEEL);
         let keep = |i: usize| self.grip[i].is_finite();
         self.skin.foliage(tree, motions, &keep, canvas);
         for leaf in &self.loose {
