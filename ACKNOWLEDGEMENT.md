@@ -802,6 +802,21 @@ Restitution of a Bouncing Asteroid Lander_. arXiv:1705.00701, 2017.**
 
 Reviewed 2026-12-27. Values and equations only; the craft are original designs.
 
+### [46] Drawing water from particles
+
+**Yongning Zhu and Robert Bridson (2005). _Animating Sand as a Fluid_. ACM
+Transactions on Graphics 24(3), 965–972.**
+**Jihun Yu and Greg Turk (2010). _Reconstructing Surfaces of Particle-Based
+Fluids Using Anisotropic Kernels_. ACM SIGGRAPH/Eurographics Symposium on
+Computer Animation, 217–225.**
+
+`examples/src/harness/water.rs` draws dense water as the averaged spheres of the
+first paper. For thin sheets and streams it follows the second: kernels stretched
+along the spread of the neighbours and centres moved towards their mean. The
+stretch along the motion, the blend of the two fields, the limits on the axes and
+the fit to the simulated volume are Molla's own. It is an independent Rust
+implementation; no source code or figures were copied.
+
 ## Citation and attribution notes
 
 Suggested short attribution:
