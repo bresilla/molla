@@ -71,6 +71,8 @@ pub struct BarrierSolver {
     pub last_newton_iters: usize,
     /// Conjugate-gradient iterations of the most recent step.
     pub last_cg_iters: usize,
+    /// Smallest gap (m) of the most recent step; infinite without an obstacle and with no other
+    /// part of the surface nearer than 3·d̂.
     pub last_min_gap: Real,
     /// Final Newton residual of the most recent step, ‖∇E‖∞ over the Newton scale; at or
     /// below `params.newton_tol` when the step converged.
