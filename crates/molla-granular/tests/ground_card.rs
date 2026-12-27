@@ -247,15 +247,17 @@ fn grains_leave_and_return_with_their_state() {
     };
     let half = &awake[..awake.len() / 2];
     let world = g.world_mut();
-    let taken = world.take(&owners, half).unwrap();
+    assert_eq!(world.moving(), before.len());
+    let lists = world.take(&owners, half).unwrap();
+    assert_eq!(lists.len(), half.len());
+    for (k, tile) in half.iter().zip(&lists) {
+        assert!(tile.iter().all(|p| owners.owner(p.position) == *k));
+    }
+    let taken: Vec<_> = lists.into_iter().flatten().collect();
+    assert_eq!(world.moving() + taken.len(), before.len());
     let left = world.read_grain_states().unwrap();
     assert!(!taken.is_empty() && !left.is_empty());
     assert_eq!(taken.len() + left.len(), before.len());
-    assert!(
-        taken
-            .iter()
-            .all(|p| half.contains(&owners.owner(p.position)))
-    );
     let mut both: Vec<_> = taken.iter().chain(&left).copied().collect();
     both.sort_by_key(|p| p.id);
     assert!(both == before, "a grain changed on its way out");
@@ -268,4 +270,55 @@ fn grains_leave_and_return_with_their_state() {
     assert_eq!(world.read_grain_states().unwrap().len(), before.len());
     world.set_border(none, &[]).unwrap();
     assert_eq!(world.particle_count() as usize, before.len());
+}
+
+/// Grains a few rounding steps around the sides of a tile leave with one tile
+/// and are all handed over, whatever the processor makes of their places.
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn grains_on_the_side_of_a_tile_leave_with_one_tile() {
+    use molla_granular::ground::{GrainHost, Owners, TileKey};
+    let engine = engine();
+    let wheel = DrivenWheel {
+        radius: 0.3,
+        width: 0.16,
+        load: 300.0,
+        forward_speed: 1.0,
+        slip: 0.2,
+        friction: 0.6,
+    };
+    let mut g = ground(&engine, [1.28, 0.64], 1, false);
+    g.world_mut()
+        .add_body(wheel.body([0.08, 0.0, 0.08], -9.81))
+        .unwrap();
+    g.wake().unwrap();
+    let side = g.living().config().ground.side() as f32;
+    let awake: Vec<TileKey> = g.living().awake().collect();
+    let owners = Owners {
+        side: g.living().config().ground.side(),
+        slack: 0.5 * CELL,
+        awake: awake.clone(),
+    };
+    let world = g.world_mut();
+    let mut near = world.take(&owners, &awake).unwrap().concat();
+    let ulp = f32::EPSILON * side;
+    for (i, p) in near.iter_mut().enumerate() {
+        let k = (i / 101 % 3) as f32 - 1.0;
+        p.position.x = k * side + ((i % 101) as f32 - 50.0) * 0.5 * ulp;
+        p.position.z = 0.5 * side;
+    }
+    world.add(&near).unwrap();
+    let leaving: Vec<TileKey> = awake.iter().copied().step_by(2).collect();
+    let lists = world.take(&owners, &leaving).unwrap();
+    let pairs = || leaving.iter().zip(&lists);
+    let other = pairs()
+        .map(|(k, l)| l.iter().filter(|p| owners.owner(p.position) != *k).count())
+        .sum::<usize>();
+    let taken: usize = lists.iter().map(Vec::len).sum();
+    println!(
+        "{taken} of {} grains leave; the processor puts {other} of them in another tile",
+        near.len()
+    );
+    assert!(taken > 0);
+    assert_eq!(world.moving() + taken, near.len());
 }
