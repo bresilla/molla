@@ -7,6 +7,7 @@ pub mod camera_lights;
 pub mod camera_textures;
 pub mod crop_row_way;
 pub mod depth_to_mesh;
+pub mod fading;
 pub mod force_torque_wrist;
 pub mod gpu_clock;
 pub mod imu_dead_reckoning;

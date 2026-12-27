@@ -1,3 +1,4 @@
+use super::fading::{self, Post};
 use super::marks::{Marks, Recent};
 use super::solids::{Solid, nearest, solids};
 use crate::harness::look::Fog;
@@ -74,6 +75,16 @@ struct Thing {
     person: bool,
 }
 
+/// One sweep of the radar over a post within its distance.
+struct Look {
+    post: usize,
+    frame: u64,
+    radar: Vec3,
+    /// Calculated chance to find the post in this sweep, and whether it was found.
+    chance: f64,
+    found: bool,
+}
+
 /// One frame of both sensors in numbers.
 struct Moment {
     time: f64,
@@ -105,6 +116,7 @@ struct Drive {
     lone_post: Vec<(f64, f64)>,
     history: Vec<Moment>,
     range_error: f64,
+    looks: Vec<Look>,
     /// Person-sized posts within the distance that the graph gives: seen and all, per sensor.
     promised: [(usize, usize); 2],
 }
@@ -150,6 +162,16 @@ fn person() -> ColliderGeometry {
     ColliderGeometry::Cylinder {
         half_height: 0.5 * PERSON.1,
         radius: PERSON.0,
+    }
+}
+
+/// Post at `middle` for the calculation of its echo.
+fn post_at(middle: Vec3) -> Post {
+    Post {
+        foot: middle.with_y(0.0),
+        radius: PERSON.0,
+        height: PERSON.1,
+        diffuse: radio(MaterialClass::Flesh).diffuse,
     }
 }
 
@@ -359,6 +381,7 @@ fn build() -> Result<Box<dyn Scene>> {
         lone_post: lone_post()?,
         history: Vec::new(),
         range_error: 0.0,
+        looks: Vec::new(),
         promised: [(0, 0); 2],
     };
     drive.sense()?;
@@ -427,6 +450,55 @@ fn laser_finds(laser: &WeatherLaser) -> f64 {
 }
 
 impl Drive {
+    /// Whether nothing else stands at the same distance from `eye` as thing `g`: its echo would
+    /// fall into the same range cells.
+    fn alone(&self, g: usize, eye: Vec3) -> bool {
+        let span = |thing: &Thing| {
+            let at = self.world.scene.body_pose(thing.body).ok()?.position;
+            let half = match thing.shape {
+                ColliderGeometry::Cuboid { half_extents: h } => h.x.hypot(h.z),
+                _ => PERSON.0,
+            };
+            Some(((at - eye).with_y(0.0).length(), half))
+        };
+        let Some((own, _)) = span(&self.things[g]) else {
+            return false;
+        };
+        let others = self.things.iter().enumerate().filter(|(k, _)| *k != g);
+        others
+            .filter_map(|(_, thing)| span(thing))
+            .all(|(distance, half)| (distance - own).abs() > half + 1.2)
+    }
+
+    /// Share of sweeps that found a post, the calculated share, three standard deviations of
+    /// their difference, and the number of sweeps. A fade lasts several sweeps, so these do not
+    /// count as independent.
+    fn found_and_expected(&self) -> [f64; 4] {
+        let n = self.looks.len().max(1) as f64;
+        let share = |f: fn(&Look) -> f64| self.looks.iter().map(f).sum::<f64>() / n;
+        let wavelength = self.radar.spec().wavelength();
+        let spread = |l: &Look| (l.chance * (1.0 - l.chance)).max(0.0).sqrt();
+        let mut variance = 0.0;
+        for (i, a) in self.looks.iter().enumerate() {
+            let Ok(at) = self.world.scene.body_pose(self.things[a.post].body) else {
+                continue;
+            };
+            let post = post_at(at.position);
+            variance += spread(a).powi(2);
+            let later = self.looks[i + 1..].iter().filter(|b| b.post == a.post);
+            for b in later.take_while(|b| b.frame < a.frame + 90) {
+                let alike = fading::likeness(&post, wavelength, a.radar, b.radar);
+                variance += 2.0 * spread(a) * spread(b) * alike;
+            }
+        }
+        [
+            share(|l| f64::from(u8::from(l.found))),
+            share(|l| l.chance),
+            3.0 * variance.sqrt() / n,
+            n,
+        ]
+    }
+
     fn robot(&self) -> Transform {
         self.world
             .scene
@@ -485,9 +557,8 @@ impl Drive {
             }
         }
 
-        let mut spec = self.radar.spec().clone();
-        spec.medium = weather.radio_medium(CARRIER, Polarization::Vertical);
-        self.radar = Radar::new(spec, 7000 + self.frames)?;
+        self.radar
+            .set_medium(weather.radio_medium(CARRIER, Polarization::Vertical));
         let mount = self
             .world
             .scene
@@ -497,7 +568,7 @@ impl Drive {
         let frame = self
             .radar
             .scan(&mut rays, radar_at, mount, &self.surfaces)?;
-        self.detections = frame.detections;
+        self.detections = frame.detections.clone();
         let found: Vec<Vec3> = self
             .detections
             .iter()
@@ -530,6 +601,17 @@ impl Drive {
                 let q = (*p - at.position).with_y(0.0);
                 q.x.abs() < 0.8 && q.z.abs() < 0.6 + 0.08 * distance
             });
+            if self.frames > 0 && distance < 0.8 * sees[1] && self.alone(g, radar_at.position) {
+                let post = post_at(at.position);
+                let (spec, eye) = (self.radar.spec(), radar_at.position);
+                self.looks.push(Look {
+                    post: g,
+                    frame: self.frames,
+                    radar: eye,
+                    chance: fading::chance(&post, spec, &frame, eye, Vec3::X * SPEED),
+                    found: by_radar,
+                });
+            }
             self.recent[g].push(by_radar);
             let by_radar = self.recent[g].held();
             // The echo falls with the square of the gain and the fourth power of the distance.
@@ -772,6 +854,7 @@ impl Scene for Drive {
 
     fn checks(&self) -> Vec<Check> {
         let share = |(seen, all): (usize, usize)| 100.0 * seen as f64 / all.max(1) as f64;
+        let [found, expected, band, sweeps] = self.found_and_expected();
         let (Some(first), Some(last)) = (self.history.first(), self.history.last()) else {
             return Vec::new();
         };
@@ -805,6 +888,22 @@ impl Scene for Drive {
                 share(self.promised[0]),
                 90.0,
                 "%",
+            ),
+            Check::at_least(
+                "radar sweeps over a post alone in its range",
+                sweeps,
+                500.0,
+                "",
+            ),
+            Check::at_most(
+                format!(
+                    "found {:.1} % of them, calculated {:.1} %, apart",
+                    100.0 * found,
+                    100.0 * expected
+                ),
+                100.0 * (found - expected).abs(),
+                100.0 * band,
+                "points",
             ),
             Check::at_least(
                 "posts within the radar's distance that it finds in 3 of 5 sweeps",
