@@ -4,7 +4,7 @@ use super::Result;
 use super::landing::Compliance;
 use super::look::Canvas;
 use eframe::egui::Color32;
-use molla_math::{Mat3, Transform, Vec3};
+use molla_math::{Mat3, SpatialVector, Transform, Vec3};
 use molla_sim::runtime::{
     BodyDesc, BodyHandle, BodyKind, ColliderDesc, ColliderGeometry, JointDesc, JointHandle,
 };
@@ -161,6 +161,21 @@ pub fn energy(world: &RigidWorld, bodies: &[BodyHandle]) -> Result<f64> {
     Ok(total)
 }
 
+/// Linear momentum of `bodies`, and their angular momentum about the world origin.
+pub fn momentum(world: &RigidWorld, bodies: &[BodyHandle]) -> Result<SpatialVector> {
+    let mut total = SpatialVector::ZERO;
+    for &b in bodies {
+        let mass = world.scene.body_mass_properties(b)?;
+        let velocity = world.scene.body_velocity(b)?;
+        let rotation = Mat3::from_quat(world.scene.body_pose(b)?.rotation);
+        let inertia = rotation * mass.inertia * rotation.transpose();
+        let push = velocity.linear * mass.mass;
+        total.linear += push;
+        total.angular += inertia * velocity.angular + world.scene.body_world_com(b)?.cross(push);
+    }
+    Ok(total)
+}
+
 /// Lowest world height of a collider shape at `pose`, if the shape is a primitive.
 pub fn lowest(geometry: &ColliderGeometry, pose: Transform) -> Option<f64> {
     let axis = |v: Vec3| pose.rotation * v;
@@ -285,7 +300,7 @@ pub fn glide(world: &mut RigidWorld, body: BodyHandle, dt: f64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use molla_math::{Quat, SpatialVector};
+    use molla_math::Quat;
 
     #[test]
     fn glide_moves_a_kinematic_body_by_its_velocity() {
