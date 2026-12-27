@@ -9,7 +9,7 @@ use molla_compute_primitives::{RadixSortDispatch, RadixSortKernel};
 use molla_core::{Error, Result};
 
 use crate::body::{Body, BodyId, GpuBody};
-use crate::collider::{Collider, ColliderShape, GpuCollider, Wrench};
+use crate::collider::{Collider, ColliderShape, GpuCollider, HOLDING_CELLS, ThinCollider, Wrench};
 use crate::config::GranularConfig;
 use crate::emitter::{Emitter, EmitterState, box_lattice, nozzle_layer};
 use crate::grid::{BlockGrid, GridUsage, grown_capacity};
@@ -277,6 +277,8 @@ pub struct GranularWorld {
     layout_params: wgpu::BindGroupLayout,
     bg_params: wgpu::BindGroup,
     sdfs: Vec<SdfGrid>,
+    sdf_deepest: Vec<f32>,
+    thin_warned: Vec<ThinCollider>,
     sdf_heads: wgpu::Buffer,
     sdf_values: wgpu::Buffer,
     bg_particles: [wgpu::BindGroup; 2],
@@ -485,6 +487,8 @@ impl GranularWorld {
             layout_params,
             bg_params,
             sdfs: Vec::new(),
+            sdf_deepest: Vec::new(),
+            thin_warned: Vec::new(),
             sdf_heads,
             sdf_values,
             bg_particles,
@@ -737,7 +741,47 @@ impl GranularWorld {
             self.check_shape(c)?;
         }
         self.colliders = colliders.to_vec();
+        self.warn_thin();
         Ok(())
+    }
+
+    /// Colliders and bodies thinner than [`HOLDING_CELLS`] grid cells, which grains can
+    /// pass through.
+    pub fn thin_colliders(&self) -> Vec<ThinCollider> {
+        let cell = self.config.cell_size;
+        let kinematic = self.colliders.iter().map(|c| (false, c));
+        let bodies = self.bodies.iter().map(|b| (true, &b.collider));
+        let mut counts = [0usize; 2];
+        let mut thin = Vec::new();
+        for (body, c) in kinematic.chain(bodies) {
+            let index = counts[usize::from(body)];
+            counts[usize::from(body)] += 1;
+            let Some(t) = c.shape.thickness(&self.sdf_deepest) else {
+                continue;
+            };
+            if t < HOLDING_CELLS * cell {
+                thin.push(ThinCollider {
+                    index,
+                    body,
+                    cells: t / cell,
+                });
+            }
+        }
+        thin
+    }
+
+    fn warn_thin(&mut self) {
+        let thin = self.thin_colliders();
+        for t in thin.iter().filter(|t| !self.thin_warned.contains(t)) {
+            tracing::warn!(
+                "granular {} {} is {:.1} cells thick; grains can pass through walls under \
+                 {HOLDING_CELLS} cells",
+                if t.body { "body" } else { "collider" },
+                t.index,
+                t.cells
+            );
+        }
+        self.thin_warned = thin;
     }
 
     fn check_shape(&self, c: &Collider) -> Result<()> {
@@ -780,6 +824,10 @@ impl GranularWorld {
                 "granular SDF grids need {bytes} bytes, above the device binding limit"
             )));
         }
+        let deepest = self.sdfs.last().map_or(0.0, |g| {
+            g.values.iter().copied().fold(f32::INFINITY, f32::min)
+        });
+        self.sdf_deepest.push(deepest);
         self.sdf_heads = storage(
             &self.device,
             "granular sdf heads",
@@ -833,6 +881,7 @@ impl GranularWorld {
         }
         self.bodies.push(body);
         self.body_loads.push(Wrench::default());
+        self.warn_thin();
         Ok(BodyId(self.bodies.len() - 1))
     }
 
