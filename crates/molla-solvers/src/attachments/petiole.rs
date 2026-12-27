@@ -239,3 +239,81 @@ pub(super) fn advance(
         air: impulse / c.dt,
     }
 }
+
+/// Swing an attached blade about its joint with the twig, which it cannot leave: the petiole keeps its
+/// length and only bends and twists. `pivot` is the position and velocity of the joint at the end of the
+/// step. Returns the mean load on the joint.
+pub(super) fn swing(
+    a: Attachment,
+    petiole: Petiole,
+    p: &mut Particle,
+    pivot: (Vec3, Vec3),
+    rest: BladeFrame,
+    wind: Vec3,
+    c: Config,
+) -> Held {
+    let mut leaf = p.leaf.unwrap();
+    let m = a.mass;
+    let arm = petiole.length + 0.5 * leaf.length;
+    let [jd, js, jn] = joint_inertia(m, leaf, arm);
+    let damping_bend = 2.0 * petiole.damping_ratio * (petiole.bending * js).sqrt();
+    let damping_twist = 2.0 * petiole.damping_ratio * (petiole.torsion * jd).sqrt();
+    let (d0, n0) = (rest.direction, rest.normal);
+    let rest_axes = [d0, d0.cross(n0), n0];
+    let rho_area = RHO * leaf.area * petiole.sheltering / ELEMENTS.len() as f64;
+    let mut omega = leaf.frame.angular_velocity;
+    let (mut d, mut n) = (leaf.frame.direction, leaf.frame.normal);
+    let before = p.velocity;
+    let start = p.velocity - omega.cross(d * arm);
+    let pull = (pivot.1 - start) / c.dt;
+    let rate = (60.0 * (wind - p.velocity).length() + 8.0 * omega.length()).max(480.0);
+    let steps = (c.dt * rate).ceil().max(1.0) as usize;
+    let h = c.dt / steps as f64;
+    let mut impulse = Vec3::ZERO;
+    for step in 0..steps {
+        let s = d.cross(n);
+        let joint = start + pull * (h * step as f64);
+        let mut torque = (d * arm).cross((c.gravity - pull) * m) - (d0 * arm).cross(c.gravity * m);
+        for (x, z) in ELEMENTS {
+            let r = d * (arm + x * leaf.length) + s * (z * leaf.width);
+            let u = joint + omega.cross(r) - wind;
+            let f = element_force(u, n, rho_area);
+            impulse += f * h;
+            torque += (r + pressure_shift(u, d, s, n, leaf) + n * (0.5 * leaf.camber)).cross(f);
+        }
+        let theta = rotation_vector(rest_axes, [d, s, n]);
+        let axis = (d + d0).normalize_or(d);
+        let twist = axis * theta.dot(axis);
+        let relative = omega - rest.angular_velocity;
+        let relative_twist = axis * relative.dot(axis);
+        torque -= (theta - twist) * petiole.bending
+            + twist * petiole.torsion
+            + (relative - relative_twist) * damping_bend
+            + relative_twist * damping_twist;
+        let momentum = d * (jd * omega.dot(d)) + s * (js * omega.dot(s)) + n * (jn * omega.dot(n));
+        let net = torque - omega.cross(momentum);
+        omega += (d * (net.dot(d) / jd) + s * (net.dot(s) / js) + n * (net.dot(n) / jn)) * h;
+        omega = omega.clamp_length_max(MAX_SPIN);
+        let angle = omega.length() * h;
+        if angle > 1e-12 {
+            let spin = omega.normalize();
+            d = rotate(d, spin, angle);
+            n = rotate(n, spin, angle);
+        }
+        d = d.normalize();
+        n = (n - d * n.dot(d)).normalize();
+    }
+    leaf.frame = BladeFrame {
+        direction: d,
+        normal: n,
+        angular_velocity: omega,
+    };
+    p.leaf = Some(leaf);
+    p.position = pivot.0 + d * arm;
+    p.velocity = pivot.1 + omega.cross(d * arm);
+    let air = impulse / c.dt;
+    Held {
+        joint: ((p.velocity - before) / c.dt - c.gravity) * m - air,
+        air,
+    }
+}

@@ -1,0 +1,740 @@
+//! Large strand trees stepped on the GPU, with wind on their crowns and leaves that blow off.
+use super::big_tree_draw::TreeSkin;
+use super::big_tree_foliage::{Foliage, streamlined};
+use super::big_tree_model::{BigTree, Dice};
+use super::big_tree_saves::Saved;
+use crate::harness::Result;
+use crate::harness::look::{Canvas, palette};
+use molla_compute::Engine;
+use molla_math::{Transform, Vec3};
+use molla_solvers::strands::{CellLoad, ExplicitConfig, ExplicitState, GpuExplicitStrands};
+use std::collections::HashMap;
+
+pub const G: f64 = 9.81;
+const AIR: f64 = 1.2;
+/// Longest time between two searches for touching cells, and between two updates of the loads (s).
+const SEARCH: f64 = 1.0e-3;
+const UPDATE: f64 = 8.0e-3;
+/// Time over which the weight of the tree comes on (s).
+const RAMP: f64 = 2.0;
+
+/// Piece of wood held together by unbroken bonds.
+#[derive(Clone, Debug, Default)]
+pub struct Piece {
+    pub cells: Vec<usize>,
+    pub mass: f64,
+    pub centre: Vec3,
+    pub velocity: Vec3,
+    pub rooted: bool,
+}
+
+pub struct TreeSim {
+    pub tree: BigTree,
+    pub skin: TreeSkin,
+    pub state: ExplicitState,
+    engine: Engine,
+    solver: GpuExplicitStrands,
+    pub time: f64,
+    /// Time the solver had run when the scene started (s).
+    start: f64,
+    /// Longest time between two updates of the loads (s).
+    update: f64,
+    masses: Vec<f64>,
+    /// Drag area of the foliage and of the bare wood of every cell (m^2).
+    crown: Vec<f64>,
+    bare: Vec<f64>,
+    pub foliage: Foliage,
+    pub spent: [f64; 3],
+    /// Colour the fibres by how hard they are pulled.
+    pub show_pull: bool,
+}
+
+/// Distance between the segments `+-u` about the origin and `gap +- v`.
+pub(super) fn axis_distance(gap: Vec3, u: Vec3, v: Vec3) -> f64 {
+    let unit = |x: f64| x.clamp(-1.0, 1.0);
+    let onto = |p: Vec3, axis: Vec3| unit(p.dot(axis) / axis.length_squared().max(1e-12));
+    let from_v = |t: f64| (gap + v * t - u * onto(gap + v * t, u)).length();
+    let from_u = |s: f64| (u * s - gap - v * onto(u * s - gap, v)).length();
+    let ends = [from_v(-1.0), from_v(1.0), from_u(-1.0), from_u(1.0)];
+    let least = ends.into_iter().fold(f64::INFINITY, f64::min);
+    let (uu, vv, uv) = (u.dot(u), v.dot(v), u.dot(v));
+    let determinant = uu * vv - uv * uv;
+    if determinant <= 1e-9 * uu * vv {
+        return least;
+    }
+    let s = (gap.dot(u) * vv - gap.dot(v) * uv) / determinant;
+    least.min(from_u(unit(s)))
+}
+
+impl TreeSim {
+    pub fn new(tree: BigTree, config: ExplicitConfig) -> Result<Self> {
+        let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
+        let mut solver = GpuExplicitStrands::new(&engine, &tree.model, config)?;
+        let state = solver.read(&engine)?;
+        let skin = TreeSkin::new(&tree);
+        let cells = tree.model.fibers();
+        // Wind speeds at which the leaves come off (m/s).
+        let mut dice = Dice::new(0x60f7);
+        let mut foliage = Foliage::new(&tree, &mut || 40.0 + 70.0 * dice.roll().sqrt());
+        foliage.rest(&state.motions);
+        // Silhouette of the crown seen along the wind, shared out over its leaves.
+        let mut leaves = vec![0usize; cells.len()];
+        for twig in &foliage.twigs {
+            leaves[twig.cell] += twig.blades.len();
+        }
+        let count: usize = leaves.iter().sum();
+        let crown = foliage.silhouette();
+        let share = crown / count.max(1) as f64;
+        // The drag measured on crowns contains that of their wood. Only the stem below stands alone.
+        let foot = foliage.lowest();
+        let bare = (0..cells.len())
+            .map(|i| {
+                let v = cells[i].shape.vertices();
+                let alone = if cells[i].rest.position.y < foot {
+                    1.0
+                } else {
+                    0.0
+                };
+                alone * skin.bare_share(i) * 2.0 * v[6].z * v[6].truncate().length()
+            })
+            .collect();
+        eprintln!(
+            "{} strands, {} cells, {} bonds, {} leaves; mass {:.0} kg, crown {:.1} m^2, step {:.2e} s",
+            tree.strands.len(),
+            cells.len(),
+            tree.model.bonds().len(),
+            count,
+            cells.iter().map(|c| c.mass.mass).sum::<f64>(),
+            crown,
+            solver.step_size()
+        );
+        Ok(Self {
+            masses: cells.iter().map(|c| c.mass.mass).collect(),
+            crown: leaves.iter().map(|&n| n as f64 * share).collect(),
+            bare,
+            foliage,
+            spent: [0.0; 3],
+            show_pull: false,
+            time: 0.0,
+            start: 0.0,
+            update: UPDATE,
+            skin,
+            state,
+            engine,
+            solver,
+            tree,
+        })
+    }
+
+    /// Step for `dt` in the wind `air(position, time)` with the extra forces `push(cell)`.
+    pub fn step(
+        &mut self,
+        dt: f64,
+        air: &dyn Fn(Vec3, f64) -> Vec3,
+        push: &dyn Fn(usize, &ExplicitState) -> Vec3,
+    ) -> Result<()> {
+        let rounds = (dt / self.update).ceil().max(1.0) as usize;
+        let span = dt / rounds as f64;
+        for _ in 0..rounds {
+            let clock = std::time::Instant::now();
+            let mut loads = vec![CellLoad::default(); self.masses.len()];
+            for (i, load) in loads.iter_mut().enumerate() {
+                let motion = &self.state.motions[i];
+                load.force = push(i, &self.state);
+                if self.crown[i] + self.bare[i] > 0.0 {
+                    load.air = air(motion.pose.position, self.time);
+                    let speed = (load.air - motion.linear_velocity).length();
+                    let area = streamlined(speed) * self.crown[i] + self.bare[i];
+                    load.drag = 0.5 * AIR * area;
+                }
+            }
+            self.spent[0] += clock.elapsed().as_secs_f64();
+            let clock = std::time::Instant::now();
+            self.solver.set_loads(&self.engine, &loads)?;
+            let end = self.time + span;
+            let searches = (span / SEARCH).ceil() as usize;
+            for k in 1..=searches {
+                let until = self.time + span * k as f64 / searches as f64;
+                let left = (self.start + until - self.solver.time()) / self.solver.step_size();
+                self.solver
+                    .advance(&self.engine, left.round().max(0.0) as usize)?;
+            }
+            let before = std::mem::replace(&mut self.state, self.solver.read(&self.engine)?);
+            if std::env::var_os("TREE_LOG").is_some() {
+                let ends = self.tree.end_bonds;
+                let new = (0..before.damage.len())
+                    .filter(|&i| self.state.damage[i] >= 1.0 && before.damage[i] < 1.0);
+                for i in new.take(12) {
+                    let cell = self.tree.model.bonds()[i].fibers[0] as usize;
+                    eprintln!(
+                        "torn {:.3} s: {} {i} at {:.2} now {:.2} bundle {:.3}",
+                        self.start + end,
+                        if i < ends { "joint" } else { "side" },
+                        self.tree.model.fibers()[cell].rest.position,
+                        self.state.motions[cell].pose.position,
+                        self.tree.seats[cell].radius
+                    );
+                }
+            }
+            self.spent[1] += clock.elapsed().as_secs_f64();
+            let clock = std::time::Instant::now();
+            if self.update == UPDATE {
+                let motions = [&before.motions[..], &self.state.motions[..]];
+                let now = self.time;
+                self.foliage.step(motions, span, now, &|p| air(p, now))?;
+            }
+            self.spent[2] += clock.elapsed().as_secs_f64();
+            self.time = end;
+        }
+        Ok(())
+    }
+
+    /// Let the tree sag under its weight and the given forces on its cells, stopped every
+    /// `pause` seconds so that it does not swing. The clock starts anew afterwards.
+    pub fn settle(
+        &mut self,
+        seconds: f64,
+        pause: f64,
+        push: &dyn Fn(usize, &ExplicitState) -> Vec3,
+    ) -> Result<()> {
+        self.update = 0.04;
+        if self.start == 0.0 {
+            // The weight comes on smoothly over a slow swing, so that no twig is jerked.
+            let masses = self.masses.clone();
+            while self.time < RAMP {
+                let u = (self.time / RAMP).min(1.0);
+                let held = G * (1.0 - u * u * (3.0 - 2.0 * u));
+                let lifted =
+                    |i: usize, s: &ExplicitState| push(i, s) + Vec3::Y * (held * masses[i]);
+                self.step(self.update, &|_, _| Vec3::ZERO, &lifted)?;
+            }
+            self.start = self.time;
+            self.time = 0.0;
+        }
+        for _ in 0..(seconds / pause).round() as usize {
+            self.step(pause, &|_, _| Vec3::ZERO, push)?;
+            self.solver.halt(&self.engine)?;
+        }
+        self.state = self.solver.read(&self.engine)?;
+        self.foliage.rest(&self.state.motions);
+        self.start += self.time;
+        self.time = 0.0;
+        self.update = UPDATE;
+        Ok(())
+    }
+
+    /// Stand in still air without the leaves for `seconds`; an error as soon as a bond tears.
+    #[cfg(test)]
+    fn stand(&mut self, seconds: f64) -> Result<()> {
+        self.update = 0.04;
+        while self.time < seconds {
+            self.step(self.update, &|_, _| Vec3::ZERO, &|_, _| Vec3::ZERO)?;
+            let torn = self.state.damage.iter().filter(|d| **d >= 1.0).count();
+            if torn > 0 {
+                return Err(format!("{torn} bonds tore after {:.2} s", self.time).into());
+            }
+        }
+        self.update = UPDATE;
+        Ok(())
+    }
+
+    /// The state at the end of the last [`Self::step`], for [`Self::restore`].
+    pub fn save(&mut self) -> Result<Saved> {
+        let mut saved = Saved::default();
+        saved.strands = self.solver.save(&self.engine)?;
+        saved.put(self.time);
+        saved.put(self.start);
+        self.foliage.save(&mut saved);
+        Ok(saved)
+    }
+
+    /// Go on from the saved state of the same tree.
+    pub fn restore(&mut self, saved: &mut Saved) -> Result<()> {
+        self.time = saved.take();
+        self.start = saved.take();
+        self.solver.restore(&self.engine, &saved.strands)?;
+        self.foliage.restore(saved);
+        self.state = self.solver.read(&self.engine)?;
+        Ok(())
+    }
+
+    /// Draw these bonds as sawn once they are torn.
+    pub fn mark_sawn(&mut self, bonds: &[usize]) {
+        self.skin.sawn.extend(bonds.iter().map(|&b| b as u32));
+    }
+
+    /// Saw through the bonds with these indices.
+    pub fn sever(&mut self, bonds: &[usize]) -> Result<()> {
+        self.mark_sawn(bonds);
+        Ok(self.solver.sever(&self.engine, bonds)?)
+    }
+
+    /// Pieces of wood, the heaviest first.
+    pub fn pieces(&self) -> Vec<Piece> {
+        let n = self.masses.len();
+        let mut root: Vec<usize> = (0..n).collect();
+        fn find(root: &mut [usize], mut i: usize) -> usize {
+            while root[i] != i {
+                root[i] = root[root[i]];
+                i = root[i];
+            }
+            i
+        }
+        for (bond, &damage) in self.tree.model.bonds().iter().zip(&self.state.damage) {
+            if damage < 1.0 {
+                let [a, b] = bond.fibers.map(|id| find(&mut root, id as usize));
+                root[a.max(b)] = a.min(b);
+            }
+        }
+        let mut pieces = vec![Piece::default(); n];
+        for i in 0..n {
+            let piece = &mut pieces[find(&mut root, i)];
+            let (m, motion) = (self.masses[i], &self.state.motions[i]);
+            piece.cells.push(i);
+            piece.mass += m;
+            piece.centre += motion.pose.position * m;
+            piece.velocity += motion.linear_velocity * m;
+            piece.rooted |= self.tree.model.fibers()[i].pin.is_some();
+        }
+        pieces.retain(|p| !p.cells.is_empty());
+        for piece in &mut pieces {
+            piece.centre /= piece.mass;
+            piece.velocity /= piece.mass;
+        }
+        pieces.sort_by(|a, b| b.mass.total_cmp(&a.mass));
+        pieces
+    }
+
+    /// Deepest that a cell of `a` presses into one of `b` beyond their distance at rest (m).
+    pub fn overlap(&self, a: &[usize], b: &[usize]) -> f64 {
+        let cells = self.tree.model.fibers();
+        let round = |i: usize| {
+            let v = cells[i].shape.vertices();
+            let radius = 0.75_f64.sqrt() * v[0].truncate().length().min(v[6].truncate().length());
+            (radius, (v[6].z - radius).max(0.0))
+        };
+        let depth = |i: usize, j: usize, poses: [Transform; 2]| {
+            let ((r, h), (q, k)) = (round(i), round(j));
+            let axes = [
+                poses[0].rotation * Vec3::Z * h,
+                poses[1].rotation * Vec3::Z * k,
+            ];
+            r + q - axis_distance(poses[1].position - poses[0].position, axes[0], axes[1])
+        };
+        let reach = |i: usize| cells[i].shape.vertices()[6].z;
+        let size = 2.0 * a.iter().chain(b).map(|&i| reach(i)).fold(0.01, f64::max);
+        let at = |i: usize| self.state.motions[i].pose.position;
+        let slot = |p: Vec3| [p.x, p.y, p.z].map(|x| (x / size).floor() as i64);
+        let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+        for &j in b {
+            grid.entry(slot(at(j))).or_default().push(j);
+        }
+        let mut worst = 0.0_f64;
+        for &i in a {
+            let [x, y, z] = slot(at(i));
+            for k in 0..27 {
+                let near = [x + k % 3 - 1, y + k / 3 % 3 - 1, z + k / 9 - 1];
+                for &j in grid.get(&near).into_iter().flatten() {
+                    let now = depth(i, j, [i, j].map(|c| self.state.motions[c].pose));
+                    if now > worst {
+                        let rest = depth(i, j, [i, j].map(|c| cells[c].rest));
+                        worst = worst.max(now - rest.max(0.0));
+                    }
+                }
+            }
+        }
+        worst
+    }
+
+    /// Lowest point of the rounded cells (m).
+    pub fn lowest(&self) -> f64 {
+        let cells = self.tree.model.fibers().iter().zip(&self.state.motions);
+        cells
+            .filter(|(c, _)| c.pin.is_none())
+            .map(|(c, m)| {
+                let v = c.shape.vertices();
+                let radius =
+                    0.75_f64.sqrt() * v[0].truncate().length().min(v[6].truncate().length());
+                let half = (v[6].z - radius).max(0.0);
+                m.pose.position.y - (m.pose.rotation * Vec3::Z).y.abs() * half - radius
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Speed of the fastest cell and the mean speed by mass (m/s).
+    pub fn speeds(&self) -> [f64; 2] {
+        let speed = self
+            .state
+            .motions
+            .iter()
+            .map(|m| m.linear_velocity.length());
+        let total: f64 = self.masses.iter().sum();
+        let mean = speed
+            .clone()
+            .zip(&self.masses)
+            .map(|(v, m)| v * m)
+            .sum::<f64>();
+        [speed.fold(0.0, f64::max), mean / total]
+    }
+
+    /// The fastest cell: speed, height, bond count left, thickness and mass, for the log.
+    pub fn fastest(&self) -> String {
+        let speed = |i: usize| self.state.motions[i].linear_velocity.length();
+        let i = (0..self.masses.len())
+            .max_by(|&a, &b| speed(a).total_cmp(&speed(b)))
+            .unwrap_or(0);
+        let bonds = self.tree.model.bonds().iter().zip(&self.state.damage);
+        let held = bonds
+            .filter(|(b, d)| **d < 1.0 && b.fibers.contains(&(i as u64)))
+            .count();
+        let m = &self.state.motions[i];
+        format!(
+            "cell {i} v {:.1?} at {:.2?} bonds {held} branch {:.3} mass {:.3} spin {:.0}",
+            m.linear_velocity.to_array(),
+            m.pose.position.to_array(),
+            self.tree.seats[i].radius,
+            self.masses[i],
+            m.angular_velocity.length()
+        )
+    }
+
+    /// An error if more fibres have torn than the `cut` ones, for use before any load comes on.
+    pub fn whole(&self, cut: usize) -> Result<()> {
+        match self.torn_fibres().saturating_sub(cut) {
+            0 => Ok(()),
+            torn => Err(format!("{torn} fibres tore in calm air").into()),
+        }
+    }
+
+    /// Number of end-to-end bonds that have torn.
+    pub fn torn_fibres(&self) -> usize {
+        let torn = |d: &&f64| **d >= 1.0;
+        self.state.damage[..self.tree.end_bonds]
+            .iter()
+            .filter(torn)
+            .count()
+    }
+
+    /// Pull along the grain on every cell, as a fraction of its tensile strength.
+    fn pull(&self) -> Vec<f64> {
+        let mut pull = vec![0.0; self.masses.len()];
+        let bonds = &self.tree.model.bonds()[..self.tree.end_bonds];
+        for (bond, &damage) in bonds.iter().zip(&self.state.damage) {
+            let [a, b] = bond.fibers.map(|id| id as usize);
+            if damage >= 1.0 {
+                continue;
+            }
+            let [p, q] = [a, b].map(|i| self.state.motions[i].pose);
+            let gap = q.transform_point(bond.anchors[1]) - p.transform_point(bond.anchors[0]);
+            let along = (p.rotation.conjugate() * gap - bond.rest_offset).z;
+            let limit = bond.strength.map_or(f64::INFINITY, |s| s.tension);
+            let share = along / (bond.material.translation.z * limit);
+            for i in [a, b] {
+                pull[i] = f64::max(pull[i], share);
+            }
+        }
+        pull
+    }
+
+    /// Strands whole within `reach` of a height of the stem at rest, and the moment (N m) that all
+    /// joints across that height carry together.
+    pub fn section(&self, height: f64, reach: f64) -> (usize, Vec3) {
+        let cells = self.tree.model.fibers();
+        let bonds = &self.tree.model.bonds()[..self.tree.end_bonds];
+        let (mut whole, mut first) = (0, 0);
+        let (mut at, mut forces) = (Vec3::ZERO, Vec::new());
+        for ids in &self.tree.strands {
+            let mut torn = false;
+            for i in first..first + ids.len() - 1 {
+                let [a, b] = bonds[i].fibers.map(|id| id as usize);
+                let ends = [a, b].map(|i| cells[i].rest.position.y);
+                torn |= self.state.damage[i] >= 1.0
+                    && (0.5 * (ends[0] + ends[1]) - height).abs() < reach;
+                if ends[0] > height || ends[1] <= height {
+                    continue;
+                }
+                let [p, q] = [a, b].map(|i| self.state.motions[i].pose);
+                let foot = p.transform_point(bonds[i].anchors[0]);
+                let gap = p.rotation.conjugate() * (q.transform_point(bonds[i].anchors[1]) - foot);
+                let share = 1.0 - self.state.damage[i];
+                let pull = (gap - bonds[i].rest_offset).z / bonds[i].material.translation.z;
+                let least = -bonds[i].strength.map_or(f64::INFINITY, |s| s.compression);
+                at += foot;
+                forces.push((foot, p.rotation * Vec3::Z * (pull.max(least) * share)));
+            }
+            first += ids.len() - 1;
+            whole += usize::from(!torn);
+        }
+        let middle = at / forces.len().max(1) as f64;
+        (
+            whole,
+            forces.iter().map(|(p, f)| (*p - middle).cross(*f)).sum(),
+        )
+    }
+
+    /// Strands torn through at least once.
+    pub fn torn_strands(&self) -> usize {
+        let cells = self.tree.strands.iter();
+        let mut first = 0;
+        cells
+            .filter(|ids| {
+                let bonds = first..first + ids.len() - 1;
+                first = bonds.end;
+                self.state.damage[bonds].iter().any(|&d| d >= 1.0)
+            })
+            .count()
+    }
+
+    /// Mean height at rest of the torn end-to-end bonds (m).
+    pub fn mean_break_height(&self) -> f64 {
+        let cells = self.tree.model.fibers();
+        let bonds = self.tree.model.bonds()[..self.tree.end_bonds].iter();
+        let (mut sum, mut count) = (0.0, 0.0);
+        for (bond, &damage) in bonds.zip(&self.state.damage) {
+            if damage >= 1.0 {
+                let [a, b] = bond.fibers.map(|id| cells[id as usize].rest.position.y);
+                sum += 0.5 * (a + b);
+                count += 1.0;
+            }
+        }
+        sum / count
+    }
+
+    pub fn draw(&self, canvas: &mut Canvas) {
+        let count = 80_000 + 40 * self.foliage.twigs.len();
+        canvas.triangles.reserve(count);
+        let (tree, motions) = (&self.tree, &self.state.motions);
+        let pull = self.show_pull.then(|| self.pull());
+        canvas.hero(|c| {
+            self.skin
+                .wood(tree, motions, &self.state.damage, pull.as_deref(), c);
+        });
+        let foot = self.tree.foot;
+        let plate = [-0.03, 0.012].map(|y| Vec3::Y * y);
+        canvas.rod(plate[0], plate[1], 1.12 * foot, 64, palette::STEEL);
+        self.foliage.draw(canvas);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trees::big_tree_model::BEECH;
+    use std::collections::HashSet;
+
+    /// Lone twigs that lie in other wood at rest: numbers of the two cells and the depth (m).
+    fn crossings(tree: &BigTree, all: bool) -> Vec<(usize, usize, f64)> {
+        let cells = tree.model.fibers();
+        let mut joined = HashSet::new();
+        for bond in tree.model.bonds() {
+            let [a, b] = bond.fibers.map(|id| id as usize);
+            joined.insert((a.min(b), a.max(b)));
+        }
+        let round = |i: usize| {
+            let v = cells[i].shape.vertices();
+            let radius = 0.75_f64.sqrt() * v[0].truncate().length().min(v[6].truncate().length());
+            let half = (v[6].z - radius).max(0.0);
+            (radius, cells[i].rest.rotation * Vec3::Z * half)
+        };
+        let slot = |p: Vec3| [p.x, p.y, p.z].map(|x| (x / 0.2).floor() as i64);
+        let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+        for (i, cell) in cells.iter().enumerate() {
+            grid.entry(slot(cell.rest.position)).or_default().push(i);
+        }
+        let mut found = Vec::new();
+        for i in (0..cells.len()).filter(|&i| all || tree.seats[i].outward == Vec3::ZERO) {
+            let [x, y, z] = slot(cells[i].rest.position);
+            for n in 0..27 {
+                let near = [x + n % 3 - 1, y + n / 3 % 3 - 1, z + n / 9 - 1];
+                for &j in grid.get(&near).into_iter().flatten() {
+                    if i == j || joined.contains(&(i.min(j), i.max(j))) {
+                        continue;
+                    }
+                    let ((r, u), (q, v)) = (round(i), round(j));
+                    let gap = cells[j].rest.position - cells[i].rest.position;
+                    let depth = r + q - axis_distance(gap, u, v);
+                    if depth > 0.0 {
+                        found.push((i, j, depth));
+                    }
+                }
+            }
+        }
+        found.sort_by(|a, b| b.2.total_cmp(&a.2));
+        found
+    }
+
+    #[test]
+    #[ignore = "requires a GPU; several minutes"]
+    fn storm_tree_stands_in_still_air() {
+        let shape = crate::trees::big_tree_storm::SHAPE;
+        let seed = std::env::var("TREE_SEED").map_or(shape.seed, |s| s.parse().unwrap());
+        let shape = crate::trees::big_tree_model::TreeShape { seed, ..shape };
+        let config = crate::trees::big_tree_storm::config();
+        let mut sim = TreeSim::new(shape.grow(BEECH).unwrap(), config).unwrap();
+        sim.settle(2.4, 0.8, &|_, _| Vec3::ZERO).unwrap();
+        sim.stand(10.0).unwrap();
+        eprintln!(
+            "seed {seed} stands, fastest cell {:.4} m/s",
+            sim.speeds()[0]
+        );
+    }
+
+    /// Limbs whose axes come closer than their radii after they have parted.
+    fn limbs(
+        shape: &crate::trees::big_tree_model::TreeShape,
+    ) -> Vec<(f64, f64, f64, f64, f64, Vec3)> {
+        use crate::trees::big_tree_model::Station;
+        // A cut parts the strands, which would then share no fork any more.
+        let whole = crate::trees::big_tree_model::TreeShape {
+            cut: None,
+            ..*shape
+        };
+        let paths = whole.paths().1;
+        let key = |s: &Station| [s.axis.x, s.axis.y, s.axis.z].map(f64::to_bits);
+        let mut seen = HashSet::new();
+        let mut nodes: Vec<(usize, Station)> = Vec::new();
+        for (p, path) in paths.iter().enumerate() {
+            for s in path {
+                if seen.insert(key(s)) {
+                    nodes.push((p, *s));
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for (a, (p, s)) in nodes.iter().enumerate() {
+            for (q, t) in &nodes[..a] {
+                let gap = s.axis.distance(t.axis);
+                if gap > s.bundle + t.bundle || p == q {
+                    continue;
+                }
+                let fork = paths[*p]
+                    .iter()
+                    .zip(&paths[*q])
+                    .take_while(|(a, b)| key(a) == key(b))
+                    .last()
+                    .map_or(0.0, |(a, _)| a.age);
+                let after = (s.age - fork).min(t.age - fork);
+                if after > 1.6 * (s.bundle + t.bundle) + 0.15 {
+                    found.push((s.bundle, t.bundle, gap, s.age - fork, t.age - fork, s.axis));
+                }
+            }
+        }
+        found.sort_by(|a, b| (b.0 + b.1 - b.2).total_cmp(&(a.0 + a.1 - a.2)));
+        found
+    }
+
+    #[test]
+    #[ignore]
+    fn explore_seeds() {
+        use crate::trees::tree_felling::SHAPE;
+        std::thread::scope(|scope| {
+            for (spread, side) in [
+                (1.0, [0.26, 0.42]),
+                (0.8, [0.26, 0.42]),
+                (1.0, [0.34, 0.5]),
+                (0.8, [0.34, 0.5]),
+            ] {
+                scope.spawn(move || {
+                    let mut all: Vec<_> = (1..200)
+                        .map(|seed| {
+                            let shape = crate::trees::big_tree_model::TreeShape {
+                                seed,
+                                spread,
+                                side,
+                                ..SHAPE
+                            };
+                            let found = limbs(&shape);
+                            (
+                                found.len(),
+                                found.first().map_or(0.0, |f| f.0 + f.1 - f.2),
+                                seed,
+                            )
+                        })
+                        .collect();
+                    all.sort_by(|a, b| a.0.cmp(&b.0));
+                    eprintln!("spread {spread} side {side:?}: {:.3?}", &all[..8]);
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn no_limb_grows_through_another() {
+        for shape in [
+            crate::trees::big_tree_storm::SHAPE,
+            crate::trees::trunk_snap::SHAPE,
+            crate::trees::tree_felling::SHAPE,
+        ] {
+            let found = limbs(&shape);
+            assert!(
+                found.is_empty(),
+                "{} crossings, first {:?}",
+                found.len(),
+                found[0]
+            );
+        }
+    }
+
+    #[test]
+    fn no_twig_grows_through_other_wood() {
+        for shape in [
+            crate::trees::big_tree_storm::SHAPE,
+            crate::trees::trunk_snap::SHAPE,
+            crate::trees::tree_felling::SHAPE,
+        ] {
+            let tree = shape.grow(BEECH).unwrap();
+            let pairs = crossings(&tree, false);
+            let paths = shape.paths().1;
+            let strand = |i: usize| tree.strands.iter().position(|s| s.contains(&(i as u64)));
+            let nearest = |s: usize, p: Vec3| {
+                let far = |t: &&crate::trees::big_tree_model::Station| t.point.distance(p);
+                *paths[s]
+                    .iter()
+                    .min_by(|a, b| far(a).total_cmp(&far(b)))
+                    .unwrap()
+            };
+            for &(i, j, depth) in pairs.iter().take(20) {
+                let at = |i: usize| tree.model.fibers()[i].rest.position;
+                let (a, b) = (strand(i).unwrap(), strand(j).unwrap());
+                let (s, t) = (nearest(a, at(i)), nearest(b, at(j)));
+                let same = |s: &&crate::trees::big_tree_model::Station| {
+                    paths[b].iter().any(|t| t.axis.distance(s.axis) < 1e-9)
+                };
+                let fork = paths[a].iter().rev().find(same).map_or(0.0, |s| s.age);
+                eprintln!(
+                    "{i} {:.2} {j} {:.2}: {depth:.4} m, {:.3} and {:.3} m after their fork, bundles {:.4} {:.4}, tips after {:.3} {:.3}",
+                    at(i),
+                    at(j),
+                    s.age - fork,
+                    t.age - fork,
+                    s.bundle,
+                    t.bundle,
+                    paths[a].last().unwrap().age - fork,
+                    paths[b].last().unwrap().age - fork,
+                );
+            }
+            assert!(pairs.is_empty(), "{} crossings", pairs.len());
+        }
+    }
+
+    #[test]
+    fn distance_of_two_axes_matches_a_fine_search() {
+        let mut dice = Dice::new(3);
+        for _ in 0..200 {
+            let mut any = || Vec3::from_array([0; 3].map(|_| dice.within(-1.0, 1.0)));
+            let (gap, u, v) = (any() * 1.5, any(), any());
+            let steps = (0..=200).map(|i| f64::from(i) / 100.0 - 1.0);
+            let points = steps
+                .clone()
+                .flat_map(|s| steps.clone().map(move |t| (s, t)));
+            let found = points
+                .map(|(s, t)| (gap + v * t - u * s).length())
+                .fold(f64::INFINITY, f64::min);
+            let exact = axis_distance(gap, u, v);
+            assert!(
+                exact <= found + 1e-9 && found < exact + 0.02,
+                "{exact} {found}"
+            );
+        }
+    }
+}

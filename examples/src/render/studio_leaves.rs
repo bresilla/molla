@@ -12,6 +12,9 @@ pub const CAMBER: u32 = 4;
 pub const PLATE: u32 = 8;
 #[allow(dead_code)]
 pub const PETIOLE: u32 = 16;
+/// One colour, the tint, in place of the scanned texture.
+#[allow(dead_code)]
+pub const PLAIN: u32 = 32;
 /// Segments along the canonical blade.
 const SEGMENTS: usize = 8;
 /// Lateral growth of the canonical blade beyond its outline.

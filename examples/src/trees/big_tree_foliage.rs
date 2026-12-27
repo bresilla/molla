@@ -1,0 +1,509 @@
+//! Shoots and leaves of a big tree. Every shoot bends and every leaf flutters on its own spring.
+use super::big_tree_draw::OUTSIDE;
+use super::big_tree_model::{BigTree, Shoot};
+use super::big_tree_saves::Saved;
+use super::leafy_model::{Leaf, hold_leaf, leaves_on};
+use crate::harness::Result;
+use crate::harness::look::{Canvas, palette};
+use crate::render::draw::Triangle;
+use crate::render::studio::{LeafInstance, leaves as flag};
+use eframe::egui::Color32;
+use molla_geometry::convex_cut::RigidCellMotion;
+use molla_math::{Quat, Transform, Vec3};
+use molla_solvers::attachments::{
+    Anchor, Attachment, BladeFrame, Config, Particle, step_cpu, step_cpu_hinged,
+};
+use std::collections::HashSet;
+use std::f64::consts::TAU;
+
+const AIR: f64 = 1.2;
+/// Mean blade length of the leaves and distance of the solved ones along a shoot (m).
+const LEAF: f64 = 0.10;
+const SPACING: f64 = 0.06;
+/// Leaves drawn for each solved one. They sit on the shoot side by side and move alike.
+const BUNCH: usize = 3;
+/// Damping of a leafy shoot as a share of the critical one.
+const DAMPING: f64 = 0.12;
+/// Longest step of a shoot (s).
+const STEP: f64 = 1.0 / 240.0;
+
+/// Drag coefficient of leaves that fold together in the wind: 0.22 at 20 m/s.
+pub fn streamlined(speed: f64) -> f64 {
+    0.7 * (speed / 4.7).max(1.0).powf(-0.8)
+}
+
+/// Wind speed that pushes an open leaf as hard as the wind `speed` pushes a folded one, as a share.
+fn folded(speed: f64) -> f64 {
+    (streamlined(speed) / streamlined(0.0)).sqrt()
+}
+
+pub struct Blade {
+    pub leaf: Leaf,
+    hold: Attachment,
+    pub body: Particle,
+    air: Vec3,
+}
+
+/// A shoot with its leaves. The tip moves on a spring about its place on the cell.
+pub struct Twig {
+    pub cell: usize,
+    /// Pose of its middle in the frame of the cell, and its length (m).
+    seat: Transform,
+    size: f64,
+    spring: Attachment,
+    tip: Particle,
+    pub ends: [Vec3; 2],
+    pub blades: Vec<Blade>,
+    air: Vec3,
+    gap: f64,
+}
+
+pub struct Foliage {
+    pub twigs: Vec<Twig>,
+    /// Largest distance so far between the foot of a leaf on the tree and its twig (m).
+    pub gap: f64,
+}
+
+/// Small eddies that shake neighbouring leaves differently (1).
+fn eddy(p: Vec3, time: f64) -> Vec3 {
+    let wave = |length: f64, rate: f64, phase: f64| {
+        (TAU * ((p.x + 1.3 * p.y - 0.8 * p.z) / length - rate * time) + phase).sin()
+    };
+    Vec3::new(
+        0.18 * wave(2.3, 2.6, 0.4) + 0.10 * wave(0.7, 5.3, 1.9),
+        0.14 * wave(1.7, 3.1, 2.7) + 0.09 * wave(0.6, 6.1, 0.2),
+        0.16 * wave(1.9, 2.2, 5.1) + 0.10 * wave(0.8, 4.7, 3.3),
+    )
+}
+
+impl Twig {
+    /// `grip` gives the wind that tears off each leaf (m/s).
+    fn new(shoot: &Shoot, first: usize, grip: &mut dyn FnMut() -> f64) -> Self {
+        let [a, b] = shoot.ends;
+        let size = a.distance(b);
+        let seat = Transform::new(
+            0.5 * (a + b),
+            Quat::from_rotation_arc(Vec3::Z, (b - a) / size),
+        );
+        let blades: Vec<Blade> = leaves_on(0, seat, size, SPACING, LEAF, first)
+            .enumerate()
+            .map(|(i, (leaf, mut hold, mut body))| {
+                hold_leaf(first + i, &leaf, &mut hold, &mut body);
+                let grip = grip();
+                let area = body.leaf.map_or(0.0, |b| b.area);
+                let shelter = hold.petiole.map_or(1.0, |p| p.sheltering);
+                hold.strength = 0.5 * AIR * shelter * area * (grip * folded(grip)).powi(2);
+                Blade {
+                    leaf,
+                    hold,
+                    body,
+                    air: Vec3::ZERO,
+                }
+            })
+            .collect();
+        // A thin green stem bends like a clamped rod with its leaves spread along it.
+        let radius = 0.0022 + 0.003 * size;
+        let stem = 0.5 * TAU * radius * radius * size * 1000.0;
+        let leaves: f64 = blades.iter().map(|b| b.hold.mass).sum();
+        let area: f64 = blades
+            .iter()
+            .filter_map(|b| b.body.leaf)
+            .map(|b| b.area)
+            .sum();
+        let mass = 0.24 * stem + 0.4 * leaves;
+        let stiffness = 3.0 * 9.5e9 * (TAU / 8.0 * radius.powi(4)) / size.powi(3);
+        Self {
+            cell: shoot.cell,
+            seat,
+            size,
+            spring: Attachment {
+                mass,
+                stiffness,
+                damping: 2.0 * DAMPING * (mass * stiffness).sqrt(),
+                strength: 1e9,
+                drag: 0.4 * 0.5 * AIR * 0.3 * area,
+                radius: 0.004,
+                petiole: None,
+            },
+            tip: Particle::attached(b),
+            ends: [a, b],
+            blades,
+            air: Vec3::ZERO,
+            gap: 0.0,
+        }
+    }
+
+    /// Pose of the shoot on a cell, bent so that it points at its tip.
+    fn pose(&self, cell: &Transform) -> Transform {
+        let rest = cell.compose(&self.seat);
+        let half = Vec3::Z * (0.5 * self.size);
+        let foot = rest.transform_point(-half);
+        let along = (self.tip.position - foot).normalize_or(rest.rotation * Vec3::Z);
+        let turn = Quat::from_rotation_arc(rest.rotation * Vec3::Z, along);
+        Transform::new(
+            foot + along * (0.5 * self.size),
+            (turn * rest.rotation).normalize(),
+        )
+    }
+
+    /// Put the shoot and its leaves at rest on a cell.
+    fn rest(&mut self, cell: &RigidCellMotion) {
+        let rest = cell.pose.compose(&self.seat);
+        let half = Vec3::Z * (0.5 * self.size);
+        self.tip = Particle::attached(rest.transform_point(half));
+        self.ends = [-half, half].map(|p| rest.transform_point(p));
+        for blade in self.blades.iter_mut().filter(|b| b.body.attached) {
+            let leaf = &blade.leaf;
+            blade.body.position = rest.transform_point(leaf.anchor + leaf.offset);
+            blade.body.velocity = Vec3::ZERO;
+            if let Some(body) = &mut blade.body.leaf {
+                body.frame = BladeFrame {
+                    direction: rest.rotation * leaf.direction,
+                    normal: rest.rotation * leaf.normal,
+                    angular_velocity: Vec3::ZERO,
+                };
+            }
+        }
+    }
+
+    fn step(&mut self, [from, to]: [&RigidCellMotion; 2], span: f64, time: f64) -> Result<()> {
+        let rounds = (span / STEP).ceil().max(1.0) as usize;
+        let dt = span / rounds as f64;
+        for k in 1..=rounds {
+            let u = k as f64 / rounds as f64;
+            let cell = Transform::new(
+                from.pose.position.lerp(to.pose.position, u),
+                from.pose.rotation.slerp(to.pose.rotation, u),
+            );
+            let spin = from.angular_velocity.lerp(to.angular_velocity, u);
+            let drift = from.linear_velocity.lerp(to.linear_velocity, u);
+            let speed = |p: Vec3| drift + spin.cross(p - cell.position);
+            let now = time + dt * k as f64;
+            let half = Vec3::Z * (0.5 * self.size);
+            let rest = cell.compose(&self.seat);
+            let tip = rest.transform_point(half);
+            let wind = self.air + eddy(tip, now) * self.air.length();
+            let fast = (wind - self.tip.velocity).length();
+            let spring = Attachment {
+                drag: self.spring.drag * streamlined(fast) / 0.7,
+                ..self.spring
+            };
+            let config = Config {
+                dt,
+                gravity: Vec3::ZERO,
+                wind,
+                ..Config::default()
+            };
+            let anchor = Anchor {
+                position: tip,
+                velocity: speed(tip),
+                valid: true,
+            };
+            step_cpu(spring, &mut self.tip, anchor, config)?;
+            let pose = self.pose(&cell);
+            let before = self.ends;
+            self.ends = [-half, half].map(|p| pose.transform_point(p));
+            for blade in &mut self.blades {
+                let leaf = &blade.leaf;
+                let share = leaf.anchor.z / self.size + 0.5;
+                let position = pose.transform_point(leaf.anchor);
+                let anchor = Anchor {
+                    position,
+                    velocity: (position - before[0].lerp(before[1], share)) / dt,
+                    valid: true,
+                };
+                let frame = BladeFrame {
+                    direction: pose.rotation * leaf.direction,
+                    normal: pose.rotation * leaf.normal,
+                    angular_velocity: spin,
+                };
+                let at = blade.body.position;
+                let config = Config {
+                    dt,
+                    wind: if blade.body.attached {
+                        let wind = blade.air + eddy(at, now) * blade.air.length();
+                        wind * folded(wind.length())
+                    } else {
+                        blade.air + eddy(at, now) * blade.air.length()
+                    },
+                    ..Config::default()
+                };
+                step_cpu_hinged(blade.hold, &mut blade.body, anchor, frame, config)?;
+                if let Some(body) = blade.body.leaf.filter(|_| blade.body.attached) {
+                    let foot = blade.body.position - body.frame.direction * (0.5 * body.length);
+                    self.gap = self.gap.max(foot.distance(position));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Foliage {
+    pub fn new(tree: &BigTree, grip: &mut dyn FnMut() -> f64) -> Self {
+        let mut first = 0;
+        let twigs = tree.shoots.iter().map(|shoot| {
+            let twig = Twig::new(shoot, first, grip);
+            first += twig.blades.len();
+            twig
+        });
+        Self {
+            twigs: twigs.collect(),
+            gap: 0.0,
+        }
+    }
+
+    pub fn rest(&mut self, cells: &[RigidCellMotion]) {
+        for twig in &mut self.twigs {
+            twig.rest(&cells[twig.cell]);
+        }
+    }
+
+    /// Thin red stems with folded leaves of one green.
+    pub fn draw(&self, canvas: &mut Canvas) {
+        let xyz = |v: Vec3, w: f64| [v.x as f32, v.y as f32, v.z as f32, w as f32];
+        let greens = [(0.0, 0.0), (0.25, 0.0), (0.0, 0.22)].map(|(dark, light)| {
+            let shade = palette::mix(palette::LIME, Color32::from_rgb(20, 90, 40), dark);
+            let [r, g, b, _] =
+                palette::mix(shade, Color32::from_rgb(215, 235, 90), light).to_array();
+            Vec3::new(f64::from(r), f64::from(g), f64::from(b)) / 255.0
+        });
+        for twig in &self.twigs {
+            let [a, tip] = twig.ends.map(|p| p.with_y(p.y.max(0.004)));
+            // The stem ends where its last leaf sits.
+            let last = twig
+                .blades
+                .last()
+                .map_or(1.0, |b| b.leaf.anchor.z / twig.size + 0.5);
+            let b = a.lerp(tip, last);
+            let forward = (b - a).normalize_or(Vec3::Y);
+            let u = forward.any_orthonormal_vector();
+            let v = forward.cross(u);
+            let ring = |at: Vec3, r: f64| {
+                [0.0, TAU / 3.0, 2.0 * TAU / 3.0].map(|t| at + (u * t.cos() + v * t.sin()) * r)
+            };
+            let (low, high) = (ring(a, 0.005), ring(b, 0.002));
+            for k in 0..3 {
+                let n = (k + 1) % 3;
+                for p in [[low[k], low[n], high[n]], [low[k], high[n], high[k]]] {
+                    canvas.triangles.push(Triangle {
+                        p,
+                        color: OUTSIDE,
+                        material: 0.0,
+                        surface: None,
+                    });
+                }
+            }
+            for (i, blade) in twig.blades.iter().enumerate() {
+                let Some(body) = blade.body.leaf else {
+                    continue;
+                };
+                let foot = a.lerp(tip, blade.leaf.anchor.z / twig.size + 0.5);
+                let from = if blade.body.attached {
+                    foot
+                } else {
+                    blade.body.position
+                };
+                for k in 0..BUNCH {
+                    // Further leaves of a bunch sit a little lower on the shoot, turned about it.
+                    let turn = Quat::from_axis_angle(forward, TAU * 0.38 * k as f64);
+                    let down = forward * (-SPACING * k as f64 / BUNCH as f64);
+                    let length = body.length * (1.0 - 0.1 * k as f64);
+                    let (d, n) = (turn * body.frame.direction, turn * body.frame.normal);
+                    let mut at = from + down + turn * (blade.body.position - from);
+                    if !blade.body.attached {
+                        at += d * (0.5 * length);
+                    }
+                    let low = |p: Vec3| p.with_y(p.y.max(0.012));
+                    let mut flags = flag::PLAIN | flag::DROOP | flag::CAMBER;
+                    if blade.body.attached {
+                        flags |= flag::PETIOLE;
+                    }
+                    canvas.leaves.push(LeafInstance {
+                        center_length: xyz(low(at), length),
+                        direction_code: xyz(d, 0.0),
+                        normal_flags: xyz(n, f64::from(flags)),
+                        anchor_bulge: xyz(low(from + down), 0.0),
+                        tint_span: xyz(greens[(i + k) % 3], 0.6 * length),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Follow the cells from one state to the next in the wind `air(position)`.
+    pub fn step(
+        &mut self,
+        [from, to]: [&[RigidCellMotion]; 2],
+        span: f64,
+        time: f64,
+        air: &dyn Fn(Vec3) -> Vec3,
+    ) -> Result<()> {
+        for twig in &mut self.twigs {
+            twig.air = air(to[twig.cell].pose.position);
+            for blade in &mut twig.blades {
+                blade.air = if blade.body.attached {
+                    twig.air
+                } else {
+                    air(blade.body.position)
+                };
+            }
+        }
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        let share = self.twigs.len().div_ceil(threads).max(64);
+        std::thread::scope(|scope| {
+            let parts: Vec<_> = self
+                .twigs
+                .chunks_mut(share)
+                .map(|part| {
+                    scope.spawn(move || {
+                        part.iter_mut().try_for_each(|twig| {
+                            let i = twig.cell;
+                            twig.step([&from[i], &to[i]], span, time)
+                                .map_err(|e| e.to_string())
+                        })
+                    })
+                })
+                .collect();
+            for part in parts {
+                part.join().unwrap()?;
+            }
+            Ok::<(), String>(())
+        })?;
+        let gaps = self.twigs.iter().map(|t| t.gap);
+        self.gap = gaps.fold(self.gap, f64::max);
+        Ok(())
+    }
+}
+
+impl Foliage {
+    /// Area that the crown covers when seen along the wind, which blows along x (m^2).
+    pub fn silhouette(&self) -> f64 {
+        let blades = self.twigs.iter().flat_map(|t| &t.blades);
+        let slot = |p: Vec3| [p.y, p.z].map(|x| (x / 0.25).floor() as i64);
+        let seen: HashSet<_> = blades.map(|b| slot(b.body.position)).collect();
+        seen.len() as f64 * 0.0625
+    }
+
+    /// Height of the lowest leaf (m).
+    pub fn lowest(&self) -> f64 {
+        let blades = self.twigs.iter().flat_map(|t| &t.blades);
+        blades
+            .map(|b| b.body.position.y)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Write down where the shoots and leaves are and how they move.
+    pub fn save(&self, saved: &mut Saved) {
+        saved.put(self.gap);
+        for twig in &self.twigs {
+            saved.put_all(&[twig.tip.position, twig.tip.velocity]);
+            saved.put_all(&twig.ends);
+            for body in twig.blades.iter().map(|b| &b.body) {
+                saved.put(if body.attached { 1.0 } else { 0.0 });
+                saved.put(body.age);
+                saved.put_all(&[body.position, body.velocity]);
+                if let Some(leaf) = body.leaf {
+                    let f = leaf.frame;
+                    saved.put_all(&[f.direction, f.normal, f.angular_velocity]);
+                }
+            }
+        }
+    }
+
+    pub fn restore(&mut self, saved: &mut Saved) {
+        self.gap = saved.take();
+        for twig in &mut self.twigs {
+            twig.gap = self.gap;
+            twig.tip.position = saved.take_vec();
+            twig.tip.velocity = saved.take_vec();
+            twig.ends = [saved.take_vec(), saved.take_vec()];
+            for body in twig.blades.iter_mut().map(|b| &mut b.body) {
+                body.attached = saved.take() > 0.5;
+                body.age = saved.take();
+                body.position = saved.take_vec();
+                body.velocity = saved.take_vec();
+                if let Some(leaf) = &mut body.leaf {
+                    leaf.frame = BladeFrame {
+                        direction: saved.take_vec(),
+                        normal: saved.take_vec(),
+                        angular_velocity: saved.take_vec(),
+                    };
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn twig(first: usize) -> (Twig, RigidCellMotion) {
+        let shoot = Shoot {
+            cell: 0,
+            ends: [Vec3::ZERO, Vec3::new(0.3, 0.2, 0.0)],
+        };
+        let mut twig = Twig::new(&shoot, first, &mut || 200.0);
+        let cell = RigidCellMotion {
+            pose: Transform::new(Vec3::Y * 5.0, Quat::IDENTITY),
+            linear_velocity: Vec3::ZERO,
+            angular_velocity: Vec3::ZERO,
+        };
+        twig.rest(&cell);
+        (twig, cell)
+    }
+
+    #[test]
+    fn all_leaves_calm_down_after_a_gust() {
+        let mut last = 0.0;
+        for first in (0..2000).step_by(8) {
+            let (mut twig, cell) = twig(first);
+            let start = twig.ends[1];
+            for k in 0..1000 {
+                let gust = if k < 125 { 15.0 } else { 0.0 };
+                twig.air = Vec3::X * gust;
+                for blade in &mut twig.blades {
+                    blade.air = Vec3::X * gust;
+                }
+                twig.step([&cell, &cell], 0.008, 0.008 * k as f64).unwrap();
+            }
+            assert!(twig.ends[1].distance(start) < 1e-3);
+            let speed = |b: &Blade| b.body.velocity.length();
+            last = twig.blades.iter().map(speed).fold(last, f64::max);
+            assert!(twig.blades.iter().all(|b| b.body.attached));
+        }
+        assert!(last < 1e-3, "{last}");
+    }
+
+    #[test]
+    fn leaves_flutter_more_than_their_shoot_and_both_hold_in_a_storm() {
+        let (mut twig, cell) = twig(0);
+        let mut before = Vec::new();
+        let (mut turned, mut bent) = (0.0, 0.0);
+        for k in 0..500 {
+            twig.air = Vec3::X * 30.0;
+            let shoot = twig.ends[1] - twig.ends[0];
+            for blade in &mut twig.blades {
+                blade.air = Vec3::X * 30.0;
+            }
+            twig.step([&cell, &cell], 0.008, 0.008 * k as f64).unwrap();
+            let now: Vec<Vec3> = twig
+                .blades
+                .iter()
+                .map(|b| b.body.leaf.unwrap().frame.normal)
+                .collect();
+            if k > 125 {
+                let pairs = now.iter().zip(&before);
+                turned += pairs
+                    .map(|(a, b): (&Vec3, &Vec3)| a.angle_between(*b))
+                    .sum::<f64>()
+                    / now.len() as f64;
+                bent += shoot.angle_between(twig.ends[1] - twig.ends[0]);
+            }
+            before = now;
+        }
+        assert!((twig.ends[0].distance(twig.ends[1]) - twig.size).abs() < 1e-9);
+        assert!(bent > 0.2 && turned > 2.0 * bent, "{turned} {bent}");
+    }
+}

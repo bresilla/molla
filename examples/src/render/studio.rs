@@ -851,12 +851,14 @@ pub fn paint_leaves(
     );
 }
 
-/// [`paint_lit`] with round grains in one instanced pass.
+/// [`paint_lit`] with leaves and round grains in instanced passes.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_grains(
     painter: &egui::Painter,
     camera: &Camera,
     rect: egui::Rect,
     triangles: Vec<Triangle>,
+    leaves: Vec<LeafInstance>,
     grains: Vec<Grain>,
     sun: Vec3,
     floor: Option<Floor>,
@@ -866,7 +868,7 @@ pub fn paint_grains(
         camera,
         rect,
         triangles,
-        Vec::new(),
+        leaves,
         grains,
         sun,
         floor,
@@ -1350,7 +1352,7 @@ mod tests {
                     false => (triangles(), Vec::new()),
                 };
                 let (rect, floor) = (ui.max_rect(), Some(Floor::for_view(camera)));
-                paint_grains(ui.painter(), camera, rect, triangles, grains, SUN, floor);
+                paint_grains(ui.painter(), camera, rect, triangles, Vec::new(), grains, SUN, floor);
             };
             capture.frame(show, Some(&still)).unwrap();
         }
