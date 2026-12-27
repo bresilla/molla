@@ -16,10 +16,10 @@ use crate::material::GranularMaterial;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Activity {
     pub grains: u32,
-    /// Fastest grain, m/s.
-    pub speed: f32,
-    /// Fastest grain within two cells of each side: -x, +x, -z, +z.
-    pub sides: [f32; 4],
+    /// Whether a grain has left its place.
+    pub left: bool,
+    /// The same within two cells of each side: -x, +x, -z, +z.
+    pub sides: [bool; 4],
 }
 
 /// Which tile a grain belongs to: the one it lies in, or the one that is awake
@@ -57,14 +57,29 @@ impl Owners {
     }
 }
 
+/// How the motion of grains is measured. A grain has left its place when it has
+/// been farther than `limit` from it for longer than `swing`: ground that swings
+/// comes back in between, ground that slides does not.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    /// Way from its place, in cells.
+    pub limit: f32,
+    /// Time it may be farther away, s.
+    pub swing: f32,
+    /// Width along each side of a tile that is measured on its own, m.
+    pub strip: f32,
+    /// Time since the last look, s.
+    pub dt: f32,
+}
+
 /// Solver that holds the grains of the tiles that are awake.
 pub trait GrainHost {
     fn materials(&self) -> &[GranularMaterial];
     /// Adds all of `grains` or none of them.
     fn add(&mut self, grains: &[Grain]) -> Result<()>;
-    /// Motion per tile, tiles in order; `strip` is the width along each side
-    /// that is measured on its own.
-    fn activity(&mut self, owners: &Owners, strip: f32) -> Result<Vec<(TileKey, Activity)>>;
+    /// Motion per tile, tiles in order. Every grain has a place. One that has
+    /// left it, or has none yet, gets a new place where it is.
+    fn activity(&mut self, owners: &Owners, look: Look) -> Result<Vec<(TileKey, Activity)>>;
     /// Grains that move, those of frozen ground left out.
     fn moving(&self) -> usize;
     /// Removes the grains of `tiles`, which are in order, and returns those of
@@ -100,12 +115,19 @@ pub struct LivingConfig {
     pub rest_margin: f32,
     /// Time ahead for which a disturber's path is woken, s.
     pub look_ahead: f32,
-    /// Speed under which every grain of a tile counts as quiet, m/s.
-    pub rest_speed: f32,
-    /// Time a tile stays quiet before it rests, s.
+    /// Farthest a grain may be from its place in a quiet tile, in cells, for
+    /// longer than `swing`. One at a side that is farther wakes the tile beyond it.
+    pub still: f32,
+    /// Time in which swinging ground comes back to its place, s; `None` takes a little more than the slowest swing of the
+    /// ground, four times the way of a shear wave down through its layers.
+    pub swing: Option<f32>,
+    /// Time a tile stays quiet before it rests, s; at least a quarter more than `swing`.
     pub rest_time: f32,
-    /// Speed of grains at a tile's side that wakes the tile beyond it, m/s.
-    pub spread_speed: f32,
+    /// Distance from every disturber beyond which a tile rests even while some of
+    /// its grains still creep, m. An approximation that bounds the ground awake
+    /// behind a machine; motion left there is cut off and counted in
+    /// [`GroundCounts::cut`]. `None` waits until the ground is quiet.
+    pub rest_beyond: Option<f32>,
     /// Movement under which a tile that rests again counts as untouched, in cells.
     pub untouched: f32,
     /// Most memory for tiles at rest, bytes.
@@ -122,9 +144,10 @@ impl LivingConfig {
             load_share: 0.1,
             rest_margin: 4.0 * cell,
             look_ahead: 0.05,
-            rest_speed: 0.01,
+            still: 0.1,
+            swing: None,
             rest_time: 0.25,
-            spread_speed: 0.05,
+            rest_beyond: None,
             untouched: 0.02,
             memory_limit: 4 << 30,
         }
@@ -158,6 +181,8 @@ pub struct GroundCounts {
     pub woken: u64,
     /// Tiles put to rest with a new shape.
     pub kept: u64,
+    /// Tiles put to rest by `rest_beyond` while grains still moved.
+    pub cut: u64,
     /// Tiles that rested again as they had been.
     pub untouched: u64,
     /// Steps in which a disturber reached into a tile at rest.
@@ -169,6 +194,9 @@ pub struct Living {
     config: LivingConfig,
     /// Weight of the lightest layer, N/m^3.
     unit_weight: f32,
+    /// Time in which swinging ground comes back, s.
+    swing: f32,
+    rest_time: f32,
     store: TileStore,
     awake: BTreeMap<TileKey, Awake>,
     rims: BTreeMap<TileKey, Rim>,
@@ -198,30 +226,56 @@ fn around(key: TileKey) -> impl Iterator<Item = TileKey> {
     })
 }
 
+/// Period in which `ground` on a rigid floor swings to and fro at its slowest, s.
+fn slowest_swing(ground: &GivenGround, materials: &[GranularMaterial]) -> f32 {
+    let mut left = ground.spacing * ground.grains as f32;
+    let mut time = 0.0;
+    for (i, layer) in ground.layers.iter().enumerate() {
+        let last = i + 1 == ground.layers.len();
+        let thick = if last {
+            left
+        } else {
+            layer.thickness.min(left)
+        };
+        let m = &materials[layer.material.0 as usize];
+        time += thick * (m.density / m.lame().0).sqrt();
+        left -= thick;
+    }
+    4.0 * time
+}
+
 impl Living {
     pub fn new(config: LivingConfig, materials: &[GranularMaterial]) -> Result<Self> {
         config.ground.validate(materials.len())?;
         let per_cell = config.cell / config.ground.spacing;
         let cells = config.ground.side() / f64::from(config.cell);
+        let swing = config
+            .swing
+            .unwrap_or_else(|| 1.1 * slowest_swing(&config.ground, materials));
         let positive = [
             config.cell,
             config.gravity,
             config.wake_margin,
             config.load_share,
-            config.rest_speed,
-            config.spread_speed,
+            config.still,
         ];
         let whole = |v: f64| (v - v.round()).abs() < 1e-3 && v.round() >= 1.0;
         if positive.iter().any(|v| !(*v > 0.0 && v.is_finite()))
             || config.rest_margin < 0.0
             || config.look_ahead < 0.0
-            || config.spread_speed < config.rest_speed
+            || config.still > 0.4
+            || swing < 0.0
+            || !swing.is_finite()
+            || !(config.rest_time > 0.0)
+            || config
+                .rest_beyond
+                .is_some_and(|v| !(v >= config.wake_margin + config.rest_margin))
             || !whole(f64::from(per_cell))
             || !whole(cells)
             || cells < 4.5
         {
             return Err(Error::Build(
-                "living ground needs positive margins and speeds and tiles of 5 cells or more"
+                "living ground needs positive margins and limits, grains still within 0.4 cells, a rest time above zero, no rest limit within the margins and tiles of 5 cells or more"
                     .into(),
             ));
         }
@@ -233,6 +287,8 @@ impl Living {
             .fold(f32::INFINITY, f32::min);
         Ok(Self {
             unit_weight: lightest * config.gravity,
+            swing,
+            rest_time: config.rest_time.max(1.25 * swing),
             store: TileStore::new(config.memory_limit),
             config,
             awake: BTreeMap::new(),
@@ -285,6 +341,20 @@ impl Living {
         let radius = load_radius(load, self.unit_weight, depth, self.config.load_share);
         let half = 0.5 * (d.max[0] - d.min[0]).min(d.max[2] - d.min[2]);
         self.config.wake_margin.max(radius - half)
+    }
+
+    /// Whether a tile lies farther than `rest_beyond` from every disturber.
+    fn is_far(&self, key: TileKey, disturbers: &[Disturber]) -> bool {
+        let Some(limit) = self.config.rest_beyond else {
+            return false;
+        };
+        let [x, z] = self.corner(key);
+        let side = self.config.ground.side() as f32;
+        let gap = |lo: f32, a: usize, d: &Disturber| (d.min[a] - lo - side).max(lo - d.max[a]);
+        !disturbers.is_empty()
+            && disturbers
+                .iter()
+                .all(|d| gap(x, 0, d).max(0.0).hypot(gap(z, 2, d).max(0.0)) > limit)
     }
 
     /// Tiles within `margin` of the path of `d` over the look-ahead time.
@@ -394,22 +464,31 @@ impl Living {
             slack: 0.5 * self.config.cell,
             awake: self.awake.keys().copied().collect(),
         };
-        let strip = 2.0 * self.config.cell;
-        let spread = self.config.spread_speed;
-        for (key, a) in host.activity(&owners, strip)? {
+        let look = Look {
+            limit: self.config.still,
+            swing: self.swing,
+            strip: 2.0 * self.config.cell,
+            dt,
+        };
+        let far: BTreeSet<TileKey> = owners
+            .awake
+            .iter()
+            .filter(|k| self.is_far(**k, disturbers))
+            .copied()
+            .collect();
+        for (key, a) in host.activity(&owners, look)? {
             let Some(tile) = self.awake.get_mut(&key) else {
                 self.pending.insert(key);
                 continue;
             };
-            let quiet = a.speed < self.config.rest_speed;
-            tile.quiet = if quiet { tile.quiet + dt } else { 0.0 };
+            tile.quiet = if a.left { 0.0 } else { tile.quiet + dt };
             let beyond = [(0, -1), (0, 1), (-1, 0), (1, 0)];
-            for (speed, (z, x)) in a.sides.iter().zip(beyond) {
+            for (left, (z, x)) in a.sides.iter().zip(beyond) {
                 let next = TileKey {
                     z: key.z + z,
                     x: key.x + x,
                 };
-                if *speed > spread && !self.awake.contains_key(&next) {
+                if *left && !far.contains(&key) && !self.awake.contains_key(&next) {
                     self.pending.insert(next);
                 }
             }
@@ -425,7 +504,7 @@ impl Living {
         let settled = |k: &TileKey| {
             self.awake
                 .get(k)
-                .is_none_or(|t| t.quiet >= self.config.rest_time)
+                .is_none_or(|t| t.quiet >= self.rest_time || far.contains(k))
         };
         let resting: Vec<TileKey> = self
             .awake
@@ -450,7 +529,10 @@ impl Living {
         self.moving -= grains;
         let mut tiles = resting.into_iter().zip(taken);
         while let Some((key, grains)) = tiles.next() {
+            let moved = self.awake.get(&key);
+            let moved = moved.is_some_and(|t| t.quiet < self.rest_time);
             let stored = self.put_away(key, &grains, &materials);
+            self.counts.cut += u64::from(moved && matches!(stored, Ok(true)));
             if !matches!(stored, Ok(true)) {
                 let back: Vec<Grain> = grains
                     .into_iter()
@@ -719,10 +801,11 @@ impl Living {
 }
 
 impl Activity {
-    /// Counts a grain at `local` in a tile of side `side` moving at `speed`.
-    pub fn count(&mut self, local: Vec3, side: f32, strip: f32, speed: f32) {
+    /// Counts a grain at `local` in a tile of side `side`. One without a place
+    /// so far is `new`: it counts as moving but wakes no other tile.
+    pub fn count(&mut self, local: Vec3, side: f32, strip: f32, left: bool, new: bool) {
         self.grains += 1;
-        self.speed = self.speed.max(speed);
+        self.left |= left | new;
         let near = [
             local.x < strip,
             local.x > side - strip,
@@ -730,9 +813,7 @@ impl Activity {
             local.z > side - strip,
         ];
         for (s, hit) in self.sides.iter_mut().zip(near) {
-            if hit {
-                *s = s.max(speed);
-            }
+            *s |= hit & left;
         }
     }
 }
@@ -740,6 +821,40 @@ impl Activity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn soft_and_deep_ground_swings_slower() {
+        let soft = GranularMaterial {
+            youngs: 2.6e5,
+            poisson: 0.3,
+            density: 1600.0,
+            ..GranularMaterial::dry_sand()
+        };
+        let hard = GranularMaterial {
+            youngs: 2.6e7,
+            ..soft
+        };
+        let layer = |thickness, material| super::super::surface::GroundLayer {
+            thickness,
+            material: crate::MaterialId(material),
+            tag: 0,
+        };
+        let mut ground = GivenGround {
+            surface: super::super::surface::GivenSurface::Flat(0.0),
+            layers: vec![layer(0.1, 0)],
+            spacing: 0.01,
+            columns: 16,
+            grains: 40,
+            seed: 1,
+        };
+        // shear waves run at 7.906 m/s in the soft ground, ten times that in the hard
+        let materials = [soft, hard];
+        let time = slowest_swing(&ground, &materials);
+        assert!((time - 1.6 / 7.906).abs() < 1e-4, "{time}");
+        ground.layers.push(layer(0.1, 1));
+        let time = slowest_swing(&ground, &materials);
+        assert!((time - 4.0 * (0.1 + 0.03) / 7.906).abs() < 1e-4, "{time}");
+    }
 
     #[test]
     fn a_grain_just_past_a_side_stays_with_the_tile_that_is_awake() {
