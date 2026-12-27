@@ -1569,6 +1569,8 @@ PRIMITIVE_GPU_LANES += test-vehicles-gpu
 
 test-vehicles:
 	@$(MAKE) test APP_TARGET='-p molla-vehicle --lib'
+	@$(MAKE) test APP_TARGET='--release -p molla-combustion'
+	@$(MAKE) test APP_TARGET='--release -p molla-vehicle --features combustion --lib combustion'
 	@$(MAKE) test APP_TARGET='-p molla-solvers --release --test vehicle --test wheel_forces --test track_forces --test tracked --test soil'
 
 test-vehicles-gpu:
