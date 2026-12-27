@@ -20,6 +20,7 @@ members = [
     "crates/molla-electric",
     "crates/molla-vehicle",
     "crates/molla-granular",
+    "crates/molla-gas",
     "crates/molla",
 ]
 exclude = ["xtra"]

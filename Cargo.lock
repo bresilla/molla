@@ -1754,6 +1754,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "molla-gas"
+version = "0.0.1"
+dependencies = [
+ "molla-core",
+ "molla-math",
+ "rayon",
+]
+
+[[package]]
 name = "molla-geometry"
 version = "0.0.1"
 dependencies = [
