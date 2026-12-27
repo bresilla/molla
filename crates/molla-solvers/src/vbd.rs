@@ -354,15 +354,7 @@ impl VbdSolver {
         model: &Model,
     ) -> Result<Self> {
         model.validate_tet_viscosity()?;
-        let limits = device.limits();
-        if limits.max_bind_groups < 6
-            || limits.max_bindings_per_bind_group < 17
-            || limits.max_storage_buffers_per_shader_stage < 43
-        {
-            return Err(Error::Gpu(
-                "VBD requires 6 bind groups, 17 bindings per group and 43 storage buffers".into(),
-            ));
-        }
+        crate::kernels::VbdClothKernel::layout_need().check(&device.limits(), "VBD")?;
         let particle_count = model.particle_count as u32;
         let spring_count = model.spring_count as u32;
         let max_k = 1.0e7_f64;
