@@ -310,6 +310,12 @@ impl Battery {
         [range[0].min(0.0), range[1].max(0.0)]
     }
 
+    /// Mean open voltage and resistance that the terminals show over the next `dt` seconds.
+    pub(crate) fn terminals(&self, state: &BatteryState, dt: Real) -> [Real; 2] {
+        let whole = self.circuit(state, dt, None).whole;
+        [whole.open, whole.resistance]
+    }
+
     /// What the pack can give and take over the next `dt` seconds.
     pub fn limits(&self, state: &BatteryState, dt: Real) -> Limits {
         let circuit = self.circuit(state, dt, None);
