@@ -79,7 +79,7 @@ reused for every internal substep of one call.
 |---|---|---|---|---|:---:|:---:|:---:|
 | [`FeatherstoneSolver`](../sim/featherstone.md) | articulated bodies, joints, drives, limits | used on CPU (penalty + friction); GPU returns an error if any contact is passed | joint targets, gains, motors, `joint_force` | all joint types | ✓ | ✓ | `with_substeps` |
 | [`SemiImplicitSolver`](./semi_implicit.md) | free bodies (`body_q`, `body_qd`) | ignored | `body_external_f` | ignored | ✓ | ✓ | — |
-| [`XpbdSolver`](./xpbd.md) | bodies, particles, distance and equality constraints | used | `body_external_f` | `joint_q` copied forward; joint-mimic equality projected | ✓ | ✓ | `with_substeps` |
+| [`XpbdSolver`](./xpbd.md) | bodies, particles, distance and equality constraints | used | `body_external_f` | `joint_q` copied forward; `Connect` and `Weld` rows projected, joint couplings refused | ✓ | ✓ | `with_substeps` |
 | [`VbdSolver`](./vbd.md) | particles, springs, cloth, tets | ignored | ignored | none | ✓ | ✓ | `with_substeps` |
 | [`BarrierSolver`](./barrier_newton.md) | particles, springs, soft-surface triangles, tets, affine boxes | ignored (finds its own contacts against analytic planes and spheres) | ignored | none | ✓ | ✓ | — |
 
@@ -92,7 +92,7 @@ Practical consequences:
 - `VbdSolver` steps particles only; rigid bodies in the model are not
   advanced or collided.
 - Only `FeatherstoneSolver` keeps articulated joints; XPBD treats
-  `joint_q` as data except for mimic constraints.
+  `joint_q` as data. Joint couplings (mimic) need `RigidWorld`.
 
 ## XPBD and VBD for soft bodies
 

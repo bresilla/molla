@@ -19,7 +19,7 @@ Notation:
 | `XpbdSolver` (rigid)    | yes | yes | `xpbd_gpu_parity.rs`              | Stage 4–5                                      |
 | `XpbdSolver` (particle) | yes | yes | `xpbd_particles_gpu.rs`           | Stage 12                                       |
 | `XpbdSolver` (equality) | yes | yes | `xpbd_equality_gpu.rs`            | CONNECT / weld / distance                      |
-| `FeatherstoneSolver` (joint equality) | yes | no | `equality_joint_mimic.rs` | CPU only                          |
+| `RigidWorld` (joint coupling) | yes | no | `joint_coupling.rs`, `equality_joint_mimic.rs` | CPU only; GPU `RigidWorld` refuses |
 | `FeatherstoneSolver`    | yes | yes | `featherstone_gpu_parity.rs`      | Stage 3                                        |
 | `FeatherstoneSolver` (multi-DOF) | yes | yes | `featherstone_multidof_gpu.rs` | Stage 17                                   |
 | `VbdSolver` (cloth)     | yes | yes | `vbd_cloth_gpu.rs`                | Stage 20                                       |
