@@ -1725,7 +1725,9 @@ impl FeatherstoneSolver {
             ) {
                 Ok(_) => {}
                 Err(Error::Solver(message)) if message.contains("did not converge") => {
-                    return Ok(Impact::Stalled);
+                    // The impact stands and its bodies stay where they are.
+                    projected.joint_qd.host_mut()?.fill(0.);
+                    readings.rows.stalled_impacts += 1;
                 }
                 Err(e) => {
                     return Err(Error::Solver(format!(
@@ -3631,7 +3633,7 @@ enum Impact {
     Absent,
     /// The impact applied; holds the poses its position correction reached.
     Applied(Box<State>),
-    /// The velocity or the position response did not converge.
+    /// The velocity response did not converge.
     Stalled,
 }
 

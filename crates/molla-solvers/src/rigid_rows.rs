@@ -68,8 +68,8 @@ pub struct RowSolveStats {
     /// Steps of angularly limited Ball and D6 joints whose end rate turns
     /// more than half a turn over the step.
     pub aliased: usize,
-    /// Substeps whose impact response did not converge and whose impacting
-    /// articulations were corrected by the resting rows instead.
+    /// Substeps in which an impact was left to the resting rows, or its position
+    /// projection moved nothing, because the response did not converge.
     pub stalled_impacts: usize,
     /// Mixed stop solves whose rates gave way to a feasible scaling.
     pub scaled_stops: usize,
