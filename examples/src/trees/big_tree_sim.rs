@@ -222,17 +222,21 @@ impl TreeSim {
         }
     }
 
-    /// Let the tree sag under its weight and a steady `wind` for `seconds` before the scene starts, stopped
-    /// now and then so that it does not swing.
-    pub fn settle(&mut self, seconds: f64, wind: Vec3) -> Result<()> {
+    /// Let the tree sag under its weight and the given forces on its cells, stopped now and then so
+    /// that it does not swing. The clock starts anew afterwards.
+    pub fn settle(
+        &mut self,
+        seconds: f64,
+        push: &dyn Fn(usize, &ExplicitState) -> Vec3,
+    ) -> Result<()> {
         let pause = 0.2;
         self.update = 0.04;
         for _ in 0..(seconds / pause).round() as usize {
-            self.step(pause, &|_, _| wind, &|_, _| Vec3::ZERO)?;
+            self.step(pause, &|_, _| Vec3::ZERO, push)?;
             self.solver.halt(&self.engine)?;
         }
         self.state = self.solver.read(&self.engine)?;
-        self.start = self.time;
+        self.start += self.time;
         self.time = 0.0;
         self.update = UPDATE;
         Ok(())

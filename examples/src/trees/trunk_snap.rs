@@ -88,7 +88,7 @@ fn build() -> Result<Box<dyn Scene>> {
     };
     let mut sim = TreeSim::new(SHAPE.grow(BEECH)?, config)?;
     sim.show_pull = true;
-    sim.settle(1.6, Vec3::ZERO)?;
+    sim.settle(1.6, &|_, _| Vec3::ZERO)?;
     let near =
         |i: &usize| (sim.tree.model.fibers()[*i].rest.position.y - CABLE).abs() < 0.5 * SHAPE.cell;
     let loop_cells: Vec<usize> = (0..sim.tree.model.fibers().len()).filter(near).collect();

@@ -26,7 +26,7 @@ const CUT: FellingCut = FellingCut {
     step: 0.05,
     hinge: [0.173, 0.133],
     opening: 0.9,
-    kerf: 0.008,
+    kerf: 0.02,
 };
 const SHAPE: TreeShape = TreeShape {
     strands: 420,
@@ -48,11 +48,13 @@ const SAW: [[f64; 2]; 2] = [[0.6, 1.4], [2.6, 4.2]];
 /// When the wedge is pushed out (s), and how fast (m/s).
 const PUSH: f64 = 1.5;
 const PUSH_SPEED: f64 = 1.3;
+/// Pull towards that speed (1/s).
+const PUSH_GAIN: f64 = 150.0;
 /// Light wind from behind the tree until the hinge has torn (m/s).
 const WIND: f64 = 8.0;
 /// Slow motion while the hinge bends: factor and range of the lean (rad).
 const SLOW: f64 = 3.0;
-const BENDING: Range<f64> = 0.095..0.45;
+const BENDING: Range<f64> = 0.088..0.45;
 /// Lean at which the camera starts back to show the whole tree (rad).
 const BACK: f64 = 0.24;
 /// Share of the hinge torn, or else the lean, at which the tree counts as falling freely.
@@ -182,7 +184,7 @@ fn build() -> Result<Box<dyn Scene>> {
         }
     }
     sim.sever(&slope)?;
-    sim.settle(2.0, Vec3::ZERO)?;
+    sim.settle(2.0, &|_, _| Vec3::ZERO)?;
     let mut scene = Felling {
         sim,
         kerf,
@@ -284,7 +286,7 @@ impl Scene for Felling {
         if self.sim.time > PUSH && place.x < self.edges[0] + 0.12 {
             for &i in &self.wedge {
                 let mass = self.sim.tree.model.fibers()[i].mass.mass;
-                pushes[i] = (Vec3::X * PUSH_SPEED - speed) * (30.0 * mass);
+                pushes[i] = (Vec3::X * PUSH_SPEED - speed) * (PUSH_GAIN * mass);
             }
         }
         let wind = if self.free.is_none() { WIND } else { 0.0 };
@@ -332,7 +334,7 @@ impl Scene for Felling {
         let (number, wanted) = if self.swing.lean < BACK {
             (0, camera(CLOSE.0, CLOSE.1, CLOSE.2, CLOSE.3))
         } else {
-            (1, camera([7.0, 8.2, 0.0], 32.0, 0.25, 0.08))
+            (1, camera([8.0, 6.6, 0.0], 26.5, 0.25, 0.08))
         };
         let mut film = self.film.borrow_mut();
         let dt = self.clock - film.1;

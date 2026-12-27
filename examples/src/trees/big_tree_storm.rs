@@ -1,7 +1,8 @@
-use super::big_tree_model::{BEECH, TreeShape};
+use super::big_tree_model::{BEECH, TreeShape, beam_sway};
 use super::big_tree_sim::{G, TreeSim};
 use crate::harness::follow::Film;
 use crate::harness::prelude::*;
+use molla_math::Mat3;
 use molla_solvers::strands::{ExplicitConfig, Relaxation};
 use std::cell::RefCell;
 use std::f64::consts::TAU;
@@ -10,7 +11,7 @@ use std::ops::Range;
 pub const SPEC: Spec = Spec {
     name: "big_tree_storm",
     about: "A rising storm bends a big tree until its wood tears and whole limbs come down.",
-    look_for: "the crown bowing further in each of three gusts, until wood tears along its fibres at a fork and a limb folds over, hangs by a strip and comes down; yellow splintered stubs are left behind. The tree is made of 420 strands of green beech, each running from the root to the tip of a twig, cut into 22 cm cells and joined to each other along the grain. The crown folds together in strong wind, so its drag grows slower than the square of the wind speed, as measured on real trees. At the start a steady wind lets the tree go, and it sways as free-standing broadleaf trees do (Jackson and others, 2019). Forests break at about 42 m/s (Virot and others, 2016), and so should the big limbs here. The yellow slivers at the torn ends are drawn on; where the fibres tear and how the pieces move is computed.",
+    look_for: "the crown bowing further in each of three gusts, until wood tears along its fibres at a fork and a limb folds over, hangs by a strip and comes down; yellow splintered stubs are left behind. The tree is made of 420 strands of green beech, each running from the root to the tip of a twig, cut into 22 cm cells and joined to each other along the grain. The crown folds together in strong wind, so its drag grows slower than the square of the wind speed, as measured on real trees. Before the storm the crown is pulled aside by a few centimetres and let go, and it sways as often as beam theory says and as free-standing broadleaf trees do (Jackson and others, 2019). Forests break at about 42 m/s (Virot and others, 2016), and so should the big limbs here. The yellow slivers at the torn ends are drawn on; where the fibres tear and how the pieces move is computed.",
     view: View::Fixed(camera([2.2, 9.2, 0.0], 24.0, 0.5, 0.05)),
     seconds: 20.0,
     limits: Limits {
@@ -39,15 +40,16 @@ const SHAPE: TreeShape = TreeShape {
 /// Green mass above ground of a beech with a stem of 56 cm (kg), after Jenkins and others 2003.
 #[cfg(test)]
 const TREE: f64 = 4320.0;
-/// Steady wind that is let go at the start (m/s), and how long the tree then swings in calm air (s).
-const LEANING: f64 = 12.0;
-const CALM: f64 = 2.6;
+/// Before the storm the crown is pulled aside by so much per mass (m/s^2) and let go in calm air; its
+/// swing is measured for so long (s).
+const PULL: f64 = 0.6;
+const SWING: f64 = 6.0;
 /// Sway frequency of free-standing broadleaf trees of this shape (Hz), Jackson and others 2019, figure 3.
 const SWAY: [f64; 2] = [0.4, 0.6];
 /// Wind of the gusts at 10 m height: time and speed (s, m/s).
 const WIND: [[f64; 2]; 11] = [
-    [CALM, 1.0],
-    [3.4, 12.0],
+    [0.0, 1.0],
+    [1.6, 12.0],
     [4.4, 28.0],
     [5.4, 15.0],
     [6.5, 36.0],
@@ -104,8 +106,143 @@ struct Storm {
     landed: Option<f64>,
     film: RefCell<(Film, f64)>,
     clock: f64,
-    /// Crown displacement in the calm at the start: time and distance (s, m).
-    swing: Vec<[f64; 2]>,
+    /// Sway frequency measured on the model and by beam theory (Hz).
+    sway: [f64; 2],
+}
+
+/// Pull the crown aside, let it go in calm air and measure how often the trunk swings (Hz).
+fn swing(sim: &mut TreeSim) -> Result<f64> {
+    let cells = sim.tree.model.fibers();
+    let heights: Vec<f64> = cells.iter().map(|c| c.rest.position.y).collect();
+    let pulls: Vec<Vec3> = cells
+        .iter()
+        .map(|c| {
+            Vec3::X
+                * if c.rest.position.y > 10.0 {
+                    PULL * c.mass.mass
+                } else {
+                    0.0
+                }
+        })
+        .collect();
+    let level = |i: &usize| (8.0..9.0).contains(&heights[*i]);
+    let radius = |i: usize| sim.tree.seats[i].radius;
+    let thickest = (0..cells.len())
+        .filter(level)
+        .map(radius)
+        .fold(0.0, f64::max);
+    let trunk: Vec<usize> = (0..cells.len())
+        .filter(level)
+        .filter(|&i| radius(i) > 0.99 * thickest)
+        .collect();
+    let at = |sim: &TreeSim| {
+        let x = |&i: &usize| sim.state.motions[i].pose.position.x;
+        trunk.iter().map(x).sum::<f64>() / trunk.len() as f64
+    };
+    let still = |_: Vec3, _: f64| Vec3::ZERO;
+    sim.settle(1.6, &|_, _| Vec3::ZERO)?;
+    let rest = at(sim);
+    sim.settle(1.6, &|i, _| pulls[i])?;
+    let mut trace = vec![at(sim)];
+    let step = 0.04;
+    for _ in 0..(SWING / step) as usize {
+        sim.step(step, &still, &|_, _| Vec3::ZERO)?;
+        trace.push(at(sim));
+    }
+    let fit = Fit::of(&trace, step);
+    if std::env::var_os("TREE_LOG").is_some() {
+        eprintln!(
+            "trunk {} cells, radius {thickest:.3}, rest {rest:.4}",
+            trunk.len()
+        );
+        eprintln!("swing {trace:.4?}");
+        eprintln!("crossings {:.3?}", crossings(&trace, step));
+        eprintln!(
+            "swing {:.4} Hz, damping {:.4}, {:.4} m, phase {:.3}, left over {:.5} m",
+            fit.frequency, fit.damping, fit.amplitude, fit.phase, fit.rest
+        );
+    }
+    sim.settle(1.6, &|_, _| Vec3::ZERO)?;
+    Ok(fit.frequency)
+}
+
+/// Times at which a trace passes its mean (s).
+fn crossings(trace: &[f64], step: f64) -> Vec<f64> {
+    let mean = trace.iter().sum::<f64>() / trace.len() as f64;
+    let pairs = trace.windows(2).enumerate();
+    pairs
+        .filter(|(_, w)| (w[0] - mean) * (w[1] - mean) < 0.0)
+        .map(|(i, w)| step * (i as f64 + (mean - w[0]) / (w[1] - w[0])))
+        .collect()
+}
+
+/// Dying swing fitted to a trace.
+#[derive(Clone, Copy, Debug)]
+struct Fit {
+    /// Frequency (Hz) and share of the critical damping.
+    frequency: f64,
+    damping: f64,
+    /// First height (m) and phase (rad) of the swing.
+    amplitude: f64,
+    phase: f64,
+    /// Root mean square of what the fit leaves over (m).
+    rest: f64,
+}
+
+impl Fit {
+    /// Least squares over frequency and damping, with offset, height and phase solved exactly.
+    fn of(trace: &[f64], step: f64) -> Self {
+        let closer = |best: Self, frequency: f64, damping: f64| {
+            let fit = Self::with(trace, step, frequency, damping);
+            if fit.rest < best.rest { fit } else { best }
+        };
+        let mut best = Self::with(trace, step, 0.2, 0.0);
+        for k in 20..=300 {
+            for z in 0..=15 {
+                best = closer(best, 0.01 * k as f64, 0.02 * z as f64);
+            }
+        }
+        let (mut df, mut dz) = (0.01, 0.02);
+        for _ in 0..12 {
+            let Self {
+                frequency, damping, ..
+            } = best;
+            for [a, b] in [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]] {
+                best = closer(best, frequency + a * df, damping + b * dz);
+            }
+            (df, dz) = (0.6 * df, 0.6 * dz);
+        }
+        best
+    }
+
+    fn with(trace: &[f64], step: f64, frequency: f64, damping: f64) -> Self {
+        let omega = TAU * frequency;
+        let decay = omega * damping / (1.0 - damping * damping).sqrt();
+        let row = |i: usize| {
+            let t = step * i as f64;
+            let (sin, cos) = (omega * t).sin_cos();
+            Vec3::new(1.0, cos, sin) * Vec3::new(1.0, (-decay * t).exp(), (-decay * t).exp())
+        };
+        let (mut square, mut side) = (Mat3::ZERO, Vec3::ZERO);
+        for (i, &x) in trace.iter().enumerate() {
+            let r = row(i);
+            square += Mat3::from_cols(r * r.x, r * r.y, r * r.z);
+            side += r * x;
+        }
+        let part = square.inverse() * side;
+        let over: f64 = trace
+            .iter()
+            .enumerate()
+            .map(|(i, x)| (x - part.dot(row(i))).powi(2))
+            .sum();
+        Self {
+            frequency,
+            damping,
+            amplitude: part.y.hypot(part.z),
+            phase: (-part.z).atan2(part.y),
+            rest: (over / trace.len() as f64).sqrt(),
+        }
+    }
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -118,7 +255,7 @@ fn build() -> Result<Box<dyn Scene>> {
         ..Default::default()
     };
     let mut sim = TreeSim::new(SHAPE.grow(BEECH)?, config)?;
-    sim.settle(3.0, Vec3::X * LEANING)?;
+    let sway = [swing(&mut sim)?, beam_sway(&SHAPE, BEECH).0];
     let cells = sim.tree.model.fibers();
     let far = |i: &usize| cells[*i].rest.position.distance(FIRST.1.into());
     let first = (0..cells.len())
@@ -134,7 +271,7 @@ fn build() -> Result<Box<dyn Scene>> {
         landed: None,
         film: RefCell::default(),
         clock: 0.0,
-        swing: Vec::new(),
+        sway,
     }))
 }
 
@@ -146,39 +283,6 @@ impl Storm {
 
     fn slow(&self) -> bool {
         TEARING.contains(&(self.sim.time - FIRST.0))
-    }
-
-    /// Mean displacement along the wind of the wood that grew above 10 m (m).
-    fn lean(&self) -> f64 {
-        let cells = self
-            .sim
-            .tree
-            .model
-            .fibers()
-            .iter()
-            .zip(&self.sim.state.motions);
-        let high = cells.filter(|(c, _)| c.rest.position.y > 10.0);
-        let (sum, count) = high.fold((0.0, 0.0), |(sum, count), (c, m)| {
-            (sum + m.pose.position.x - c.rest.position.x, count + 1.0)
-        });
-        sum / count
-    }
-
-    /// Frequency of the swing in the calm (Hz), from its first two turning points.
-    fn sway(&self) -> f64 {
-        let turns: Vec<f64> = self
-            .swing
-            .windows(3)
-            .filter(|w| (w[1][1] - w[0][1]) * (w[2][1] - w[1][1]) < 0.0)
-            .map(|w| {
-                let [a, b, c] = [w[0][1], w[1][1], w[2][1]];
-                w[1][0] + 0.5 * (w[1][0] - w[0][0]) * (a - c) / (a - 2.0 * b + c)
-            })
-            .collect();
-        match turns[..] {
-            [first, second, ..] => 0.5 / (second - first),
-            _ => f64::NAN,
-        }
     }
 
     /// Cell of a piece that lies nearest to the root along its strand.
@@ -196,7 +300,7 @@ impl Storm {
         let [fast, mean] = self.sim.speeds();
         let pieces = self.sim.pieces();
         eprintln!(
-            "t {:.3} wind {:.1} torn {} limbs {} fallen {:.1} kg fast {fast:.2} mean {mean:.4} low {:.4} full {} {} lean {:.4} sway {:.3} landed {:?} biggest {:?}",
+            "t {:.3} wind {:.1} torn {} limbs {} fallen {:.1} kg fast {fast:.2} mean {mean:.4} low {:.4} full {} {} landed {:?} biggest {:?}",
             self.sim.time,
             mean_wind(self.sim.time),
             self.sim.torn_fibres(),
@@ -205,8 +309,6 @@ impl Storm {
             self.lowest,
             self.sim.state.fullest,
             self.sim.fastest(),
-            self.lean(),
-            self.sway(),
             self.landed,
             pieces.iter().find(|p| !p.rooted).map(|p| (
                 p.mass,
@@ -227,9 +329,6 @@ impl Scene for Storm {
     fn step(&mut self, dt: f64) -> Result<()> {
         self.clock += dt * self.slowdown();
         self.sim.step(dt, &wind, &|_, _| Vec3::ZERO)?;
-        if self.sim.time <= CALM {
-            self.swing.push([self.sim.time, self.lean()]);
-        }
         let pieces = self.sim.pieces();
         let loose: Vec<_> = pieces.iter().filter(|p| !p.rooted).collect();
         self.limbs = loose.iter().filter(|p| p.mass >= LIMB).count();
@@ -297,10 +396,16 @@ impl Scene for Storm {
         let [fast, mean] = self.sim.speeds();
         vec![
             Check::within(
-                "sway frequency of the crown, less 0.5",
-                self.sway() - 0.5 * (SWAY[0] + SWAY[1]),
+                "sway of the trunk in calm air, less 0.5",
+                self.sway[0] - 0.5 * (SWAY[0] + SWAY[1]),
                 0.5 * (SWAY[1] - SWAY[0]),
                 "Hz",
+            ),
+            Check::within(
+                "sway against beam theory",
+                100.0 * (self.sway[0] / self.sway[1] - 1.0),
+                15.0,
+                "%",
             ),
             Check::within(
                 "wind when the first limb breaks, less 42",
@@ -317,12 +422,29 @@ impl Scene for Storm {
 
 #[cfg(test)]
 mod tests {
-    use super::super::big_tree_model::beam_sway;
     use super::*;
 
     #[test]
+    fn fit_finds_frequency_and_damping_of_a_dying_swing() {
+        let decay = TAU * 0.55 * 0.08 / (1.0_f64 - 0.08 * 0.08).sqrt();
+        let swing = |t: f64| (-decay * t).exp() * (TAU * 0.55 * t + 0.3).cos();
+        let trace: Vec<f64> = (0..150)
+            .map(|i| 0.04 * i as f64)
+            .map(|t| 0.3 + 0.05 * swing(t) + 0.004 * (TAU * 1.7 * t).cos())
+            .collect();
+        let fit = Fit::of(&trace, 0.04);
+        assert!((fit.frequency - 0.55).abs() < 0.01, "{fit:?}");
+        assert!((fit.damping - 0.08).abs() < 0.015, "{fit:?}");
+        assert!((fit.amplitude - 0.05).abs() < 0.003, "{fit:?}");
+        assert!((fit.phase - 0.3).abs() < 0.1, "{fit:?}");
+        let times = crossings(&trace, 0.04);
+        let half = (times[times.len() - 1] - times[0]) / (times.len() - 1) as f64;
+        assert!((0.5 / half - 0.55).abs() < 0.03, "{times:?}");
+    }
+
+    #[test]
     fn beam_theory_puts_the_sway_in_the_measured_range() {
-        let (sway, mass) = beam_sway(&SHAPE, 1000.0, 9.5e9);
+        let (sway, mass) = beam_sway(&SHAPE, BEECH);
         assert!((SWAY[0]..SWAY[1]).contains(&sway), "{sway} Hz");
         assert!((mass - TREE).abs() < 0.05 * TREE, "{mass} kg");
     }

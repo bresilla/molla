@@ -2,6 +2,7 @@
 use crate::harness::Result;
 use molla_math::{Quat, Vec3};
 use molla_solvers::strands::{Grain, StrandModel, StrandPoint, WeaveDesc};
+use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
 /// Green beech wood.
@@ -611,9 +612,7 @@ impl TreeShape {
 }
 
 /// Lowest sway frequency of a tree as a network of slender beams (Hz), and its mass (kg).
-#[cfg(test)]
-pub fn beam_sway(shape: &TreeShape, density: f64, modulus: f64) -> (f64, f64) {
-    use std::collections::HashMap;
+pub fn beam_sway(shape: &TreeShape, grain: Grain) -> (f64, f64) {
     let (_, paths) = shape.paths();
     let burden = shape.burden_per_length(&paths);
     let key = |s: &Station| [s.axis.x, s.axis.y, s.axis.z].map(f64::to_bits);
@@ -624,7 +623,7 @@ pub fn beam_sway(shape: &TreeShape, density: f64, modulus: f64) -> (f64, f64) {
         } else {
             0.0
         };
-        (density * area(&p[1]) + carried) * p[0].point.distance(p[1].point)
+        (grain.density * area(&p[1]) + carried) * p[0].point.distance(p[1].point)
     };
     let total: f64 = paths.iter().flat_map(|p| p.windows(2)).map(mass).sum();
     let mut section: HashMap<[u64; 3], f64> = HashMap::new();
@@ -651,7 +650,7 @@ pub fn beam_sway(shape: &TreeShape, density: f64, modulus: f64) -> (f64, f64) {
             next.insert(key(&path[0]), at);
             for p in path.windows(2) {
                 let step = p[1].axis - p[0].axis;
-                let stiffness = modulus * section[&key(&p[0])].powi(2) / (2.0 * TAU);
+                let stiffness = grain.young * section[&key(&p[0])].powi(2) / (2.0 * TAU);
                 turn += moment[&key(&p[0])] * (step.length() / stiffness);
                 at += turn.cross(step);
                 next.insert(key(&p[1]), at);
