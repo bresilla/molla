@@ -165,6 +165,7 @@
 - [molla-vehicle overview](./vehicle/overview.md)
 - [molla-combustion overview](./combustion/overview.md)
 - [molla-electric overview](./electric/overview.md)
+- [molla-fuelcell overview](./fuelcell/overview.md)
 
 ---
 
@@ -196,6 +197,7 @@
   - [Inside an electric motor](./examples/motor_field.md)
   - [From battery to wheels](./examples/battery_to_wheels.md)
   - [Wind lifts a weight](./examples/wind_lifts.md)
+  - [Inside a fuel cell](./examples/hydrogen_cell.md)
 
 ---
 
