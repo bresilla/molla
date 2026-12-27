@@ -32,6 +32,12 @@ const FACE_TIE: Real = 1e-3;
 /// Depth, as a fraction of the pair's size, that a face axis must save over
 /// the current normal to replace it.
 const FACE_PASS: Real = 1e-9;
+/// Most edges of one supporting feature loop paired with the other's for
+/// separating axes; a box face has four.
+const FEATURE_EDGES: usize = 8;
+/// Sine between two edges below which their cross product gives way to the
+/// offset between them as their separating axis.
+const EDGE_CROSS_FLOOR: Real = 1e-5;
 
 /// One contact between two shapes: a point on each surface, the unit
 /// normal from A toward B, and the signed separation along it (negative
@@ -594,7 +600,7 @@ pub fn convex_manifold(a: &Convex, b: &Convex, max_dist: Real, out: &mut Vec<Con
 
 /// Reduced manifold of a convex pair already known to touch at `witness`,
 /// as [`convex_manifold`] builds it from the GJK/EPA contact, taken along
-/// the face that `separating_face` picks when there is one.
+/// the axis that `separating_axis` picks.
 pub fn witness_manifold(
     a: &Convex,
     b: &Convex,
@@ -603,13 +609,31 @@ pub fn witness_manifold(
     out: &mut Vec<ContactPoint>,
 ) {
     let start = out.len();
-    let (witness, depth) = separating_face(a, b, witness);
-    if witness.separation <= max_dist {
-        feature_points(a, b, witness, max_dist, out);
-        if let Some(depth) = depth {
-            lift_points(out, start, depth, max_dist);
+    witness_points(a, b, witness, max_dist, out);
+    reduce_points(out, start);
+}
+
+/// Unreduced points of [`witness_manifold`]: the edge contact of the edge
+/// pair that `separating_axis` picks, or the clipped features along its
+/// normal raised to the pair's separation bound.
+fn witness_points(
+    a: &Convex,
+    b: &Convex,
+    witness: ContactPoint,
+    max_dist: Real,
+    out: &mut Vec<ContactPoint>,
+) {
+    let start = out.len();
+    match separating_axis(a, b, witness) {
+        Axis::Edge(edge) => edge_points(a, b, &edge, max_dist, out),
+        Axis::Along(witness, bound) => {
+            if witness.separation <= max_dist {
+                feature_points(a, b, witness, max_dist, out);
+                if let Some(depth) = bound {
+                    lift_points(out, start, depth, max_dist);
+                }
+            }
         }
-        reduce_points(out, start);
     }
 }
 
@@ -638,17 +662,38 @@ fn lift_points(out: &mut Vec<ContactPoint>, start: usize, depth: Real, max_dist:
     }
 }
 
-/// Of the supporting faces of A along the witness normal and of B against
-/// it, the one that separates a polytope pair best, A's unless B's is better
-/// by more than [`FACE_TIE`] of the smaller shape. When that face separates
-/// the pair as well as the witness normal within the same margin, returns
-/// the witness moved onto the face normal with the face's separation, and
-/// the witness separation; otherwise the witness unchanged and none.
-fn separating_face(a: &Convex, b: &Convex, witness: ContactPoint) -> (ContactPoint, Option<Real>) {
+/// Where a manifold is taken from.
+enum Axis {
+    /// Along this contact's normal, raised to the separation bound if any.
+    Along(ContactPoint, Option<Real>),
+    /// At this edge pair, along its axis.
+    Edge(EdgeAxis),
+}
+
+/// An edge of A and an edge of B with the unit axis between them, from A
+/// toward B, and the pair's separation along it.
+struct EdgeAxis {
+    normal: Vec3,
+    separation: Real,
+    a: (Vec3, Vec3),
+    b: (Vec3, Vec3),
+}
+
+/// The axis a polytope pair's manifold is taken along, from the supporting
+/// features of A along the witness normal and of B against it. Each face
+/// normal and edge-pair axis of the features bounds the separation from
+/// below; the bound is the largest of them and the witness's. The face,
+/// A's unless B's is better by more than [`FACE_TIE`] of the smaller shape,
+/// gives the normal when it reaches the bound within that margin; else an
+/// edge pair that beats the witness by more than the margin gives an edge
+/// contact; else the witness stays. Edge pairs count only when their edges
+/// lie on the shapes' supports along their axis, within the margin. Other
+/// pairs keep the witness unbounded.
+fn separating_axis(a: &Convex, b: &Convex, witness: ContactPoint) -> Axis {
     let n = witness.normal;
     let (fa, fb) = (a.feature(n), b.feature(-n));
     if a.curved() || b.curved() || fa.len() < 3 || fb.len() < 3 {
-        return (witness, None);
+        return Axis::Along(witness, None);
     }
     let separation = |m: Vec3| separation_along(a, b, m);
     let (face_a, face_b) = (polygon_normal(&fa, n), -polygon_normal(&fb, -n));
@@ -659,21 +704,226 @@ fn separating_face(a: &Convex, b: &Convex, witness: ContactPoint) -> (ContactPoi
     } else {
         (face_a, sep_a)
     };
-    if separation < witness.separation - tolerance {
-        return (witness, None);
+    let floor = separation.max(witness.separation);
+    let edge = edge_bound(a, b, &fa, &fb, n, floor, tolerance);
+    let bound = (edge.as_ref())
+        .map_or(separation, |e| e.separation.max(separation))
+        .max(witness.separation);
+    if separation >= bound - tolerance {
+        let face = ContactPoint {
+            point_a: witness.point_a,
+            point_b: witness.point_a + normal * separation,
+            normal,
+            separation,
+        };
+        return Axis::Along(face, Some(bound));
     }
-    let face = ContactPoint {
-        point_a: witness.point_a,
-        point_b: witness.point_a + normal * separation,
-        normal,
-        separation,
-    };
-    (face, Some(witness.separation))
+    match edge {
+        Some(edge) if edge.separation > witness.separation + tolerance => Axis::Edge(edge),
+        _ => Axis::Along(witness, Some(bound)),
+    }
 }
 
 /// Separation of the rounded shapes along unit `m`, from A toward B.
 fn separation_along(a: &Convex, b: &Convex, m: Vec3) -> Real {
     -(a.core.support(m) - b.core.support(-m)).dot(m) - a.radius - b.radius
+}
+
+/// The edge pair of the feature loops `fa` of A and `fb` of B whose axis,
+/// in the orientation that separates better, separates the pair best and
+/// better than `floor`, among the pairs whose edges lie within `tolerance`
+/// of the shapes' supports along that axis.
+fn edge_bound(
+    a: &Convex,
+    b: &Convex,
+    fa: &[Vec3],
+    fb: &[Vec3],
+    n: Vec3,
+    floor: Real,
+    tolerance: Real,
+) -> Option<EdgeAxis> {
+    let mut best: Option<EdgeAxis> = None;
+    let edges_b = feature_edges(fb, -n);
+    let reach = |feature: &[Vec3], m: Vec3| {
+        (feature.iter())
+            .map(|v| v.dot(m))
+            .fold(Real::NEG_INFINITY, Real::max)
+    };
+    for ea in feature_edges(fa, n) {
+        for &eb in &edges_b {
+            let Some(axis) = edge_axis(ea, eb) else {
+                continue;
+            };
+            let (qa, qb) = closest_segments(ea, eb);
+            for normal in [axis, -axis] {
+                let least = best.as_ref().map_or(floor, |e| e.separation);
+                let gap = (qb - qa).dot(normal) - a.radius - b.radius;
+                let beyond =
+                    (reach(fa, normal) - qa.dot(normal)).max(qb.dot(normal) + reach(fb, -normal));
+                if gap <= least || beyond > tolerance {
+                    continue;
+                }
+                let separation = separation_along(a, b, normal);
+                if gap - separation > tolerance || separation <= least {
+                    continue;
+                }
+                best = Some(EdgeAxis {
+                    normal,
+                    separation,
+                    a: ea,
+                    b: eb,
+                });
+            }
+        }
+    }
+    best
+}
+
+/// Edges of a feature loop: all of them up to [`FEATURE_EDGES`], else that
+/// many reaching farthest along `toward`.
+fn feature_edges(feature: &[Vec3], toward: Vec3) -> Vec<(Vec3, Vec3)> {
+    let k = feature.len();
+    let mut edges: Vec<(Vec3, Vec3)> = (0..k).map(|i| (feature[i], feature[(i + 1) % k])).collect();
+    if edges.len() > FEATURE_EDGES {
+        let reach = |e: &(Vec3, Vec3)| e.0.dot(toward).max(e.1.dot(toward));
+        edges.sort_by(|x, y| reach(y).total_cmp(&reach(x)));
+        edges.truncate(FEATURE_EDGES);
+    }
+    edges
+}
+
+/// Unit axis across two edges: their cross product without its part along
+/// the edges' mean direction, or, when the sine between the edges is below
+/// [`EDGE_CROSS_FLOOR`], the offset between their closest points without
+/// its part along edge `a`. None when that vanishes.
+fn edge_axis(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> Option<Vec3> {
+    let (da, db) = (
+        (a.1 - a.0).normalize_or_zero(),
+        (b.1 - b.0).normalize_or_zero(),
+    );
+    if da == Vec3::ZERO || db == Vec3::ZERO {
+        return None;
+    }
+    let cross = da.cross(db);
+    let axis = if cross.length() > EDGE_CROSS_FLOOR {
+        let mean = (da + db * da.dot(db).signum()).normalize_or_zero();
+        cross - mean * cross.dot(mean)
+    } else {
+        let (qa, qb) = closest_segments(a, b);
+        let offset = qb - qa;
+        offset - da * offset.dot(da)
+    };
+    let axis = axis.normalize_or_zero();
+    (axis.is_finite() && axis != Vec3::ZERO).then_some(axis)
+}
+
+/// Closest points of segments `a` and `b`, the one on `a` first.
+fn closest_segments(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> (Vec3, Vec3) {
+    let (d1, d2, r) = (a.1 - a.0, b.1 - b.0, a.0 - b.0);
+    let (aa, ee, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
+    if !(aa > 0.0) && !(ee > 0.0) {
+        return (a.0, b.0);
+    }
+    let (s, t) = if !(aa > 0.0) {
+        (0.0, (f / ee).clamp(0.0, 1.0))
+    } else if !(ee > 0.0) {
+        ((-d1.dot(r) / aa).clamp(0.0, 1.0), 0.0)
+    } else {
+        let (c, bb) = (d1.dot(r), d1.dot(d2));
+        let across = d1.cross(d2);
+        let denominator = across.dot(across);
+        let s = if denominator > 0.0 {
+            (d2.cross(r).dot(across) / denominator).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let t = (bb * s + f) / ee;
+        if t < 0.0 {
+            ((-c / aa).clamp(0.0, 1.0), 0.0)
+        } else if t > 1.0 {
+            (((bb - c) / aa).clamp(0.0, 1.0), 1.0)
+        } else {
+            (s, t)
+        }
+    };
+    (a.0 + d1 * s, b.0 + d2 * t)
+}
+
+/// Contact of an edge pair along its axis: the closest points of the edges
+/// at the pair's separation, and at each end of the edges' overlap the
+/// vertex of the edge ending there with its gap to the other shape along
+/// the axis.
+fn edge_points(
+    a: &Convex,
+    b: &Convex,
+    edge: &EdgeAxis,
+    max_dist: Real,
+    out: &mut Vec<ContactPoint>,
+) {
+    let n = edge.normal;
+    let mut push = |point_a: Vec3, separation: Real| {
+        if separation <= max_dist {
+            out.push(ContactPoint {
+                point_a,
+                point_b: point_a + n * separation,
+                normal: n,
+                separation,
+            });
+        }
+    };
+    let (qa, _) = closest_segments(edge.a, edge.b);
+    push(qa, edge.separation);
+    let (a0, a1) = edge.a;
+    let length = (a1 - a0).length();
+    let axis = (a1 - a0) / length;
+    let along = |p: Vec3| (p - a0).dot(axis);
+    let (b_low, b_high) = if along(edge.b.0) <= along(edge.b.1) {
+        edge.b
+    } else {
+        (edge.b.1, edge.b.0)
+    };
+    if !(along(b_high).min(length) > along(b_low).max(0.0)) {
+        return;
+    }
+    let ends = [
+        (a0, b_low, along(b_low) <= 0.0),
+        (a1, b_high, along(b_high) >= length),
+    ];
+    for (vertex_a, vertex_b, on_a) in ends {
+        let end = if on_a {
+            entry_along(b, vertex_a, n).map(|t| (vertex_a, t))
+        } else {
+            entry_along(a, vertex_b, -n).map(|t| (vertex_b - n * t, t))
+        };
+        if let Some((point_a, t)) = end {
+            push(point_a, t.max(edge.separation));
+        }
+    }
+}
+
+/// Distance along unit `m` from `p` to where the line through it enters
+/// the flat-faced core of `shape`, negative when `p` lies inside; none when
+/// the line misses it or the shape has no known faces.
+fn entry_along(shape: &Convex, p: Vec3, m: Vec3) -> Option<Real> {
+    let faces = shape.face_normals();
+    if faces.is_empty() {
+        return None;
+    }
+    let (mut enter, mut leave) = (Real::NEG_INFINITY, Real::INFINITY);
+    for f in faces {
+        let room = (shape.core.support(f) - p).dot(f);
+        let rate = f.dot(m);
+        if rate == 0.0 {
+            if room < 0.0 {
+                return None;
+            }
+        } else if rate < 0.0 {
+            enter = enter.max(room / rate);
+        } else {
+            leave = leave.min(room / rate);
+        }
+    }
+    (enter <= leave && enter.is_finite()).then_some(enter)
 }
 
 /// The clipped feature contacts of a pair already known to touch at
@@ -1525,13 +1775,7 @@ mod tests {
     ) -> (Vec<ContactPoint>, Vec<ContactPoint>) {
         let mut raw = Vec::new();
         if let Some(witness) = closest_contact(a, b, max_dist) {
-            let (witness, depth) = separating_face(a, b, witness);
-            if witness.separation <= max_dist {
-                feature_points(a, b, witness, max_dist, &mut raw);
-                if let Some(depth) = depth {
-                    lift_points(&mut raw, 0, depth, max_dist);
-                }
-            }
+            witness_points(a, b, witness, max_dist, &mut raw);
         }
         let mut reduced = raw.clone();
         reduce_points(&mut reduced, 0);
@@ -2880,5 +3124,335 @@ mod tests {
             let crossing = Vec3::new(0.0, 0.5 * 2f64.sqrt() - 0.5 * depth, 0.0);
             assert!((out[0].midpoint() - crossing).length() < 1e-9, "{out:?}");
         }
+    }
+
+    /// Two boxes of half extents `(length, 0.1, 0.1)` rolled 45 degrees
+    /// about x, B's bottom ridge `depth` below A's top ridge and turned by
+    /// `angle` about y around the point where they cross, at x = `cross`.
+    struct Ridges {
+        a: Convex<'static>,
+        b: Convex<'static>,
+        /// Full separating-axis depth of the pair.
+        exact: Real,
+        /// Centre of B.
+        centre_b: Vec3,
+        /// Direction of B's ridge.
+        along_b: Vec3,
+    }
+
+    /// [`Ridges`] with A's and B's half lengths, and B's centre `offset`
+    /// from the crossing along its ridge.
+    fn ridges(
+        angle: Real,
+        depth: Real,
+        lengths: (Real, Real),
+        cross: Real,
+        offset: Real,
+    ) -> Ridges {
+        let roll = Quat::from_rotation_x(std::f64::consts::FRAC_PI_4);
+        let turn = Quat::from_rotation_y(angle);
+        let along_b = turn * Vec3::X;
+        let top = 0.1 * 2f64.sqrt();
+        let centre_b = Vec3::new(cross, 2.0 * top - depth, 0.0) + along_b * offset;
+        let (xf_a, xf_b) = (
+            Transform::from_rotation(roll),
+            Transform::new(centre_b, turn * roll),
+        );
+        let half = |length: Real| Vec3::new(length, 0.1, 0.1);
+        let solid = |length: Real, xf: Transform| {
+            let corners: Vec<Vec3> = (0..8)
+                .map(|i| {
+                    let s = |bit: usize| if i >> bit & 1 == 1 { 1.0 } else { -1.0 };
+                    Vec3::new(s(0), s(1), s(2)) * half(length)
+                })
+                .collect();
+            Solid::placed(&Polytope::new(&corners), xf)
+        };
+        let geometry = |length: Real| ShapeGeometry::Box {
+            half_extents: half(length),
+        };
+        Ridges {
+            a: convex(geometry(lengths.0), xf_a),
+            b: convex(geometry(lengths.1), xf_b),
+            exact: solid(lengths.0, xf_a).depth(&solid(lengths.1, xf_b), 0.0).0,
+            centre_b,
+            along_b,
+        }
+    }
+
+    /// The contact the device starts from when its EPA fails: the centre
+    /// direction, or the box face along which the pair overlaps less; with
+    /// `away`, the face along which it overlaps least.
+    fn centre_witness(a: &Convex, b: &Convex, away: bool) -> ContactPoint {
+        let scale = a.scale().max(b.scale());
+        let towards = (b.core.centre() - a.core.centre()).normalize();
+        let start = if away { -towards } else { towards };
+        let (normal, point_a) = face_pass(a, b, start, a.core.centre(), scale);
+        let separation = separation_along(a, b, normal);
+        ContactPoint {
+            point_a,
+            point_b: point_a + normal * separation,
+            normal,
+            separation,
+        }
+    }
+
+    /// The GJK/EPA contact of `a` against `b`, the centre-direction contact
+    /// and the best-face contact.
+    fn path_witnesses(a: &Convex, b: &Convex) -> [Option<ContactPoint>; 3] {
+        [
+            closest_contact(a, b, LOOK_AHEAD),
+            Some(centre_witness(a, b, false)),
+            Some(centre_witness(a, b, true)),
+        ]
+    }
+
+    /// Manifolds of `a` against `b` from the GJK/EPA contact, from the
+    /// centre direction and from the best face, unreduced or reduced.
+    fn both_paths(a: &Convex, b: &Convex, reduced: bool) -> [Vec<ContactPoint>; 3] {
+        path_witnesses(a, b).map(|witness| {
+            let mut out = Vec::new();
+            if let Some(witness) = witness {
+                witness_points(a, b, witness, LOOK_AHEAD, &mut out);
+            }
+            if reduced {
+                reduce_points(&mut out, 0);
+            }
+            out
+        })
+    }
+
+    /// Sum of the loaded points' normals weighted by their depth, and its
+    /// moment about the origin.
+    fn push_and_turn(points: &[ContactPoint]) -> (Vec3, Vec3) {
+        let loaded = points.iter().filter(|c| c.separation < 0.0);
+        loaded.fold((Vec3::ZERO, Vec3::ZERO), |(push, turn), c| {
+            let f = c.normal * -c.separation;
+            (push + f, turn + c.midpoint().cross(f))
+        })
+    }
+
+    /// Largest signed distance of `p` past the face planes of a box.
+    fn past_faces(shape: &Convex, p: Vec3) -> Real {
+        (shape.face_normals().into_iter())
+            .map(|f| (p - shape.core.support(f)).dot(f))
+            .fold(Real::NEG_INFINITY, Real::max)
+    }
+
+    /// Box ridges 10 m long crossing at 0 to 0.1 rad, 1 mm deep and, near
+    /// parallel, shallow enough that the edge pair is the separating axis,
+    /// in both orders, from GJK/EPA, the centre direction and the best
+    /// face: the deepest unreduced point is the full separating-axis depth
+    /// within 0.02 mm.
+    #[test]
+    fn near_parallel_box_ridges_reach_the_separating_axis_depth() {
+        let mut wrong = Vec::new();
+        for angle in [0.0, 1e-5, 1e-4, 1e-3, 0.019, 0.021, 0.1] {
+            let shallow = 0.2 * 5.0 * Real::sin(angle);
+            let depths = if shallow > 0.0 && shallow < 1e-3 {
+                vec![1e-3, shallow]
+            } else {
+                vec![1e-3]
+            };
+            for depth in depths {
+                let r = ridges(angle, depth, (5.0, 5.0), 0.0, 0.0);
+                for (x, y) in [(&r.a, &r.b), (&r.b, &r.a)] {
+                    for (path, raw) in both_paths(x, y, false).iter().enumerate() {
+                        let found = deepest(raw);
+                        if !((found - r.exact).abs() <= 2e-5) {
+                            wrong.push((angle, depth, path, r.exact, found));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// Box ridges 1 mm deep crossing at 0 to 0.1 rad: equal lengths, a
+    /// 10 m ridge under a 40 cm one, 2 m ridges whose overlap starts in the
+    /// middle of both, and a 1 m box 20 cm beside the crossing. From
+    /// GJK/EPA, the centre direction and the best face, the reduced
+    /// manifolds of both orders reach the same depth within 0.02 mm. Where
+    /// either order takes an edge contact, both push the boxes apart equally
+    /// and turn them equally, and every point lies on both boxes.
+    #[test]
+    fn crossing_box_ridges_push_alike_in_both_orders() {
+        let shapes = [
+            ((5.0, 5.0), 0.0, 0.0),
+            ((5.0, 0.2), 0.0, 0.0),
+            ((1.0, 1.0), 0.5, 0.5),
+            ((5.0, 0.5), 0.0, 0.2),
+        ];
+        let (mut unequal, mut off, mut edges) = (Vec::new(), Vec::new(), 0);
+        for (lengths, cross, offset) in shapes {
+            for angle in [0.0, 1e-4, 1e-3, 0.01, 0.019, 0.021, 0.1] {
+                let r = ridges(angle, 1e-3, lengths, cross, offset);
+                let reach = lengths.0.max(lengths.1) + cross.abs() + offset.abs();
+                let orders = [(&r.a, &r.b), (&r.b, &r.a)];
+                let [forward, backward] = orders.map(|(x, y)| both_paths(x, y, true));
+                let [axes_forward, axes_backward] = orders.map(|(x, y)| {
+                    path_witnesses(x, y).map(|w| w.map(|w| separating_axis(x, y, w)))
+                });
+                for path in 0..3 {
+                    let (push, turn) = push_and_turn(&forward[path]);
+                    let (back, back_turn) = push_and_turn(&backward[path]);
+                    let depth = (deepest(&forward[path]), deepest(&backward[path]));
+                    let mut edge = false;
+                    for ((x, y), axis) in orders
+                        .into_iter()
+                        .zip([&axes_forward[path], &axes_backward[path]])
+                    {
+                        let Some(Axis::Edge(e)) = axis else {
+                            continue;
+                        };
+                        edge = true;
+                        edges += 1;
+                        let mut out = Vec::new();
+                        edge_points(x, y, e, LOOK_AHEAD, &mut out);
+                        for c in out {
+                            let gaps = (past_faces(x, c.point_a), past_faces(y, c.point_b));
+                            if gaps.0.abs().max(gaps.1.abs()) > 1e-9 * reach {
+                                off.push((lengths, angle, path, c, gaps));
+                            }
+                        }
+                    }
+                    let pushed =
+                        (push + back).length() > 2e-5 || (turn + back_turn).length() > 2e-5 * reach;
+                    if !((depth.0 - depth.1).abs() <= 2e-5) || (edge && pushed) {
+                        unequal.push((lengths, angle, path, depth, push, back, turn, back_turn));
+                    }
+                }
+            }
+        }
+        assert!(unequal.is_empty(), "{unequal:?}");
+        assert!(off.is_empty(), "{off:?}");
+        assert!(edges >= 12, "{edges} edge contacts");
+    }
+
+    /// A 1 m box rolled onto its edge across a 10 m ridge at 0.01 rad, 1 mm
+    /// deep, its centre 20 cm beside the crossing along its ridge, in both
+    /// orders, from GJK/EPA, the centre direction and the best face: the
+    /// loaded points of the reduced manifold all lie on one side of the
+    /// box's centre, so the contact lets the box tip as it does on the real
+    /// crossing.
+    #[test]
+    fn a_box_lying_beside_a_ridge_crossing_is_not_held_level() {
+        let r = ridges(0.01, 1e-3, (5.0, 0.5), 0.0, 0.2);
+        for (x, y) in [(&r.a, &r.b), (&r.b, &r.a)] {
+            for (path, out) in both_paths(x, y, true).iter().enumerate() {
+                let along: Vec<Real> = (out.iter())
+                    .filter(|c| c.separation < 0.0)
+                    .map(|c| (c.midpoint() - r.centre_b).dot(r.along_b))
+                    .collect();
+                let low = along.iter().copied().fold(Real::INFINITY, Real::min);
+                let high = along.iter().copied().fold(Real::NEG_INFINITY, Real::max);
+                assert!(
+                    !along.is_empty() && (high < 0.0 || low > 0.0),
+                    "path {path}: {out:?}"
+                );
+            }
+        }
+    }
+
+    /// Box ridges 2 m long crossing at 7e-3 rad, 8 mm deep, so that their
+    /// wedges still overlap at the ends, from the best face in both orders:
+    /// the edge pair gives the normal, and the loaded points of the reduced
+    /// manifold span the whole overlap at the depth of the wedges there.
+    #[test]
+    fn deep_crossing_box_ridges_load_the_whole_overlap() {
+        let r = ridges(7e-3, 8e-3, (1.0, 1.0), 0.0, 0.0);
+        for (x, y) in [(&r.a, &r.b), (&r.b, &r.a)] {
+            let witness = centre_witness(x, y, true);
+            assert!(matches!(separating_axis(x, y, witness), Axis::Edge(_)));
+            let mut out = Vec::new();
+            witness_manifold(x, y, witness, LOOK_AHEAD, &mut out);
+            let loaded: Vec<&ContactPoint> = out.iter().filter(|c| c.separation < 0.0).collect();
+            let along: Vec<Real> = loaded.iter().map(|c| c.midpoint().x).collect();
+            let low = along.iter().copied().fold(Real::INFINITY, Real::min);
+            let high = along.iter().copied().fold(Real::NEG_INFINITY, Real::max);
+            assert!(low < -0.99 && high > 0.99, "{out:?}");
+            for c in loaded {
+                let wedge = 8e-3 - c.midpoint().x.abs() * Real::sin(7e-3);
+                assert!((-c.separation - wedge).abs() < 2e-5, "{c:?} vs {wedge}");
+            }
+        }
+    }
+
+    /// Two 2 m box ridges crossing at 0.1 rad, 1 mm deep, their overlap
+    /// starting in the middle of both, and two at 7e-3 rad, 8 mm deep. The
+    /// faces the contacts start from also hold side ridges 14 cm from the
+    /// touching ones and parallel to them, with the same edge axis. In both
+    /// orders and from GJK/EPA, the centre direction and the best face, every
+    /// edge contact takes the touching ridges: both edges lie on their
+    /// shapes' supports along the normal, and every loaded point lies within
+    /// √2 times the depth of both ridges, as far as the overlap of the two
+    /// ridge wedges reaches.
+    #[test]
+    fn edge_contacts_take_the_touching_ridges_over_parallel_ones() {
+        let top = 0.1 * 2f64.sqrt();
+        let mut edges = 0;
+        for ((angle, depth), cross, offset) in [((0.1, 1e-3), 0.5, 0.5), ((7e-3, 8e-3), 0.0, 0.0)] {
+            let r = ridges(angle, depth, (1.0, 1.0), cross, offset);
+            let reach = depth * 2f64.sqrt() + 1e-9;
+            let lines = [
+                (Vec3::new(0.0, top, 0.0), Vec3::X),
+                (Vec3::new(cross, top - depth, 0.0), r.along_b),
+            ];
+            let apart = |p: Vec3, (o, d): (Vec3, Vec3)| ((p - o) - d * (p - o).dot(d)).length();
+            for (x, y) in [(&r.a, &r.b), (&r.b, &r.a)] {
+                for witness in path_witnesses(x, y).into_iter().flatten() {
+                    let Axis::Edge(e) = separating_axis(x, y, witness) else {
+                        continue;
+                    };
+                    edges += 1;
+                    let n = e.normal;
+                    let below = [e.a.0, e.a.1].map(|p| (x.core.support(n) - p).dot(n));
+                    let above = [e.b.0, e.b.1].map(|p| (p - y.core.support(-n)).dot(n));
+                    assert!(
+                        below.iter().chain(&above).all(|g| g.abs() < 1e-9),
+                        "{below:?} {above:?}"
+                    );
+                    let mut out = Vec::new();
+                    witness_manifold(x, y, witness, LOOK_AHEAD, &mut out);
+                    for c in out.iter().filter(|c| c.separation < 0.0) {
+                        let far = lines.map(|line| apart(c.midpoint(), line));
+                        assert!(far.iter().all(|d| *d <= reach), "{far:?} {c:?}");
+                    }
+                }
+            }
+        }
+        assert!(edges >= 2, "{edges} edge contacts");
+    }
+
+    /// Two ridges of the near-parallel sweep, 2 m long and 1 mm deep, turned
+    /// from 0.015 to 0.025 rad in 1e-4 rad steps from the best face in both
+    /// orders: between neighbouring turns the push and turn of the
+    /// reduced manifold change by no more than a step moves the ridge ends.
+    #[test]
+    fn crossing_box_ridges_push_steadily_through_near_parallel_turns() {
+        let mut jumps = Vec::new();
+        for order in 0..2 {
+            let mut before: Option<(Vec3, Vec3)> = None;
+            for k in 0..=100 {
+                let angle = 0.015 + k as Real * 1e-4;
+                let r = ridges(angle, 1e-3, (1.0, 1.0), 0.0, 0.0);
+                let (x, y) = if order == 0 {
+                    (&r.a, &r.b)
+                } else {
+                    (&r.b, &r.a)
+                };
+                let mut out = Vec::new();
+                witness_manifold(x, y, centre_witness(x, y, true), LOOK_AHEAD, &mut out);
+                let now = push_and_turn(&out);
+                if let Some(last) = before
+                    && ((now.0 - last.0).length() > 2e-4 || (now.1 - last.1).length() > 2e-4)
+                {
+                    jumps.push((order, angle, last, now));
+                }
+                before = Some(now);
+            }
+        }
+        assert!(jumps.is_empty(), "{jumps:?}");
     }
 }
