@@ -377,13 +377,14 @@ fn crates_closing_on_caught_water_get_back_no_more_energy_than_they_brought() {
             run.stats.most_resumes,
             run.stats.unsettled
         );
-        if !(peak <= PINCH_ENERGY && run.moved <= PINCH_MOMENTUM && lagged == 0) {
-            failed.push((sheet, rounds, peak, run.moved, lagged));
+        let settled = lagged == 0 && run.stats.unsettled == 0;
+        if !(peak <= PINCH_ENERGY && run.moved <= PINCH_MOMENTUM && settled) {
+            failed.push((sheet, rounds, peak, run.moved, lagged, run.stats.unsettled));
         }
     }
     assert!(
         failed.is_empty(),
-        "sheet, rounds, energy, momentum, steps off their judged twists: {failed:?}"
+        "sheet, rounds, energy, momentum, steps off their judged twists, unsettled: {failed:?}"
     );
 }
 
@@ -595,7 +596,7 @@ fn crates_lighter_than_the_fluid_was_told_resume_their_solve_and_settle() {
     let mut resumed = 0;
     let mut failed = Vec::new();
     for sheet in [0, 2] {
-        for told in [2.0, 3.0] {
+        for told in [2.0, 3.0, 6.0, 8.0] {
             let p = Pinch {
                 sheet,
                 rounds: 0,

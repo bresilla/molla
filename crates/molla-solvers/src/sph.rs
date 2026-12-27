@@ -220,7 +220,7 @@ pub struct DfsphStats {
 }
 
 /// What the coupled steps did since the scene was set.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CouplingStats {
     pub steps: u64,
     /// GPU-side rounds of the density solve.
@@ -248,16 +248,17 @@ pub struct CouplingStats {
     pub asks: u64,
     /// Waits for the bodies' loads from the GPU.
     pub reads: u64,
-    /// Density solves asking every iteration that went on after the GPU
-    /// stopped them, `rigid`'s twists for the final pressure off the ones
-    /// the last iteration moved the samples on by more than the tolerance.
+    /// Density solves that went on after the GPU stopped them, `rigid`'s
+    /// twists for the final pressure off the ones the last iteration moved
+    /// the samples on by more than the tolerance.
     pub resumes: u64,
     /// Most such resumes in one step.
     pub most_resumes: u64,
-    /// Steps whose density solve asking every iteration reached
-    /// [`DfsphSettings::max_iterations`] with those twists still off by
-    /// more than the tolerance.
+    /// Steps whose density solve reached [`DfsphSettings::max_iterations`]
+    /// with those twists still off by more than the tolerance.
     pub unsettled: u64,
+    /// Furthest a step's last twists were off those ones, over the tolerance.
+    pub most_off: f64,
 }
 
 /// Compute pipelines of the DFSPH passes.
@@ -910,7 +911,8 @@ impl SphSimulation {
     /// Past the last round, keeping what that round taught the response,
     /// the solve starts again from its first pressure and, as with 0 rounds
     /// throughout, asks `rigid` every iteration, then once more for the
-    /// final pressure. When a body's twist for it is off the one the last
+    /// final pressure. In a round as in that solve, when a body's twist for
+    /// the final pressure is off the one the last
     /// iteration moved its samples on by more than that tolerance, the
     /// samples move on the new twists and the solve goes on, up to
     /// [`DfsphSettings::max_iterations`] in all; [`CouplingStats::resumes`]
@@ -1053,6 +1055,7 @@ impl SphSimulation {
                     stats.resumes += resumes;
                     stats.most_resumes = stats.most_resumes.max(resumes);
                     stats.unsettled += u64::from(off > tolerance);
+                    stats.most_off = stats.most_off.max(off / tolerance);
                     return Ok((pressure, twists));
                 }
                 resumes += 1;
@@ -1137,6 +1140,7 @@ impl SphSimulation {
         self.coupling_stats.rounds += 1;
         let mut round = 1;
         let mut encoded = chunk;
+        let (mut counted, mut resumes) = (0, 0);
         loop {
             let (bodies, done, iterations) = self.read_bodies(device, queue)?;
             if !done {
@@ -1151,7 +1155,8 @@ impl SphSimulation {
                 encoded += chunk;
                 continue;
             }
-            self.coupling_stats.iterations += u64::from(iterations);
+            self.coupling_stats.iterations += u64::from(iterations - counted);
+            counted = iterations;
             let held: Vec<SpatialVector> = bodies.iter().map(held_impulse).collect();
             let pressure = loads(&bodies);
             let total = impulse(&held, &pressure, step.dt);
@@ -1196,6 +1201,28 @@ impl SphSimulation {
                 .collect();
             let off = missed.iter().copied().fold(0.0, f64::max);
             if off <= tolerance {
+                // The prediction holds for the final pressure; the density
+                // was judged on the last iteration's twists, and the round
+                // goes on where the final ones are off those.
+                let lag = (0..total.len())
+                    .map(|k| twist_miss(twists[k] - judged_twist(&bodies[k]), reach[k]))
+                    .fold(0.0, f64::max);
+                if lag > tolerance && iterations < s.max_iterations {
+                    resumes += 1;
+                    self.coupling_stats.resumes += 1;
+                    self.submit(device, queue, |sim, pass| {
+                        pass.set_bind_group(3, &sim.bg_dfsph_ctrl, &[]);
+                        run(pass, &sim.dfsph.resume, 1);
+                        pass.set_bind_group(3, &sim.bg_dfsph, &[]);
+                        sim.encode_round(pass, g, chunk, false);
+                    });
+                    encoded = iterations + chunk;
+                    continue;
+                }
+                let stats = &mut self.coupling_stats;
+                stats.most_resumes = stats.most_resumes.max(resumes);
+                stats.unsettled += u64::from(lag > tolerance);
+                stats.most_off = stats.most_off.max(lag / tolerance);
                 self.submit_final(step);
                 self.learn(&response);
                 return Ok((total, twists));
@@ -1274,6 +1301,7 @@ impl SphSimulation {
             self.coupling_stats.rounds += 1;
             round += 1;
             encoded = chunk;
+            counted = 0;
         }
     }
 
@@ -1901,6 +1929,11 @@ struct Exact<'a> {
     base: &'a [SpatialVector],
     /// The bodies as the GPU holds them, force cleared.
     gpu: Vec<GpuBody>,
+}
+
+/// The twist the last density iteration moved the body's samples on.
+fn judged_twist(b: &GpuBody) -> SpatialVector {
+    SpatialVector::new(vec3(b.vel) + vec3(b.dv), vec3(b.omega) + vec3(b.dw))
 }
 
 /// Size of a twist change as the fastest sample speed it gives within `reach`.
