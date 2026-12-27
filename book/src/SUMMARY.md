@@ -90,6 +90,7 @@
 - [Rigid impacts](./solvers/impacts.md)
 - [Convex constraint solver](./solvers/convex_constraints.md)
 - [Fluids coupled to rigid bodies](./solvers/sph_coupling.md)
+- [Wind](./solvers/wind.md)
 
 ---
 

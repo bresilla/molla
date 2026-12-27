@@ -49,6 +49,7 @@ molla-combustion = { path = "../molla-combustion" }
 molla-electric = { path = "../molla-electric" }
 molla-vehicle = { path = "../molla-vehicle", features = ["combustion", "electric"] }
 molla-granular = { path = "../molla-granular", default-features = false }
+molla-wind = { path = "../molla-wind" }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["plotters", "cargo_bench_support"] }
