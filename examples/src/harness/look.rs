@@ -629,6 +629,7 @@ const TITLES: &[(&str, &str)] = &[
     ("gyro_tops", "Spinning tops"),
     ("hexapod_terrain", "Six-legged robot on rough ground"),
     ("humanoid_hills", "200 humanoids learn to walk"),
+    ("hydrogen_cell", "Inside a fuel cell"),
     ("ik_arm", "Arm reaching four targets"),
     ("ilqr_arm", "7-joint arm reach"),
     ("ilqr_cartpole", "Cartpole swing-up"),
