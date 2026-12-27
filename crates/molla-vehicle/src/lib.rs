@@ -31,6 +31,8 @@ pub use driveline::{
 };
 pub use engine_model::{CrankDrive, EngineModel, EngineRun};
 pub use shaft_line::{ShaftLine, ShaftStage, StageKind, StageState};
+#[cfg(feature = "electric")]
+pub use engine_model::Supplied;
 pub use soil_state::{
     SoilMaterialId, SoilParticleId, SoilRegionId, SoilRegionRequest, SoilResidencyLimits,
     SoilResidencyPlan, SoilStateError, SoilTileClaims, SoilTileCoord, SoilTileLayout,

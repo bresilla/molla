@@ -18,6 +18,7 @@ members = [
     "crates/molla-fem",
     "crates/molla-compute-primitives",
     "crates/molla-combustion",
+    "crates/molla-fuelcell",
     "crates/molla-electric",
     "crates/molla-vehicle",
     "crates/molla-granular",
