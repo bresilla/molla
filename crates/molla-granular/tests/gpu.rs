@@ -125,7 +125,9 @@ fn varied_gpu_matches_cpu_reference_through_impact() {
     assert!(moved > 1e-3);
 }
 
-/// Grains that carry a code of a material without spread move exactly as grains without one.
+/// Grains that carry a code of a material without spread move exactly as grains without one. The
+/// block fits one workgroup: with more, the order in which the card adds their shares changes the
+/// last bits from run to run.
 #[test]
 #[ignore = "needs a GPU"]
 fn no_spread_leaves_every_bit() {
@@ -140,7 +142,8 @@ fn no_spread_leaves_every_bit() {
         };
         let mut world = GranularWorld::new(&engine, cfg, material).unwrap();
         let mut grains = CpuGranular::new(cfg, material);
-        grains.spawn_box([0.08, 0.03, 0.1], [0.18, 0.13, 0.2], [0.0; 3]);
+        grains.spawn_box([0.08, 0.01, 0.1], [0.13, 0.06, 0.15], [0.0; 3]);
+        assert_eq!(grains.particles.len(), 125);
         let points: Vec<[f32; 3]> = grains.particles.iter().map(|p| p.x.to_array()).collect();
         world
             .spawn(&points, [0.4, -0.2, 0.0], MaterialId(0), 0)
@@ -156,7 +159,8 @@ fn no_spread_leaves_every_bit() {
         density: 0.0,
         ..Variation::natural(1)
     };
-    let (plain, coded) = (run(None), run(Some(none)));
+    let (plain, again, coded) = (run(None), run(None), run(Some(none)));
+    assert_eq!(plain, again, "the run itself does not repeat");
     assert!(plain.iter().all(|p| p.variation == 0) && coded.iter().all(|p| p.variation != 0));
     for (a, b) in plain.iter().zip(&coded) {
         assert_eq!(a.position.map(f32::to_bits), b.position.map(f32::to_bits));

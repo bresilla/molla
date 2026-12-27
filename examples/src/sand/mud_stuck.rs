@@ -82,7 +82,7 @@ struct Stuck {
     /// Torque of the clay on the rear wheels since then over time (N m s), before and during full gas:
     /// measured, from its strength and from its inertia.
     churning: [[f64; 3]; 2],
-    /// Mud that flew back behind the right and the left rear wheel in the first second of full gas (kg).
+    /// Mud that flew back behind the left and the right rear wheel in the first second of full gas (kg).
     thrown: [f64; 2],
     /// The same in every tenth of a second since it stopped.
     sides: Vec<[f64; 2]>,
@@ -235,11 +235,11 @@ impl Mud {
     }
 
     fn rim(&self) -> f64 {
-        let [right, left] = self.rims();
-        0.5 * (right + left)
+        let [left, right] = self.rims();
+        0.5 * (left + right)
     }
 
-    /// Mud in flight through a gate behind the right and the left rear wheel of the loaded car (kg/s).
+    /// Mud in flight through a gate behind the left and the right rear wheel of the loaded car (kg/s).
     fn flying(&self) -> [f64; 2] {
         let (car, world) = (&self.ride.cars[0], &self.ride.world);
         let gate = car.pose(world).position.x - 1.6;
@@ -263,7 +263,7 @@ impl Mud {
         apart / sides.iter().flatten().sum::<f64>()
     }
 
-    /// Rim speeds of the right and the left rear wheel of the loaded car (m/s).
+    /// Rim speeds of the left and the right rear wheel of the loaded car (m/s).
     fn rims(&self) -> [f64; 2] {
         let (car, world) = (&self.ride.cars[0], &self.ride.world);
         [2, 3].map(|i| buggy::RADIUS * car.spin(world, &car.wheels[i]))
@@ -331,10 +331,9 @@ impl Mud {
     fn view(&self) -> (u32, Camera) {
         let p = self.ride.cars[0].pose(&self.ride.world).position;
         match self.stuck.at {
-            Some((since, ..)) if self.ride.time > since => (
-                1,
-                camera([p.x - 1.1, BED + 0.14, p.z + 0.4], 2.5, -0.5, 0.13),
-            ),
+            Some((since, ..)) if self.ride.time > since => {
+                (1, camera([p.x - 0.9, BED + 0.2, p.z], 3.6, -1.38, 0.3))
+            }
             _ => (0, camera([p.x.max(0.6) + 0.5, 0.5, 2.9], 6.2, 0.35, 0.33)),
         }
     }
@@ -423,10 +422,11 @@ impl Scene for Mud {
         });
         let car = &self.ride.cars[0];
         let v = car.velocity(world).x;
-        let rim = self.rim();
+        let [left, right] = self.rims();
         let round = |v: f64| (v * 10.0).round() / 10.0 + 0.0;
         canvas.text(format!("loaded car drives  {:4.1} m/s", round(v)));
-        canvas.text(format!("rear wheels turn   {:4.1} m/s", round(rim)));
+        canvas.text(format!("right rear wheel   {:4.1} m/s", round(right)));
+        canvas.text(format!("left rear wheel    {:4.1} m/s", round(left)));
         canvas.text(format!(
             "rear wheels deep   {:4.0} cm",
             (100.0 * self.rear()).max(0.0)
@@ -466,12 +466,12 @@ impl Scene for Mud {
             Check::at_least("rear wheels dug in", self.rear(), CLEARANCE, "m"),
             Check::note("deeper than when it stopped", self.rear() - deep, "m"),
             Check::note(
-                "mud thrown back in a second, right",
+                "mud thrown back in a second, left",
                 self.stuck.thrown[0],
                 "kg",
             ),
             Check::note(
-                "mud thrown back in a second, left",
+                "mud thrown back in a second, right",
                 self.stuck.thrown[1],
                 "kg",
             ),
