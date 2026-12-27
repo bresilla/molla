@@ -283,7 +283,8 @@ impl Battery {
         ((to - temperature) / (to - from)).clamp(0.0, 1.0)
     }
 
-    fn range(&self, state: &BatteryState, circuit: &Circuit) -> [Real; 2] {
+    /// Currents that keep every cell inside its voltage, its current and its charge over `dt`.
+    fn range(&self, state: &BatteryState, circuit: &Circuit, dt: Real) -> [Real; 2] {
         let [low, high] = self.cell.window;
         let [out, into] = self.cell.currents;
         let mut range = [Real::NEG_INFINITY, Real::INFINITY];
@@ -291,9 +292,17 @@ impl Battery {
             let (mut floor, mut roof) = (low, high);
             for i in k * self.parallel..(k + 1) * self.parallel {
                 let source = &circuit.cells[i];
-                let share = self.allowed(state.cells[i].temperature);
-                floor = floor.max(source.open - share * out * source.resistance);
-                roof = roof.min(source.open + share * into * source.resistance);
+                let CellState {
+                    charge,
+                    temperature,
+                    ..
+                } = state.cells[i];
+                let share = self.allowed(temperature);
+                let room = self.mark(i).capacity * self.cell.capacity - charge;
+                let most = (share * out).min(charge.max(0.0) / dt);
+                let least = (share * into).min(room.max(0.0) / dt);
+                floor = floor.max(source.open - most * source.resistance);
+                roof = roof.min(source.open + least * source.resistance);
             }
             range[1] = range[1].min((group.open - floor) / group.resistance);
             range[0] = range[0].max((group.open - roof) / group.resistance);
@@ -304,7 +313,7 @@ impl Battery {
     /// What the pack can give and take over the next `dt` seconds.
     pub fn limits(&self, state: &BatteryState, dt: Real) -> Limits {
         let circuit = self.circuit(state, dt, None);
-        let current = self.range(state, &circuit);
+        let current = self.range(state, &circuit, dt);
         let Source { open, resistance } = circuit.whole;
         // Beyond half the short-circuit current the power falls again.
         let most = current[1].min(0.5 * open / resistance);
@@ -317,7 +326,7 @@ impl Battery {
     /// Moves the pack on by `dt` seconds with a steady demand, cut to the limits.
     pub fn step(&self, state: &mut BatteryState, demand: Demand, dt: Real) -> BatteryStep {
         let mut circuit = self.circuit(state, dt, None);
-        let range = self.range(state, &circuit);
+        let range = self.range(state, &circuit, dt);
         let mut current = 0.0;
         let mut limited = false;
         // The second pass knows how far the charge moves.

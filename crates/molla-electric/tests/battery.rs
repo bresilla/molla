@@ -88,6 +88,10 @@ fn no_cell_leaves_its_limits() {
             for i in state.currents.iter() {
                 assert!(*i < out * 1.001 && *i > -into * 1.001, "{i}");
             }
+            for i in 0..battery.count() {
+                let left = battery.cell_fraction(&state, i);
+                assert!((-1e-4..1.0001).contains(&left), "{left}");
+            }
             for v in &state.groups {
                 assert!(*v > low - 0.003 && *v < high + 0.003, "{v}");
             }
@@ -104,6 +108,40 @@ fn no_cell_leaves_its_limits() {
         let left = battery.fraction(&state);
         println!("after {sign}: {left:.3}");
         assert!(if sign > 0.0 { left < 0.06 } else { left > 0.95 });
+    }
+}
+
+#[test]
+fn cells_stay_between_empty_and_full_however_hard_they_are_driven() {
+    // 1000 A and 100 kW are far beyond what 15 cells can do.
+    for warmth in [263.15, WARM, 313.15] {
+        for demand in [
+            Demand::Current(1e3),
+            Demand::Current(-1e3),
+            Demand::Power(1e5),
+            Demand::Power(-1e5),
+        ] {
+            for dt in [0.1, 5.0] {
+                let battery = pack(5, 3);
+                let mut state = battery.resting(0.5, warmth);
+                let mut ends = [1.0_f64, 0.0_f64];
+                for _ in 0..(20_000.0 / dt) as usize {
+                    battery.step(&mut state, demand, dt);
+                    for i in 0..battery.count() {
+                        let left = battery.cell_fraction(&state, i);
+                        ends = [ends[0].min(left), ends[1].max(left)];
+                    }
+                }
+                let hard = format!("at {warmth} K, {demand:?}, steps of {dt} s");
+                println!(
+                    "{warmth} K, {demand:?}, {dt} s: from {:.5} to {:.5}",
+                    ends[0], ends[1]
+                );
+                assert!(ends[0] > -1e-4 && ends[1] < 1.0001, "{hard}");
+                let given = matches!(demand, Demand::Current(v) | Demand::Power(v) if v > 0.0);
+                assert!(if given { ends[0] < 0.1 } else { ends[1] > 0.9 }, "{hard}");
+            }
+        }
     }
 }
 
