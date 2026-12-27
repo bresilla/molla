@@ -773,14 +773,6 @@ fn rate_probe() {
         label: Some("paired predictor arithmetic"),
         source: wgpu::ShaderSource::Wgsl(source.into()),
     });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("paired predictor arithmetic"),
-        layout: None,
-        module: &shader,
-        entry_point: Some("rate_probe"),
-        compilation_options: Default::default(),
-        cache: None,
-    });
     let allocate = |bytes: &[u8], uniform: bool| {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -843,10 +835,48 @@ fn rate_probe() {
         ],
         vec![(0, &params)],
     ];
+    let uniform = wgpu::BindGroupLayoutEntry {
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        ..storage_entries(1, true)[0]
+    };
+    let layouts: Vec<_> = [
+        storage_entries(18, true),
+        state_entries(),
+        Vec::new(),
+        storage_entries(8, false),
+        vec![uniform],
+    ]
+    .into_iter()
+    .zip(&sets)
+    .map(|(mut entries, buffers)| {
+        entries.retain(|entry| buffers.iter().any(|(binding, _)| *binding == entry.binding));
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &entries,
+        })
+    })
+    .collect();
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &layouts.iter().map(Some).collect::<Vec<_>>(),
+        immediate_size: 0,
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("paired predictor arithmetic"),
+        layout: Some(&pipeline_layout),
+        module: &shader,
+        entry_point: Some("rate_probe"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
     let groups: Vec<_> = sets
         .iter()
-        .enumerate()
-        .map(|(i, buffers)| {
+        .zip(&layouts)
+        .map(|(buffers, layout)| {
             let entries: Vec<_> = buffers
                 .iter()
                 .map(|(binding, buffer)| wgpu::BindGroupEntry {
@@ -856,7 +886,7 @@ fn rate_probe() {
                 .collect();
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
-                layout: &pipeline.get_bind_group_layout(i as u32),
+                layout,
                 entries: &entries,
             })
         })

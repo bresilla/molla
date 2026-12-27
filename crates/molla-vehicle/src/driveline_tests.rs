@@ -1,4 +1,5 @@
 use super::*;
+use crate::shaft_line::{ShaftLine, ShaftStage, StageKind};
 
 fn engine(peak: Real) -> Engine {
     Engine {
@@ -25,6 +26,8 @@ fn curve_mut(line: &mut Driveline) -> &mut Engine {
         EngineModel::Curve(engine) => engine,
         #[cfg(feature = "combustion")]
         EngineModel::Cylinders(_) => panic!("not a torque curve"),
+        #[cfg(feature = "electric")]
+        EngineModel::Electric(_) => panic!("not a torque curve"),
     }
 }
 
@@ -379,6 +382,187 @@ fn cruise(line: &Driveline, gear: Gear, drag: Real, pto: Real) -> [Real; 2] {
     [engine(w), w]
 }
 
+/// Couplings of every kind on the gears of [`gearbox`].
+fn couplings() -> Vec<Driveline> {
+    let clutch = driveline(DiffNode::axle(Differential::Open, 0, 1));
+    let mut powershift = clutch.clone();
+    if let Coupling::Clutch(clutch) = &clutch.coupling {
+        powershift.coupling = Coupling::Powershift(Powershift {
+            clutch: *clutch,
+            hold: 0.8,
+            swap: 0.1,
+            patience: 1.0,
+        });
+    }
+    vec![clutch, powershift, automatic(None), hydrostatic(hydro())]
+}
+
+#[test]
+fn gears_never_give_more_power_than_they_take() {
+    for line in couplings() {
+        let mut seen = [0, 0];
+        let gear = Gear::Forward(2);
+        let ratio = line.gearbox.ratio(gear);
+        for (throttle, stroke) in [(0.0, 0.7), (0.3, -0.7), (1.0, 0.7)] {
+            for crank in [170.0, 250.0, 400.0] {
+                for k in -80..=160 {
+                    // Input speeds around standstill, 0.5 and 1.9 rad/s among them, around the speed of the crank and far from both.
+                    let turning = if k < 80 {
+                        0.05 * Real::from(k)
+                    } else {
+                        crank + 0.5 * Real::from(k - 120)
+                    };
+                    let spin = turning / ratio;
+                    let wheels = [shaft(spin, 1e9, 0.0); 2];
+                    let mut state = DrivelineState::idling(&line.engine, gear, false);
+                    state.engine_speed = crank;
+                    state.stroke = stroke;
+                    let mut torques = [0.0; 2];
+                    let dt = 1e-4;
+                    line.step(&mut state, throttle, &wheels, None, dt, &mut torques);
+                    let given = state.clutch_torque * state.engine_speed;
+                    let out = spin * (torques[0] + torques[1]);
+                    assert!(
+                        out <= given + 1e-6 * given.abs() + 1e-6,
+                        "crank {crank}, input {turning}: {given} W in, {out} W out"
+                    );
+                    seen[usize::from(out < 0.0)] += 1;
+                }
+            }
+        }
+        assert!(
+            seen.iter().all(|n| *n > 100),
+            "{:?}: {seen:?}",
+            line.coupling
+        );
+    }
+}
+
+#[test]
+fn both_gears_lose_power_while_two_clutches_pull() {
+    let mut line = driveline(DiffNode::axle(Differential::Open, 0, 1));
+    let clutch = Clutch {
+        stiffness: 400.0,
+        capacity: 900.0,
+        engage: [90.0, 130.0],
+    };
+    line.coupling = Coupling::Powershift(Powershift {
+        clutch,
+        hold: 0.7,
+        swap: 0.1,
+        patience: 1.0,
+    });
+    let gear = Gear::Forward(2);
+    let old = line.gearbox.ratio(Gear::Forward(3));
+    let ratios = [line.gearbox.ratio(gear), old];
+    let spin = 200.0 / old;
+    let wheels = [shaft(spin, 1e9, 0.0); 2];
+    let (dt, mut opposed) = (1e-4, 0);
+    for swapped in [0.05, 0.2, 0.5, 0.8] {
+        // From the speed of the old gear to beyond that of the new one.
+        for k in 1..30 {
+            let mut state = DrivelineState::idling(&line.engine, gear, false);
+            state.engine_speed = 200.0 + 5.0 * Real::from(k);
+            let change = Change {
+                ratio: old,
+                held: 300.0,
+                waited: 0.0,
+                swapped,
+            };
+            state.change = Some(change);
+            let mut engine = state.engine.clone();
+            let speed = state.engine_speed;
+            let drive = line.engine.advance(&mut engine, speed, 1.0, dt);
+            let crank = Crank {
+                speed,
+                inertia: drive.inertia,
+                torque: drive.torque,
+            };
+            let carrier = line.diff.branch(&wheels);
+            let paths = line.overlap(&clutch, &change, crank, ratios[0], carrier, dt);
+            let (mut lost, mut passed) = (0.0, 0.0);
+            for ([taken, output], ratio) in paths.into_iter().zip(ratios) {
+                let (into, out) = (taken * ratio * carrier.speed, output * carrier.speed);
+                assert!(into - out >= 0.049 * into.abs(), "{into} W in, {out} W out");
+                (lost, passed) = (lost + into - out, passed + out);
+            }
+            opposed += usize::from(paths[0][0] < 0.0 && paths[1][0] > 0.0);
+            // The wheels get what both gears pass on, after the loss of each.
+            let mut torques = [0.0; 2];
+            line.step(&mut state, 1.0, &wheels, None, dt, &mut torques);
+            let out = spin * (torques[0] + torques[1]);
+            assert!((out - passed).abs() < 1e-9 * (lost + passed.abs()));
+        }
+    }
+    assert!(opposed > 20, "{opposed}");
+}
+
+#[test]
+fn losses_of_the_gears_pass_smoothly_through_standstill() {
+    let gearbox = gearbox();
+    let mut last: Option<Real> = None;
+    for k in -4000..=4000 {
+        let speed = 1e-3 * Real::from(k);
+        for torque in [-300.0, -1e-6, 1e-6, 300.0] {
+            let factor = gearbox.passing(torque, speed);
+            assert!(torque * speed * (factor - 1.0) <= 0.0);
+        }
+        let factor = gearbox.passing(300.0, speed);
+        assert!(last.is_none_or(|l| (factor - l).abs() < 1e-3));
+        last = Some(factor);
+    }
+    // In the fade a part of the loss is left, and never a gain.
+    for speed in [0.5, 1.9] {
+        let (ahead, back) = (
+            gearbox.passing(300.0, speed),
+            gearbox.passing(-300.0, speed),
+        );
+        assert!(ahead < 1.0 && ahead > gearbox.efficiency, "{ahead}");
+        assert!(back > 1.0 && back < 1.0 / gearbox.efficiency, "{back}");
+        assert_eq!(
+            [ahead, back],
+            [-1.0, 1.0].map(|t| gearbox.passing(t, -speed))
+        );
+    }
+    assert_eq!(gearbox.passing(300.0, 50.0), 0.95);
+    assert!((gearbox.passing(-300.0, 50.0) * 0.95 - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn a_load_held_at_standstill_does_not_rattle() {
+    let line = automatic(None);
+    let gear = Gear::Forward(1);
+    let mut state = DrivelineState::idling(&line.engine, gear, false);
+    let dt = 1e-3;
+    let held = |state: &mut DrivelineState, wheels: &[WheelShaft]| {
+        let mut torques = [0.0; 2];
+        line.step(state, 1.0, wheels, None, dt, &mut torques);
+        torques
+    };
+    let still = [shaft(0.0, 1e12, 0.0); 2];
+    let mut torque = 0.0;
+    for _ in 0..4000 {
+        torque = held(&mut state, &still)[0];
+    }
+    // A load just between what the gears pass on in both directions.
+    let geared = torque / line.gearbox.passing(1.0, 0.0);
+    let mut wheels = [shaft(0.0, 2.0, -geared); 2];
+    let (mut last, mut jump) = (torque, 0.0_f64);
+    for k in 0..4000 {
+        let torques = held(&mut state, &wheels);
+        let speeds = advance(&wheels, &torques, dt);
+        for (wheel, speed) in wheels.iter_mut().zip(speeds) {
+            wheel.speed = speed;
+        }
+        if k > 0 {
+            jump = jump.max((torques[0] - last).abs());
+        }
+        last = torques[0];
+    }
+    assert!(jump < 1e-3 * geared, "jumps by {jump} of {geared} N m");
+    assert!(wheels[0].speed.abs() < 0.1);
+}
+
 #[test]
 fn held_converter_stalls_where_the_engine_meets_the_impeller() {
     let line = automatic(None);
@@ -391,7 +575,8 @@ fn held_converter_stalls_where_the_engine_meets_the_impeller() {
     }
     let c0 = 4.7e-3;
     let stall = bisect(100.0, 640.0, |e| curve(&line).torque(e, 1.0) - c0 * e * e);
-    let want = line.gearbox.ratio(Gear::Forward(1)) * 0.95 * 2.0 * c0 * stall * stall;
+    // Gears that stand still lose nothing.
+    let want = line.gearbox.ratio(Gear::Forward(1)) * 2.0 * c0 * stall * stall;
     let drive = torques[0] + torques[1];
     eprintln!(
         "stall: engine {} vs {stall}, drive {drive} vs {want}",
@@ -483,7 +668,9 @@ fn overrunning_turbine_brakes_a_closed_throttle_engine() {
             curve(&line).torque(e, 0.0) - c.torques(e, turbine)[0] - locked(c, e, turbine)
         });
         let lock = locked(c, engine, turbine);
-        let want = line.gearbox.ratio(gear) * 0.95 * (c.torques(engine, turbine)[1] + lock);
+        // The wheels drive, so they also carry the losses of the gears.
+        let want = line.gearbox.ratio(gear) / line.gearbox.efficiency
+            * (c.torques(engine, turbine)[1] + lock);
         let drive = torques[0] + torques[1];
         eprintln!(
             "overrun: engine {} vs {engine}, drive {drive} vs {want}, lock-up {lock}",
@@ -773,7 +960,8 @@ fn pto_step_is_the_backward_euler_step_of_crank_and_shaft() {
         let crank = curve(&line).torque(start, 1.0);
         line.step(&mut state, 1.0, &wheels, Some(drive), dt, &mut [0.0; 2]);
         let engagement = engagement.min(1.0);
-        let (k, r, eta) = (engagement * p.stiffness, p.ratio, p.efficiency);
+        let (k, r) = (engagement * p.stiffness, p.ratio);
+        let eta = p.efficiency.powf((start - r * spin).signum());
         let a = [
             [je + dt * k, -dt * k * r],
             [-dt * r * eta * k, jp + dt * r * r * eta * k],
@@ -799,6 +987,79 @@ fn pto_step_is_the_backward_euler_step_of_crank_and_shaft() {
         assert!((state.engine_speed - end).abs() < 1e-9 * start);
         assert!((state.pto_torque - r * eta * clutch).abs() < 1e-9 * clutch.abs());
     }
+}
+
+#[test]
+fn pto_holds_without_loss_and_loses_in_both_directions() {
+    let p = pto_spec();
+    let line = with_pto(driveline(DiffNode::axle(Differential::Open, 0, 1)), p);
+    let wheels = [shaft(0.0, 1.0, 0.0); 2];
+    let turn = |spin: Real, slip: Real| {
+        let mut state = DrivelineState::idling(&line.engine, Gear::Neutral, false);
+        state.engine_speed = p.ratio * spin + slip;
+        let before = state.engine_speed;
+        let drive = PtoDrive {
+            engagement: 1.0,
+            shaft: shaft(spin, 1e9, 0.0),
+        };
+        let (dt, crank) = (1e-6, curve(&line).torque(before, 1.0));
+        let je = curve(&line).inertia;
+        line.step(&mut state, 1.0, &wheels, Some(drive), dt, &mut [0.0; 2]);
+        let taken = crank - je * (state.engine_speed - before) / dt;
+        state.pto_torque / (p.ratio * taken)
+    };
+    for (spin, slip, share) in [
+        (60.0, 5.0, p.efficiency),
+        (60.0, -5.0, 1.0 / p.efficiency),
+        (0.0, 5.0, 1.0),
+    ] {
+        let got = turn(spin, slip);
+        assert!((got - share).abs() < 1e-6, "{got} for {share}");
+    }
+}
+
+#[test]
+fn pto_clutch_and_shaft_line_are_solved_as_one() {
+    let stage = |kind, stiffness| ShaftStage {
+        kind,
+        efficiency: 0.97,
+        inertia: 0.05,
+        stiffness,
+        damping: 5.0,
+    };
+    let shafts = ShaftLine::new(vec![
+        stage(StageKind::Gear { ratio: 1.35 }, 1e6),
+        stage(StageKind::Chain { ratio: 1.8 }, 2e4),
+    ])
+    .unwrap();
+    let p = Pto {
+        stiffness: 4000.0,
+        capacity: 5000.0,
+        ..pto_spec()
+    };
+    let line = with_pto(driveline(DiffNode::axle(Differential::Open, 0, 1)), p);
+    let wheels = [shaft(0.0, 1.0, 0.0); 2];
+    let mut state = DrivelineState::idling(&line.engine, Gear::Neutral, false);
+    let mut turning = shafts.turning(state.engine_speed / p.ratio);
+    let mut tool = shaft(turning[1].speed[1], 6.0, 0.0);
+    let dt = 1.0 / 240.0;
+    for _ in 0..240 * 20 {
+        tool.load = -30.0 * tool.speed;
+        let drive = PtoDrive {
+            engagement: 1.0,
+            shaft: shafts.as_shaft(&turning, &tool, dt),
+        };
+        line.step(&mut state, 1.0, &wheels, Some(drive), dt, &mut [0.0; 2]);
+        let torque = shafts.step(&mut turning, state.pto_torque, &tool, dt);
+        tool.speed += dt * (torque + tool.load) / tool.inertia;
+        assert!(state.engine_speed.is_finite() && tool.speed.abs() < 1e3);
+    }
+    let whole = p.ratio * 1.35 * 1.8;
+    let share = p.efficiency * 0.97 * 0.97;
+    let gain = 1.0 / (1.0 / p.stiffness + whole * whole * share / 30.0);
+    let engine = bisect(100.0, 600.0, |e| curve(&line).torque(e, 1.0) - gain * e);
+    assert!((state.engine_speed / engine - 1.0).abs() < 1e-6);
+    assert!((tool.speed / (whole * share * gain * engine / 30.0) - 1.0).abs() < 1e-6);
 }
 
 #[test]
@@ -899,7 +1160,8 @@ fn held_hydrostatic_drive_takes_the_relief_torque() {
     let engine = bisect(350.0, 650.0, |e| {
         curve(&line).torque(e, 1.0) - h.pump * h.relief
     });
-    let want = line.gearbox.ratio(gear) * line.gearbox.efficiency * h.motor * h.relief;
+    // Gears that stand still lose nothing.
+    let want = line.gearbox.ratio(gear) * h.motor * h.relief;
     let drive = torques[0] + torques[1];
     eprintln!(
         "hydrostatic stall: engine {} vs {engine}, drive {drive} vs {want}, pressure {}",
@@ -985,6 +1247,153 @@ fn hydrostatic_is_validated_clamps_its_stroke_and_idles_in_neutral() {
     assert_eq!((pressure, torques), (0.0, [0.0; 2]));
 }
 
+#[cfg(feature = "electric")]
+#[path = "electric_tests.rs"]
+mod electric;
+
 #[cfg(feature = "combustion")]
 #[path = "combustion_tests.rs"]
 mod combustion;
+
+/// A heavy vehicle at full engine torque changes down against a load that would stop it at once.
+/// Returns the lowest and the last road speed over the speed before, and the energy lost since
+/// the change over the work of the engine.
+fn change_down(coupling: Coupling, open: Real) -> [Real; 3] {
+    let mut line = driveline(DiffNode::axle(Differential::Locked, 0, 1));
+    line.engine = Engine {
+        curve: TorqueCurve::new(vec![[0.0, 290.0], [400.0, 290.0]]).unwrap(),
+        inertia: 1.0,
+        idle: 80.0,
+        redline: 400.0,
+        drag: 0.0,
+    }
+    .into();
+    line.coupling = coupling;
+    line.gearbox.forward = vec![6.0, 5.0];
+    line.gearbox.final_drive = 18.0;
+    line.gearbox.efficiency = 1.0;
+    let mut state = DrivelineState::idling(&line.engine, Gear::Forward(2), false);
+    state.engine_speed = 180.0;
+    let (inertia, load) = (1800.0, -0.5 * 270.0 * 90.0);
+    let mut wheels = [shaft(2.0, inertia, load); 2];
+    let dt = 1.0 / 960.0;
+    let run = |state: &mut DrivelineState, wheels: &mut [WheelShaft; 2]| {
+        let mut torques = [0.0; 2];
+        line.step(state, 1.0, wheels, None, dt, &mut torques);
+        let speeds = advance(&wheels[..], &torques, dt);
+        for (w, speed) in wheels.iter_mut().zip(speeds) {
+            w.speed = speed;
+        }
+    };
+    for _ in 0..200 {
+        run(&mut state, &mut wheels);
+    }
+    let before = wheels[0].speed;
+    let stored = |s: &DrivelineState, w: &[WheelShaft; 2]| {
+        0.5 * s.engine_speed.powi(2) + inertia * w[0].speed.powi(2)
+    };
+    let (mut lowest, mut lost, mut work) = (before, stored(&state, &wheels), 0.0);
+    for i in 0..1920 {
+        let away = (i as Real) * dt < open;
+        state.gear = if away {
+            Gear::Neutral
+        } else {
+            Gear::Forward(1)
+        };
+        let was = state.engine_speed;
+        run(&mut state, &mut wheels);
+        let turned = 0.5 * (was + state.engine_speed) * dt;
+        work += state.engine_torque * turned;
+        lost += state.engine_torque * turned + 2.0 * load * wheels[0].speed * dt;
+        lowest = lowest.min(wheels[0].speed);
+    }
+    lost -= stored(&state, &wheels);
+    [lowest / before, wheels[0].speed / before, lost / work]
+}
+
+#[test]
+fn powershift_keeps_a_loaded_vehicle_moving_through_a_change_down() {
+    let clutch = Clutch {
+        stiffness: 400.0,
+        capacity: 900.0,
+        engage: [90.0, 130.0],
+    };
+    let shifted = change_down(
+        Coupling::Powershift(Powershift {
+            clutch,
+            hold: 0.7,
+            swap: 0.1,
+            patience: 1.0,
+        }),
+        0.0,
+    );
+    let dry = change_down(Coupling::Clutch(clutch), 0.5);
+    println!("powershift {shifted:?}, clutch open for half a second {dry:?}");
+    assert!(shifted[0] > 0.6, "{shifted:?}");
+    assert!(dry[0] < 0.0, "{dry:?}");
+    assert!((0.0..0.2).contains(&shifted[2]), "{shifted:?}");
+}
+
+#[test]
+fn powershift_drives_like_a_clutch_between_changes() {
+    let clutch = Clutch {
+        stiffness: 400.0,
+        capacity: 900.0,
+        engage: [90.0, 130.0],
+    };
+    let mut line = driveline(DiffNode::axle(Differential::Open, 0, 1));
+    let run = |line: &Driveline| {
+        let mut state = DrivelineState::idling(&line.engine, Gear::Forward(1), false);
+        let mut wheels = [shaft(0.0, 60.0, -200.0); 2];
+        for _ in 0..500 {
+            let mut torques = [0.0; 2];
+            line.step(&mut state, 0.8, &wheels, None, 2e-3, &mut torques);
+            let speeds = advance(&wheels, &torques, 2e-3);
+            wheels[0].speed = speeds[0];
+            wheels[1].speed = speeds[1];
+        }
+        (state.engine_speed, wheels[0].speed)
+    };
+    line.coupling = Coupling::Clutch(clutch);
+    let plain = run(&line);
+    line.coupling = Coupling::Powershift(Powershift {
+        clutch,
+        hold: 0.7,
+        swap: 0.1,
+        patience: 1.0,
+    });
+    assert_eq!(plain, run(&line));
+}
+
+#[test]
+fn geared_axle_turns_faster_and_passes_the_power_on() {
+    const FASTER: Real = 1.3;
+    let axle = |l, r| Box::new(DiffNode::axle(Differential::Locked, l, r));
+    let diff = DiffNode::new(
+        Differential::Locked,
+        Output::Geared(FASTER, axle(0, 1)),
+        Output::Diff(axle(2, 3)),
+    );
+    let mut wheels = [
+        shaft(6.5, 3.0, -40.0),
+        shaft(6.5, 3.0, -40.0),
+        shaft(5.0, 5.0, -90.0),
+        shaft(5.0, 5.0, -90.0),
+    ];
+    let dt = 1e-3;
+    for _ in 0..200 {
+        let carrier = diff.branch(&wheels);
+        let mut torques = [0.0; 4];
+        diff.distribute(500.0, &wheels, dt, &mut torques);
+        let given: Real = wheels.iter().zip(torques).map(|(w, t)| w.speed * t).sum();
+        assert!((given / (500.0 * carrier.speed) - 1.0).abs() < 1e-9);
+        let speeds = advance(&wheels, &torques, dt);
+        for (w, speed) in wheels.iter_mut().zip(speeds) {
+            w.speed = speed;
+        }
+        assert!((wheels[0].speed / wheels[2].speed / FASTER - 1.0).abs() < 1e-9);
+    }
+    // Torque less loads, over the inertia seen by the carrier.
+    let rate = (500.0 - 80.0 * FASTER - 180.0) / (6.0 * FASTER * FASTER + 10.0);
+    assert!((wheels[2].speed - 5.0 - 0.2 * rate).abs() < 1e-9);
+}

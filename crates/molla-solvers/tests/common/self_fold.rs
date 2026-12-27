@@ -207,10 +207,21 @@ pub fn landing_strip(self_collision: bool, bystander: bool) -> Model {
     model
 }
 
+/// How the two sheets of [`stacked_sheets`] are built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stack {
+    /// One self-colliding cloth mesh.
+    OneMesh,
+    /// Two cloth meshes with the default flags, meeting each other but not themselves.
+    TwoMeshes,
+    /// Two self-colliding cloth meshes.
+    TwoSelfColliding,
+}
+
 /// Two flat sheets of `STRIP_COLUMNS` × `HALF_ROWS` vertices, the lower pinned at y = 0 and the
-/// upper free 13 cm above it, as one self-colliding cloth mesh when `one_mesh` is set and as two
-/// meshes otherwise. Returns the model and the upper sheet's first particle.
-pub fn stacked_sheets(one_mesh: bool) -> (Model, u32) {
+/// upper free 13 cm above it, built as `stack` says. Returns the model and the upper sheet's
+/// first particle.
+pub fn stacked_sheets(stack: Stack) -> (Model, u32) {
     let sheet = |y: Real| -> Vec<Vec3> {
         (0..HALF_ROWS)
             .flat_map(|r| {
@@ -224,7 +235,7 @@ pub fn stacked_sheets(one_mesh: bool) -> (Model, u32) {
     let count = HALF_ROWS * STRIP_COLUMNS;
     let mut b = ModelBuilder::new();
     let material = ClothMaterial::neo_hookean(1.0e5, 0.3, 2.0e-4, 0.2).unwrap();
-    if one_mesh {
+    if stack == Stack::OneMesh {
         let mut vertices = sheet(0.0);
         vertices.extend(sheet(strip_gap()));
         let mut both = triangles.clone();
@@ -235,8 +246,12 @@ pub fn stacked_sheets(one_mesh: bool) -> (Model, u32) {
         b.set_cloth_mesh_self_collision(mesh.index(), true);
     } else {
         for y in [0.0, strip_gap()] {
-            b.add_cloth_mesh(&sheet(y), &triangles, material, 0.0, WorldId(0))
+            let mesh = b
+                .add_cloth_mesh(&sheet(y), &triangles, material, 0.0, WorldId(0))
                 .unwrap();
+            if stack == Stack::TwoSelfColliding {
+                b.set_cloth_mesh_self_collision(mesh.index(), true);
+            }
         }
     }
     for i in 0..count {

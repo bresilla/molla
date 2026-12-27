@@ -185,6 +185,7 @@ fn rigid_ball_rests_on_cloth_trampoline() {
 #[test]
 fn ball_cloth_impact_conserves_momentum() {
     let mut b = ModelBuilder::new();
+    b.set_world_gravity(WorldId(0), Vec3::ZERO);
     let n = 7u32;
     let size = 0.3_f64;
     b.add_cloth_grid(
@@ -222,7 +223,6 @@ fn ball_cloth_impact_conserves_momentum() {
     let control = model.control();
     let contacts = Contacts::with_capacity(4);
     let mut solver = BarrierSolver::new();
-    solver.params.gravity = Vec3::ZERO;
 
     let cloth_mass = 0.02;
     let p_total = |st: &molla_sim::State| -> Vec3 {

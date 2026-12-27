@@ -53,6 +53,7 @@ pub fn tractor_spec() -> MachineSpec {
         wheel_mass: 90.0,
         wheel_inertia: 14.0,
         radius: 0.75,
+        front_radius: None,
         width: 0.5,
         wheelbase: 2.8,
         com_ahead: 1.2,
@@ -71,6 +72,7 @@ fn trailer_spec() -> MachineSpec {
         wheel_mass: 50.0,
         wheel_inertia: 4.0,
         radius: 0.45,
+        front_radius: None,
         width: 0.35,
         wheelbase: 2.4,
         com_ahead: 1.2,
@@ -268,6 +270,10 @@ impl Scene for Pull {
             50.0 * (slips[0].0 + slips[1].0),
             50.0 * (slips[2].0 + slips[3].0)
         ));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

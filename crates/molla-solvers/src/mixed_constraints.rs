@@ -7,7 +7,7 @@ use crate::{
     featherstone::JointEffort,
     joint_mass::MassSeed,
     penalty_contact::ContactForce,
-    rigid_rows::{self, Domain, Projection, RowSolveStats},
+    rigid_rows::{self, Domain, Projection, Rounds, RowSolveStats},
 };
 use molla_core::{Error, Result};
 use molla_math::{Quat, Real, SpatialVector, Vec3};
@@ -205,8 +205,9 @@ pub(crate) fn apply(
             readings.rows.absorb(RowSolveStats {
                 solves: usize::from(pass > 0),
                 passes: pass,
+                exact: usize::from(pass > 0),
                 residual,
-                converged: residual <= PREDICTION_TOLERANCE,
+                rows_converged: residual <= PREDICTION_TOLERANCE,
                 ..RowSolveStats::default()
             });
             return Ok(readings);
@@ -410,6 +411,43 @@ fn apply_iteration(
     let predicted = output.joint_qd.host()?.to_vec();
     let mut rates = predicted.clone();
     for (contact_ids, scalar_ids, loop_ids) in islands.into_values() {
+        if scalar_ids.is_empty() && loop_ids.is_empty() {
+            let group: Vec<_> = contact_ids.iter().map(|&id| &contacts[id]).collect();
+            let members: BTreeSet<_> = contact_ids
+                .iter()
+                .flat_map(|&id| contact_arts[id].iter().copied())
+                .collect();
+            let spans: Vec<_> = members
+                .into_iter()
+                .map(|art| {
+                    let first = offsets[starts[art] as usize] as usize;
+                    (
+                        art,
+                        first,
+                        offsets[starts[art + 1] as usize] as usize - first,
+                    )
+                })
+                .filter(|&(_, _, n)| n > 0)
+                .collect();
+            let response = match &mut plain {
+                Some(plain) => plain,
+                slot => slot.insert(fresh()?),
+            };
+            let (solved, coupled) = contact_friction::solve_group(
+                response,
+                &group,
+                forces,
+                &owners,
+                &spans,
+                efforts,
+                &mut rates,
+                input.joint_qd.host()?,
+                dt,
+            )?;
+            readings.rows.absorb(solved);
+            readings.couplings.extend(coupled);
+            continue;
+        }
         let friction = contact_ids.iter().any(|&id| contacts[id].friction);
         let mut normals: Option<Vec<Real>> = None;
         let mut pins = crate::joint_drives::Pins::new();
@@ -544,7 +582,24 @@ fn apply_iteration(
                     softness[scalar_start + s] = feedback.diagonal;
                 }
             }
-            let solution = rigid_rows::solve(response, &projections, &free, &domains, &softness)?;
+            let mut problem = Rounds::new(response, &projections, &free, &domains, &softness)?;
+            let solution = match &normals {
+                Some(normals) => {
+                    let group: Vec<_> = contact_ids.iter().map(|&id| &contacts[id]).collect();
+                    contact_friction::cap_rounds(normals.clone(), |normals, tolerance| {
+                        let mut capped = Vec::with_capacity(domains.len());
+                        for (contact, &normal) in group.iter().zip(normals) {
+                            contact.domains(&forces[contact.reading], Some(normal), &mut capped);
+                        }
+                        capped.extend_from_slice(&domains[capped.len()..]);
+                        let solved = problem.solve(response, &projections, &capped, tolerance)?;
+                        let (next, change) =
+                            contact_friction::cap_change(&group, forces, &solved, &bases, normals);
+                        Ok((solved, next, change))
+                    })?
+                }
+                None => problem.solve(response, &projections, &domains, rigid_rows::TOLERANCE)?,
+            };
             readings.rows.absorb(solution.stats);
             if friction && normals.is_none() {
                 normals = Some(bases.iter().map(|&b| solution.impulses[b]).collect());

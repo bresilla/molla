@@ -118,6 +118,7 @@ fn malformed_model_arrays_and_shape_references_are_refused() {
 #[test]
 fn post_solve_body_overflow_rolls_back_affine_state_and_all_output() {
     let mut b = ModelBuilder::new();
+    b.set_world_gravity(WorldId(0), Vec3::ZERO);
     b.add_particle(Vec3::new(1.0, 1.0005, 0.0), 1.0, 0.01, WorldId(0));
     let ball = b.add_body(BodyParams::new().with_mass(1.0));
     b.add_shape_sphere(ball, 1.0, Transform::from_translation(Vec3::X))
@@ -133,7 +134,6 @@ fn post_solve_body_overflow_rolls_back_affine_state_and_all_output() {
     let mut initial = m.state().unwrap();
     initial.body_qd.host_mut().unwrap()[cube.0 as usize].linear = Vec3::X;
     let mut solver = BarrierSolver::new();
-    solver.params.gravity = Vec3::ZERO;
     solver.params.dhat = 0.01;
     let mut reference = BarrierSolver::new().with_params(solver.params);
     let mut input = m.state().unwrap();

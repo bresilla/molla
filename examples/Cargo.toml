@@ -18,6 +18,7 @@ eframe = { version = "=0.34.3", default-features = false, features = ["default_f
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 libc = "0.2"
 pollster = "0.4"
+rayon = "1.10"
 gpu_api = { package = "wgpu", version = "30", default-features = false }
 serde_json = "1"
 molla-autograd = { path = "../crates/molla-autograd" }
@@ -30,5 +31,6 @@ molla-sim = { path = "../crates/molla-sim", features = ["gpu"] }
 molla-solvers = { path = "../crates/molla-solvers", features = ["gpu"] }
 molla-sensors = { path = "../crates/molla-sensors", features = ["gpu"] }
 molla-combustion = { path = "../crates/molla-combustion" }
-molla-vehicle = { path = "../crates/molla-vehicle", features = ["combustion"] }
+molla-electric = { path = "../crates/molla-electric" }
+molla-vehicle = { path = "../crates/molla-vehicle", features = ["combustion", "electric"] }
 molla-granular = { path = "../crates/molla-granular", features = ["gpu"] }

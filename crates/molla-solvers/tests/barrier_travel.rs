@@ -8,7 +8,7 @@ use molla_sim::{BodyParams, ClothMaterial, Contacts, Model, ModelBuilder, State}
 use molla_solvers::barrier_contact::{BarrierParams, BarrierShell, BarrierSpring};
 use molla_solvers::{BarrierSolver, Solver};
 
-const G: Real = 9.81;
+const G: Real = molla_math::GRAVITY;
 
 /// A 0.6 m canvas square of 13 by 13 nodes at height zero with its border pinned.
 fn canvas(b: &mut ModelBuilder) {
@@ -224,13 +224,16 @@ fn head_on(speed: Real) -> Real {
     pos.extend(wide);
     tris.extend(wide_tris);
     springs.extend(wide_springs);
-    let params = BarrierParams {
-        gravity: Vec3::ZERO,
-        ..BarrierParams::default()
-    };
-    let mut shell = BarrierShell::new(pos, vec![0.02; 90], springs, Vec::new(), params)
-        .unwrap()
-        .with_triangles(tris);
+    let mut shell = BarrierShell::new(
+        pos,
+        vec![0.02; 90],
+        springs,
+        Vec::new(),
+        BarrierParams::default(),
+    )
+    .unwrap()
+    .with_gravity(Vec3::ZERO)
+    .with_triangles(tris);
     shell.pin_vertices(&(9..90).collect::<Vec<_>>());
     for v in &mut shell.velocities[..9] {
         *v = Vec3::new(0.0, -speed, 0.0);

@@ -237,6 +237,10 @@ impl Scene for NewtonsCradle {
         }
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         let mut total = 0.0;
         for c in &self.cradles {

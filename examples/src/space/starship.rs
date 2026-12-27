@@ -288,6 +288,7 @@ fn paint_viewport(
             tile: studio::tile::VEHICLE * RENDER_SCALE,
             origin: -render_origin * RENDER_SCALE,
             level: true,
+            fog: None,
         };
         studio::paint_lit(&painter, camera, rect, tris, sun, Some(floor), slot);
     }

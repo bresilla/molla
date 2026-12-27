@@ -974,7 +974,7 @@ fn braked_converter_car_stalls_where_the_engine_meets_the_impeller() {
         ..car_driveline(Differential::Open)
     };
     let engine = line.engine.curve().unwrap().clone();
-    let ratio = line.gearbox.ratio(Gear::Forward(1)) * line.gearbox.efficiency;
+    let gearbox = line.gearbox.clone();
     let mut spec = car_spec();
     spec.brake_torque = 8000.0;
     let mut car = build(spec);
@@ -1005,6 +1005,9 @@ fn braked_converter_car_stalls_where_the_engine_meets_the_impeller() {
     let speed = car.vehicle.powertrain.as_ref().unwrap().state.engine_speed;
     let r = car.vehicle.readout();
     let drive = r[2].drive_torque + r[3].drive_torque;
+    // The loss of the gears fades out with the last creep of the held wheels.
+    let ratio = gearbox.ratio(Gear::Forward(1));
+    let ratio = ratio * gearbox.passing(1.0, ratio * 0.5 * (r[2].spin + r[3].spin));
     let want = ratio * 2.1 * c0 * stall * stall;
     eprintln!("braked stall: engine {speed} vs {stall}, drive {drive} vs {want}");
     assert!(
@@ -1170,7 +1173,7 @@ fn braked_hydrostatic_tractor_holds_its_relief_torque() {
         ..tractor_driveline(false)
     };
     let engine = line.engine.curve().unwrap().clone();
-    let ratio = line.gearbox.ratio(Gear::Forward(1)) * line.gearbox.efficiency;
+    let gearbox = line.gearbox.clone();
     let mut spec = tractor_spec();
     spec.brake_torque = 2e4;
     let mut car = build(spec);
@@ -1180,7 +1183,10 @@ fn braked_hydrostatic_tractor_holds_its_relief_torque() {
         .with_driveline(line, Gear::Forward(1), false)
         .unwrap();
     car.settle(0.5);
+    let mut spin = 0.0;
     for i in 0..(4.0 / DT) as usize {
+        let r = car.vehicle.readout();
+        spin = 0.5 * (r[2].spin + r[3].spin);
         car.step(VehicleInput {
             throttle: 1.0,
             brake: 1.0,
@@ -1201,14 +1207,19 @@ fn braked_hydrostatic_tractor_holds_its_relief_torque() {
     let state = &car.vehicle.powertrain.as_ref().unwrap().state;
     let r = car.vehicle.readout();
     let drive = r[2].drive_torque + r[3].drive_torque;
-    let want = ratio * hst.motor * hst.relief;
+    // The loss of the gears fades out with the creep of the held wheels, which changes within the
+    // step: the torque agrees up to what one step of that creep changes.
+    let ratio = gearbox.ratio(Gear::Forward(1));
+    let [before, want] = [spin, 0.5 * (r[2].spin + r[3].spin)]
+        .map(|spin| ratio * gearbox.passing(1.0, ratio * spin) * hst.motor * hst.relief);
     eprintln!(
         "hydrostatic stall: engine {} vs {stall}, drive {drive} vs {want}, pressure {}",
         state.engine_speed, state.pressure
     );
     assert_eq!(state.pressure, hst.relief);
     assert!((state.engine_speed / stall - 1.0).abs() < 1e-6);
-    assert!((drive / want - 1.0).abs() < 1e-9);
+    assert!((drive - want).abs() < (want - before).abs());
+    assert!((want - before).abs() < 2e-5 * want);
     assert!(
         car.velocity().length() < 1e-2,
         "held tractor moves at {}",

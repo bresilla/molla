@@ -314,6 +314,10 @@ impl Scene for Crossing {
         ));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.robot.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.robot.world),

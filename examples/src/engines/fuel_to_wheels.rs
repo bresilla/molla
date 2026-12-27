@@ -1,4 +1,5 @@
 use super::cutaway::{self, Stand};
+use super::gears::Gears;
 use super::sound::{self, Track};
 use crate::harness::car::{self, Machine, MachineSpec};
 use crate::harness::prelude::*;
@@ -54,7 +55,7 @@ const DRAG_AREA: f64 = 0.70;
 const AIR_DENSITY: f64 = 1.2;
 
 /// Dashes on both sides of the car, which show by passing how fast it drives.
-fn draw_road(canvas: &mut Canvas, x: f64) {
+pub fn draw_road(canvas: &mut Canvas, x: f64) {
     const EACH: f64 = 4.0;
     let near = (x / EACH).round() as i64;
     for i in near - 12..near + 9 {
@@ -78,11 +79,11 @@ struct Passed {
 }
 
 /// Force of the air on a car at this velocity.
-fn drag(velocity: Vec3) -> Vec3 {
+pub fn drag(velocity: Vec3) -> Vec3 {
     velocity * (-0.5 * AIR_DENSITY * DRAG_AREA * velocity.length())
 }
 
-fn index(world: &RigidWorld, car: &Machine) -> Result<usize> {
+pub fn index(world: &RigidWorld, car: &Machine) -> Result<usize> {
     let index = world.scene.body_index(car.chassis);
     Ok(index.ok_or("the car is missing")?.index())
 }
@@ -145,6 +146,7 @@ struct FuelToWheels {
     /// Kinetic energy of wheels and crankshaft, and of the moving car, at the start.
     spinning: f64,
     passed: Passed,
+    gears: Gears,
     /// Power at the stations averaged over a fifth of a second, W.
     power: [f64; 5],
     top_gear: usize,
@@ -157,7 +159,7 @@ fn tyre_data(radius: f64) -> MfCoefficients {
     MfCoefficients::car_205_60r15().scaled(radius, 4000.0)
 }
 
-fn mf_tyre(radius: f64, _load: f64) -> Arc<dyn TireModel> {
+pub fn mf_tyre(radius: f64, _load: f64) -> Arc<dyn TireModel> {
     Arc::new(MagicFormula::new(tyre_data(radius)))
 }
 
@@ -192,6 +194,7 @@ fn build() -> Result<Box<dyn Scene>> {
         stored: 0.0,
         spinning: 0.0,
         passed: Passed::default(),
+        gears: Gears::default(),
         power: [0.0; 5],
         top_gear: 1,
         lowest_up: 1.0,
@@ -229,6 +232,7 @@ impl FuelToWheels {
                 e.inertia(self.gas().map_or(0.0, |g| g.angle))
             }
             molla_vehicle::EngineModel::Curve(e) => e.inertia,
+            molla_vehicle::EngineModel::Electric(e) => e.motor.inertia,
         })
     }
 
@@ -337,69 +341,69 @@ impl FuelToWheels {
     }
 }
 
-impl FuelToWheels {
-    /// Open frame of the car, in the colour of the power that pushes it.
-    fn draw_frame(&self, canvas: &mut Canvas, pose: &Transform) {
-        let at = |x: f64, y: f64, z: f64| pose.position + pose.rotation * Vec3::new(x, y - 0.5, z);
-        let bar = |canvas: &mut Canvas, a: [f64; 3], b: [f64; 3]| {
-            let [a, b] = [a, b].map(|[x, y, z]| at(x, y, z));
-            canvas.cylinder(a, b, 0.025, palette::SKY);
-            canvas.ball(b, 0.025, palette::SKY);
+/// Open frame of a car, in the colour of the power that pushes it.
+pub fn draw_frame(canvas: &mut Canvas, pose: &Transform) {
+    let at = |x: f64, y: f64, z: f64| pose.position + pose.rotation * Vec3::new(x, y - 0.5, z);
+    let bar = |canvas: &mut Canvas, a: [f64; 3], b: [f64; 3]| {
+        let [a, b] = [a, b].map(|[x, y, z]| at(x, y, z));
+        canvas.cylinder(a, b, 0.025, palette::SKY);
+        canvas.ball(b, 0.025, palette::SKY);
+    };
+    for side in [-1.0, 1.0] {
+        let post = |x: f64, y: f64, z: f64| [x, y, side * z];
+        let line = [
+            post(1.70, 0.36, 0.56),
+            post(-1.95, 0.36, 0.56),
+            post(-1.95, 0.80, 0.56),
+            post(-1.35, 0.84, 0.56),
+            post(-0.95, 1.36, 0.50),
+            post(0.05, 1.36, 0.50),
+            post(0.60, 0.88, 0.56),
+            post(1.70, 0.74, 0.56),
+            post(1.70, 0.36, 0.56),
+        ];
+        for w in line.windows(2) {
+            bar(canvas, w[0], w[1]);
+        }
+        bar(canvas, post(0.60, 0.88, 0.56), post(0.60, 0.36, 0.56));
+    }
+    for [x, y, z] in [
+        [1.70, 0.36, 0.56],
+        [1.70, 0.74, 0.56],
+        [0.60, 0.88, 0.56],
+        [0.05, 1.36, 0.50],
+        [-0.95, 1.36, 0.50],
+        [-1.95, 0.80, 0.56],
+        [-1.95, 0.36, 0.56],
+    ] {
+        bar(canvas, [x, y, -z], [x, y, z]);
+    }
+}
+
+/// Spokes in the rims and a white mark on each tyre, which show how fast the wheels turn.
+pub fn draw_spokes(canvas: &mut Canvas, world: &RigidWorld, car: &Machine) {
+    let spec = &car.spec;
+    for wheel in &car.vehicle.wheels {
+        let Ok(w) = world.scene.body_pose(wheel.body) else {
+            continue;
         };
         for side in [-1.0, 1.0] {
-            let post = |x: f64, y: f64, z: f64| [x, y, side * z];
-            let line = [
-                post(1.70, 0.36, 0.56),
-                post(-1.95, 0.36, 0.56),
-                post(-1.95, 0.80, 0.56),
-                post(-1.35, 0.84, 0.56),
-                post(-0.95, 1.36, 0.50),
-                post(0.05, 1.36, 0.50),
-                post(0.60, 0.88, 0.56),
-                post(1.70, 0.74, 0.56),
-                post(1.70, 0.36, 0.56),
-            ];
-            for w in line.windows(2) {
-                bar(canvas, w[0], w[1]);
-            }
-            bar(canvas, post(0.60, 0.88, 0.56), post(0.60, 0.36, 0.56));
-        }
-        for [x, y, z] in [
-            [1.70, 0.36, 0.56],
-            [1.70, 0.74, 0.56],
-            [0.60, 0.88, 0.56],
-            [0.05, 1.36, 0.50],
-            [-0.95, 1.36, 0.50],
-            [-1.95, 0.80, 0.56],
-            [-1.95, 0.36, 0.56],
-        ] {
-            bar(canvas, [x, y, -z], [x, y, z]);
-        }
-    }
-
-    /// Spokes in the rims and a white mark on each tyre, which show how fast the wheels turn.
-    fn draw_spokes(&self, canvas: &mut Canvas) {
-        let spec = &self.car.spec;
-        for wheel in &self.car.vehicle.wheels {
-            let Ok(w) = self.world.scene.body_pose(wheel.body) else {
-                continue;
+            let at = |r: f64, a: f64| {
+                let out = Vec3::new(r * a.cos(), r * a.sin(), 0.52 * spec.width * side);
+                w.position + w.rotation * out
             };
-            for side in [-1.0, 1.0] {
-                let at = |r: f64, a: f64| {
-                    let out = Vec3::new(r * a.cos(), r * a.sin(), 0.52 * spec.width * side);
-                    w.position + w.rotation * out
-                };
-                for k in 0..5 {
-                    let a = TAU * k as f64 / 5.0;
-                    let ends = [at(0.0, a), at(0.52 * spec.radius, a)];
-                    canvas.cylinder(ends[0], ends[1], 0.022, palette::TEAL);
-                }
-                let ends = [at(0.62 * spec.radius, 0.0), at(0.94 * spec.radius, 0.0)];
-                canvas.cylinder(ends[0], ends[1], 0.022, palette::IVORY);
+            for k in 0..5 {
+                let a = TAU * k as f64 / 5.0;
+                let ends = [at(0.0, a), at(0.52 * spec.radius, a)];
+                canvas.cylinder(ends[0], ends[1], 0.022, palette::TEAL);
             }
+            let ends = [at(0.62 * spec.radius, 0.0), at(0.94 * spec.radius, 0.0)];
+            canvas.cylinder(ends[0], ends[1], 0.022, palette::IVORY);
         }
     }
+}
 
+impl FuelToWheels {
     /// Everything the power passes, each part in the colour of its bar in the chart.
     fn draw_power(&self, canvas: &mut Canvas, pose: &Transform) {
         const HIGH: f64 = 0.42;
@@ -537,11 +541,15 @@ impl Scene for FuelToWheels {
                         passed.crank += h * p.state.engine_torque * middle;
                         passed.clutch += h * taken * middle;
                         passed.gears += h * taken * turned;
-                        passed.wheels += h * taken * turned * p.driveline.gearbox.efficiency;
+                        self.gears.take(&p.state.geared, axle, h);
                     }
                     Ok(())
                 },
             )?;
+            let given = self.car.vehicle.readout();
+            let given: f64 = given.iter().map(|w| h * w.drive_torque * w.spin).sum();
+            self.passed.wheels += given;
+            self.gears.give(given);
             let heading = self.car.heading(&self.world);
             let v = self.car.velocity(&self.world).linear.dot(heading);
             for s in self.world.wheels.samples(&self.world.scene) {
@@ -572,6 +580,9 @@ impl Scene for FuelToWheels {
         {
             self.top_gear = self.top_gear.max(n);
         }
+        if let Some(p) = &self.car.vehicle.powertrain {
+            self.gears.frame(dt, p.driveline.gearbox.efficiency);
+        }
         let up = (self.car.pose(&self.world).rotation * Vec3::Y).y;
         self.lowest_up = self.lowest_up.min(up);
         Ok(())
@@ -601,9 +612,9 @@ impl Scene for FuelToWheels {
         draw_road(canvas, pose.position.x);
         canvas.hero(|canvas| {
             self.car.draw_wheels(&self.world, canvas);
-            self.draw_frame(canvas, &pose);
+            draw_frame(canvas, &pose);
             self.draw_power(canvas, &pose);
-            self.draw_spokes(canvas);
+            draw_spokes(canvas, &self.world, &self.car);
         });
         canvas.panel_with(|| self.plots());
         canvas.text("real speed");
@@ -620,6 +631,10 @@ impl Scene for FuelToWheels {
         ));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.world) && self.gas()?.stored().is_finite(),
@@ -629,6 +644,8 @@ impl Scene for FuelToWheels {
     }
 
     fn checks(&self) -> Vec<Check> {
+        let gearbox = self.car.vehicle.powertrain.as_ref();
+        let gears = gearbox.map(|p| self.gears.checks(p.driveline.gearbox.efficiency));
         let [fuel, work, friction, exhaust, wall] = self.gas_shares();
         let kept = self.gas().map_or(f64::NAN, |g| g.stored() - self.stored);
         let p = self.passed;
@@ -671,6 +688,9 @@ impl Scene for FuelToWheels {
             Check::at_least("highest gear", self.top_gear as f64, 3.0, ""),
             Check::at_least("lowest chassis up.y", self.lowest_up, 0.95, ""),
         ]
+        .into_iter()
+        .chain(gears.into_iter().flatten())
+        .collect()
     }
 }
 

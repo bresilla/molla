@@ -1,9 +1,11 @@
-//! Engines that turn the crank of a driveline: a torque curve, or cylinders
-//! resolved over the crank angle.
+//! Engines that turn the crank of a driveline: a torque curve, cylinders
+//! resolved over the crank angle, or an electric motor with its battery.
 
 use crate::driveline::Engine;
 #[cfg(feature = "combustion")]
 use molla_combustion::{CombustionEngine, Controls, EngineState};
+#[cfg(feature = "electric")]
+use molla_electric::{DriveState, ElectricDrive};
 use molla_math::Real;
 
 /// Engine of a driveline.
@@ -14,6 +16,9 @@ pub enum EngineModel {
     /// Torque from the gas pressure in every cylinder.
     #[cfg(feature = "combustion")]
     Cylinders(Box<CombustionEngine>),
+    /// Torque from the currents of a motor; a negative throttle brakes with it.
+    #[cfg(feature = "electric")]
+    Electric(Box<ElectricDrive>),
 }
 
 /// Running state of an [`EngineModel`] beside its speed.
@@ -22,7 +27,26 @@ pub enum EngineRun {
     Curve,
     #[cfg(feature = "combustion")]
     Cylinders(Box<EngineState>),
+    #[cfg(feature = "electric")]
+    Electric(Box<DriveState>),
 }
+
+#[cfg(feature = "electric")]
+impl EngineRun {
+    /// State of an electric drive, if it is one.
+    pub fn electric(&self) -> Option<&DriveState> {
+        match self {
+            Self::Electric(state) => Some(state),
+            _ => None,
+        }
+    }
+}
+
+/// Charge fraction and temperature in K of a battery that starts without being told.
+#[cfg(feature = "electric")]
+const CHARGE: Real = 0.8;
+#[cfg(feature = "electric")]
+const TEMPERATURE: Real = 298.15;
 
 /// Mean crank torque over a step and the inertia it turns.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,6 +68,13 @@ impl From<CombustionEngine> for EngineModel {
     }
 }
 
+#[cfg(feature = "electric")]
+impl From<ElectricDrive> for EngineModel {
+    fn from(drive: ElectricDrive) -> Self {
+        Self::Electric(Box::new(drive))
+    }
+}
+
 impl EngineModel {
     /// The torque curve engine, if it is one.
     pub fn curve(&self) -> Option<&Engine> {
@@ -51,6 +82,17 @@ impl EngineModel {
             Self::Curve(engine) => Some(engine),
             #[cfg(feature = "combustion")]
             Self::Cylinders(_) => None,
+            #[cfg(feature = "electric")]
+            Self::Electric(_) => None,
+        }
+    }
+
+    /// The electric drive, if it is one.
+    #[cfg(feature = "electric")]
+    pub fn electric(&self) -> Option<&ElectricDrive> {
+        match self {
+            Self::Electric(drive) => Some(drive),
+            _ => None,
         }
     }
 
@@ -60,6 +102,8 @@ impl EngineModel {
             Self::Curve(engine) => engine.idle,
             #[cfg(feature = "combustion")]
             Self::Cylinders(engine) => engine.idle,
+            #[cfg(feature = "electric")]
+            Self::Electric(_) => 0.0,
         }
     }
 
@@ -69,6 +113,17 @@ impl EngineModel {
             Self::Curve(engine) => engine.redline,
             #[cfg(feature = "combustion")]
             Self::Cylinders(engine) => engine.redline,
+            #[cfg(feature = "electric")]
+            Self::Electric(drive) => drive.motor.fastest,
+        }
+    }
+
+    /// Lowest speed, rad/s: pistons do not run backwards, a motor does.
+    pub(crate) fn lowest(&self) -> Real {
+        match self {
+            #[cfg(feature = "electric")]
+            Self::Electric(drive) => -drive.motor.fastest,
+            _ => 0.0,
         }
     }
 
@@ -77,6 +132,8 @@ impl EngineModel {
             Self::Curve(engine) => engine.validate(),
             #[cfg(feature = "combustion")]
             Self::Cylinders(engine) => engine.validate(),
+            #[cfg(feature = "electric")]
+            Self::Electric(drive) => drive.validate(),
         }
     }
 
@@ -86,6 +143,10 @@ impl EngineModel {
             Self::Curve(_) => EngineRun::Curve,
             #[cfg(feature = "combustion")]
             Self::Cylinders(engine) => EngineRun::Cylinders(Box::new(EngineState::resting(engine))),
+            #[cfg(feature = "electric")]
+            Self::Electric(drive) => {
+                EngineRun::Electric(Box::new(drive.resting(CHARGE, TEMPERATURE)))
+            }
         }
     }
 
@@ -97,7 +158,7 @@ impl EngineModel {
         throttle: Real,
         dt: Real,
     ) -> CrankDrive {
-        #[cfg(not(feature = "combustion"))]
+        #[cfg(not(any(feature = "combustion", feature = "electric")))]
         let _ = (run, dt);
         match self {
             Self::Curve(engine) => CrankDrive {
@@ -106,13 +167,27 @@ impl EngineModel {
             },
             #[cfg(feature = "combustion")]
             Self::Cylinders(engine) => {
-                if matches!(run, EngineRun::Curve) {
+                if !matches!(run, EngineRun::Cylinders(_)) {
                     *run = self.start();
                 }
                 let EngineRun::Cylinders(state) = run else {
                     unreachable!("the run was started above");
                 };
                 let step = engine.advance(state, Controls::throttle(throttle), speed, dt);
+                CrankDrive {
+                    torque: step.torque,
+                    inertia: step.inertia,
+                }
+            }
+            #[cfg(feature = "electric")]
+            Self::Electric(drive) => {
+                if !matches!(run, EngineRun::Electric(_)) {
+                    *run = self.start();
+                }
+                let EngineRun::Electric(state) = run else {
+                    unreachable!("the run was started above");
+                };
+                let step = drive.advance(state, throttle, speed, dt);
                 CrankDrive {
                     torque: step.torque,
                     inertia: step.inertia,

@@ -90,6 +90,7 @@
 - [Rigid impacts](./solvers/impacts.md)
 - [Convex constraint solver](./solvers/convex_constraints.md)
 - [Fluids coupled to rigid bodies](./solvers/sph_coupling.md)
+- [Wind](./solvers/wind.md)
 
 ---
 
@@ -162,6 +163,7 @@
 
 - [molla-vehicle overview](./vehicle/overview.md)
 - [molla-combustion overview](./combustion/overview.md)
+- [molla-electric overview](./electric/overview.md)
 
 ---
 
@@ -189,6 +191,9 @@
     - [Drone flight](./examples/drone_flight.md)
     - [Agricultural spray](./examples/ag_spray.md)
   - [Cable lab](./examples/cable_lab.md)
+  - [Humanoids on stepped hills](./examples/humanoid_hills.md)
+  - [Inside an electric motor](./examples/motor_field.md)
+  - [From battery to wheels](./examples/battery_to_wheels.md)
 
 ---
 

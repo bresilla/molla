@@ -196,6 +196,9 @@ impl Scene for Flight {
         }
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.drone.world.row_totals())
+    }
     fn sample(&self) -> Result<Sample> {
         let pose = self.drone.pose()?;
         let velocity = self.drone.velocity()?;
