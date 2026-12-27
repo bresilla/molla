@@ -101,6 +101,9 @@ impl Outcome {
     }
 }
 
+/// Video frames for which panels and values stay the same under an afterglow.
+const HELD: usize = 6;
+
 /// What the stepping thread reports to the run.
 enum Event {
     Built,
@@ -132,6 +135,7 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
         return;
     }
     let mut simulated = 0.0;
+    let mut shown: Option<(Vec<String>, Vec<super::panel::Panel>)> = None;
     'film: for i in 0..frames {
         let (count, dt) = match i {
             0 => (1, 0.0),
@@ -141,7 +145,10 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
             }
         };
         let mut clock = simulated;
-        let mut shown = None;
+        let afterglow = scene.afterglow();
+        if afterglow <= 0.0 || i % HELD == 0 {
+            shown = None;
+        }
         for index in 0..count {
             if i > 0 {
                 if stop.load(Ordering::Relaxed) {
@@ -169,7 +176,8 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
                 let mut canvas = Canvas::default();
                 scene.draw(&mut canvas);
                 canvas.moment = moment;
-                if count > 1 {
+                canvas.afterglow = afterglow;
+                if count > 1 || afterglow > 0.0 {
                     let (hud, panels) =
                         shown.get_or_insert_with(|| (canvas.hud.clone(), canvas.panels.clone()));
                     canvas.hud = hud.clone();
@@ -415,7 +423,7 @@ fn render(
     let subject = Subject::of(camera, &canvas);
     let hero = Subject::hero(camera, &canvas);
     let mut boxes = Vec::new();
-    let moment = canvas.moment;
+    let complete = canvas.moment.last().then_some(canvas.afterglow);
     let mut canvas = Some(canvas);
     capture.expose(
         |ui| {
@@ -427,7 +435,7 @@ fn render(
                 });
         },
         still,
-        moment.last(),
+        complete,
     )?;
     Ok(Shot {
         all: subject.framing(&boxes),
@@ -618,12 +626,13 @@ pub fn still(
     zoom_out: f64,
 ) -> Result<Shot> {
     let mut last: Vec<(Canvas, f64, Camera)> = Vec::new();
+    let mut before = Vec::new();
     let mut shutter = Shutter::default();
     let mut operator = Operator::default();
     let keep = |canvas: Canvas, time: f64, clock: f64| {
         let camera = shutter.camera(&canvas, || operator.camera(spec, &canvas, time, zoom_out));
         if canvas.moment.index == 0 {
-            last.clear();
+            before = std::mem::take(&mut last);
         }
         last.push((canvas, clock, camera));
         Ok(())
@@ -632,13 +641,20 @@ pub fn still(
     if let Some(reason) = outcome.halted {
         return Err(reason.into());
     }
+    if last
+        .first()
+        .is_none_or(|(canvas, ..)| canvas.afterglow <= 0.0)
+    {
+        before.clear();
+    }
     let (first, ..) = last.first().ok_or("the scene drew no frame")?;
     let setup = setup(spec, first, spec.seconds);
     let mut capture = Capture::stills()?;
     let mut caption = Caption::new(look::plain_title(spec.name), spec.about);
     let mut framing = None;
-    for (canvas, clock, camera) in last {
-        let path = canvas.moment.last().then_some(path);
+    let old = before.len();
+    for (i, (canvas, clock, camera)) in before.into_iter().chain(last).enumerate() {
+        let path = (i >= old && canvas.moment.last()).then_some(path);
         let shot = render(
             &mut capture,
             &mut caption,

@@ -182,6 +182,8 @@ pub struct Canvas {
     pub reserved: Vec<Vec<String>>,
     /// Which of how many averaged moments of its video frame this is.
     pub moment: Moment,
+    /// Weight of the last video frame in this one.
+    pub afterglow: f64,
 }
 
 /// Place of a drawn moment among those averaged to one video frame.
@@ -271,6 +273,7 @@ impl Canvas {
             grain_heroes: self.grain_heroes.clone(),
             reserved: self.reserved.clone(),
             moment: self.moment,
+            afterglow: self.afterglow,
         }
     }
 

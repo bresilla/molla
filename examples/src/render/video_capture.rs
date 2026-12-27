@@ -20,8 +20,8 @@ struct Pending {
     submission: wgpu::SubmissionIndex,
     mapped: Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
     still: Option<PathBuf>,
-    /// The picture completes its video frame.
-    last: bool,
+    /// The picture completes its video frame, in which the last one keeps this weight.
+    last: Option<f64>,
 }
 
 /// Mean light of the pictures that make one video frame.
@@ -31,6 +31,8 @@ struct Exposure {
     value: Vec<u8>,
     sum: Vec<u32>,
     count: u32,
+    /// Light of the last video frame.
+    before: Vec<u16>,
 }
 
 impl Exposure {
@@ -60,12 +62,15 @@ impl Exposure {
             value,
             sum: Vec::new(),
             count: 0,
+            before: Vec::new(),
         }
     }
 
-    /// Add a picture; the last one of a frame returns the mean of all.
-    fn add(&mut self, picture: Vec<u8>, last: bool) -> Option<Vec<u8>> {
-        if last && self.count == 0 {
+    /// Add a picture. The last one of a video frame, which comes with the weight of the frame
+    /// before, returns the mean of all.
+    fn add(&mut self, picture: Vec<u8>, last: Option<f64>) -> Option<Vec<u8>> {
+        if self.count == 0 && last == Some(0.0) {
+            self.before.clear();
             return Some(picture);
         }
         self.sum.resize(picture.len(), 0);
@@ -73,14 +78,27 @@ impl Exposure {
             *sum += self.light[usize::from(*v)];
         }
         self.count += 1;
-        if !last {
-            return None;
-        }
+        let weight = last? as f32;
         let n = self.count;
-        let mean = |sum: &u32| self.value[((sum + n / 2) / n) as usize];
-        let out = self.sum.iter().map(mean).collect();
+        let new: Vec<u16> = self
+            .sum
+            .iter()
+            .map(|sum| ((sum + n / 2) / n) as u16)
+            .collect();
         self.sum.fill(0);
         self.count = 0;
+        let out = if weight > 0.0 && self.before.len() == new.len() {
+            let blend = |(new, old): (&u16, &u16)| {
+                let light = (f32::from(*new) + weight * f32::from(*old)) / (1.0 + weight);
+                self.value[light.round() as usize]
+            };
+            new.iter().zip(&self.before).map(blend).collect()
+        } else {
+            new.iter()
+                .map(|light| self.value[usize::from(*light)])
+                .collect()
+        };
+        self.before = new;
         Some(out)
     }
 }
@@ -379,15 +397,16 @@ impl Capture {
 
     /// Render a video frame of a single picture.
     pub fn frame(&mut self, draw: impl FnMut(&mut egui::Ui), still: Option<&Path>) -> Result<()> {
-        self.expose(draw, still, true)
+        self.expose(draw, still, Some(0.0))
     }
 
-    /// Render one picture; all pictures up to a `last` one are averaged to one video frame.
+    /// Render one picture; all pictures up to one with `last` are averaged to one video frame,
+    /// in which the frame before keeps that weight.
     pub fn expose(
         &mut self,
         draw: impl FnMut(&mut egui::Ui),
         still: Option<&Path>,
-        last: bool,
+        last: Option<f64>,
     ) -> Result<()> {
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -481,7 +500,7 @@ impl Capture {
             self.deliver(previous)?;
         }
         self.pictures += 1;
-        self.frames += u64::from(last);
+        self.frames += u64::from(last.is_some());
         Ok(())
     }
 
@@ -540,12 +559,23 @@ mod tests {
     fn exposure_averages_light_and_keeps_single_pictures() {
         let mut exposure = Exposure::new();
         let ramp: Vec<u8> = (0..=255).collect();
-        assert_eq!(exposure.add(ramp.clone(), true), Some(ramp.clone()));
-        assert_eq!(exposure.add(ramp.clone(), false), None);
-        assert_eq!(exposure.add(ramp.clone(), true), Some(ramp));
-        assert_eq!(exposure.add(vec![0, 255], false), None);
+        assert_eq!(exposure.add(ramp.clone(), Some(0.0)), Some(ramp.clone()));
+        assert_eq!(exposure.add(ramp.clone(), None), None);
+        assert_eq!(exposure.add(ramp.clone(), Some(0.0)), Some(ramp));
+        assert_eq!(exposure.add(vec![0, 255], None), None);
         // Half of the light of white is the sRGB value 188.
-        assert_eq!(exposure.add(vec![255, 255], true), Some(vec![188, 255]));
+        assert_eq!(
+            exposure.add(vec![255, 255], Some(0.0)),
+            Some(vec![188, 255])
+        );
+        // Frames that alternate come out even once each keeps the one before.
+        assert_eq!(exposure.add(vec![0, 0], Some(1.0)), Some(vec![137, 188]));
+        for picture in [255, 0, 255] {
+            assert_eq!(
+                exposure.add(vec![picture; 2], Some(1.0)),
+                Some(vec![188; 2])
+            );
+        }
     }
 
     #[test]

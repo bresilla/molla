@@ -119,6 +119,11 @@ pub trait Scene {
     fn moments(&self) -> usize {
         1
     }
+    /// Weight of the last video frame in the next one, from 0 to 1. It evens out light that
+    /// changes from frame to frame; panels and values then change only a few times a second.
+    fn afterglow(&self) -> f64 {
+        0.0
+    }
     /// Add the current state's geometry and HUD lines.
     fn draw(&self, canvas: &mut Canvas);
     /// Generic per-frame sample.
