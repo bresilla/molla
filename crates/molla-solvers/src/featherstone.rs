@@ -1194,6 +1194,10 @@ impl FeatherstoneSolver {
         &self.contact_forces
     }
 
+    pub(crate) fn set_contact_forces(&mut self, forces: Vec<crate::penalty_contact::ContactForce>) {
+        self.contact_forces = forces;
+    }
+
     pub(crate) fn publish_frame_readouts(
         &mut self,
         contacts: Vec<crate::penalty_contact::ContactForce>,
