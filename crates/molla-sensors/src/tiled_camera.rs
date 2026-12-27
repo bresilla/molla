@@ -1434,11 +1434,18 @@ impl TiledCamera {
             ));
         }
         let (shape_count, colors) = match scene {
-            Some(scene) => scene.colors(),
+            Some(scene) => {
+                let (count, colors) = scene.colors();
+                (count, Some(colors))
+            }
             None => (
                 u32::try_from(model.shape_count)
                     .map_err(|_| Error::Solver("camera: too many shapes".into()))?,
-                model.shape_color.device_buffer_current()?,
+                if model.shape_count == 0 {
+                    None
+                } else {
+                    Some(model.shape_color.device_buffer_current()?)
+                },
             ),
         };
         if model.body_count != 0 {
@@ -1467,10 +1474,9 @@ impl TiledCamera {
             hits.shape.device_buffer()?,
             hits.normal.device_buffer()?,
             hits.point.device_buffer()?,
-            if shape_count == 0 {
-                self.empty_color.device_buffer_current()?
-            } else {
-                colors
+            match colors {
+                Some(colors) if shape_count != 0 => colors,
+                _ => self.empty_color.device_buffer_current()?,
             },
             match &self.shadow {
                 Some(shadow) => shadow.mask.device_buffer_current()?,
