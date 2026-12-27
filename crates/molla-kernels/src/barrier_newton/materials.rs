@@ -136,9 +136,11 @@ impl Prepared {
                     *component = e.inverse_rest().col(c)[r] as f32;
                 }
             }
+            let (selector, coefficients) = e.law().encode();
+            rest[2][3] = coefficients[2] as f32;
             let material = [
-                e.material().mu as f32,
-                e.material().lambda as f32,
+                coefficients[0] as f32,
+                coefficients[1] as f32,
                 e.measure() as f32,
                 e.strain_limit()
                     .map(|l| l.maximum_stretch())
@@ -177,7 +179,7 @@ impl Prepared {
                 positions[vertices[2] as usize] - origin,
                 c,
             ) * inverse;
-            e.material().energy(f, e.dimensions())?;
+            e.law().energy(f, e.dimensions())?;
             if let Some(limit) = e.strain_limit() {
                 limit.check(f)?;
                 let safe_maximum = material[3] * (1.0 - 16.0 * f32::EPSILON);
@@ -199,12 +201,7 @@ impl Prepared {
                 vertices,
                 rest,
                 material,
-                config: [
-                    e.dimensions() as u32,
-                    e.material().model as u32,
-                    strain_index,
-                    0,
-                ],
+                config: [e.dimensions() as u32, selector, strain_index, 0],
             });
             if e.strain_limit().is_some() {
                 strain_index += 1;

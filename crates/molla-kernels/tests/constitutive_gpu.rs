@@ -7,7 +7,7 @@ use molla_kernels::constitutive::{
 };
 use molla_math::{
     Mat3, Quat, Real, Vec3,
-    constitutive::{ElasticMaterial, ElasticModel},
+    constitutive::{ElasticMaterial, ElasticModel, ElementLaw, Woven},
 };
 use wgpu::util::DeviceExt;
 
@@ -42,13 +42,25 @@ fn read(device: &wgpu::Device, queue: &wgpu::Queue, source: &wgpu::Buffer) -> Ve
     result
 }
 
-fn models() -> [ElasticModel; 4] {
-    [
+fn models() -> [ElementLaw; 4] {
+    let [a, b, c] = [
         ElasticModel::Corotated,
         ElasticModel::QuarticStretch,
         ElasticModel::StableNeoHookean,
-        ElasticModel::BaraffWitkin,
     ]
+    .map(|model| {
+        ElementLaw::Elastic(ElasticMaterial {
+            model,
+            mu: 2.0,
+            lambda: 3.0,
+        })
+    });
+    let woven = Woven {
+        warp: 2.0,
+        weft: 5.0,
+        shear: 3.0,
+    };
+    [a, b, c, ElementLaw::Woven(woven)]
 }
 
 #[test]
@@ -192,14 +204,10 @@ fn coupled_material_responses_match_f64_oracle() {
     let mut expected = Vec::new();
     for model in models() {
         for n in [2, 3] {
-            if n == 3 && model == ElasticModel::BaraffWitkin {
+            if n == 3 && matches!(model, ElementLaw::Woven(_)) {
                 continue;
             }
-            let material = ElasticMaterial {
-                model,
-                mu: 2.0,
-                lambda: 3.0,
-            };
+            let material = model;
             for projected in [false, true] {
                 for base in [
                     Mat3::IDENTITY,
@@ -341,7 +349,7 @@ fn resident_tangent_resource_profile() {
     let kernel = ConstitutiveKernel::new(device);
     for count in [256u32, 4096] {
         for model in models() {
-            let n = if model == ElasticModel::BaraffWitkin {
+            let n = if matches!(model, ElementLaw::Woven(_)) {
                 2
             } else {
                 3
@@ -351,12 +359,7 @@ fn resident_tangent_resource_profile() {
                 Vec3::new(0.2, 1.1, 0.1),
                 Vec3::new(0.0, 0.2, 0.8),
             );
-            let m = ElasticMaterial {
-                model,
-                mu: 2.0,
-                lambda: 3.0,
-            };
-            let records = vec![ConstitutiveInput::new(m, f, n, true).unwrap(); count as usize];
+            let records = vec![ConstitutiveInput::new(model, f, n, true).unwrap(); count as usize];
             let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: None,
                 contents: bytemuck::cast_slice(&records),

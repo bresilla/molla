@@ -11,7 +11,7 @@ use super::flags::BodyFlags;
 use super::{Model, TetMaterial, TetViscosity};
 
 mod cloth;
-pub use cloth::ClothGrid;
+pub use cloth::{ClothGrid, ClothThreads};
 
 /// Per-shape geometry tag. Stage 4 ships sphere, plane, and box;
 /// capsule / cylinder land in stage 6.1 (closed-form narrow phase
@@ -342,6 +342,7 @@ pub struct ModelBuilder {
     membrane_model: Vec<u32>,
     membrane_mu: Vec<Real>,
     membrane_lambda: Vec<Real>,
+    membrane_weft: Vec<Real>,
     membrane_viscosity: Vec<Real>,
     hinge_indices: Vec<u32>,
     hinge_stiffness: Vec<Real>,
@@ -763,16 +764,23 @@ impl ModelBuilder {
         Ok(())
     }
 
-    /// Add spring-free membranes with rest coordinates from the authored particles.
+    /// Add spring-free membranes with rest coordinates from the authored particles, their
+    /// rest frames along `warp` or, for isotropic laws only, along each first edge.
     pub fn add_elastic_membranes(
         &mut self,
         triangles: &[[u32; 3]],
         thickness: Real,
-        material: molla_math::constitutive::ElasticMaterial,
+        law: impl Into<molla_math::constitutive::ElementLaw>,
+        warp: Option<Vec3>,
     ) -> Result<()> {
+        let law = law.into();
+        let q = &self.particle_q0;
         let elements = triangles
             .iter()
-            .map(|t| crate::ElasticElement::membrane(&self.particle_q0, *t, thickness, material))
+            .map(|t| match warp {
+                Some(w) => crate::ElasticElement::membrane_along(q, *t, thickness, law, w),
+                None => crate::ElasticElement::membrane(q, *t, thickness, law),
+            })
             .collect::<Result<Vec<_>>>()?;
         self.add_elastic_elements(elements)
     }
@@ -3071,6 +3079,7 @@ impl ModelBuilder {
             membrane_model: Buffer::from_vec(self.membrane_model, s),
             membrane_mu: Buffer::from_vec(self.membrane_mu, s),
             membrane_lambda: Buffer::from_vec(self.membrane_lambda, s),
+            membrane_weft: Buffer::from_vec(self.membrane_weft, s),
             membrane_viscosity: Buffer::from_vec(self.membrane_viscosity, s),
             vertex_adjacent_membranes_offsets: Buffer::from_vec(
                 vertex_adjacent_membranes_offsets,

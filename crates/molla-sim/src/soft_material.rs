@@ -2,7 +2,9 @@
 
 use molla_core::{Error, Result};
 use molla_math::Real;
-use molla_math::constitutive::{ElasticMaterial, ElasticModel, PlateBending, VonMises};
+use molla_math::constitutive::{
+    ElasticMaterial, ElasticModel, ElementLaw, PlateBending, VonMises, Woven,
+};
 
 use crate::TetViscosity;
 
@@ -58,8 +60,8 @@ impl TetMaterial {
 /// In-plane, bending and stretch-limit response of a cloth or shell mesh.
 #[derive(Clone, Copy, Debug)]
 pub struct ClothMaterial {
-    /// Membrane material; energy density is integrated over `area * thickness`.
-    pub membrane: ElasticMaterial,
+    /// Membrane law; energy density is integrated over `area * thickness`.
+    pub membrane: ElementLaw,
     /// Sheet thickness (m).
     pub thickness: Real,
     /// Kirchhoff plate bending; zero rigidity disables bending.
@@ -88,11 +90,45 @@ impl ClothMaterial {
             2,
         )?;
         let material = Self {
-            membrane,
+            membrane: membrane.into(),
             thickness,
             bending: PlateBending {
                 rigidity: youngs * thickness.powi(3) / (12.0 * (1.0 - poisson * poisson)),
                 poisson,
+            },
+            areal_density,
+            max_stretch: None,
+            viscosity: 0.0,
+        };
+        material.validate()?;
+        Ok(material)
+    }
+
+    /// Woven sheet of `thickness` with stiffness per unit width (N/m) along the warp, along
+    /// the weft and in shear, the shear stiffness being the force per width over the shear
+    /// angle; no bending until [`Self::with_bending`]. Its meshes need thread directions.
+    pub fn woven(
+        warp: Real,
+        weft: Real,
+        shear: Real,
+        thickness: Real,
+        areal_density: Real,
+    ) -> Result<Self> {
+        if !thickness.is_finite() || thickness <= 0.0 {
+            return Err(Error::Build(
+                "woven cloth needs a positive thickness".into(),
+            ));
+        }
+        let material = Self {
+            membrane: ElementLaw::Woven(Woven {
+                warp: warp / thickness,
+                weft: weft / thickness,
+                shear: shear / thickness,
+            }),
+            thickness,
+            bending: PlateBending {
+                rigidity: 0.0,
+                poisson: 0.0,
             },
             areal_density,
             max_stretch: None,

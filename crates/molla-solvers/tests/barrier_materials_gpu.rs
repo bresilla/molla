@@ -5,7 +5,7 @@ use molla_core::gpu_metrics::DeviceScope;
 use molla_kernels::{BarrierGpuObstacle, BarrierGpuParams, BarrierNewtonGpu};
 use molla_math::{
     Vec3,
-    constitutive::{ElasticMaterial, ElasticModel},
+    constitutive::{ElasticMaterial, ElasticModel, ElementLaw, Woven},
 };
 use molla_sim::ElasticElement;
 use molla_solvers::barrier_contact::{BarrierObstacle, BarrierParams, BarrierShell};
@@ -28,29 +28,39 @@ fn spring_free_membranes_and_solids_follow_cpu_material_trajectories() {
     let engine = Engine::new_gpu().unwrap();
     let device = engine.device().unwrap();
     let queue = engine.queue().unwrap();
-    for model in [
+    let woven = ElementLaw::Woven(Woven {
+        warp: 1000.0,
+        weft: 400.0,
+        shear: 700.0,
+    });
+    let elastic = [
         ElasticModel::Corotated,
         ElasticModel::QuarticStretch,
         ElasticModel::StableNeoHookean,
-        ElasticModel::BaraffWitkin,
-    ] {
+    ]
+    .map(|model| {
+        ElementLaw::Elastic(ElasticMaterial {
+            model,
+            mu: 1000.0,
+            lambda: 1000.0,
+        })
+    });
+    for model in elastic.into_iter().chain([woven]) {
         for n in [2, 3] {
-            if n == 3 && model == ElasticModel::BaraffWitkin {
-                continue;
-            }
-            let material = ElasticMaterial {
-                model,
-                mu: 1000.0,
-                lambda: 1000.0,
-            };
-            let (rest, pins, triangles, element) = if n == 2 {
-                let rest = vec![Vec3::Y, Vec3::Y + Vec3::X, Vec3::Y + Vec3::Z];
-                let e = ElasticElement::membrane(&rest, [0, 1, 2], 0.05, material).unwrap();
-                (rest, vec![0, 2], vec![[0, 1, 2]], e)
-            } else {
-                let rest = vec![Vec3::Y, Vec3::Y + Vec3::X, Vec3::Y * 2.0, Vec3::Y + Vec3::Z];
-                let e = ElasticElement::tetrahedron(&rest, [0, 1, 2, 3], material).unwrap();
-                (rest, vec![0, 1, 3], vec![], e)
+            let (rest, pins, triangles, element) = match (n, model) {
+                (2, _) => {
+                    let rest = vec![Vec3::Y, Vec3::Y + Vec3::X, Vec3::Y + Vec3::Z];
+                    let warp = Vec3::new(0.8, 0.1, 0.3);
+                    let e = ElasticElement::membrane_along(&rest, [0, 1, 2], 0.05, model, warp)
+                        .unwrap();
+                    (rest, vec![0, 2], vec![[0, 1, 2]], e)
+                }
+                (_, ElementLaw::Elastic(material)) => {
+                    let rest = vec![Vec3::Y, Vec3::Y + Vec3::X, Vec3::Y * 2.0, Vec3::Y + Vec3::Z];
+                    let e = ElasticElement::tetrahedron(&rest, [0, 1, 2, 3], material).unwrap();
+                    (rest, vec![0, 1, 3], vec![], e)
+                }
+                _ => continue,
             };
             let mut x = rest.clone();
             x[if n == 2 { 1 } else { 2 }] += Vec3::new(0.3, 0.0, 0.2);

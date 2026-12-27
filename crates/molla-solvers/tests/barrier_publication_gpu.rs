@@ -11,7 +11,7 @@ use molla_storage::{Buffer, BufferUsage};
 #[test]
 #[ignore = "requires GPU; run via make test-ppf-publication"]
 fn authored_and_legacy_materials_follow_external_state_edits() {
-    use molla_math::constitutive::{ElasticMaterial, ElasticModel};
+    use molla_math::constitutive::{ElasticMaterial, ElasticModel, ElementLaw};
     let engine = Engine::new_gpu().unwrap();
     for legacy in [false, true] {
         let mut b = ModelBuilder::new();
@@ -55,9 +55,11 @@ fn authored_and_legacy_materials_follow_external_state_edits() {
                     m.tet_mu.host_mut().unwrap()[0] *= 2.0;
                 } else {
                     let e = m.elastic_elements().as_slice()[0].clone();
-                    let mut material = e.material();
+                    let ElementLaw::Elastic(mut material) = e.law() else {
+                        unreachable!()
+                    };
                     material.mu *= 2.0;
-                    m.set_elastic_elements(vec![e.with_material(material).unwrap()])
+                    m.set_elastic_elements(vec![e.with_law(material).unwrap()])
                         .unwrap();
                 }
             } else {

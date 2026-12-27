@@ -566,12 +566,15 @@ pub struct Model {
     pub membrane_inverse_rest: Buffer<Mat3>,
     /// Per-membrane rest area times thickness (m^3).
     pub membrane_measure: Buffer<Real>,
-    /// Per-membrane `molla_math::constitutive::ElasticModel` selector.
+    /// Per-membrane law selector, `molla_math::constitutive::ElementLaw::encode`: an
+    /// `ElasticModel`, or `WOVEN_SELECTOR` for a woven membrane.
     pub membrane_model: Buffer<u32>,
-    /// Per-membrane shear coefficient (Pa).
+    /// Per-membrane shear coefficient, or a woven membrane's warp stiffness (Pa).
     pub membrane_mu: Buffer<Real>,
-    /// Per-membrane volumetric coefficient (Pa).
+    /// Per-membrane volumetric coefficient, or a woven membrane's shear stiffness (Pa).
     pub membrane_lambda: Buffer<Real>,
+    /// Per-membrane weft stiffness of a woven membrane, zero otherwise (Pa).
+    pub membrane_weft: Buffer<Real>,
     /// Viscosity of every membrane (Pa s).
     pub membrane_viscosity: Buffer<Real>,
     /// Per-vertex CSR offsets into `vertex_adjacent_membranes`.
@@ -1209,6 +1212,7 @@ impl Model {
             membrane_model: Buffer::from_vec(Vec::new(), s),
             membrane_mu: Buffer::from_vec(Vec::new(), s),
             membrane_lambda: Buffer::from_vec(Vec::new(), s),
+            membrane_weft: Buffer::from_vec(Vec::new(), s),
             membrane_viscosity: Buffer::from_vec(Vec::new(), s),
             vertex_adjacent_membranes_offsets: Buffer::from_vec(vec![0u32], s),
             vertex_adjacent_membranes: Buffer::from_vec(Vec::new(), s),
@@ -1473,6 +1477,7 @@ impl Model {
         up!(membrane_model);
         up!(membrane_mu);
         up!(membrane_lambda);
+        up!(membrane_weft);
         up!(membrane_viscosity);
         up!(vertex_adjacent_membranes_offsets);
         up!(vertex_adjacent_membranes);

@@ -166,7 +166,7 @@ fn element_prepare(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= arrayLength(&elements)) { return; }
     let e = elements[i];
     let f = element_deformation(e,false);
-    var r = material_evaluate(f,e.config.x,e.config.y,e.material.x,e.material.y,true);
+    var r = material_evaluate(f,e.config.x,e.config.y,e.material.x,e.material.y,e.rest2.w,true);
     if (e.material.w > 0.0 && !strain_inside(f,strain_safe_maximum(e.material.w))) { r.valid = 0u; }
     let factor = element_u.step.x*element_u.step.x*e.material.z;
     if (!material_finite(factor) || !(factor > 0.0)) { r.valid = 0u; }
@@ -257,7 +257,7 @@ fn element_energy(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= arrayLength(&elements)) { return; }
     let e = elements[i];
     let f = element_deformation(e,true);
-    let response = material_energy(f,e.config.x,e.config.y,e.material.x,e.material.y);
+    let response = material_energy(f,e.config.x,e.config.y,e.material.x,e.material.y,e.rest2.w);
     var energy = response.energy*element_u.step.x*element_u.step.x*e.material.z;
     if (e.material.w > 0.0) {
         let barrier = strain_limit_energy(f,e.rest0.w,e.material.w);

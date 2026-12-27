@@ -1,6 +1,6 @@
 use molla_math::{
     Mat3, Quat, Real, Vec3,
-    constitutive::{ElasticMaterial, ElasticModel},
+    constitutive::{ElasticMaterial, ElasticModel, ElementLaw, Woven},
 };
 use molla_sim::ElasticElement;
 use molla_solvers::barrier_contact::{BarrierObstacle, BarrierParams, BarrierShell};
@@ -11,9 +11,9 @@ fn model_authored_materials_match_direct_shell_from_deformed_state() {
     use molla_sim::{Contacts, ModelBuilder};
     use molla_solvers::{BarrierSolver, Solver};
 
-    for kind in models() {
+    for law in laws() {
         for n in [2, 3] {
-            if n == 3 && kind == ElasticModel::BaraffWitkin {
+            if n == 3 && matches!(law, ElementLaw::Woven(_)) {
                 continue;
             }
             let rest = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z];
@@ -23,11 +23,14 @@ fn model_authored_materials_match_direct_shell_from_deformed_state() {
             }
             if n == 2 {
                 builder
-                    .add_elastic_membranes(&[[0, 1, 2]], 0.03, material(kind))
+                    .add_elastic_membranes(&[[0, 1, 2]], 0.03, law, Some(WARP))
                     .unwrap();
             } else {
+                let ElementLaw::Elastic(material) = law else {
+                    unreachable!()
+                };
                 builder
-                    .add_elastic_tetrahedra(&[[0, 1, 2, 3]], material(kind))
+                    .add_elastic_tetrahedra(&[[0, 1, 2, 3]], material)
                     .unwrap();
             }
             let model = builder.build().unwrap();
@@ -75,13 +78,25 @@ fn material(model: ElasticModel) -> ElasticMaterial {
         lambda: 1000.0,
     }
 }
-fn models() -> [ElasticModel; 4] {
+const WARP: Vec3 = Vec3::new(0.8, 0.3, 0.1);
+fn models() -> [ElasticModel; 3] {
     [
         ElasticModel::Corotated,
         ElasticModel::QuarticStretch,
         ElasticModel::StableNeoHookean,
-        ElasticModel::BaraffWitkin,
     ]
+}
+fn laws() -> [ElementLaw; 4] {
+    let [a, b, c] = models().map(|m| ElementLaw::Elastic(material(m)));
+    let woven = Woven {
+        warp: 1000.0,
+        weft: 400.0,
+        shear: 700.0,
+    };
+    [a, b, c, ElementLaw::Woven(woven)]
+}
+fn membrane(rest: &[Vec3], ids: [u32; 3], thickness: Real, law: ElementLaw) -> ElasticElement {
+    ElasticElement::membrane_along(rest, ids, thickness, law, WARP).unwrap()
 }
 fn shell(x: Vec<Vec3>, element: ElasticElement) -> BarrierShell {
     let n = x.len();
@@ -108,15 +123,14 @@ fn element_force_and_coupled_tangent_follow_the_position_chain_rule() {
         Vec3::new(0.4, 1.6, 0.2),
         Vec3::new(0.3, 0.5, 1.2),
     ];
-    for model in models() {
+    for model in laws() {
         for n in [2, 3] {
-            if n == 3 && model == ElasticModel::BaraffWitkin {
-                continue;
-            }
-            let element = if n == 2 {
-                ElasticElement::membrane(&rest, [0, 1, 2], 0.03, material(model)).unwrap()
-            } else {
-                ElasticElement::tetrahedron(&rest, [0, 1, 2, 3], material(model)).unwrap()
+            let element = match (n, model) {
+                (2, _) => membrane(&rest, [0, 1, 2], 0.03, model),
+                (_, ElementLaw::Elastic(m)) => {
+                    ElasticElement::tetrahedron(&rest, [0, 1, 2, 3], m).unwrap()
+                }
+                _ => continue,
             };
             let rot = Mat3::from_quat(Quat::from_rotation_y(0.4));
             let affine = rot
@@ -174,8 +188,8 @@ fn element_force_and_coupled_tangent_follow_the_position_chain_rule() {
 #[test]
 fn membranes_relax_with_no_springs_and_preserve_contact() {
     let rest = vec![Vec3::Y, Vec3::Y + Vec3::X, Vec3::Y + Vec3::Z];
-    for model in models() {
-        let element = ElasticElement::membrane(&rest, [0, 1, 2], 0.05, material(model)).unwrap();
+    for model in laws() {
+        let element = membrane(&rest, [0, 1, 2], 0.05, model);
         let mut x = rest.clone();
         x[1] += Vec3::new(0.3, 0.0, 0.2);
         let before = element.energy(&x).unwrap();
@@ -200,7 +214,7 @@ fn membranes_relax_with_no_springs_and_preserve_contact() {
 #[test]
 fn tet_materials_resist_volume_preserving_shear_without_springs() {
     let rest = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z];
-    for model in models().into_iter().take(3) {
+    for model in models() {
         let element = ElasticElement::tetrahedron(&rest, [0, 1, 2, 3], material(model)).unwrap();
         let mut x = rest.clone();
         x[2] += Vec3::X * 0.35;

@@ -3,7 +3,7 @@
 use molla_core::{Error, Result};
 use molla_math::{
     Mat3, Real, Vec3,
-    constitutive::{ElasticMaterial, MaterialResponse, MembraneStrainLimit},
+    constitutive::{ElasticMaterial, ElementLaw, MaterialResponse, MembraneStrainLimit},
 };
 
 #[derive(Clone, Debug)]
@@ -12,7 +12,7 @@ pub struct ElasticElement {
     dimensions: usize,
     inverse_rest: Mat3,
     measure: Real,
-    material: ElasticMaterial,
+    law: ElementLaw,
     strain_limit: Option<MembraneStrainLimit>,
     strain_mass: Real,
 }
@@ -27,7 +27,7 @@ impl ElasticElement {
         vertices: &[u32],
         inverse_rest: Mat3,
         measure: Real,
-        material: ElasticMaterial,
+        law: impl Into<ElementLaw>,
     ) -> Result<Self> {
         if !(3..=4).contains(&vertices.len())
             || vertices
@@ -41,7 +41,8 @@ impl ElasticElement {
             return Err(invalid("rest coordinates"));
         }
         let dimensions = vertices.len() - 1;
-        material.validate(dimensions)?;
+        let law = law.into();
+        law.validate(dimensions)?;
         let determinant = if dimensions == 3 {
             inverse_rest.determinant()
         } else {
@@ -64,15 +65,16 @@ impl ElasticElement {
             dimensions,
             inverse_rest,
             measure,
-            material,
+            law,
             strain_limit: None,
             strain_mass: 0.0,
         })
     }
 
-    pub fn with_material(mut self, material: ElasticMaterial) -> Result<Self> {
-        material.validate(self.dimensions)?;
-        self.material = material;
+    pub fn with_law(mut self, law: impl Into<ElementLaw>) -> Result<Self> {
+        let law = law.into();
+        law.validate(self.dimensions)?;
+        self.law = law;
         Ok(self)
     }
 
@@ -94,30 +96,59 @@ impl ElasticElement {
 
     pub fn strain_mass(&self) -> Real { self.strain_mass }
 
-    /// Rest-area times thickness weights the membrane energy density.
+    /// Rest-area times thickness weights the membrane energy density. The rest frame's first
+    /// axis runs along the triangle's first edge, which only isotropic laws allow.
     pub fn membrane(
         rest: &[Vec3],
         vertices: [u32; 3],
         thickness: Real,
-        material: ElasticMaterial,
+        law: impl Into<ElementLaw>,
+    ) -> Result<Self> {
+        let law = law.into();
+        if let ElementLaw::Woven(_) = law {
+            return Err(invalid("woven membrane without thread directions"));
+        }
+        Self::indices(rest, &vertices)?;
+        let a = rest[vertices[1] as usize] - rest[vertices[0] as usize];
+        Self::membrane_along(rest, vertices, thickness, law, a)
+    }
+
+    /// Membrane whose rest frame's first axis is `warp` projected onto the rest triangle and
+    /// whose second axis is the normal crossed with it, so the deformation gradient's columns
+    /// follow the warp and weft threads.
+    pub fn membrane_along(
+        rest: &[Vec3],
+        vertices: [u32; 3],
+        thickness: Real,
+        law: impl Into<ElementLaw>,
+        warp: Vec3,
     ) -> Result<Self> {
         if !thickness.is_finite() || thickness <= 0.0 {
             return Err(invalid("thickness"));
         }
         Self::indices(rest, &vertices)?;
-        material.validate(2)?;
+        let law = law.into();
+        law.validate(2)?;
         let a = rest[vertices[1] as usize] - rest[vertices[0] as usize];
         let b = rest[vertices[2] as usize] - rest[vertices[0] as usize];
-        let length = a.length();
-        let area2 = a.cross(b).length();
-        if !length.is_finite() || !area2.is_finite() || length <= 0.0 || area2 <= 0.0 {
+        let cross = a.cross(b);
+        let area2 = cross.length();
+        if !area2.is_finite() || area2 <= 0.0 {
             return Err(invalid("rest triangle"));
         }
-        let along = b.dot(a / length);
-        let height = area2 / length;
+        let normal = cross / area2;
+        let in_plane = warp - normal * warp.dot(normal);
+        let length = in_plane.length();
+        if !length.is_finite() || length <= 1.0e-6 * warp.length() {
+            return Err(invalid("warp direction along the triangle normal"));
+        }
+        let u = in_plane / length;
+        let v = normal.cross(u);
+        let (ax, ay, bx, by) = (a.dot(u), a.dot(v), b.dot(u), b.dot(v));
+        let det = ax * by - ay * bx;
         let inverse_rest = Mat3::from_cols(
-            Vec3::new(1.0 / length, 0.0, 0.0),
-            Vec3::new(-along / (length * height), 1.0 / height, 0.0),
+            Vec3::new(by / det, -ay / det, 0.0),
+            Vec3::new(-bx / det, ax / det, 0.0),
             Vec3::ZERO,
         );
         let element = Self {
@@ -125,7 +156,7 @@ impl ElasticElement {
             dimensions: 2,
             inverse_rest,
             measure: area2 * 0.5 * thickness,
-            material,
+            law,
             strain_limit: None,
             strain_mass: 0.0,
         };
@@ -156,7 +187,7 @@ impl ElasticElement {
             dimensions: 3,
             inverse_rest: dm.inverse(),
             measure: det.abs() / 6.0,
-            material,
+            law: material.into(),
             strain_limit: None,
             strain_mass: 0.0,
         };
@@ -188,8 +219,8 @@ impl ElasticElement {
     pub fn measure(&self) -> Real {
         self.measure
     }
-    pub fn material(&self) -> ElasticMaterial {
-        self.material
+    pub fn law(&self) -> ElementLaw {
+        self.law
     }
 
     pub fn shape_gradients(&self) -> [Vec3; 4] {
@@ -219,7 +250,7 @@ impl ElasticElement {
     }
 
     pub fn validate(&self, positions: &[Vec3]) -> Result<()> {
-        self.material.validate(self.dimensions)?;
+        self.law.validate(self.dimensions)?;
         if !self.inverse_rest.is_finite() || !self.measure.is_finite() || self.measure <= 0.0 {
             return Err(invalid("rest coordinates or measure"));
         }
@@ -243,7 +274,7 @@ impl ElasticElement {
         if let Some(limit) = self.strain_limit {
             limit.check(f)?;
         }
-        let energy = self.material.energy(f, self.dimensions)? * self.measure;
+        let energy = self.law.energy(f, self.dimensions)? * self.measure;
         if !energy.is_finite() {
             return Err(invalid("nonfinite energy"));
         }
@@ -296,7 +327,7 @@ impl ElasticElement {
         if let Some(limit) = self.strain_limit {
             limit.check(f)?;
         }
-        let mut r = self.material.evaluate(f, self.dimensions, projected)?;
+        let mut r = self.law.evaluate(f, self.dimensions, projected)?;
         r.energy *= self.measure;
         r.gradient *= self.measure;
         for value in r.hessian.iter_mut().flatten() {

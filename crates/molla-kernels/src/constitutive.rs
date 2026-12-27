@@ -3,7 +3,7 @@
 use molla_core::{Error, Result};
 use molla_math::{
     Mat3,
-    constitutive::{ElasticMaterial, MaterialResponse, MembraneStrainLimit},
+    constitutive::{ElementLaw, MaterialResponse, MembraneStrainLimit},
 };
 use std::num::NonZeroU64;
 
@@ -57,22 +57,25 @@ impl ConstitutiveInput {
     }
 
     pub fn new(
-        material: ElasticMaterial,
+        law: impl Into<ElementLaw>,
         mut deformation: Mat3,
         dimensions: usize,
         projected: bool,
     ) -> Result<Self> {
-        material.validate(dimensions)?;
+        let law = law.into();
+        law.validate(dimensions)?;
+        let (selector, coefficients) = law.encode();
         if dimensions == 2 {
             deformation.z_axis = molla_math::Vec3::ZERO;
         }
         let mut values = [0.0; 16];
         values[..9].copy_from_slice(&deformation.to_cols_array().map(|v| v as f32));
-        values[9] = material.mu as f32;
-        values[10] = material.lambda as f32;
-        values[11] = material.model as u32 as f32;
+        values[9] = coefficients[0] as f32;
+        values[10] = coefficients[1] as f32;
+        values[11] = selector as f32;
         values[12] = dimensions as f32;
         values[13] = u32::from(projected) as f32;
+        values[14] = coefficients[2] as f32;
         if values.iter().any(|v| !v.is_finite()) {
             return Err(Error::Solver(
                 "constitutive: input is not representable as f32".into(),

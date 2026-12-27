@@ -1,6 +1,6 @@
 use molla_math::{
     Mat3, Quat, Real, Vec3,
-    constitutive::{ElasticMaterial, ElasticModel},
+    constitutive::{ElasticMaterial, ElasticModel, ElementLaw, Woven},
 };
 
 fn magnitude(m: Mat3) -> Real {
@@ -10,25 +10,36 @@ fn magnitude(m: Mat3) -> Real {
         .fold(0.0, Real::max)
 }
 
-fn materials() -> [ElasticMaterial; 4] {
-    [
+fn materials() -> [ElementLaw; 4] {
+    let [a, b, c] = [
         ElasticModel::Corotated,
         ElasticModel::QuarticStretch,
         ElasticModel::StableNeoHookean,
-        ElasticModel::BaraffWitkin,
     ]
-    .map(|model| ElasticMaterial {
-        model,
-        mu: 2.0,
-        lambda: 3.0,
-    })
+    .map(|model| {
+        ElementLaw::Elastic(ElasticMaterial {
+            model,
+            mu: 2.0,
+            lambda: 3.0,
+        })
+    });
+    let woven = Woven {
+        warp: 2.0,
+        weft: 5.0,
+        shear: 3.0,
+    };
+    [a, b, c, ElementLaw::Woven(woven)]
+}
+
+fn woven(material: &ElementLaw) -> bool {
+    matches!(material, ElementLaw::Woven(_))
 }
 
 #[test]
 fn diagonal_energies_match_pinned_upstream_formulas() {
     let f = Mat3::from_diagonal(Vec3::new(1.2, 0.8, 1.1));
     for (i, material) in materials().iter().enumerate() {
-        let expected = [0.16, 0.004, 0.1624, 0.08][i];
+        let expected = [0.16, 0.004, 0.1624, 0.14][i];
         assert!((material.evaluate(f, 2, false).unwrap().energy - expected).abs() < 1.0e-12);
         if i < 3 {
             let expected = [0.195, 0.006354, 0.182704][i];
@@ -53,7 +64,7 @@ fn full_gradients_and_raw_hessians_match_finite_differences() {
     ];
     for material in materials() {
         for n in [2, 3] {
-            if n == 3 && material.model == ElasticModel::BaraffWitkin {
+            if n == 3 && woven(&material) {
                 continue;
             }
             for base in bases {
@@ -74,16 +85,14 @@ fn full_gradients_and_raw_hessians_match_finite_differences() {
                     let exact = r.gradient.to_cols_array()[column];
                     assert!(
                         (grad - exact).abs() < 2.0e-7 * (1.0 + exact.abs()),
-                        "{:?} n={n} col={column}: grad {grad} != {exact}",
-                        material.model
+                        "{material:?} n={n} col={column}: grad {grad} != {exact}"
                     );
                     let fd = (plus.gradient - minus.gradient) * (0.5 / eps);
                     for row in 0..3 * n {
                         let value = r.hessian[row][column];
                         assert!(
                             (fd.to_cols_array()[row] - value).abs() < 3.0e-6 * (1.0 + value.abs()),
-                            "{:?} n={n} H[{row},{column}]: {} != {value}",
-                            material.model,
+                            "{material:?} n={n} H[{row},{column}]: {} != {value}",
                             fd.to_cols_array()[row]
                         );
                         assert!((value - r.hessian[column][row]).abs() < 1.0e-10);
@@ -99,7 +108,7 @@ fn projected_tangents_are_symmetric_psd_and_objective() {
     let rotate = Mat3::from_quat(Quat::from_euler(glam::EulerRot::ZYX, -0.4, 0.3, 1.1));
     for material in materials() {
         for n in [2, 3] {
-            if n == 3 && material.model == ElasticModel::BaraffWitkin {
+            if n == 3 && woven(&material) {
                 continue;
             }
             for scale in [0.3, 0.8, 1.0, 1.5] {
@@ -123,11 +132,7 @@ fn projected_tangents_are_symmetric_psd_and_objective() {
                         .zip(values)
                         .map(|(a, b)| a * b)
                         .sum();
-                    assert!(
-                        quadratic >= -1.0e-10,
-                        "{:?} n={n}: {quadratic}",
-                        material.model
-                    );
+                    assert!(quadratic >= -1.0e-10, "{material:?} n={n}: {quadratic}");
                     let mut d_shell = d;
                     if n == 2 {
                         d_shell.z_axis = Vec3::ZERO;
@@ -155,7 +160,7 @@ fn material_axes_and_domain_are_explicit() {
     for material in materials() {
         let e = material.evaluate(f, 2, false).unwrap().energy;
         let other = material.evaluate(f * rotation, 2, false).unwrap().energy;
-        if material.model == ElasticModel::BaraffWitkin {
+        if woven(&material) {
             assert!((e - other).abs() > 0.01);
         } else {
             assert!((e - other).abs() < 1.0e-12);

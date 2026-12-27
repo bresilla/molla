@@ -7,6 +7,7 @@ mod bending;
 mod plasticity;
 mod strain_limit;
 mod vertex;
+mod woven;
 pub use bending::{
     HingeTerm, PlateBending, dihedral_angle, dihedral_angle_gradient, dihedral_corner_gradient,
     hinge_vertex_block,
@@ -14,6 +15,7 @@ pub use bending::{
 pub use plasticity::{PlasticStep, VonMises};
 pub use strain_limit::MembraneStrainLimit;
 pub use vertex::{VertexBlock, contract, membrane_viscous_block, shape_gradient};
+pub use woven::{ElementLaw, WOVEN_SELECTOR, Woven};
 
 /// Material selectors matching the pinned PPF energy functions.
 #[repr(u32)]
@@ -25,8 +27,6 @@ pub enum ElasticModel {
     QuarticStretch = 1,
     /// `mu/2 * (sum(sigma^2) - n) - mu*(J-1) + lambda/2*(J-1)^2`.
     StableNeoHookean = 2,
-    /// Directional column-length stretch and column-dot-product shear.
-    BaraffWitkin = 3,
 }
 
 impl TryFrom<u32> for ElasticModel {
@@ -36,7 +36,6 @@ impl TryFrom<u32> for ElasticModel {
             0 => Self::Corotated,
             1 => Self::QuarticStretch,
             2 => Self::StableNeoHookean,
-            3 => Self::BaraffWitkin,
             _ => return Err(invalid("elastic model selector")),
         })
     }
@@ -130,9 +129,7 @@ impl ElasticMaterial {
     }
 
     pub fn validate(&self, dimensions: usize) -> Result<()> {
-        if !(2..=3).contains(&dimensions)
-            || (dimensions == 3 && self.model == ElasticModel::BaraffWitkin)
-        {
+        if !(2..=3).contains(&dimensions) {
             return Err(invalid("material dimension"));
         }
         if !self.mu.is_finite() || self.mu < 0.0 || !self.lambda.is_finite() {
@@ -142,15 +139,11 @@ impl ElasticMaterial {
     }
 
     /// Evaluate a 3x2 membrane or 3x3 solid gradient; shell column 2 is ignored.
-    /// `project` clamps spectral eigenvalues, or stretch/shear terms separately.
+    /// `project` clamps spectral eigenvalues.
     pub fn evaluate(&self, f: Mat3, dimensions: usize, project: bool) -> Result<MaterialResponse> {
         self.validate(dimensions)?;
         let (f, scale) = deformation(f, dimensions)?;
-        let response = if self.model == ElasticModel::BaraffWitkin {
-            self.baraff_witkin(f, project)?
-        } else {
-            self.spectral(f, scale, dimensions, project)?
-        };
+        let response = self.spectral(f, scale, dimensions, project)?;
         if !response.energy.is_finite()
             || !response.gradient.is_finite()
             || response.hessian.iter().flatten().any(|v| !v.is_finite())
@@ -165,11 +158,6 @@ impl ElasticMaterial {
         self.validate(dimensions)?;
         let (f, scale) = deformation(f, dimensions)?;
         let energy = match self.model {
-            ElasticModel::BaraffWitkin => {
-                0.5 * self.mu
-                    * ((f.x_axis.length() - 1.0).powi(2) + (f.y_axis.length() - 1.0).powi(2))
-                    + 0.5 * self.lambda * f.x_axis.dot(f.y_axis).powi(2)
-            }
             ElasticModel::StableNeoHookean => {
                 let j = if dimensions == 3 {
                     f.determinant()
@@ -244,7 +232,6 @@ impl ElasticMaterial {
                     g[i] = self.mu * s[i] + (self.lambda * (j - 1.0) - self.mu) * p;
                     normal[i][i] = self.mu;
                 }
-                _ => unreachable!(),
             }
             for k in 0..n {
                 let pk: Real = (0..n).filter(|&l| l != k).map(|l| s[l]).product();
@@ -317,47 +304,6 @@ impl ElasticMaterial {
             energy,
             gradient: u * Mat3::from_diagonal(g) * v.transpose(),
             hessian,
-        })
-    }
-
-    fn baraff_witkin(&self, f: Mat3, project: bool) -> Result<MaterialResponse> {
-        let a = f.x_axis;
-        let b = f.y_axis;
-        let lengths = [a.length(), b.length()];
-        let shear = a.dot(b);
-        let mut gradient = Mat3::ZERO;
-        gradient.x_axis = a * (self.mu * (1.0 - 1.0 / lengths[0])) + b * (self.lambda * shear);
-        gradient.y_axis = b * (self.mu * (1.0 - 1.0 / lengths[1])) + a * (self.lambda * shear);
-        let mut stretch_h = [[0.0; 9]; 9];
-        let mut shear_h = [[0.0; 9]; 9];
-        for c in 0..2 {
-            let dir = f.col(c) / lengths[c];
-            let t = 1.0 - 1.0 / lengths[c];
-            let t = if project { t.max(0.0) } else { t };
-            for i in 0..3 {
-                for k in 0..3 {
-                    let identity = if i == k { 1.0 } else { 0.0 };
-                    stretch_h[3 * c + i][3 * c + k] =
-                        self.mu * (t * identity + (1.0 - t) * dir[i] * dir[k]);
-                    shear_h[3 * c + i][3 * c + k] = self.lambda * f.col(1 - c)[i] * f.col(1 - c)[k];
-                    shear_h[i][3 + k] = self.lambda * (b[i] * a[k] + shear * identity);
-                    shear_h[3 + k][i] = shear_h[i][3 + k];
-                }
-            }
-        }
-        if project {
-            shear_h = project_psd(shear_h, 6)?;
-        }
-        for i in 0..6 {
-            for k in 0..6 {
-                stretch_h[i][k] += shear_h[i][k];
-            }
-        }
-        Ok(MaterialResponse {
-            energy: 0.5 * self.mu * ((lengths[0] - 1.0).powi(2) + (lengths[1] - 1.0).powi(2))
-                + 0.5 * self.lambda * shear * shear,
-            gradient,
-            hessian: stretch_h,
         })
     }
 }

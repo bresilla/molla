@@ -26,7 +26,7 @@ fn material_batch(@builtin(global_invocation_id) gid: vec3<u32>) {
             output.values[3] = energy.energy;
             if (energy.valid == 0u) { response.valid = 0u; }
         }
-    } else { response = material_evaluate(f,n,model,data[9],data[10],data[13] != 0.0); }
+    } else { response = material_evaluate(f,n,model,data[9],data[10],data[14],data[13] != 0.0); }
     output.values[0] = response.energy;
     output.values[1] = f32(1u-response.valid);
     output.values[2] = f32(n);

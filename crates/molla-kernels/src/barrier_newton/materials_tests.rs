@@ -3,7 +3,7 @@ use molla_compute::Engine;
 use molla_core::gpu_metrics::{DeviceScope, TransferScope};
 use molla_math::{
     Mat3, Vec3,
-    constitutive::{ElasticMaterial, ElasticModel},
+    constitutive::{ElasticMaterial, ElasticModel, Woven},
 };
 use molla_sim::ElasticElement;
 use wgpu::util::DeviceExt;
@@ -50,7 +50,6 @@ fn resident_assembly_matches_coupled_oracle_and_rejects_invalid_trials() {
         ElasticModel::Corotated,
         ElasticModel::QuarticStretch,
         ElasticModel::StableNeoHookean,
-        ElasticModel::BaraffWitkin,
     ] {
         let material = ElasticMaterial {
             model,
@@ -58,10 +57,15 @@ fn resident_assembly_matches_coupled_oracle_and_rejects_invalid_trials() {
             lambda: 30.0,
         };
         elements.push(ElasticElement::membrane(&rest, [1, 4, 2], 0.07, material).unwrap());
-        if model != ElasticModel::BaraffWitkin {
-            elements.push(ElasticElement::tetrahedron(&rest, [0, 1, 2, 3], material).unwrap());
-        }
+        elements.push(ElasticElement::tetrahedron(&rest, [0, 1, 2, 3], material).unwrap());
     }
+    let woven = Woven {
+        warp: 50.0,
+        weft: 20.0,
+        shear: 30.0,
+    };
+    let warp = Vec3::new(0.3, 1.0, -0.2);
+    elements.push(ElasticElement::membrane_along(&rest, [1, 4, 2], 0.07, woven, warp).unwrap());
     let affine = Mat3::from_cols(
         Vec3::new(1.2, 0.1, 0.0),
         Vec3::new(0.2, 0.8, 0.1),

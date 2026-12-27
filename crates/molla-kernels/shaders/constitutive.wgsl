@@ -68,35 +68,74 @@ fn material_psd(input: array<f32, 81>, n: u32) -> MaterialProjection {
     return result;
 }
 
-fn material_baraff(f: mat3x3<f32>, mu: f32, lambda: f32, project: bool) -> MaterialResponse {
+// Positive part of the woven shear tangent g gᵀ + I6 H over [u; v]: `top` along q = [q0; q1],
+// and |I6| on the rest of the swap half of sign `s`, whose axis is `e`.
+struct WovenShear { top: f32, q0: vec3<f32>, q1: vec3<f32>, i6: f32, s: f32, e: vec3<f32> }
+
+fn woven_unit(w: vec3<f32>) -> vec3<f32> {
+    let l = length(w);
+    return select(vec3<f32>(0.0), w/l, l > 0.0);
+}
+
+fn woven_shear(u: vec3<f32>, v: vec3<f32>) -> WovenShear {
+    var r: WovenShear;
+    r.i6 = dot(u,v);
+    let i2 = dot(u,u)+dot(v,v);
+    let sum = u+v; let diff = v-u;
+    let a = 0.5*dot(sum,sum); let b = 0.5*dot(diff,diff);
+    r.top = 0.5*(i2+sqrt(i2*i2+12.0*r.i6*r.i6));
+    let c = sqrt(a*b);
+    var y = vec2<f32>(c, r.top-a-r.i6);
+    let second = vec2<f32>(r.top-b+r.i6, c);
+    if (length(second) > length(y)) { y = second; }
+    let plus = woven_unit(sum); let minus = woven_unit(diff);
+    let q0 = plus*y.x+minus*y.y; let q1 = plus*y.x-minus*y.y;
+    let norm = sqrt(dot(q0,q0)+dot(q1,q1));
+    if (norm > 0.0) { r.q0 = q0/norm; r.q1 = q1/norm; }
+    r.s = select(-1.0,1.0,r.i6 >= 0.0);
+    r.e = select(minus,plus,r.i6 >= 0.0);
+    return r;
+}
+
+fn material_woven(f: mat3x3<f32>, warp: f32, shear: f32, weft: f32, project: bool) -> MaterialResponse {
     var result: MaterialResponse;
-    let a = f[0]; let b = f[1];
-    let lengths = vec2<f32>(length(a), length(b));
-    let shear = dot(a,b);
-    result.energy = 0.5*mu*dot(lengths-vec2<f32>(1.0), lengths-vec2<f32>(1.0)) + 0.5*lambda*shear*shear;
-    result.gradient[0] = a*(mu*(1.0-1.0/lengths[0])) + b*(lambda*shear);
-    result.gradient[1] = b*(mu*(1.0-1.0/lengths[1])) + a*(lambda*shear);
-    var shear_h: array<f32,81>;
+    let u = f[0]; let v = f[1];
+    let lengths = vec2<f32>(length(u), length(v));
+    let i6 = dot(u,v);
+    let k = vec2<f32>(warp, weft);
+    let stretch = lengths-vec2<f32>(1.0);
+    result.energy = 0.5*dot(k*stretch,stretch) + 0.5*shear*i6*i6;
+    result.gradient[0] = u*(warp*(1.0-1.0/lengths[0])) + v*(shear*i6);
+    result.gradient[1] = v*(weft*(1.0-1.0/lengths[1])) + u*(shear*i6);
     for (var c = 0u; c < 2u; c++) {
         let dir = f[c]/lengths[c];
         var t = 1.0-1.0/lengths[c];
         if (project) { t = max(t,0.0); }
         for (var i = 0u; i < 3u; i++) {
-            for (var k = 0u; k < 3u; k++) {
-                let identity = select(0.0,1.0,i==k);
-                result.hessian[9u*(3u*c+i)+3u*c+k] = mu*(t*identity + (1.0-t)*dir[i]*dir[k]);
-                shear_h[9u*(3u*c+i)+3u*c+k] = lambda*f[1u-c][i]*f[1u-c][k];
-                shear_h[9u*i+3u+k] = lambda*(b[i]*a[k]+shear*identity);
-                shear_h[9u*(3u+k)+i] = shear_h[9u*i+3u+k];
+            for (var j = 0u; j < 3u; j++) {
+                let identity = select(0.0,1.0,i==j);
+                result.hessian[9u*(3u*c+i)+3u*c+j] = k[c]*(t*identity + (1.0-t)*dir[i]*dir[j]);
             }
         }
     }
-    if (project) {
-        let projected = material_psd(shear_h,6u);
-        if (projected.valid == 0u) { return result; }
-        shear_h = projected.h;
+    let st = woven_shear(u,v);
+    var q = array<vec3<f32>,2>(st.q0, st.q1);
+    var p = array<vec3<f32>,2>(st.e, st.e*st.s);
+    var cols = array<vec3<f32>,2>(u, v);
+    for (var a = 0u; a < 6u; a++) {
+        for (var b = 0u; b < 6u; b++) {
+            let ca = a/3u; let ia = a%3u; let cb = b/3u; let ib = b%3u;
+            var h = 0.0;
+            if (project) {
+                var swap = 0.0;
+                if (ia == ib) { swap = select(st.s,1.0,ca == cb); }
+                h = st.top*q[ca][ia]*q[cb][ib] + abs(st.i6)*(0.5*swap-0.5*p[ca][ia]*p[cb][ib]);
+            } else {
+                h = cols[1u-ca][ia]*cols[1u-cb][ib] + select(0.0,i6,ia == ib && ca != cb);
+            }
+            result.hessian[9u*a+b] += shear*h;
+        }
     }
-    for (var i = 0u; i < 81u; i++) { result.hessian[i] += shear_h[i]; }
     result.valid = 1u;
     return result;
 }
@@ -238,15 +277,17 @@ fn material_scale(f: mat3x3<f32>, n: u32) -> f32 {
     return scale;
 }
 
-fn material_evaluate(deformation: mat3x3<f32>, n: u32, model: u32, mu: f32, lambda: f32, project: bool) -> MaterialResponse {
+// Elastic `model` with `mu` and `lambda`, or the woven model 3 with warp `mu`, shear `lambda`
+// and `weft`.
+fn material_evaluate(deformation: mat3x3<f32>, n: u32, model: u32, mu: f32, lambda: f32, weft: f32, project: bool) -> MaterialResponse {
     var result: MaterialResponse;
-    if ((n != 2u && n != 3u) || model > 3u || (model == 3u && n != 2u) || !material_finite(mu) || mu < 0.0 || !material_finite(lambda)) { return result; }
+    if ((n != 2u && n != 3u) || model > 3u || (model == 3u && (n != 2u || lambda < 0.0 || !material_finite(weft) || weft < 0.0)) || !material_finite(mu) || mu < 0.0 || !material_finite(lambda)) { return result; }
     var f = deformation;
     if (n == 2u) { f[2] = vec3<f32>(0.0); }
     let scale = material_scale(f, n);
     if (scale == 0.0) { return result; }
     if (model == 3u) {
-        result = material_baraff(f,mu,lambda,project);
+        result = material_woven(f,mu,lambda,weft,project);
         let a = f[0]/scale; let b = f[1]/scale;
         let aa = dot(a,a); let bb = dot(b,b); let ab = dot(a,b);
         let maximum = sqrt(0.5*(aa+bb+sqrt((aa-bb)*(aa-bb)+4.0*ab*ab)));
@@ -260,9 +301,9 @@ fn material_evaluate(deformation: mat3x3<f32>, n: u32, model: u32, mu: f32, lamb
     return result;
 }
 
-fn material_energy(deformation: mat3x3<f32>, n: u32, model: u32, mu: f32, lambda: f32) -> MaterialEnergy {
+fn material_energy(deformation: mat3x3<f32>, n: u32, model: u32, mu: f32, lambda: f32, weft: f32) -> MaterialEnergy {
     var result: MaterialEnergy;
-    if ((n != 2u && n != 3u) || model > 3u || (model == 3u && n != 2u) || !material_finite(mu) || mu < 0.0 || !material_finite(lambda)) { return result; }
+    if ((n != 2u && n != 3u) || model > 3u || (model == 3u && (n != 2u || lambda < 0.0 || !material_finite(weft) || weft < 0.0)) || !material_finite(mu) || mu < 0.0 || !material_finite(lambda)) { return result; }
     var f = deformation;
     if (n == 2u) { f[2] = vec3<f32>(0.0); }
     let scale = material_scale(f,n);
@@ -270,7 +311,7 @@ fn material_energy(deformation: mat3x3<f32>, n: u32, model: u32, mu: f32, lambda
     if (model == 3u) {
         let lengths = vec2<f32>(length(f[0]),length(f[1]))-vec2<f32>(1.0);
         let shear = dot(f[0],f[1]);
-        result.energy = 0.5*mu*dot(lengths,lengths)+0.5*lambda*shear*shear;
+        result.energy = 0.5*dot(vec2<f32>(mu,weft)*lengths,lengths)+0.5*lambda*shear*shear;
     } else if (model == 2u) {
         var j = determinant(f);
         if (n == 2u) { j = length(cross(f[0],f[1])); }

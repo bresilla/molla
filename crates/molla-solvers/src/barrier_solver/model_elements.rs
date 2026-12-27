@@ -1,7 +1,7 @@
 use molla_core::{Error, Result};
 use molla_math::{
     Mat3,
-    constitutive::{ElasticMaterial, ElasticModel},
+    constitutive::{ElasticMaterial, ElasticModel, ElementLaw},
 };
 use molla_sim::{ElasticElement, ElasticElementSet, Model, SoftSurfaceKind};
 
@@ -85,6 +85,7 @@ fn membrane_elements(m: &Model) -> Result<Vec<ElasticElement>> {
     let model = m.membrane_model.host()?;
     let mu = m.membrane_mu.host()?;
     let lambda = m.membrane_lambda.host()?;
+    let weft = m.membrane_weft.host()?;
     let viscosity = m.membrane_viscosity.host()?;
     if ids.len() != 3 * count
         || [
@@ -93,6 +94,7 @@ fn membrane_elements(m: &Model) -> Result<Vec<ElasticElement>> {
             model.len(),
             mu.len(),
             lambda.len(),
+            weft.len(),
         ]
         .iter()
         .any(|&length| length != count)
@@ -108,11 +110,7 @@ fn membrane_elements(m: &Model) -> Result<Vec<ElasticElement>> {
                 &ids[3 * k..3 * k + 3],
                 inverse[k],
                 measure[k],
-                ElasticMaterial {
-                    model: ElasticModel::try_from(model[k])?,
-                    mu: mu[k],
-                    lambda: lambda[k],
-                },
+                ElementLaw::decode(model[k], [mu[k], lambda[k], weft[k]])?,
             )
         })
         .collect()

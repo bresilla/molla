@@ -10,6 +10,10 @@ References:
 - Chen, Liu, Yang, Yuksel (2024). *Vertex Block Descent.* SIGGRAPH.
 - Giles, Diaz, Yuksel (2025). *Augmented Vertex Block Descent.*
   ACM Trans. Graph. 44(4).
+- [Baraff 1998] Baraff, Witkin (1998). *Large Steps in Cloth
+  Simulation.* SIGGRAPH.
+- [Kim 2020] Kim (2020). *A Finite Element Formulation of Baraff-Witkin
+  Cloth.* Computer Graphics Forum 39(8), SCA.
 
 ```rust,ignore
 use molla::solvers::{VbdSolver, VbdMode, Solver};
@@ -116,6 +120,43 @@ The cloth examples take their fabric from areal density with the ratios
 of the ZOZO PPF solver: a membrane of 5.5 kN/m per kg/m² (825 N/m for
 cotton at 150 g/m²) and bending near 1e-5 N m, both set through
 `ClothMaterial::neo_hookean(..).with_bending(..)`.
+
+**Woven fabric.** `ClothMaterial::woven(warp, weft, shear, thickness,
+areal_density)` takes the stiffness per unit width (N/m) along the warp,
+along the weft and in shear, as fabric tests such as KES-F and FAST
+report them. With `u` and `v` the deformed warp and weft thread
+directions of a triangle, the energy per unit area is
+
+```text
+ψ = warp/2 (|u| − 1)² + weft/2 (|v| − 1)² + shear/2 (u · v)²
+```
+
+which is the stretch and shear of Baraff and Witkin [Baraff 1998] with
+a stiffness for each thread. The threads come from the mesh:
+`add_cloth_sheet` lays the warp along its first axis, and
+`add_cloth_mesh_with_threads` takes `ClothThreads::Warp(direction)` or
+the (u, v) coordinates of every triangle corner (`ClothThreads::Corners`).
+Every triangle projects the warp onto its rest plane and puts the weft
+at a right angle to it in that plane, so the two triangles of a square
+share their frame whatever their corner order or the mesh's diagonal
+pattern. A woven membrane without thread directions is a build error.
+
+The vertex solve takes the positive part of each term's tangent in
+closed form [Kim 2020]. A thread contributes
+`k (d dᵀ + max(1 − 1/|f|, 0) (I − d dᵀ))` along its direction `d`. The
+shear tangent `g gᵀ + (u·v) H` on `[u; v]`, with `g = [v; u]` and `H` the
+swap of the two columns, has the eigenvalue
+`(|u|² + |v|² + √((|u|² + |v|²)² + 12 (u·v)²)) / 2` in the span of `g`,
+a negative one beside it, and `±u·v` twice each on the halves of the
+columns' sum and difference. Only the positive ones are kept. A test
+checks each projected term `P` against its raw tangent `H`: `P` positive
+semi-definite, `H − P` negative semi-definite and `P (H − P) = 0`.
+Woven membranes run on the CPU VBD solve and on both `BarrierSolver`
+backends; the GPU VBD solve refuses them for now.
+
+The shear term has no locking angle. Real fabric jams past a shear angle
+of about 30 to 50°, and its shear stiffness then rises steeply. This
+model keeps the same stiffness at any angle.
 
 **Stretch caps.** `with_max_stretch(c)` caps every cloth edge at
 `rest (1 + c)`. On both backends the cap holds inside the vertex solve

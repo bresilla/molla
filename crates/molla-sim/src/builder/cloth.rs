@@ -10,6 +10,40 @@ use molla_math::{Real, Vec3};
 use super::ModelBuilder;
 use crate::{ClothMaterial, ClothMeshId, ElasticElement};
 
+/// Thread directions of a cloth mesh, which set the rest frame of its membranes.
+#[derive(Clone, Copy, Debug)]
+pub enum ClothThreads<'a> {
+    /// None: each membrane's frame follows its first edge, which only isotropic membranes allow.
+    Unset,
+    /// One warp direction for the whole mesh, projected onto every rest triangle.
+    Warp(Vec3),
+    /// Material coordinates `(u, v)` of each triangle's corners; the warp runs along `u`.
+    Corners(&'a [[[Real; 2]; 3]]),
+}
+
+impl ClothThreads<'_> {
+    /// Warp direction of triangle `t` at rest, if any.
+    fn warp(&self, t: usize, corners: [Vec3; 3]) -> Result<Option<Vec3>> {
+        Ok(match self {
+            ClothThreads::Unset => None,
+            ClothThreads::Warp(w) => Some(*w),
+            ClothThreads::Corners(uv) => {
+                let c = uv[t];
+                let (du1, dv1) = (c[1][0] - c[0][0], c[1][1] - c[0][1]);
+                let (du2, dv2) = (c[2][0] - c[0][0], c[2][1] - c[0][1]);
+                let det = du1 * dv2 - du2 * dv1;
+                if !det.is_finite() || det == 0.0 {
+                    return Err(Error::Build(format!(
+                        "add_cloth_mesh: degenerate corner coordinates of triangle {t}"
+                    )));
+                }
+                let (a, b) = (corners[1] - corners[0], corners[2] - corners[0]);
+                Some((a * dv2 - b * dv1) / det)
+            }
+        })
+    }
+}
+
 /// Particle layout of a cloth grid: particle `first + iy * nx + ix`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct ClothGrid {
@@ -32,7 +66,8 @@ impl ModelBuilder {
     /// triangle are coupled) and, when the material sets `max_stretch`, edge stretch limits.
     ///
     /// Creates one particle per vertex with mass `areal_density * area / 3` per
-    /// incident triangle. Triangles index into `vertices`.
+    /// incident triangle. Triangles index into `vertices`. The membranes' rest frames follow
+    /// each triangle's first edge; see [`Self::add_cloth_mesh_with_threads`].
     pub fn add_cloth_mesh(
         &mut self,
         vertices: &[Vec3],
@@ -41,7 +76,34 @@ impl ModelBuilder {
         particle_radius: Real,
         world: WorldId,
     ) -> Result<ClothMeshId> {
+        self.add_cloth_mesh_with_threads(
+            vertices,
+            triangles,
+            material,
+            ClothThreads::Unset,
+            particle_radius,
+            world,
+        )
+    }
+
+    /// [`Self::add_cloth_mesh`] with the membranes' rest frames along the `threads`.
+    pub fn add_cloth_mesh_with_threads(
+        &mut self,
+        vertices: &[Vec3],
+        triangles: &[[u32; 3]],
+        material: ClothMaterial,
+        threads: ClothThreads<'_>,
+        particle_radius: Real,
+        world: WorldId,
+    ) -> Result<ClothMeshId> {
         material.validate()?;
+        if let ClothThreads::Corners(uv) = threads
+            && uv.len() != triangles.len()
+        {
+            return Err(Error::Build(
+                "add_cloth_mesh: one set of corner coordinates per triangle".into(),
+            ));
+        }
         if vertices.is_empty() || triangles.is_empty() {
             return Err(Error::Build("add_cloth_mesh: empty mesh".into()));
         }
@@ -52,7 +114,7 @@ impl ModelBuilder {
         }
         let mut mass = vec![0.0; vertices.len()];
         let mut elements = Vec::with_capacity(triangles.len());
-        for t in triangles {
+        for (i, t) in triangles.iter().enumerate() {
             if t.iter().any(|&v| v as usize >= vertices.len())
                 || t[0] == t[1]
                 || t[1] == t[2]
@@ -62,8 +124,18 @@ impl ModelBuilder {
                     "add_cloth_mesh: invalid triangle {t:?}"
                 )));
             }
-            let element =
-                ElasticElement::membrane(vertices, *t, material.thickness, material.membrane)?;
+            let element = match threads.warp(i, t.map(|v| vertices[v as usize]))? {
+                Some(warp) => ElasticElement::membrane_along(
+                    vertices,
+                    *t,
+                    material.thickness,
+                    material.membrane,
+                    warp,
+                )?,
+                None => {
+                    ElasticElement::membrane(vertices, *t, material.thickness, material.membrane)?
+                }
+            };
             let area = element.measure() / material.thickness;
             for &v in t {
                 mass[v as usize] += material.areal_density * area / 3.0;
@@ -148,9 +220,11 @@ impl ModelBuilder {
             self.membrane_indices.extend_from_slice(&ids);
             self.membrane_inverse_rest.push(element.inverse_rest());
             self.membrane_measure.push(element.measure());
-            self.membrane_model.push(material.membrane.model as u32);
-            self.membrane_mu.push(material.membrane.mu);
-            self.membrane_lambda.push(material.membrane.lambda);
+            let (selector, coefficients) = material.membrane.encode();
+            self.membrane_model.push(selector);
+            self.membrane_mu.push(coefficients[0]);
+            self.membrane_lambda.push(coefficients[1]);
+            self.membrane_weft.push(coefficients[2]);
             self.membrane_viscosity.push(material.viscosity);
         }
         let hinge_base = self.hinge_stiffness.len() as u32;
@@ -185,7 +259,8 @@ impl ModelBuilder {
     }
 
     /// Add a rectangular cloth of `nx * ny` vertices spanning `u_axis` and `v_axis`
-    /// from `origin`, every quad split along the same diagonal so all vertices are alike.
+    /// from `origin`, every quad split along the same diagonal so all vertices are alike. The
+    /// warp runs along `u_axis`.
     #[allow(clippy::too_many_arguments)]
     pub fn add_cloth_sheet(
         &mut self,
@@ -222,7 +297,14 @@ impl ModelBuilder {
             }
         }
         let first = self.particle_mass.len() as u32;
-        let mesh = self.add_cloth_mesh(&vertices, &triangles, material, particle_radius, world)?;
+        let mesh = self.add_cloth_mesh_with_threads(
+            &vertices,
+            &triangles,
+            material,
+            ClothThreads::Warp(u_axis),
+            particle_radius,
+            world,
+        )?;
         Ok(ClothGrid {
             mesh,
             first,

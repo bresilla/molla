@@ -43,7 +43,7 @@
 use crate::core::Error;
 use crate::core::Result;
 use crate::math::constitutive::{
-    ElasticMaterial, ElasticModel, HingeTerm, PlasticStep, VonMises, shape_gradient,
+    ElasticMaterial, ElasticModel, ElementLaw, HingeTerm, PlasticStep, VonMises, shape_gradient,
 };
 use crate::math::{Mat3, Real, Vec3};
 use crate::sim::{Contacts, Control, Model, State};
@@ -678,10 +678,15 @@ impl Solver for VbdSolver {
                     "VBD GPU backend evaluates stable Neo-Hookean tets only".into(),
                 ));
             }
-            if membrane_materials(model)?
-                .iter()
-                .any(|m| m.model != ElasticModel::StableNeoHookean)
-            {
+            if membrane_materials(model)?.iter().any(|m| {
+                !matches!(
+                    m,
+                    ElementLaw::Elastic(ElasticMaterial {
+                        model: ElasticModel::StableNeoHookean,
+                        ..
+                    })
+                )
+            }) {
                 return Err(Error::Solver(
                     "VBD GPU backend evaluates stable Neo-Hookean membranes only".into(),
                 ));
@@ -2546,13 +2551,18 @@ fn mat3_outer(u: Vec3, v: Vec3) -> crate::math::Mat3 {
     crate::math::Mat3::from_cols(u * v.x, u * v.y, u * v.z)
 }
 
-/// Elastic material of every cloth membrane, validated for 2-D use.
-pub(crate) fn membrane_materials(model: &Model) -> Result<Vec<ElasticMaterial>> {
+/// Law of every cloth membrane, validated for 2-D use.
+pub(crate) fn membrane_materials(model: &Model) -> Result<Vec<ElementLaw>> {
     let models = model.membrane_model.host()?;
     let mu = model.membrane_mu.host()?;
     let lambda = model.membrane_lambda.host()?;
+    let weft = model.membrane_weft.host()?;
     let n = model.membrane_count;
-    if models.len() != n || mu.len() != n || lambda.len() != n || model.membrane_measure.len() != n
+    if models.len() != n
+        || mu.len() != n
+        || lambda.len() != n
+        || weft.len() != n
+        || model.membrane_measure.len() != n
     {
         return Err(molla_core::Error::Solver(
             "VBD: membrane arrays do not match membrane_count".into(),
@@ -2560,13 +2570,9 @@ pub(crate) fn membrane_materials(model: &Model) -> Result<Vec<ElasticMaterial>> 
     }
     (0..n)
         .map(|t| {
-            let material = ElasticMaterial {
-                model: ElasticModel::try_from(models[t])?,
-                mu: mu[t],
-                lambda: lambda[t],
-            };
-            material.validate(2)?;
-            Ok(material)
+            let law = ElementLaw::decode(models[t], [mu[t], lambda[t], weft[t]])?;
+            law.validate(2)?;
+            Ok(law)
         })
         .collect()
 }
