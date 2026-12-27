@@ -10,6 +10,14 @@ References:
 - Chen, Liu, Yang, Yuksel (2024). *Vertex Block Descent.* SIGGRAPH.
 - Giles, Diaz, Yuksel (2025). *Augmented Vertex Block Descent.*
   ACM Trans. Graph. 44(4).
+- Chen, Hsu, Ayman, Macklin (2026). *Divide and Truncate.*
+  arXiv:2604.15513.
+- Harmon, Vouga, Tamstorf, Grinspun (2008). *Robust Treatment of
+  Simultaneous Collisions.* SIGGRAPH.
+- Bridson, Fedkiw, Anderson (2002). *Robust Treatment of Collisions,
+  Contact and Friction for Cloth Animation.* SIGGRAPH.
+- Provot (1997). *Collision and Self-Collision Handling in Cloth Model
+  Dedicated to Design Garments.*
 
 ```rust,ignore
 use molla::solvers::{VbdSolver, VbdMode, Solver};
@@ -153,6 +161,129 @@ reaches the rest distance between them, which is half a cell diagonal
 on a grid. Under that distance only incident primitives are dropped. A
 fold tighter than two cells then cannot pass through itself.
 `ModelBuilder::set_soft_self_contact_rings` fixes the rings instead.
+
+**Division planes.** On the CPU, every soft-contact pair found at a
+detection gets a plane between its closest points [Chen 2026]. Each
+displacement stops at 85% of its distance to its planes, so the two
+sides of a pair cannot meet before the next detection. Neither side may
+come within 1 µm of the plane. A displacement cut by the travel bound,
+or by the plane of a pair that was outside the contact margin, detects
+the pairs again, from where the particles stopped toward where the solve
+put them, and carries on, up to `MAX_DETECTIONS` (16) detections per
+substep. A cut by a pair inside the margin, where the contact force
+acts, stands until the next detection. At the cap the rest of the motion
+is lost, and `read_stats()` says so: it counts `detections`,
+displacements cut by a plane (`plane_cuts`), those of pairs inside the
+margin (`contact_cuts`), cuts by the travel bound (`bound_cuts`),
+substeps that reached the cap (`detection_caps`), and particles left
+short of their solved position (`short_particles`), with the largest and
+the mean share of their step they lost (`max_lost`, `mean_lost`).
+
+**Planes that fly along.** A plane that stands still brakes everything
+that flies through it, also two layers that fly or fall side by side and
+never come closer. The planes therefore move during the step, each side
+with its particles' own predicted steps, and cut only what the solve
+adds to them. Where the predicted steps would leave a pair less than
+half its gap, or less than 2 µm, its four particles share their
+mass-weighted mean step instead. This is checked again in each of 4
+passes, so the sharing reaches four pairs far. If a pair still falls
+short, all particles connected to it by pairs are drawn toward one
+common step, the mean of the group, until every pair keeps its gap. One
+common step leaves every gap as it is, so this always succeeds. A group
+with a pinned particle has the common step zero.
+
+The plane divides the gap that is left after this motion. For a pair
+predicted inside the contact margin it stands at the middle, otherwise
+each side gets a share in proportion to how far the rest of its step
+closes toward the other, at least 5% each.
+
+The same scene moves the same way at rest and carried along at 3 or
+30 m/s, up to round-off. Where a step turns on a yes or no, round-off
+can tip it: in a pile of four layers, start speeds changed by
+1e-15 m/s moved single nodes by about a millimetre.
+
+What this changes, against planes that stand still at the middle:
+
+| scene | standing planes | flying planes |
+| --- | --- | --- |
+| two equal free patches hit at 30 m/s, one at rest: common speed off by | 14.5 of 15 m/s | 0.12 m/s |
+| four free layers 8 mm apart, one half falls at 10 m/s: braked by | 459 mm in 12 steps | 0.10 mm |
+| free fold, 10 / 20 / 40 iterations: momentum gained, share of a half's | 9.2 / 7.9 / 5.5% | 6.6 / 2.8 / 1.2% |
+
+**Processor and GPU differ here.** Flying planes exist on the CPU
+backend only. On the GPU the planes still stand still at the middle of
+the gap, so the losses in the table above under "standing planes" apply
+there, and the same scene comes out differently on the two. Of the
+example films with VBD, `silk_over_sphere`, `cloth_table`, `flags` and
+the cable lab run on the GPU. The others run on the CPU: `cloth_snap`,
+`cloth_fold`, `cloth_swing`, `trampoline`, `hammock`, `net_catch`,
+`cord_fringe`, `cantilever_beams`, `vbd_cable`, `soft_drop`,
+`soft_gripper`, `jelly_cube`, `jelly_stairs`, `twisted_bar` and
+`sensor_field`.
+
+*Limit: layers that already touch.* A cut inside the contact margin
+stands, so parts of a pile that touch and move apart from each other
+drag each other along. With four layers 5 mm apart, margin 6 mm and
+steps of 1/240 s, the resting half stays put up to 2 m/s. At 3 m/s the
+falling half moves it by 6.5 mm in 12 steps and is itself held back by
+17 mm, at 10 m/s by about 170 and 200 mm. Standing planes leave the
+resting half alone but hold the falling one back by about 120 and
+470 mm.
+
+*Limit: a node between two driven surfaces.* A node pinched between two
+surfaces whose particles are moved from outside has no position that
+satisfies both. The cut then holds it at its planes. [Harmon 2008] names
+the same case for its impact zones; the idea of moving a group as one
+goes back to [Provot 1997] and [Bridson 2002].
+
+The paper's Eq. 11 measures the plane from the vertex as
+`δ_t / (δ_t + δ_v)` of the gap. Read literally, that gives the larger
+share to the side that closes less. Newton's `place_dat_division_plane`
+gives it to the side that closes more, and molla follows Newton's code.
+
+The middle plane for pairs about to touch matters at stiff contacts. A
+sheet dropped onto a pinned one at 1e5 N/m comes 7.2 mm deep into the
+10 mm margin during the 20 iterations of the impact step when a standing
+plane leaves it 95% of the gap, and 0.48 mm with that plane at the
+middle. From 7.2 mm the iterations do not find back: the sheet ends up
+2.2 mm to the side, where symmetry allows no sideways motion. With the
+planes as described above it moves less than 0.1 µm to the side.
+
+Self-collision makes a sheet's own primitives within four margins count
+for its travel bound and its pairs. A sheet dropped flat onto a pinned
+one lands the same with self-collision on or off, at 1e3 and at 1e5 N/m,
+and one mesh holding both sheets lands as two meshes do.
+
+The halves of a free fold thrown together at 1 m/s gain momentum as
+the iterations stop short of the solution. A step changes the momentum
+by minus the impulse of the net forces left at its end positions,
+inertia included, and a unit test holds the two together to round-off.
+The gain shrinks as the iterations grow:
+
+| largest momentum, share of a half's | 10 iterations | 20 | 40 |
+| --- | --- | --- | --- |
+| planes standing at the middle | 9.15% | 7.94% | 5.51% |
+| as described above | 6.63% | 2.82% | 1.20% |
+
+`soft_self_collision` holds the order of the last row and each of its
+values within a quarter. Where the planes stand and how they move is
+guarded by the flights in `vbd_dat_truncation`, by the moving frames and
+the half-falling pile in `vbd_moving_frame`, by the stiff landing in
+`soft_self_collision`, and by random motions of three sheets of which no
+two primitives may meet on the way.
+
+Repeated detections cost time where motion is cut outside the contact
+margin. Step times on one thread, against standing planes without new
+detections:
+
+| scene | median before | now | mean before | now | 95th percentile before | now |
+| --- | --- | --- | --- | --- | --- | --- |
+| ribbon piling up, 10 iterations, 1/240 s | 32 ms | 33 ms | 29 ms | 43 ms | 42 ms | 117 ms |
+| free fold, 20 iterations, 1/120 s | 22 ms | 30 ms | 24 ms | 30 ms | 35 ms | 41 ms |
+| free sheet of 25 by 25 nodes flying flat on, 8 iterations, 1/240 s | 300 ms | 125 ms | 300 ms | 125 ms | 320 ms | 133 ms |
+
+A live simulation has to fit its slow steps into the frame, so for the
+ribbon the 95th percentile counts, not the median.
 
 **Stiff fabrics under impact.** A Gauss-Seidel sweep moves a correction
 about one vertex per iteration. A 1 kg box dropped 0.45 m into a
