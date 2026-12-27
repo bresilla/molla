@@ -16,7 +16,8 @@ use super::{ConvexSolverConfig, Integrator};
 
 /// Per-step cache of body inverse weights (MuJoCo `body_invweight0`): the
 /// mean diagonal of the translational and rotational blocks of `J M^{-1} J'`
-/// at each body's centre of mass, evaluated at the current configuration.
+/// at each body's centre of mass, evaluated at the current configuration in the first solve of
+/// a step.
 #[derive(Debug, Default)]
 struct BodyWeights {
     cache: Vec<[Real; 2]>,
@@ -81,14 +82,17 @@ impl BodyWeights {
 /// Share of its limit a motor may pass before it is held.
 const DRIVE_SLACK: Real = 1.0e-9;
 
+/// Solves of a step after which held motors stay held.
+const RELEASES: usize = 12;
+
 /// Motor of one dof in a step.
 #[derive(Clone, Copy, Debug)]
 struct Drive {
-    /// Force at zero acceleration and its fall per unit of acceleration.
+    /// Force of its law at zero acceleration and its fall per unit of acceleration.
     force: Real,
     slope: Real,
     bounds: [Real; 2],
-    /// Limit the motor is held at, once its law went past it.
+    /// Limit the motor is held at while its law is past it.
     held: Option<Real>,
 }
 
@@ -100,8 +104,21 @@ impl Drive {
         held: None,
     };
 
-    fn at(&self, acceleration: Real) -> Real {
+    fn law(&self, acceleration: Real) -> Real {
         self.force - self.slope * acceleration
+    }
+
+    /// Limit to hold the motor at for `acceleration`, or none where its law is within them.
+    fn wanted(&self, acceleration: Real) -> Option<Real> {
+        let (law, [lo, hi]) = (self.law(acceleration), self.bounds);
+        let slack = DRIVE_SLACK * lo.abs().max(hi.abs());
+        if law > hi + slack {
+            Some(hi)
+        } else if law < lo - slack {
+            Some(lo)
+        } else {
+            None
+        }
     }
 }
 
@@ -123,6 +140,7 @@ pub struct ConvexConstraintSolver {
     qacc_smooth: Vec<Real>,
     implicit: Vec<Real>,
     drives: Vec<Drive>,
+    solves: usize,
     contact_blocks: Vec<(u32, u32)>,
     frame: [Vec<(usize, Real)>; 6],
     weights: BodyWeights,
@@ -144,6 +162,7 @@ impl ConvexConstraintSolver {
             qacc_smooth: Vec::new(),
             implicit: Vec::new(),
             drives: Vec::new(),
+            solves: 0,
             contact_blocks: Vec::new(),
             frame: Default::default(),
             weights: BodyWeights::default(),
@@ -192,18 +211,34 @@ impl ConvexConstraintSolver {
     /// Force of the motor on tree dof `k` at the end of the last step.
     #[must_use]
     pub fn drive_force(&self, k: usize) -> Option<Real> {
-        Some(self.drives.get(k)?.at(*self.solution.qacc.get(k)?))
+        let (drive, &a) = (self.drives.get(k)?, self.solution.qacc.get(k)?);
+        Some(drive.held.unwrap_or_else(|| drive.law(a)))
     }
 
-    /// Hold the motors whose law went past their limit in the last solve.
-    fn hold_drives(&mut self) -> bool {
+    /// Constraint solves of the last step.
+    #[must_use]
+    pub fn solves(&self) -> usize {
+        self.solves
+    }
+
+    /// Whether every motor of the last step follows its law, or is held at a limit the law
+    /// is past.
+    #[must_use]
+    pub fn drives_settled(&self) -> bool {
+        self.drives
+            .iter()
+            .zip(&self.solution.qacc)
+            .all(|(d, &a)| d.held == d.wanted(a))
+    }
+
+    /// Hold the motors whose law went past a limit in the last solve and free those whose law
+    /// came back. After too many rounds only add holds.
+    fn hold_drives(&mut self, round: usize) -> bool {
         let mut any = false;
         for (drive, &a) in self.drives.iter_mut().zip(&self.solution.qacc) {
-            let force = drive.at(a);
-            let [lo, hi] = drive.bounds;
-            let slack = DRIVE_SLACK * lo.abs().max(hi.abs());
-            if drive.held.is_none() && (force > hi + slack || force < lo - slack) {
-                drive.held = Some(if force > hi { hi } else { lo });
+            let wanted = drive.wanted(a);
+            if wanted != drive.held && (round < RELEASES || drive.held.is_none()) {
+                drive.held = wanted;
                 any = true;
             }
         }
@@ -252,6 +287,7 @@ impl ConvexConstraintSolver {
         mb: &Multibody,
         q: &[Real],
         dt: Real,
+        first: bool,
     ) -> Result<()> {
         let nv = mb.nv;
         let coord = model.joint_coord_offset.host()?;
@@ -317,45 +353,36 @@ impl ConvexConstraintSolver {
                 ),
                 JointTargetMode::Effort => (get(target_q, d), 0.0, 0.0),
             };
-            let cap = motor_cap.get(d).copied().unwrap_or(Real::INFINITY);
-            if tau.abs() > cap {
-                tau = tau.clamp(-cap, cap);
-                ikd = 0.0;
-                ikp = 0.0;
-            }
             if integrator != Integrator::ImplicitFast {
                 ikd = 0.0;
                 ikp = 0.0;
             }
-            tau -= dt * ikp * v;
-            let mut total = tau + get(feed, d);
-            let limit = effort_limit.get(d).copied().unwrap_or(Real::NAN);
-            if limit.is_finite() && total.abs() > limit {
-                total = total.clamp(-limit, limit);
-                tau = total - get(feed, d);
-                tau += dt * ikp * v;
-                ikd = 0.0;
-                ikp = 0.0;
-                total = tau + get(feed, d);
-            }
-            let mut gain = ikd + dt * ikp;
+            let cap = motor_cap.get(d).copied().unwrap_or(Real::INFINITY);
             let fed = get(feed, d);
+            let limit = effort_limit.get(d).copied().unwrap_or(Real::NAN);
             let mut bounds = [-cap, cap];
             if limit.is_finite() && limit >= 0.0 {
                 bounds = bounds.map(|b| b.clamp(-limit - fed, limit - fed));
             }
-            let held = self.drives[k].held;
-            if let Some(force) = held {
-                total = force + fed;
-                gain = 0.0;
-            }
-            self.drives[k] = Drive {
-                force: total - fed,
+            let over = tau.abs() > cap;
+            tau -= dt * ikp * v;
+            let gain = ikd + dt * ikp;
+            let mut motor = Drive {
+                force: tau,
                 slope: dt * gain,
                 bounds,
-                held,
+                held: self.drives[k].held,
             };
-            self.qfrc_smooth[k] += total;
+            if first {
+                motor.held = if over {
+                    Some(if tau > 0.0 { bounds[1] } else { bounds[0] })
+                } else {
+                    motor.wanted(0.0)
+                };
+            }
+            self.drives[k] = motor;
+            let gain = if motor.held.is_some() { 0.0 } else { gain };
+            self.qfrc_smooth[k] += motor.held.unwrap_or(tau) + fed;
             self.implicit[k] += gain;
         }
         Ok(())
@@ -815,8 +842,10 @@ impl crate::Solver for ConvexConstraintSolver {
                 map[dof as usize] = k as i32;
             }
         }
-        loop {
-            self.actuation(model, control, &mb, &q, dt)?;
+        self.weights.reset(mb.body_mode.len());
+        for round in 0.. {
+            self.solves = round + 1;
+            self.actuation(model, control, &mb, &q, dt, round == 0)?;
             for k in 0..nv {
                 self.qfrc_smooth[k] -= self.bias[k];
                 if self.implicit[k] != 0.0 {
@@ -828,7 +857,6 @@ impl crate::Solver for ConvexConstraintSolver {
             self.mass.solve(&mut self.qacc_smooth);
 
             self.rows.reset(nv, self.config.cone);
-            self.weights.reset(mb.body_mode.len());
             self.contact_blocks.clear();
             self.contact_rows(model, contacts, &mb)?;
             self.joint_rows(model, &mb, &q)?;
@@ -851,7 +879,7 @@ impl crate::Solver for ConvexConstraintSolver {
                 &mut self.solution,
                 &mut self.scratch,
             )?;
-            if !self.hold_drives() {
+            if !self.hold_drives(round) {
                 break;
             }
             for k in 0..nv {
