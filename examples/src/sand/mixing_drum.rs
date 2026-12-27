@@ -6,7 +6,7 @@ use std::f64::consts::TAU;
 pub const SPEC: Spec = Spec {
     name: "mixing_drum",
     about: "A driven 1 m drum folds two halves of coloured sand into each other.",
-    look_for: "turning slowly, a thin layer keeps rolling down a straight surface near the sand's friction angle; turning faster, the surface gets steeper and bends into an S while the two colours wind into stripes and mix.",
+    look_for: "turning slowly, a thin layer keeps rolling down a straight surface near the sand's friction angle; turning faster, the surface gets steeper and bends into an S while the two colours wind into stripes. Mixed 100 % means the two colours lie as if scattered at random. The slope is that of the bed's centre of mass; powder in a lab drum got 4 deg steeper.",
     view: View::Orbit {
         start: camera([-0.2, 0.62, 0.12], 1.8, 0.3, 0.1),
         rate: -0.03,
@@ -321,25 +321,20 @@ impl Scene for Drum {
             },
         );
         let pace = if self.slowdown() < 1.0 {
-            format!("sped up x{HURRY}")
+            format!(", shown x{HURRY}")
         } else {
-            "real time".into()
+            String::new()
         };
-        canvas.text(pace);
-        canvas.text(format!("speed         {:5.2} rad/s", spin(self.time)));
-        canvas.text(format!("turns         {:5.2}", turned(self.time) / TAU));
-        canvas.text(format!("mixing index  {:5.2}", self.index));
+        canvas.text(format!("turns {:.2}{pace}", turned(self.time) / TAU));
+        canvas.text(format!("mixed {:.0} %", 100.0 * self.index));
         if let Some(r) = self.readings.last() {
-            if self.slowdown() < 1.0 {
-                canvas.text(format!("surface slope {:5.1} deg", r.slope));
-            }
-            canvas.text(format!("bed angle     {:5.1} deg (centre of mass)", r.lean));
-            if self.time >= CASCADING.0 {
+            let gain = if self.time >= CASCADING.0 {
                 let gain = r.lean - self.mean(ROLLING, |r| r.lean);
-                canvas.text(format!(
-                    "steeper by    {gain:5.1} deg (powder in a lab drum: 4)"
-                ));
-            }
+                format!(", {gain:.1} steeper than when slow")
+            } else {
+                String::new()
+            };
+            canvas.text(format!("slope {:.1} deg{gain}", r.lean));
         }
     }
 
