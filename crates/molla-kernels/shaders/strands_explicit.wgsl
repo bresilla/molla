@@ -133,13 +133,18 @@ fn load_links(@builtin(global_invocation_id) id: vec3<u32>) {
     let link = links[i]; var state = link_states[i]; let a = link.cells.x; let b = link.cells.y;
     var load: LinkLoad;
     if state.slip.w >= 1.0 {
-        let t = touch(a, b, link.anchor1.w, state.slip.xyz, true);
+        // The parts start without overlap and regain their full width as they come apart.
+        let across = between(a, b); let u = half_axis(a); let v = half_axis(b);
+        let st = closest(across, u, v); let apart = length(across + v * st.y - u * st.x);
+        let width = min(link.anchor1.w, max(state.turn.w, apart));
+        let t = touch(a, b, width, state.slip.xyz, true);
         if t.on {
             load.force = vec4<f32>(t.force, 0.0);
             load.torque0 = vec4<f32>(cross(t.arm0, t.force), 0.0);
             load.torque1 = vec4<f32>(-cross(t.arm1, t.force), 0.0);
         }
-        link_loads[i] = load; link_states[i].slip = vec4<f32>(t.slip, state.slip.w);
+        link_loads[i] = load;
+        link_states[i] = LinkState(vec4<f32>(t.slip, 1.0), vec4<f32>(0.0, 0.0, 0.0, width));
         return;
     }
     let dt = params.gravity.w;
@@ -161,7 +166,7 @@ fn load_links(@builtin(global_invocation_id) id: vec3<u32>) {
         + dt * link.anchor0.w * max(length(vec2<f32>(open, slide)) - 1.0, 0.0), 1.0);
     if damage >= 1.0 {
         link_loads[i] = load;
-        link_states[i] = LinkState(vec4<f32>(0.0, 0.0, 0.0, 1.0), state.turn);
+        link_states[i] = LinkState(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec4<f32>(0.0));
         return;
     }
     let held0 = shift - state.slip.xyz; let held1 = turn - state.turn.xyz;
@@ -290,9 +295,13 @@ fn joined(a: u32, b: u32) -> bool {
     return false;
 }
 
+fn rim_speed(i: u32) -> f32 {
+    return length(states[i].omega.xyz) * (cells[i].inverse2.w + cells[i].inverse1.w);
+}
+
 // Whether two cells may come to touch before the next search.
 fn near(i: u32, other: u32, touching: f32, u: vec3<f32>) -> bool {
-    let speed = distance(states[i].velocity.xyz, states[other].velocity.xyz);
+    let speed = distance(states[i].velocity.xyz, states[other].velocity.xyz) + rim_speed(i) + rim_speed(other);
     let reach = touching + 1.5 * speed * params.contact.w
         + 0.15 * min(cells[i].inverse1.w, cells[other].inverse1.w);
     let gap = between(i, other); let v = half_axis(other); let st = closest(gap, u, v);

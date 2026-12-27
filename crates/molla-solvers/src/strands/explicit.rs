@@ -198,6 +198,8 @@ pub(super) struct LinkState {
     /// Strain of the relaxing branch; in a torn bond the first is the sliding spring.
     pub slip: Vec3,
     pub turn: Vec3,
+    /// Axis distance at which the parts of a torn bond touch.
+    pub width: Real,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -598,7 +600,9 @@ impl ExplicitStrands {
     /// Whether two cells may come to touch within `horizon`.
     fn near(&self, i: usize, j: usize, touching: Real, horizon: Real) -> bool {
         let (a, b) = (&self.lattice.cells[i], &self.lattice.cells[j]);
-        let speed = self.states[i].velocity.distance(self.states[j].velocity);
+        let rim = |k: usize, c: &Cell| self.states[k].omega.length() * (c.half + c.radius);
+        let slide = self.states[i].velocity.distance(self.states[j].velocity);
+        let speed = slide + rim(i, a) + rim(j, b);
         let reach = touching + 1.5 * speed * horizon + 0.15 * a.radius.min(b.radius);
         self.lattice.axis_gap(&self.states, i, j).length() < reach
     }
@@ -694,7 +698,10 @@ impl ExplicitStrands {
         let [a, b] = link.cells;
         let (sa, sb) = (&self.states[a], &self.states[b]);
         if state.damage >= 1.0 {
-            return match self.touch(a, b, link.touch, Some(&mut state.slip)) {
+            // The parts start without overlap and regain their full width as they come apart.
+            let apart = self.lattice.axis_gap(&self.states, a, b).length();
+            state.width = state.width.max(apart).min(link.touch);
+            return match self.touch(a, b, state.width, Some(&mut state.slip)) {
                 Some(t) => [t.force, t.arms[0].cross(t.force), -t.arms[1].cross(t.force)],
                 None => [Vec3::ZERO; 3],
             };
@@ -722,7 +729,7 @@ impl ExplicitStrands {
         let used = open.hypot(slide);
         state.damage = (state.damage + dt * link.damage_rate * (used - 1.0).max(0.0)).min(1.0);
         if state.damage >= 1.0 {
-            state.slip = Vec3::ZERO;
+            (state.slip, state.width) = (Vec3::ZERO, 0.0);
             return [Vec3::ZERO; 3];
         }
         let (ratio, decay) = (

@@ -52,6 +52,7 @@ fn straight(
                         corner: x,
                         radius,
                         joint: false,
+                        carried: 0.0,
                     })
                     .to_vec(),
             );
@@ -199,6 +200,7 @@ fn severed_joints_drop_the_far_half_of_a_beam() {
         let middle = StrandPoint {
             position: path[0].position.midpoint(path[1].position),
             joint: true,
+            carried: 0.0,
             ..path[0]
         };
         path.insert(1, middle);
@@ -377,6 +379,7 @@ fn stick_dropped_across_another_stays_on_top_of_it() {
                 corner: Vec3::Y,
                 radius,
                 joint: false,
+                carried: 0.0,
             })
             .to_vec()
     };

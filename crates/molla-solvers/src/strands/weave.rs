@@ -37,6 +37,8 @@ pub struct StrandPoint {
     pub radius: Real,
     /// End a cell here, so that all strands with a joint at one height share a plane.
     pub joint: bool,
+    /// Mass of leaves and thin twigs carried along the strand (kg/m).
+    pub carried: Real,
 }
 
 /// Hexagonal strands along given paths, joined end to end and to every neighbour they touch.
@@ -98,6 +100,7 @@ fn sample(path: &[StrandPoint], arcs: &[Real], at: Real) -> StrandPoint {
         corner: a.corner.lerp(b.corner, t),
         radius: a.radius + (b.radius - a.radius) * t,
         joint: false,
+        carried: a.carried + (b.carried - a.carried) * t,
     }
 }
 
@@ -144,7 +147,7 @@ impl WeaveDesc {
                 || arcs.windows(2).any(|a| a[1] - a[0] <= 1e-9)
                 || path
                     .iter()
-                    .any(|p| !p.radius.is_finite() || p.radius <= 0.0)
+                    .any(|p| !(p.radius > 0.0 && p.radius.is_finite() && p.carried >= 0.0))
             {
                 return Err(invalid("invalid strand path"));
             }
@@ -174,7 +177,9 @@ impl WeaveDesc {
                 let rotation = Quat::from_mat3(&Mat3::from_cols(x, z.cross(x), z)).normalize();
                 let pose = Transform::new((a.position + b.position) * 0.5, rotation);
                 let shape = hexagon([a.radius, b.radius], length)?;
-                let mut fiber = Fiber::new(fibers.len() as u64, shape, g.density, pose)?;
+                let section = 1.5 * 3.0_f64.sqrt() * (0.5 * (a.radius + b.radius)).powi(2);
+                let density = g.density + 0.5 * (a.carried + b.carried) / section;
+                let mut fiber = Fiber::new(fibers.len() as u64, shape, density, pose)?;
                 if pair[0] == 0.0 && self.pin_below.is_some_and(|h| a.position.y <= h) {
                     fiber.pin = Some(Pin {
                         local_point: -Vec3::Z * (0.5 * length),
