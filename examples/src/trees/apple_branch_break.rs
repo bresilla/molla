@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 pub const SPEC: Spec = Spec {
     name: "apple_branch_break",
     about: "A growing pull bends an apple limb down and away from the trunk until its wood fails.",
-    look_for: "the limb bending out under the rising load (amber arrow); from half a second before the snap, 4x slow motion: the joint fails (coral burst), the broken piece (amber) drops clear of the canopy while the camera draws back to show the whole tree and the piece on the floor.",
+    look_for: "the limb bending out under the rising load (amber arrow); from half a second before the snap, 4x slow motion: the joint fails (violet burst), the broken piece (amber) drops clear of the canopy while the camera draws back to show the whole tree and the piece on the floor.",
     view: View::Fixed(WHOLE),
     seconds: 8.0,
     limits: Limits::DEFAULT,
@@ -347,11 +347,13 @@ impl Scene for BranchBreak {
 
     fn draw(&self, canvas: &mut Canvas) {
         let model = self.last_tree.as_ref().unwrap_or(&self.tree.model);
-        canvas.triangles.extend(branch_draw::wood(model, false));
+        let mut wood = branch_draw::wood(model, false);
+        branch_draw::plain(&mut wood, palette::CORAL);
+        canvas.triangles.extend(wood);
         canvas.camera = Some(self.camera);
         let since = self.break_time.map_or(f64::NAN, |t| self.tree.time - t);
         if let Some(point) = self.snap_point.filter(|_| since < BURST) {
-            burst(canvas, point, 0.03 + 0.2 * since, palette::CORAL);
+            burst(canvas, point, 0.03 + 0.2 * since, palette::VIOLET);
         }
         for f in self.piece() {
             let (a, b, radius) = capsule(f);
