@@ -5,10 +5,12 @@ use glam::{Mat3, Vec3};
 use molla_core::{Error, Result};
 
 use super::{CODES, GranularWorld, MAX_COLLIDERS, SORT_BUCKET, WG, dispatch_groups, storage};
-use crate::ground::{Activity, Grain, GrainHost, HeldGround, Owners, TileKey, stretch_of_stress};
+use crate::ground::{
+    Activity, Grain, GrainHost, HeldGround, Look, Owners, TileKey, stretch_of_stress,
+};
 use crate::material::GranularMaterial;
 
-const HEAD: usize = 8;
+const HEAD: usize = 10;
 const TILE_WORDS: usize = 6;
 const TOTALS: usize = 3;
 const AWAKE: u32 = 1;
@@ -23,6 +25,9 @@ pub(super) struct CardGround {
     pub tiles: wgpu::Buffer,
     /// Frozen edge grains among the particles.
     pub frozen: u32,
+    /// Way of a grain from its place in cells, and the time since the last look
+    /// over the cell size, s/m, and in 63rds of a swing.
+    pub look: ([f32; 2], u32),
 }
 
 impl CardGround {
@@ -32,6 +37,7 @@ impl CardGround {
             words: storage(device, "granular ground", (HEAD * 4) as u64),
             tiles: storage(device, "granular tiles", (TOTALS * 4) as u64),
             frozen: 0,
+            look: ([1.0, 0.0], 63),
         }
     }
 }
@@ -142,6 +148,9 @@ impl GranularWorld {
         words[2] = solid.size[0] as u32;
         words[3] = solid.size[1] as u32;
         words[4] = 1;
+        words[7] = self.ground.look.0[0].to_bits();
+        words[8] = self.ground.look.0[1].to_bits();
+        words[9] = self.ground.look.1;
         words.extend(solid.tops.iter().map(|t| t.max(NOTHING).to_bits()));
         let mut tiles = 0;
         if let Some(o) = owners.filter(|_| !solid.tops.is_empty()) {
@@ -275,10 +284,15 @@ impl GrainHost for GranularWorld {
         Ok(())
     }
 
-    fn activity(&mut self, owners: &Owners, _strip: f32) -> Result<Vec<(TileKey, Activity)>> {
+    fn activity(&mut self, owners: &Owners, look: Look) -> Result<Vec<(TileKey, Activity)>> {
         if self.count == 0 || self.ground.solid.tops.is_empty() {
             return Ok(Vec::new());
         }
+        let share = (63.0 * look.dt / look.swing.max(f32::MIN_POSITIVE)).round();
+        self.ground.look = (
+            [look.limit, look.dt / self.config.cell_size],
+            share.clamp(1.0, 63.0) as u32,
+        );
         self.write_ground(Some(owners), &[]);
         self.write_still_params();
         let mut encoder = self.ground_encoder();
@@ -300,7 +314,7 @@ impl GrainHost for GranularWorld {
                 "{strays} grains crossed a whole tile at rest within one step"
             )));
         }
-        let speeds = |w: &[u32]| std::array::from_fn(|i| f32::from_bits(w[2 + i]));
+        let sides = |w: &[u32]| std::array::from_fn(|i| w[2 + i] != 0);
         Ok(raw[..tiles * TILE_WORDS]
             .chunks_exact(TILE_WORDS)
             .enumerate()
@@ -312,21 +326,42 @@ impl GrainHost for GranularWorld {
                 };
                 let activity = Activity {
                     grains: w[0],
-                    speed: f32::from_bits(w[1]),
-                    sides: speeds(w),
+                    left: w[1] != 0,
+                    sides: sides(w),
                 };
                 (key, activity)
             })
             .collect())
     }
 
-    fn take(&mut self, owners: &Owners, tiles: &[TileKey]) -> Result<Vec<Grain>> {
+    fn moving(&self) -> usize {
+        (self.count - self.ground.frozen) as usize
+    }
+
+    fn take(&mut self, owners: &Owners, tiles: &[TileKey]) -> Result<Vec<Vec<Grain>>> {
         self.write_ground(Some(owners), tiles);
-        let (_, size, _) = self.tile_window(owners.side);
-        let range = self.split_leaving(size[0] * size[1])?;
+        let (first, size, _) = self.tile_window(owners.side);
+        let window = size[0] * size[1];
+        let range = self.split_leaving(window)?;
+        let bytes = (window * TILE_WORDS * 4) as u64;
+        let raw = self.read_range(&self.ground.tiles, 0, bytes)?;
+        let counts: &[u32] = bytemuck::cast_slice(&raw);
         let mut grains = self.read_grains(range)?;
-        grains.sort_unstable_by_key(|g| g.id);
-        Ok(grains)
+        let mut out = Vec::with_capacity(tiles.len());
+        for k in tiles {
+            let (i, j) = (k.x - first[0], k.z - first[1]);
+            let inside = i >= 0 && j >= 0 && (i as usize) < size[0] && (j as usize) < size[1];
+            let n = if inside && !grains.is_empty() {
+                counts[TILE_WORDS * (j as usize * size[0] + i as usize)] as usize
+            } else {
+                0
+            };
+            let later = grains.split_off(n.min(grains.len()));
+            let mut tile = std::mem::replace(&mut grains, later);
+            tile.sort_unstable_by_key(|g| g.id);
+            out.push(tile);
+        }
+        Ok(out)
     }
 
     fn set_border(&mut self, solid: HeldGround, edge: &[Grain]) -> Result<()> {
