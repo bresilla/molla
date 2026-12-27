@@ -326,9 +326,13 @@ fn stacks_released_touching_do_not_creep_sideways() {
     }
 }
 
-/// Way down the slope and sideways of every cube of a stack on ground tilted by
-/// `degrees`, from 1 s to 4 s after its release.
-fn creep_on_a_slope(count: usize, degrees: f64, rate: f64) -> f64 {
+/// Largest slide of a face over the one below it from 1 s on, and the end tilts of
+/// `count` cubes stacked on ground tilted by `degrees` and left alone for `seconds`.
+fn stack_on_a_slope(
+    make: impl Fn(RigidScene) -> RigidWorld,
+    [degrees, rate, seconds]: [f64; 3],
+    count: usize,
+) -> (f64, Vec<f64>) {
     let turn = Quat::from_axis_angle(Vec3::Z, degrees.to_radians());
     let mut scene = RigidScene::new().unwrap();
     scene.set_gravity(-Vec3::Y * G).unwrap();
@@ -346,36 +350,86 @@ fn creep_on_a_slope(count: usize, degrees: f64, rate: f64) -> f64 {
             body
         })
         .collect();
-    let mut world = world(scene);
-    let places = |world: &RigidWorld| -> Vec<Vec3> {
-        cubes
-            .iter()
-            .map(|&b| turn.inverse() * world.scene.body_pose(b).unwrap().position)
-            .collect()
-    };
-    let mut run = |seconds: f64| {
-        for _ in 0..(seconds * rate) as usize {
-            world.step(1.0 / rate).unwrap();
+    let mut world = make(scene);
+    world.solver.substeps = 1;
+    // Middle of each contact on the upper cube, half the overlap above its lower face, in
+    // the frame of the face it stands on.
+    let feet = |world: &RigidWorld| -> Vec<Vec3> {
+        let mut below = Transform::new(Vec3::ZERO, turn);
+        let mut feet = Vec::new();
+        for &body in &cubes {
+            let pose = world.scene.body_pose(body).unwrap();
+            let foot = below.inverse_transform_point(pose.transform_point(Vec3::NEG_Y * HALF));
+            let up = below.rotation.inverse() * (pose.rotation * Vec3::Y);
+            feet.push(foot - up * (0.5 * foot.y));
+            below = Transform::new(pose.transform_point(Vec3::Y * HALF), pose.rotation);
         }
-        places(&world)
+        feet
     };
-    let (early, late) = (run(1.0), run(3.0));
-    let ways = early
+    let mut early = Vec::new();
+    let mut slide = 0.0_f64;
+    for step in 0..(seconds * rate) as usize {
+        world.step(1.0 / rate).unwrap();
+        if step + 1 == rate as usize {
+            early = feet(&world);
+        }
+        if step + 1 > rate as usize {
+            for (a, b) in early.iter().zip(feet(&world)) {
+                slide = slide.max((*a - b).x.hypot((*a - b).z));
+            }
+        }
+    }
+    let tilts = cubes
         .iter()
-        .zip(&late)
-        .map(|(a, b)| (*a - *b).x.hypot((*a - *b).z));
-    ways.fold(0.0, f64::max)
+        .map(|&body| {
+            let up = turn.inverse() * (world.scene.body_pose(body).unwrap().rotation * Vec3::Y);
+            up.x.atan2(up.y)
+        })
+        .collect();
+    (slide, tilts)
 }
 
-#[test]
-fn stacks_below_the_friction_angle_do_not_creep_down_a_slope() {
+/// Tilts at which the contact springs of the faces carry the overhanging weight.
+fn static_lean(count: usize, degrees: f64) -> Vec<f64> {
+    let hinge = POINTS * stiffness() * HALF * HALF;
+    let (along, down) = degrees.to_radians().sin_cos();
+    let mut tilts = vec![0.0; count];
+    for _ in 0..10_000 {
+        let mut below = 0.0;
+        for i in 0..count {
+            let (mut torque, mut x) = (0.0, 0.0);
+            for (j, tilt) in tilts.iter().enumerate().skip(i) {
+                let height = (2 * (j - i) + 1) as f64 * HALF;
+                torque += MASS * G * (along * height + down * (x + HALF * tilt));
+                x += 2.0 * HALF * tilt;
+            }
+            below += torque / hinge;
+            tilts[i] = below;
+        }
+    }
+    tilts
+}
+
+/// Checks that stacks in worlds from `make` slide by less than `limit` and end at
+/// their static lean.
+fn stand_on_a_slope(make: impl Fn(RigidScene) -> RigidWorld, rates: &[f64], limit: f64) {
     let mut wrong = Vec::new();
-    for (count, degrees) in [(5, 5.0), (8, 3.0), (2, 20.0)] {
-        for rate in [60.0, 120.0] {
-            let creep = creep_on_a_slope(count, degrees, rate);
-            println!("{count} cubes on {degrees} degrees at {rate} Hz: {creep:e} m in 3 s");
-            if !(creep < 1e-9) {
-                wrong.push((count, degrees, rate, creep));
+    for (count, degrees, seconds) in [(2, 20.0, 4.0), (5, 5.0, 10.0), (8, 3.0, 30.0)] {
+        for &rate in rates {
+            let (slide, tilts) = stack_on_a_slope(&make, [degrees, rate, seconds], count);
+            let lean = static_lean(count, degrees);
+            let off = tilts
+                .iter()
+                .zip(&lean)
+                .map(|(a, b)| (a.abs() / b - 1.0).abs())
+                .fold(0.0, f64::max);
+            println!(
+                "{count} cubes on {degrees} degrees at {rate} Hz: slide {slide:e} m, top tilt {:e}, static {:e}, worst {off:e}",
+                tilts[count - 1],
+                lean[count - 1]
+            );
+            if !(slide < limit && off < 0.02) {
+                wrong.push((count, degrees, rate, slide, off));
             }
         }
     }
@@ -404,4 +458,28 @@ fn a_box_placed_touching_sinks_into_its_support_without_a_hop() {
         assert!(highest <= 0.0, "hopped to {highest} m");
         assert!((heights.last().unwrap() + rest).abs() < 1e-3 * rest);
     }
+}
+
+#[test]
+fn stacks_below_the_friction_angle_stand_on_a_slope() {
+    stand_on_a_slope(world, &[60.0, 120.0], 1e-6);
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires real GPU"]
+fn stacks_below_the_friction_angle_stand_on_a_slope_on_the_card() {
+    let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
+    let make = |scene| {
+        RigidWorld::from_scene_gpu_with_contact_capacity(
+            scene,
+            engine.clone(),
+            molla_solvers::rigid_world::GpuContactCapacity {
+                pairs: 16,
+                contacts_per_island: 128,
+            },
+        )
+        .unwrap()
+    };
+    stand_on_a_slope(make, &[60.0], 1e-5);
 }

@@ -160,6 +160,23 @@ sideways at 60 Hz by 0.055 mm in 4 s, and one of eight by 3.3 mm. With it,
 both stay within 1e-9 m. On the GPU, `publish_rows` in
 `shaders/impact_episodes.wgsl` marks such rows as loaded.
 
+### Lean and height limit of a stack
+
+Contacts are springs, so a stack on a slope leans until they carry its
+overhang. Each face acts as a hinge of stiffness `K = 4 k h²`, for four corner
+points of stiffness `k` on a cube with half edge `h`. The lean sways and dies
+out; it is not creep. Five 10 kg cubes of 0.4 m on 5 degrees come to rest with
+the top cube tilted by 0.36 degrees, as the statics of the hinges give.
+
+A column on such hinges falls over by itself above a height of about
+
+`N = (7.84 K / (2 m g h))^(1/3)` cubes of mass `m`,
+
+the height at which a column buckles under its own weight. With the default
+stiffness this gives 14.7 for these cubes: on a slope of 0.01 degrees, 14 of
+them stand and 15 fall over. Doubling the contact stiffness raises the limit by
+26 %.
+
 ## Stalled impacts
 
 When the velocity response or the position projection of an impact does not
