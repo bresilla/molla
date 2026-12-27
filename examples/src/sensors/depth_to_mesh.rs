@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     about: "A depth camera circles a stone snail; its noisy images are fused into a mesh.",
     look_for: "the camera spirals around the snail on the left while the mesh on the right grows out of its depth images; the first views are rough and incomplete, and more views fill the holes and average the noise away, so the colour turns from red to teal.",
     view: View::Orbit {
-        start: camera([0.0, 0.95, 0.0], 5.4, 0.35, 0.42),
+        start: camera([0.0, 1.1, 0.0], 5.4, 0.35, 0.42),
         rate: 0.05,
     },
     seconds: 15.0,
@@ -404,7 +404,7 @@ impl Scanner {
 
     fn sheet(&self) -> Panel {
         let ink = Color32::from_rgb(196, 206, 222);
-        let mut sheet = Sheet::default();
+        let mut sheet = Sheet::default().with_letters(20.0);
         let yaw = 0.35 + 0.05 * self.time;
         let view = camera([0.0, PLINTH + 0.31, 0.0], 3.1, yaw, 0.42);
         let mut image = CloudImage::new(FULL.0, 600, &view, 2.1);
@@ -417,12 +417,6 @@ impl Scanner {
         }
         sheet.image(Area(0, 0, FULL.0, 600), (FULL.0, 600), &image.finish(8.0));
         sheet.text(10, 10, "teal: on the true surface    red: 6 mm off", ink);
-        sheet.text(
-            10,
-            34,
-            format!("{} triangles", self.fused.triangles.len()),
-            ink,
-        );
 
         // Latest range image
         let pose = camera_pose(self.time);
@@ -431,15 +425,15 @@ impl Scanner {
             .depth
             .iter()
             .map(|&d| match d < 3.2 {
-                true => panel::turbo(0.92 - 0.8 * ((d - near) / 1.4).clamp(0.0, 1.0)),
-                false => panel::EMPTY,
+                true => panel::nearness((d - near) / 1.4),
+                false => Color32::from_rgb(214, 214, 212),
             })
             .collect();
         let area = Area(0, 640, 418, 314);
         sheet.image(area, (IMAGE.0 as usize, IMAGE.1 as usize), &ranges);
         sheet.outline(area, Color32::from_rgb(52, 62, 78));
         let title = format!("depth image {} from {:.1} m", self.images, pose.position.y);
-        sheet.text(0, 612, title, ink);
+        sheet.text(0, 608, title, ink);
 
         // Error and coverage over time
         let area = Area(500, 640, 398, 284);
@@ -454,8 +448,8 @@ impl Scanner {
         sheet.curve(area, &map, covered, 2.5, palette::TEAL);
         let rms = self.history.iter().map(|m| (m.time, 1000.0 * m.rms));
         sheet.curve(area, &map, rms, 2.5, palette::CORAL);
-        sheet.text(500, 612, "rms error (mm)", palette::CORAL);
-        sheet.text(680, 612, "covered (top = 100 %)", palette::TEAL);
+        sheet.text(500, 608, "error (mm)", palette::CORAL);
+        sheet.text(650, 608, "covered (top = 100 %)", palette::TEAL);
         sheet.into_panel("surface fused from every depth image so far")
     }
 }
@@ -510,10 +504,9 @@ impl Scene for Scanner {
         }
         canvas.panel(self.sheet());
         if let Some(m) = self.history.last() {
-            canvas.text(format!("depth images     {:6}", self.images));
-            canvas.text(format!("noise per image  {:6.1} mm", 1000.0 * NOISE));
-            canvas.text(format!("fused rms error  {:6.2} mm", 1000.0 * m.rms));
-            canvas.text(format!("surface covered  {:6.1} %", 100.0 * m.covered));
+            canvas.text(format!("depth images           {:4}", self.images));
+            canvas.text(format!("noise of one image     {:4.1} mm", 1000.0 * NOISE));
+            canvas.text(format!("error of the surface   {:4.1} mm", 1000.0 * m.rms));
         }
     }
 

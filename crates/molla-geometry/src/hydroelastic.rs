@@ -948,6 +948,9 @@ mod gpu {
     /// Anchor output: centroid, anchor and force-summary rows, one
     /// `vec4<f32>` each.
     const ANCHOR_OUT_BYTES: u64 = 3 * 16;
+    /// Workgroup memory of `reduce_to_anchor`: four 256-entry `vec3<f32>` arrays and
+    /// two 256-entry scalar arrays.
+    const ANCHOR_WORKGROUP_BYTES: u32 = (4 * 16 + 2 * 4) * 256;
 
     /// One hydroelastic-contact GPU dispatch. Owns the persistent
     /// per-sample output buffers (contact normal + pressure + area)
@@ -970,7 +973,12 @@ mod gpu {
     }
 
     impl HydroelasticKernel {
-        pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, sample_count: u32) -> Self {
+        pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, sample_count: u32) -> Result<Self> {
+            molla_core::require_workgroup_storage(
+                "hydroelastic anchor reduction",
+                ANCHOR_WORKGROUP_BYTES,
+                device.limits().max_compute_workgroup_storage_size,
+            )?;
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("molla::hydroelastic"),
                 source: wgpu::ShaderSource::Wgsl(
@@ -1113,7 +1121,7 @@ mod gpu {
             contact_friction_mu
                 .upload(queue)
                 .expect("hydroelastic: contact_friction_mu upload");
-            Self {
+            Ok(Self {
                 pipeline,
                 layout,
                 anchor_pipeline,
@@ -1125,7 +1133,7 @@ mod gpu {
                 contact_normal_force,
                 contact_friction_mu,
                 sample_count,
-            }
+            })
         }
 
         pub fn sample_count(&self) -> u32 {

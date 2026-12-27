@@ -1,4 +1,4 @@
-use super::{compared, grid_start};
+use super::grid_start;
 use crate::harness::follow::passing;
 use crate::harness::prelude::*;
 use molla_compute::Engine;
@@ -30,7 +30,7 @@ const IMAGE: (u32, u32) = (912, 452);
 /// Picture size the least number of textured pixels is counted for.
 const COUNTED: f64 = 224.0 * 140.0;
 const RANGE: f32 = 40.0;
-const AMBIENT: Vec3 = Vec3::new(0.3, 0.3, 0.32);
+const AMBIENT: Vec3 = Vec3::new(0.36, 0.36, 0.38);
 const GROUND: Vec3 = Vec3::new(0.78, 0.76, 0.72);
 const LAMP_ORBIT: (f64, f64, f64) = (2.1, 1.6, 8.0);
 const FRONT_EYE: Vec3 = Vec3::new(0.0, 3.0, 4.8);
@@ -75,8 +75,8 @@ fn lamp_at(t: f64) -> Vec3 {
 
 fn lights(t: f64) -> CameraLights {
     let mut list = [
-        CameraLight::directional(Vec3::new(-0.5, -0.8, -0.3), Vec3::new(0.8, 0.8, 0.75)),
-        CameraLight::point(lamp_at(t), Vec3::new(1.0, 0.8, 0.55) * 3.0),
+        CameraLight::directional(Vec3::new(-0.5, -0.8, -0.3), Vec3::new(0.7, 0.7, 0.66)),
+        CameraLight::point(lamp_at(t), Vec3::new(1.0, 0.8, 0.55) * 1.3),
     ];
     for light in &mut list {
         light.cast_shadows = true;
@@ -101,7 +101,7 @@ fn textures() -> Result<Vec<Texture>> {
     let checker: Vec<[u8; 4]> = (0..64)
         .map(|k| match (k % 8 + k / 8) % 2 {
             0 => [214, 206, 190, 255],
-            _ => [70, 84, 104, 255],
+            _ => [150, 160, 176, 255],
         })
         .collect();
     let planks: Vec<[u8; 4]> = (0..256u32)
@@ -109,9 +109,9 @@ fn textures() -> Result<Vec<Texture>> {
             let (x, y) = (k % 16, k / 16);
             let grain = ((x * 7 + y * 3) % 5 * 6) as u8;
             match (x == 0 || x == 15 || y == 0 || y == 15, y % 5 == 0) {
-                (true, _) => [92, 60, 34, 255],
-                (false, true) => [124, 84, 50, 255],
-                _ => [176 + grain, 128 + grain, 76, 255],
+                (true, _) => [150, 108, 70, 255],
+                (false, true) => [178, 132, 88, 255],
+                _ => [212 + grain, 172 + grain, 122, 255],
             }
         })
         .collect();
@@ -501,8 +501,7 @@ impl Scene for Textured {
         for p in &self.panels {
             canvas.panel(p.clone());
         }
-        canvas.text("sun from above and a circling lamp (amber)");
-        canvas.text(compared(self.reference_pixels, self.reference_misses));
+        canvas.text("amber: circling lamp");
     }
 
     fn sample(&self) -> Result<Sample> {

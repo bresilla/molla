@@ -4,6 +4,8 @@
 //! - [`tire`]: the [`TireModel`] interface with the Magic Formula 6.1 and the
 //!   analytic brush model, relaxation-length transient slip, rolling
 //!   resistance, and the wheel-ground force element [`wheel_ground_wrench`].
+//! - [`engine_model`]: the engine of a driveline, a torque curve or cylinders
+//!   simulated from their combustion (feature `combustion`).
 //! - [`driveline`]: engine torque curve, automatic clutch, gearbox, open,
 //!   locked and limited-slip differentials, ABS and Ackermann geometry.
 //! - [`real_tire`]: the patch brush, whose contact patch follows from
@@ -12,6 +14,7 @@
 //! - [`soil`]: Bekker-Wong soil and the loading state of one soil column.
 
 pub mod driveline;
+pub mod engine_model;
 pub mod real_tire;
 pub mod soil;
 pub mod soil_state;
@@ -23,6 +26,7 @@ pub use driveline::{
     Abs, Clutch, Coupling, DiffNode, Differential, Driveline, DrivelineState, Engine, Gear, Gearbox,
     Hydrostatic, Output, Pto, PtoDrive, TorqueConverter, TorqueCurve, WheelShaft, ackermann,
 };
+pub use engine_model::{CrankDrive, EngineModel, EngineRun};
 pub use soil_state::{
     SoilMaterialId, SoilParticleId, SoilRegionId, SoilRegionRequest, SoilResidencyLimits,
     SoilResidencyPlan, SoilStateError, SoilTileClaims, SoilTileCoord, SoilTileLayout,

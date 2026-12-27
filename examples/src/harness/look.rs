@@ -164,6 +164,8 @@ pub struct Canvas {
     pub focus: Option<Vec3>,
     /// Number of what `focus` belongs to: a new one passes the camera over to it smoothly.
     pub subject: u32,
+    /// The camera stays exactly with `focus` instead of following it smoothly.
+    pub locked: bool,
     /// Camera for this frame in place of the scene view.
     pub camera: Option<Camera>,
     /// Width of a tile group (m), the same in every frame, in place of the one chosen from
@@ -180,6 +182,31 @@ pub struct Canvas {
     pub grain_heroes: Vec<Range<usize>>,
     /// Sets of value lines the panel keeps room for, whatever `hud` holds.
     pub reserved: Vec<Vec<String>>,
+    /// Which of how many averaged moments of its video frame this is.
+    pub moment: Moment,
+    /// Weight of the last video frame in this one.
+    pub afterglow: f64,
+    /// Values and panels of an earlier moment are shown.
+    pub repeats: bool,
+}
+
+/// Place of a drawn moment among those averaged to one video frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moment {
+    pub index: usize,
+    pub count: usize,
+}
+
+impl Default for Moment {
+    fn default() -> Self {
+        Self { index: 0, count: 1 }
+    }
+}
+
+impl Moment {
+    pub fn last(&self) -> bool {
+        self.index + 1 >= self.count
+    }
 }
 
 impl Canvas {
@@ -223,6 +250,13 @@ impl Canvas {
         self.panels.push(panel);
     }
 
+    /// [`Self::panel`] that is only made when this picture shows a new one.
+    pub fn panel_with(&mut self, make: impl FnOnce() -> Panel) {
+        if !self.repeats {
+            self.panel(make());
+        }
+    }
+
     /// Field-by-field copy of the frame.
     pub fn duplicate(&self) -> Self {
         Self {
@@ -240,6 +274,7 @@ impl Canvas {
             panels: self.panels.clone(),
             focus: self.focus,
             subject: self.subject,
+            locked: self.locked,
             camera: self.camera,
             tile: self.tile,
             relief: self.relief,
@@ -249,6 +284,9 @@ impl Canvas {
             grain_notes: self.grain_notes.clone(),
             grain_heroes: self.grain_heroes.clone(),
             reserved: self.reserved.clone(),
+            moment: self.moment,
+            afterglow: self.afterglow,
+            repeats: self.repeats,
         }
     }
 
@@ -522,11 +560,12 @@ const ACRONYMS: [(&str, &str); 20] = [
 ];
 
 /// Titles in plain words of scenes whose names do not say what is shown.
-const TITLES: [(&str, &str); 106] = [
+const TITLES: [(&str, &str); 118] = [
     ("ag_spray", "Orchard spraying"),
     ("arm_fleet", "Ten thousand robot arms"),
     ("arm_ik", "Arm tracing a figure eight"),
     ("arm_swarm", "Twelve arms practise"),
+    ("asteroid_bounce", "Bouncing on an asteroid"),
     ("bale_loader", "Stacking straw bales"),
     ("big_tree_storm", "Big tree in a storm"),
     ("boat_waves", "Boat in waves"),
@@ -543,6 +582,7 @@ const TITLES: [(&str, &str); 106] = [
     ("car_converter", "Automatic gearbox"),
     ("cargo_bridge_gpu", "Cargo bridge on the GPU"),
     ("cartpole", "Cart and pole"),
+    ("cardan_shafts", "Shaft with two joints"),
     ("chain_stairs", "Chain down the stairs"),
     ("cloth_snap", "Cloth stopping fast patches"),
     ("cloth_swing", "Two swinging ribbons"),
@@ -551,14 +591,21 @@ const TITLES: [(&str, &str); 106] = [
     ("convex_pile", "Pile of odd shapes"),
     ("cord_fringe", "A fringe of 90 cords"),
     ("dam_break_boxes", "Dam break with crates"),
+    ("debris_net", "Net for space junk"),
     ("depth_to_mesh", "From depth images to a 3D surface"),
+    ("diesel_pto", "Diesel engine under load"),
     ("diff_split_mu", "One side on ice"),
     ("domino_run", "Domino spiral"),
     ("drone_orchard", "Drone over an orchard"),
     ("drone_payload", "Drone with a swinging load"),
+    ("engine_cycle", "Inside a petrol engine"),
+    ("engine_layouts", "Six engines, one speed"),
+    ("engine_rotary", "Inside a rotary engine"),
     ("flags", "Three flags in a gusting breeze"),
+    ("flyball_governor", "Governor that keeps the speed"),
     ("force_torque_wrist", "A robot that feels how hard it wipes"),
     ("four_bar", "Four-bar linkage"),
+    ("fuel_to_wheels", "From fuel to wheels"),
     ("grain_trailer", "Filling a trailer level"),
     ("gripper_pick", "Gripper that holds by friction"),
     ("gyro_tops", "Spinning tops"),
@@ -590,6 +637,7 @@ const TITLES: [(&str, &str); 106] = [
     ("sand_castle", "Dry and damp castles"),
     ("sand_collapse", "Falling column"),
     ("sand_collapse_gate", "Lifting gate"),
+    ("sand_drift", "Car sliding sideways in sand"),
     ("sand_excavator", "Digger bucket in sand"),
     ("sand_field", "Car on sand"),
     ("sand_footprint", "Shoe print"),
@@ -604,6 +652,7 @@ const TITLES: [(&str, &str); 106] = [
     ("sand_stamp", "Stamp in dry and damp sand"),
     ("sand_wheel_braked", "Braked wheel in sand"),
     ("sand_wheel_heavy", "Heavy wheel in sand"),
+    ("satellite_catch", "Catching a satellite"),
     ("sensor_field", "A rover watches soft things move"),
     ("sensor_rover", "A rover watches falling objects"),
     ("sensor_wall", "One moment in six pictures"),
@@ -612,6 +661,7 @@ const TITLES: [(&str, &str); 106] = [
     ("slosh_tank", "Sloshing tanks"),
     ("soft_drop", "Soft cubes"),
     ("soft_field_ruts", "Tracks in soft sand"),
+    ("solar_array", "Unfolding solar wings"),
     ("sonar_seabed", "Mapping the seabed with sound"),
     ("sonar_survey", "Underwater robot with sonar"),
     ("suspension_course", "Bumpy course and a jump"),

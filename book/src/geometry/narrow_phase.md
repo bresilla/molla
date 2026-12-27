@@ -171,6 +171,127 @@ random box and hull pairs in both shape orders, and
 `face_separated_box_pairs_reach_their_exact_depth_on_device` checks it on
 the GPU.
 
+When an edge pair is the separating axis, the clipped face points are
+not the deepest: the deepest point is where the two edges cross, which
+is the GJK/EPA witness. Clipping counts as exact only when the reference
+face separates the pair as well as the witness normal does, within
+`FACE_TIE` of the smaller shape. Otherwise the witness joins the clipped
+points whenever it is deeper. Before this rule, a clipped point within
+the look-ahead `max_dist` was enough to leave the witness out, so an
+edge-edge overlap could be reported as a speculative gap. In
+`collision_pour` (seed 104), two hulls overlapping by 5.84 mm were
+reported 8.3 mm apart. `overlapping_hulls_of_the_pour_report_their_exact_depth`
+keeps that pose.
+`shallow_polytope_overlaps_report_their_exact_depth` pushes 2000 random
+box and hull pairs 0.01 to 10 mm into each other along random directions.
+It runs both shape orders with a 2 cm look-ahead and checks that the
+deepest point is the exact separating-axis depth.
+`shallow_box_pairs_reach_their_exact_depth_on_device` checks the same on
+the GPU for boxes. On the apart poses, the same test checks that every
+GJK `Disjoint` carries a proof: the support along the final direction,
+`v·w/|v|`, is positive and matches the reported distance to 1e-9 of the
+shape size.
+`crossing_box_ridges_turning_toward_parallel_keep_their_loaded_contacts`
+turns one box ridge across another in 0.05° steps. It checks that no
+point carrying a fifth of the depth enters or leaves the manifold or
+changes its contact id between steps.
+
+`separating_axis` moves the witness normal onto a supporting face when
+that face separates the pair as well as the separation bound (below),
+within `FACE_TIE` (1e-3) of the smaller shape. A face that is up to that
+margin deeper than the separating axis therefore still gives the normal,
+and a box lying nearly flat keeps its face and four points from step to
+step. When the points clipped along that face reach deeper than the
+bound, they are raised together until the deepest one sits at the bound
+(`lift_points`, and `lift_contacts` in WGSL).
+Points that are not that deep are left alone. This happens when the
+incident shape's deepest point lies outside the reference face, so the
+clipping never reaches it. Before this change the manifold reported the
+face's depth instead, up to 0.4 mm too deep on 40 cm boxes, and the
+depth jumped by that much where the rule changed from the face to the
+separating axis. With a tie of 1e-9 and no lift, the normal switched
+between the two faces of a stack, and
+`stacked_crates_keep_one_face_across_tiny_tilts` failed.
+`a_box_lying_on_a_box_keeps_its_face_through_tiny_tilts` and its device
+twin tilt a 40 cm box on another by 0 to 1e-3 rad about five axes. In
+every pose and both orders, the manifold must keep four points on a face
+normal, and that normal may turn no further than the tilt between
+neighbouring poses.
+`the_deepest_point_holds_where_the_face_rule_changes_sides` and its
+device twin turn a 120 cm plank about its low edge, which rests 5 cm
+deep on a 40 cm post. The turn passes through the tilt where the normal
+leaves the post's face for the plank's. Between neighbouring tilts, the
+deepest separation may change only as far as the turn moves the plank.
+Without the lift it jumps by the tie, 0.4 mm.
+
+The separation bound comes from separating-axis theory. Along any unit
+axis, the overlap of the two shapes' projections is at least the
+penetration depth, so the separation measured along an axis can only be
+too deep, never too shallow. `separating_axis` measures the witness
+normal, the two supporting faces along it (A's along the normal, B's
+against it), and the axis of every edge pair of those two faces. The
+bound is the largest of these separations. An edge pair counts only when
+its own edges lie on the shapes' supports along its axis, within the
+tie. Otherwise a ridge parallel to the touching one gives the same axis
+at the wrong place. On two crossed box ridges, the face that a contact
+starts from holds both the touching ridge and a side ridge 14 cm away,
+and without this condition the contact landed on the side ridge.
+`edge_contacts_take_the_touching_ridges_over_parallel_ones` and its
+device twin require every loaded point to lie within √2 times the depth
+of both touching ridges, the farthest the overlap of the two ridge wedges
+reaches, and the CPU test also requires both edges to lie on the shapes'
+supports.
+A cheap test on the two faces' own vertices skips most pairs before the
+support of the whole shape is taken. A pair is skipped when its edges
+are not extreme within their faces, which the support condition would
+reject anyway. It is also skipped when the gap between its edges, which
+the separation cannot exceed, does not beat the face or the witness.
+Neither skip changes the result.
+The axis of an edge pair is the cross product of the edges. Its part
+along the edges' mean direction is removed, which cancels the rounding
+along the edges in f32. When the sine between the edges is below
+`EDGE_CROSS_FLOOR` (1e-5), the axis is the offset between the edges'
+closest points, without its part along the first edge. Faces with more
+than `FEATURE_EDGES` (8) edges keep the 8 that reach farthest along the
+normal.
+
+When an edge pair beats both the face and the witness by more than the
+tie, it gives an edge contact (`edge_points`, and `edge_contacts` in
+WGSL). The contact has a point where the two edges cross, at the bound.
+At each end of the edges' overlap there is one more point: the vertex of
+whichever edge ends there, with its real gap to the other shape along
+the axis. On the CPU that gap is a ray entry through the other shape's
+face planes, and on the GPU a slab test on the box. Choosing the vertex
+by where the overlap ends makes the contact the same in both shape
+orders.
+Without the bound, the device could keep a face normal far deeper than
+the separating axis. On slot 42 of the shallow-box test, the device
+normal was a box face 38.96 mm deep, while the separating axis, an edge
+pair, was 5.85 mm.
+The device EPA can stop before it converges. A box pair then starts from
+whichever is shallowest: the centre direction, a face normal or one of
+the nine edge-pair axes (`box_start` in WGSL). Other pairs start from the
+centre direction.
+`equal_boxes_stacked_in_line_are_held_level_on_both_backends` stacks equal
+boxes whose sides lie in one plane, turned by up to 1e-3 rad. Rounding
+can leave the CPU and the device with different corners there. Every point
+must still have the stack's depth and normal, and the points must reach
+as far around the upper box's centre as the shared face does.
+`near_parallel_box_ridges_reach_the_separating_axis_depth` and its device
+twin cross 10 m box ridges at 0 to 0.1 rad, 1 mm deep and shallower. In
+both orders, and from the GJK/EPA contact, the centre direction and the
+best face, the deepest point must be the exact separating-axis depth to
+0.02 mm.
+`crossing_box_ridges_push_alike_in_both_orders` checks that both orders
+reach the same depth. Wherever an edge contact is taken, it also checks
+that both orders push and turn the boxes alike, and that every point
+lies on both boxes.
+`deep_crossing_box_ridges_load_the_whole_overlap` checks that the end
+points carry the wedge depth across the whole overlap.
+`a_box_lying_beside_a_ridge_crossing_is_not_held_level` puts a 1 m box
+20 cm beside the crossing. Its loaded points must all lie on one side of
+its centre, so the box can tip.
+
 `reduce_points` then cuts the manifold to four points. It treats depths
 within a thousandth of the patch spread (the largest distance of a
 contact from the patch centroid) as tied. Among tied points it keeps the

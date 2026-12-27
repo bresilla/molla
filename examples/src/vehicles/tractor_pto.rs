@@ -95,10 +95,13 @@ fn build() -> Result<Box<dyn Scene>> {
 /// driving the load `CUT w` on its drum, by bisection.
 fn balance(line: &Driveline) -> f64 {
     let gain = 1.0 / (1.0 / PTO.stiffness + PTO.ratio * PTO.ratio * PTO.efficiency / CUT);
-    let (mut lo, mut hi) = (line.engine.idle, line.engine.redline);
+    let Some(engine) = line.engine.curve() else {
+        return f64::NAN;
+    };
+    let (mut lo, mut hi) = (engine.idle, engine.redline);
     for _ in 0..200 {
         let mid = 0.5 * (lo + hi);
-        if line.engine.torque(mid, 1.0) > gain * mid {
+        if engine.torque(mid, 1.0) > gain * mid {
             lo = mid;
         } else {
             hi = mid;

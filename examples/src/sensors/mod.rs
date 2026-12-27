@@ -1,5 +1,6 @@
 //! Sensors: IMU, force, camera, LiDAR, radar, ultrasonic and sonar on live state.
 
+mod backdrop;
 pub mod camera_annotations;
 pub mod camera_exposure;
 pub mod camera_lights;
@@ -48,15 +49,6 @@ fn grid_start(n: usize, stride: u32) -> (u32, u32) {
     (5 * n % stride, 5 * (n + n / stride) % stride)
 }
 
-/// Line on how the pixels of a camera compare with those of a second calculation.
-fn compared(pixels: usize, misses: usize) -> String {
-    let result = match misses {
-        0 => format!("all {} pixels agree", grouped(pixels)),
-        _ => format!("{} of {} pixels differ", grouped(misses), grouped(pixels)),
-    };
-    format!("compared with a second calculation: {result}")
-}
-
 pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&sensor_arm::SPEC),
     Entry::Scene(&sensor_rover::SPEC),
@@ -90,11 +82,5 @@ mod tests {
         let starts: std::collections::HashSet<_> = (0..144).map(|n| grid_start(n, 12)).collect();
         assert_eq!(starts.len(), 144);
         assert!(starts.iter().all(|&(x, y)| x < 12 && y < 12));
-    }
-
-    #[test]
-    fn the_comparison_line_says_all_only_without_a_miss() {
-        assert!(compared(41_160, 0).ends_with("all 41,160 pixels agree"));
-        assert!(compared(1_041_160, 1).ends_with(": 1 of 1,041,160 pixels differ"));
     }
 }

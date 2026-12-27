@@ -577,6 +577,7 @@ fn gpu_native_prediction_recompiles_when_substep_changes() {
         .device()
         .is_none_or(|d| !d.features().contains(wgpu::Features::SHADER_F64))
     {
+        eprintln!("skipping: the adapter lacks SHADER_F64");
         return;
     }
     let mut scene = RigidScene::new().unwrap();

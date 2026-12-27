@@ -114,7 +114,11 @@ impl Operator {
         let dt = time - self.time;
         self.time = time;
         if let Some(focus) = canvas.focus {
-            camera.target = self.follow.step(canvas.subject, focus, LAG, dt);
+            camera.target = if canvas.locked {
+                focus
+            } else {
+                self.follow.step(canvas.subject, focus, LAG, dt)
+            };
         }
         camera
     }

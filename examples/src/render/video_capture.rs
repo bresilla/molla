@@ -1,4 +1,6 @@
+use super::exposure::Exposure;
 use eframe::{egui, egui_wgpu, wgpu};
+use std::cell::RefCell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -216,6 +218,9 @@ pub struct Capture {
     readback: [wgpu::Buffer; 2],
     pending: Option<Pending>,
     movie: Option<Movie>,
+    exposure: Exposure,
+    /// The last picture handed to the card.
+    latest: Option<wgpu::SubmissionIndex>,
     pub frames: u64,
 }
 
@@ -277,8 +282,9 @@ impl Capture {
         };
         let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let format = state.target_format;
-        let target = texture(1, format, 1, attachment | wgpu::TextureUsages::COPY_SRC);
         let sampled = attachment | wgpu::TextureUsages::TEXTURE_BINDING;
+        let target = texture(1, format, 1, sampled | wgpu::TextureUsages::COPY_SRC);
+        let exposure = Exposure::new(&state.device, target.size(), format);
         let resolved = texture(large, format, 1, sampled).create_view(&Default::default());
         let downsample = Downsample::new(&state.device, &resolved, format);
         let msaa = texture(large, format, 4, attachment).create_view(&Default::default());
@@ -305,11 +311,26 @@ impl Capture {
             readback,
             pending: None,
             movie: None,
+            exposure,
+            latest: None,
             frames: 0,
         })
     }
 
+    /// Render a video frame of a single picture.
     pub fn frame(&mut self, draw: impl FnMut(&mut egui::Ui), still: Option<&Path>) -> Result<()> {
+        self.expose(draw, still, Some(0.0), &Default::default())
+    }
+
+    /// Render one picture; all pictures up to one with `last` are averaged to one video frame,
+    /// in which the frame before keeps that weight, but not in the `sharp` areas that `draw` notes.
+    pub fn expose(
+        &mut self,
+        draw: impl FnMut(&mut egui::Ui),
+        still: Option<&Path>,
+        last: Option<f64>,
+        sharp: &RefCell<Vec<egui::Rect>>,
+    ) -> Result<()> {
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -366,7 +387,26 @@ impl Capture {
         }
         let target = self.target.create_view(&Default::default());
         self.downsample.draw(&mut commands, &target);
+        buffers.push(commands.finish());
+        let submission = queue.submit(buffers);
+        for id in &output.textures_delta.free {
+            renderer.free_texture(id);
+        }
+        drop(renderer);
+        self.exposure
+            .expose(device, queue, &target, last, &sharp.borrow());
+        // One picture is drawn while the next one is made, not more.
+        if let Some(before) = self.latest.replace(submission) {
+            device.poll(wgpu::PollType::Wait {
+                submission_index: Some(before),
+                timeout: Some(std::time::Duration::from_secs(30)),
+            })?;
+        }
+        if last.is_none() {
+            return Ok(());
+        }
         let buffer = (self.frames % 2) as usize;
+        let mut commands = device.create_command_encoder(&Default::default());
         commands.copy_texture_to_buffer(
             self.target.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -379,18 +419,13 @@ impl Capture {
             },
             self.target.size(),
         );
-        buffers.push(commands.finish());
-        let submission = queue.submit(buffers);
+        let submission = queue.submit([commands.finish()]);
         let (tx, mapped) = std::sync::mpsc::sync_channel(1);
         self.readback[buffer]
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |r| {
                 let _ = tx.send(r);
             });
-        for id in &output.textures_delta.free {
-            renderer.free_texture(id);
-        }
-        drop(renderer);
         let previous = self.pending.replace(Pending {
             buffer,
             submission,
@@ -450,6 +485,46 @@ mod tests {
     fn fixed_1080p_rows_satisfy_wgpu_copy_alignment() {
         assert_eq!((WIDTH, HEIGHT, FPS), (1920, 1080, 30));
         assert_eq!((WIDTH * 4) % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0);
+    }
+
+    #[test]
+    fn exposure_averages_light_and_keeps_single_pictures() {
+        let dir = std::env::temp_dir().join(format!("molla-exposure-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let still = |i: usize| dir.join(format!("{i}.png"));
+        let mut capture = Capture::stills().unwrap();
+        let text = egui::Rect::from_min_size(egui::pos2(200.0, 100.0), egui::vec2(30.0, 10.0));
+        // Grey values of the pictures of each frame and the weight of the frame before. Half of
+        // the light of white is the sRGB value 188, a quarter of it 137.
+        let frames: [(&[u8], f64, u8); 5] = [
+            (&[200], 0.0, 200),
+            (&[0, 255], 0.0, 188),
+            (&[0], 1.0, 137),
+            (&[255], 1.0, 188),
+            (&[255, 0, 0], 0.5, 197),
+        ];
+        for (i, (pictures, weight, _)) in frames.iter().enumerate() {
+            let sharp = RefCell::new(if i == 3 { vec![text] } else { Vec::new() });
+            for (k, grey) in pictures.iter().enumerate() {
+                let fill = |ui: &mut egui::Ui| {
+                    let all = ui.max_rect().expand(50.0);
+                    let painter = ui.ctx().layer_painter(egui::LayerId::background());
+                    painter.rect_filled(all, 0.0, egui::Color32::from_gray(*grey));
+                };
+                let last = (k + 1 == pictures.len()).then_some(*weight);
+                capture.expose(fill, Some(&still(i)), last, &sharp).unwrap();
+            }
+        }
+        capture.finish().unwrap();
+        for (i, (_, _, expected)) in frames.iter().enumerate() {
+            let image = image::open(still(i)).unwrap().to_rgba8();
+            assert_eq!(image.get_pixel(5, 5)[0], *expected, "frame {i}");
+            if i == 3 {
+                let white = image.pixels().filter(|p| p[0] == 255).count();
+                assert_eq!((white, image.get_pixel(205, 105)[0]), (300, 255));
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

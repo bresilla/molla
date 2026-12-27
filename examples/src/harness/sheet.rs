@@ -7,6 +7,9 @@ use eframe::egui::Color32;
 /// Pixel size at which a lone panel is shown 1:1 in the 1080p video.
 pub const FULL: (usize, usize) = (916, 954);
 
+/// Letter size of the text on a sheet that sets none (px).
+const LETTERS: f32 = 16.0;
+
 /// Curves of this width (px) and more are bands behind the lines of a plot.
 const BAND_WIDTH: f64 = 5.0;
 
@@ -27,6 +30,7 @@ pub struct Sheet {
     height: usize,
     pixels: Vec<Color32>,
     labels: Vec<Label>,
+    letters: f32,
 }
 
 impl Default for Sheet {
@@ -42,7 +46,25 @@ impl Sheet {
             height,
             pixels: vec![GROUND; width * height],
             labels: Vec::new(),
+            letters: LETTERS,
         }
+    }
+
+    /// The sheet with text of `letters` pixels from here on.
+    pub fn with_letters(mut self, letters: f32) -> Self {
+        self.letters = letters;
+        self
+    }
+
+    /// Area that `text` with its corner at `x`, `y` covers.
+    fn plate(&self, x: usize, y: usize, text: &str) -> Area {
+        let scale = self.letters / LETTERS;
+        Area(
+            x.saturating_sub(6),
+            y.saturating_sub(3),
+            12 + (10.0 * scale * text.chars().count() as f32) as usize,
+            6 + (20.0 * scale) as usize,
+        )
     }
 
     pub fn into_panel(self, title: impl Into<String>) -> Panel {
@@ -55,12 +77,13 @@ impl Sheet {
     /// Text over what the sheet shows there so far, in a tone of `colour` that is readable on it.
     pub fn text(&mut self, x: usize, y: usize, text: impl Into<String>, colour: Color32) {
         let text = text.into();
-        let below = self.average(plate(x, y, &text));
+        let below = self.average(self.plate(x, y, &text));
         self.labels.push(Label {
             x: x as f32,
             y: y as f32,
             text,
             colour: tone::readable(colour, below, tone::TEXT),
+            size: self.letters,
         });
     }
 
@@ -85,7 +108,7 @@ impl Sheet {
     /// Text on a dark plate, for use over an image.
     pub fn note(&mut self, x: usize, y: usize, text: impl Into<String>, colour: Color32) {
         let text = text.into();
-        self.fill(plate(x, y, &text), EMPTY);
+        self.fill(self.plate(x, y, &text), EMPTY);
         self.text(x, y, text, colour);
     }
 
@@ -166,7 +189,7 @@ impl Sheet {
             let y = map(xa, t).1;
             self.line(area, (x0 as f64, y), ((x0 + w) as f64, y), 1.0, GRID);
             let text = tick(t);
-            let left = x0.saturating_sub(8 + 9 * text.len());
+            let left = x0.saturating_sub(8 + (9.0 * self.letters / LETTERS) as usize * text.len());
             self.text(left, y.max(9.0) as usize - 9, text, INK);
         }
         self.outline(area, FRAME);
@@ -197,16 +220,6 @@ impl Sheet {
             last = Some(p);
         }
     }
-}
-
-/// Area that `text` with its corner at `x`, `y` covers.
-fn plate(x: usize, y: usize, text: &str) -> Area {
-    Area(
-        x.saturating_sub(6),
-        y.saturating_sub(3),
-        12 + 10 * text.chars().count(),
-        26,
-    )
 }
 
 /// Tick label without trailing zeros.
