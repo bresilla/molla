@@ -11,11 +11,16 @@
 
 mod flow;
 mod grid;
+mod particles;
 mod poisson;
 mod transport;
 
 pub use flow::{Diagnostics, GasBox, GasConfig};
 pub use grid::{Faces, Grid, Side};
+pub use particles::{
+    ConstantDrag, Drag, Gas, Heat, Oxidation, Particle, Particles, Slip, SphereDrag, Surface,
+    Uniform, burst_time,
+};
 pub use poisson::{Poisson, Solve};
 
 fn invalid(what: &str) -> molla_core::Error {
