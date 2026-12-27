@@ -86,11 +86,21 @@ impl Cell {
         }
     }
 
-    /// Cell of a car: a membrane of 10 µm, more platinum, hydrogen against the air.
+    /// Cell of a car: a thin membrane, an alloy of platinum in an ionomer that lets more oxygen
+    /// through, hydrogen against the air. Contact, activity and pores are fitted to the stack of
+    /// Takahashi et al.; the activity comes out sixteen times that of plain platinum.
     pub fn road(area: Real) -> Self {
+        let plain = Electrode::oxygen(93.5);
+        let alloy = Electrode {
+            exchange: 3.917e-3,
+            film: plain.film / 3.0,
+            ..plain
+        };
         Self {
             membrane: Membrane::thin(10e-6),
-            electrodes: [Electrode::hydrogen(50.0), Electrode::oxygen(187.0)],
+            electrodes: [Electrode::hydrogen(14.0), alloy],
+            film: 46.5,
+            contact: 3.354e-6,
             heat: 2.6e3,
             counter: true,
             ..Self::laboratory(area)

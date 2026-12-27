@@ -7,6 +7,10 @@ use molla_math::Real;
 
 /// Terms `a (100 K / T)^b (p / 1 MPa)^c` that the compressibility has above one: the density
 /// equation of Lemmon, Huber and Leachman, made for 220 to 1000 K and up to 70 MPa.
+#[allow(
+    clippy::approx_constant,
+    reason = "3.14 is one of the published exponents"
+)]
 const TERMS: [[Real; 3]; 9] = [
     [0.058_884_60, 1.325, 1.0],
     [-0.061_361_11, 1.87, 1.0],
