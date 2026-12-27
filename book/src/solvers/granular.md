@@ -41,6 +41,10 @@ where heaps, runouts and cuts should stand at `phi` and `c`. Poured heaps at
 | 33 | 31.3 | 28.8 | 28.6 |
 | 40 | 36.1 | 32.3 | 32.7 |
 
+The cone is fitted to `phi` in triaxial compression. Where the sand cannot move
+sideways, as ahead of a wide blade, it is stronger than that: at 33 deg it holds
+like Mohr-Coulomb sand of 37.5 deg.
+
 Each face of the domain box is a frictional wall or, with
 `GranularConfig::with_mirror`, a mirror plane: zero normal velocity both ways
 and a free tangent, so half a symmetric scene runs as the whole. Grid nodes
@@ -49,6 +53,12 @@ start on `domain_min`, so a mirror there always holds nodes; a mirror on a
 any other span with an error naming the nearest valid ones. Particles are
 clamped to the domain box, so a mirror plane off the nodes would put the
 grid's symmetry plane and the particles' plane apart.
+
+A mirror plane is exact only for a symmetric bed. Grains placed with a small
+random offset press a little differently on two mirrors that face each other, and
+the mirrors take up the difference: in a small test block this put 0.36 % of the
+grains' momentum into the bed. Every scene with a mirror plane and grains placed
+at random has it.
 
 ## Stepping
 
@@ -76,6 +86,37 @@ them only at the nodes inside it, and a grain past its middle is let out on
 the far side. `thin_colliders()` lists the colliders and bodies under
 `HOLDING_CELLS` cells with their thickness in cells, and `set_colliders` and
 `add_body` warn about each of them once.
+
+The hold of these nodes is also softer than it should be. A 12 cm pile of dry sand
+on a plate four cells thick, friction 0.5, swings with a period of 0.036 s; a column
+held at its foot takes four times its height over the speed of sound, 0.028 s.
+
+### Thin blades
+
+`Collider::with_thin(true)` lets a box of any thickness part the sand: a plate, a
+share, the wall of a trailer. Each grain near it remembers which face it is on.
+Grid nodes on the other side get nothing from the grain. When it gathers its
+velocity they are replaced by its own motion and stress, stopped once at the face
+with Coulomb friction, and what that takes from the grain goes to the blade as
+force and torque. A grain that still ends up past its face is moved back onto it
+without a change of speed. The method follows the compatible particle in cell
+transfer of Hu et al. (2018), [47] in the acknowledgements, and changes nothing
+where no blade is near.
+
+On the reference solver, at 20 mm cells and a blade 8 mm thick:
+
+| check | result |
+|---|---|
+| weight of a resting pile on the plate | within 1 % |
+| friction force over normal force, plate dragged at a coefficient of 0.3 | within 5 % |
+| grains that pass a blade pushed at 6 m/s | none |
+| force from the sand on one face when the other is loaded too | within 1 % |
+| lowest grains above the face, against a plate four cells thick, at four positions in the grid | within 0.025 cells |
+| period of a resting pile's swing | 0.0266 s against 0.0280 s for a held column |
+
+A smooth plate at rest is the test that shows a faulty contact. With a friction of
+0.5 the grains stood still wherever they were and every force was right, while on a
+smooth plate they gathered against the face.
 
 Two bodies of sand that move towards each other stop about one cell apart,
 because both already share the grid nodes between them. The gap stays open as a
