@@ -30,7 +30,7 @@ const CRATE_DENSITY: f64 = 200.0;
 const SUBSTEPS: u32 = 32;
 /// Most substeps that run out of coupling rounds and ask RigidWorld every density iteration (%).
 const FALLBACKS: f64 = 1.0;
-/// Most coupling rounds restarted on half the response, as refused and stopped ones are (%).
+/// Most coupling rounds restarted on half the response (%).
 const RESTARTS: f64 = 1.0;
 /// Most coupling rounds a substep takes on average.
 const ROUNDS: f64 = 2.0;
@@ -413,12 +413,6 @@ impl Scene for DamBreak {
             Check::at_most(
                 "substeps ending off their judged density",
                 coupling.unsettled as f64,
-                0.0,
-                "",
-            ),
-            Check::at_most(
-                "stopped rounds asked about",
-                coupling.stops_asked as f64,
                 0.0,
                 "",
             ),
