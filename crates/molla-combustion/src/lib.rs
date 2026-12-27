@@ -2,6 +2,7 @@
 //!
 //! - [`gas`]: air, fuel vapour and burnt gas with temperature-dependent heat
 //!   capacities and dissociation, and the contents of one gas volume.
+//! - [`molecule`]: enthalpy and Gibbs energy of single molecules.
 //! - [`flow`]: compressible flow through an orifice, poppet valves and ports.
 //! - [`duct`]: waves of gas in a pipe.
 //! - [`burn`]: Wiebe burning from a spark, and injection, ignition delay and
@@ -27,7 +28,7 @@ pub mod flow;
 pub mod gas;
 pub mod layouts;
 pub mod mechanism;
-mod molecule;
+pub mod molecule;
 pub mod presets;
 pub mod wall;
 
@@ -42,4 +43,5 @@ pub use gas::{Contents, Gas, Species};
 pub use mechanism::{
     BigEnd, CrankCylinder, Crankshaft, Linkage, Mechanism, MovingMasses, Rotary, Shake, Slider,
 };
+pub use molecule::Molecule;
 pub use wall::{Friction, HeatTransfer, Wall};
