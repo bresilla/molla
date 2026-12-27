@@ -919,6 +919,32 @@ an elastic half-space (Boussinesq 1885, Flamant 1892). The packed grains, their
 stress on waking, the held border and the rules for rest are Molla's own. It is
 an independent Rust implementation; no source code or figures were copied.
 
+### [48] Explicit bonded cells, green wood and wind on trees
+
+- D. O. Potyondy and P. A. Cundall, *A bonded-particle model for rock*,
+  International Journal of Rock Mechanics and Mining Sciences 41, 2004:
+  cells joined by bonds with their own strength, stepped explicitly.
+- P. A. Cundall and O. D. L. Strack, *A discrete numerical model for granular
+  assemblies*, Géotechnique 29, 1979: contact springs with sliding friction.
+- Forest Products Laboratory, *Wood Handbook*, FPL-GTR-282, 2021: stiffness
+  and strength of green American beech.
+- S. Vollsinger, S. J. Mitchell, K. E. Byrne, M. D. Novak and M. Rudnicki,
+  *Wind tunnel measurements of crown streamlining and drag relationships for
+  several hardwood species*, Canadian Journal of Forest Research 35, 2005:
+  drag coefficient of 0.15 to 0.22 at 20 m/s.
+  DOI: <https://doi.org/10.1139/x05-051>
+- J. C. Jenkins, D. C. Chojnacky, L. S. Heath and R. A. Birdsey,
+  *National-scale biomass estimators for United States tree species*, Forest
+  Science 49, 2003: mass above ground and of the leaves of a beech.
+- T. Jackson and others, *An architectural understanding of natural sway
+  frequencies in trees*, Journal of the Royal Society Interface 16, 2019:
+  measured sway of free-standing broadleaf trees and their leaf mass.
+  DOI: <https://doi.org/10.1098/rsif.2019.0116>
+- E. Virot, A. Ponomarenko, É. Dehandschoewercker, D. Quéré and C. Clanet,
+  *Critical wind speed at which trees break*, Physical Review E 93, 023001,
+  2016: breakage near 42 m/s, whatever the size of the tree.
+  DOI: <https://doi.org/10.1103/PhysRevE.93.023001>
+
 ## Citation and attribution notes
 
 Suggested short attribution:

@@ -576,13 +576,14 @@ const ACRONYMS: [(&str, &str); 20] = [
 ];
 
 /// Titles in plain words of scenes whose names do not say what is shown.
-const TITLES: [(&str, &str); 122] = [
+const TITLES: [(&str, &str); 125] = [
     ("ag_spray", "Orchard spraying"),
     ("arm_fleet", "Ten thousand robot arms"),
     ("arm_ik", "Arm tracing a figure eight"),
     ("arm_swarm", "Twelve arms practise"),
     ("asteroid_bounce", "Bouncing on an asteroid"),
     ("bale_loader", "Stacking straw bales"),
+    ("big_tree_storm", "Big tree in a storm"),
     ("boat_waves", "Boat in waves"),
     ("brick_wall", "Wrecking ball and loose bricks"),
     ("brick_wall_gpu", "Brick wall on the GPU"),
@@ -693,7 +694,9 @@ const TITLES: [(&str, &str); 122] = [
     ("tractor_hst", "Tractor driven by oil"),
     ("tractor_plough", "Tractor ploughs up a hill"),
     ("tractor_pto", "Tractor with a mower"),
+    ("tree_felling", "Felling a big tree"),
     ("truck_trailer", "Truck with a trailer"),
+    ("trunk_snap", "Trunk that splinters"),
     ("ultrasonic_barn", "Ultrasonic sensors in a barn"),
     ("vbd_cable", "Swinging cable"),
     ("vehicle_terrain", "Buggy on rolling ground"),

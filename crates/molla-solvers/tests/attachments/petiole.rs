@@ -1,6 +1,6 @@
 use molla_math::Vec3;
 use molla_solvers::attachments::{
-    Anchor, Attachment, BladeFrame, Config, LeafBody, Particle, Petiole, step_cpu_blade,
+    Anchor, Attachment, BladeFrame, Config, LeafBody, Particle, Petiole, step_cpu_blade, step_cpu_hinged,
 };
 
 const MASS: f64 = 0.0001;
@@ -216,4 +216,61 @@ fn gpu_hinged_blades_match_cpu() {
         }
     }
     assert!(!actual[3].attached && actual[0].attached);
+}
+
+#[test]
+fn hinged_leaf_hangs_still_and_carries_its_weight() {
+    let (a, mut p, anchor) = case(1.0);
+    p.position = anchor.position + Vec3::X * 0.058;
+    for _ in 0..240 {
+        step_cpu_hinged(a, &mut p, anchor, rest(), config(Vec3::ZERO)).unwrap();
+    }
+    assert!(p.velocity.length() < 1e-9, "{:?}", p.velocity);
+    let weight = Vec3::Y * (MASS * 9.81);
+    assert!((p.force - weight).length() < 1e-6 * weight.length(), "{:?}", p.force);
+}
+
+#[test]
+fn hinged_leaf_swings_at_the_frequency_of_its_petiole() {
+    let (mut a, mut p, anchor) = case(1.0);
+    // Almost no air force and no damping of its own.
+    let petiole = a.petiole.as_mut().unwrap();
+    (petiole.sheltering, petiole.damping_ratio) = (1e-6, 0.0);
+    let tilt = 0.05_f64;
+    let direction = Vec3::new(tilt.cos(), tilt.sin(), 0.0);
+    let body = p.leaf.as_mut().unwrap();
+    body.frame.direction = direction;
+    body.frame.normal = Vec3::new(-tilt.sin(), tilt.cos(), 0.0);
+    p.position = anchor.position + direction * 0.058;
+    let short = Config {
+        dt: 1e-3,
+        ..config(Vec3::ZERO)
+    };
+    let mut crossings = Vec::new();
+    for step in 0..1000 {
+        let before = p.position.y - 1.0;
+        step_cpu_hinged(a, &mut p, anchor, rest(), short).unwrap();
+        let after = p.position.y - 1.0;
+        if before * after < 0.0 {
+            crossings.push(1e-3 * (step as f64 + before / (before - after)));
+        }
+    }
+    let half = (crossings[crossings.len() - 1] - crossings[0]) / (crossings.len() - 1) as f64;
+    assert!((0.5 / half / 4.5 - 1.0).abs() < 0.03, "{} Hz", 0.5 / half);
+}
+
+#[test]
+fn hinged_leaf_stays_on_a_shaken_twig_in_a_storm() {
+    let (a, mut p, mut anchor) = case(1e3);
+    let mut furthest: f64 = 0.0;
+    for step in 0..480 {
+        let phase = 40.0 * step as f64 * DT;
+        anchor.position = Vec3::Y * (1.0 + 0.02 * phase.sin());
+        anchor.velocity = Vec3::Y * (0.8 * phase.cos());
+        let wind = Vec3::new(20.0, -30.0, 10.0);
+        step_cpu_hinged(a, &mut p, anchor, rest(), config(wind)).unwrap();
+        let foot = p.position - p.leaf.unwrap().frame.direction * 0.05;
+        furthest = furthest.max((foot.distance(anchor.position) - 0.008).abs());
+    }
+    assert!(p.attached && furthest < 1e-9, "{furthest}");
 }

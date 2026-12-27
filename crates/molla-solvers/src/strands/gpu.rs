@@ -9,7 +9,10 @@ use molla_kernels::strands::{
 use molla_math::{Mat3, Quat, Vec3};
 use std::sync::Arc;
 
+mod explicit;
 mod rigid;
+
+pub use explicit::{ExplicitState, GpuExplicitStrands};
 
 fn v4(v: Vec3) -> [f32; 4] {
     [v.x as f32, v.y as f32, v.z as f32, 0.0]

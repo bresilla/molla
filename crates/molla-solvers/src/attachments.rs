@@ -138,6 +138,32 @@ pub fn step_cpu_blade(
     rest: BladeFrame,
     c: Config,
 ) -> Result<()> {
+    step_blade(a, p, anchor, rest, c, petiole::advance)
+}
+
+/// [`step_cpu_blade`] with a petiole that keeps its length: the blade turns about the anchor and stays
+/// on it however hard the wind pulls. `stiffness` and `damping` of the attachment do not matter.
+pub fn step_cpu_hinged(
+    a: Attachment,
+    p: &mut Particle,
+    anchor: Anchor,
+    rest: BladeFrame,
+    c: Config,
+) -> Result<()> {
+    step_blade(a, p, anchor, rest, c, petiole::swing)
+}
+
+type Advance =
+    fn(Attachment, Petiole, &mut Particle, (Vec3, Vec3), BladeFrame, Vec3, Config) -> petiole::Held;
+
+fn step_blade(
+    a: Attachment,
+    p: &mut Particle,
+    anchor: Anchor,
+    rest: BladeFrame,
+    c: Config,
+    advance: Advance,
+) -> Result<()> {
     validate(a, *p, anchor, c)?;
     LeafBody {
         frame: rest,
@@ -158,7 +184,7 @@ pub fn step_cpu_blade(
         return step_cpu(a, p, anchor, c);
     };
     let mut next = *p;
-    let held = petiole::advance(
+    let held = advance(
         a,
         petiole,
         &mut next,
