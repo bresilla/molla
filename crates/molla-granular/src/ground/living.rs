@@ -65,8 +65,11 @@ pub trait GrainHost {
     /// Motion per tile, tiles in order; `strip` is the width along each side
     /// that is measured on its own.
     fn activity(&mut self, owners: &Owners, strip: f32) -> Result<Vec<(TileKey, Activity)>>;
-    /// Removes the grains of `tiles`, which are in order, and returns them.
-    fn take(&mut self, owners: &Owners, tiles: &[TileKey]) -> Result<Vec<Grain>>;
+    /// Grains that move, those of frozen ground left out.
+    fn moving(&self) -> usize;
+    /// Removes the grains of `tiles`, which are in order, and returns those of
+    /// each. The solver alone says which tile a grain leaves with.
+    fn take(&mut self, owners: &Owners, tiles: &[TileKey]) -> Result<Vec<Vec<Grain>>>;
     /// Replaces the ground at rest around the grains and its frozen edge grains.
     fn set_border(&mut self, solid: HeldGround, edge: &[Grain]) -> Result<()>;
 }
@@ -172,6 +175,13 @@ pub struct Living {
     pending: BTreeSet<TileKey>,
     next_id: u32,
     counts: GroundCounts,
+    /// Grains the solver holds for the ground, and all grains of the tiles
+    /// that are no longer as given.
+    moving: usize,
+    taken: usize,
+    /// Bytes the last tile that found no room needs, and whether that was said.
+    short: Option<u64>,
+    told: bool,
 }
 
 /// Cells of frozen ground kept beside and under the grains: the reach of a grid node.
@@ -230,6 +240,10 @@ impl Living {
             pending: BTreeSet::new(),
             next_id: 0,
             counts: GroundCounts::default(),
+            moving: 0,
+            taken: 0,
+            short: None,
+            told: false,
         })
     }
 
@@ -357,8 +371,11 @@ impl Living {
         }
         self.next_id = next_id;
         self.counts.woken += woken.len() as u64;
+        self.moving += grains.len();
         for (key, tile) in woken {
-            self.store.take(key);
+            if self.store.take(key).is_none() {
+                self.taken += self.config.ground.grains_per_tile();
+            }
             self.awake.insert(key, tile);
         }
         self.update_border(host, &materials)
@@ -416,33 +433,48 @@ impl Living {
             .filter(|k| !near.contains(k) && settled(k) && around(**k).all(|n| settled(&n)))
             .copied()
             .collect();
-        if resting.is_empty() {
-            return Ok(());
+        let full = |more: u64| self.store.bytes() + more > self.store.limit();
+        if resting.is_empty() || self.short.is_some_and(full) {
+            return self.check_grains(host);
         }
         let materials = host.materials().to_vec();
-        let mut tiles: BTreeMap<TileKey, Vec<Grain>> =
-            resting.iter().map(|k| (*k, Vec::new())).collect();
-        for g in host.take(&owners, &resting)? {
-            if let Some(t) = tiles.get_mut(&owners.owner(g.position)) {
-                t.push(g);
+        let before = host.moving();
+        let taken = host.take(&owners, &resting)?;
+        let grains: usize = taken.iter().map(Vec::len).sum();
+        if taken.len() != resting.len() || before != host.moving() + grains {
+            return Err(Error::Build(format!(
+                "living ground: {} grains left the solver and {grains} came to rest",
+                before - host.moving().min(before)
+            )));
+        }
+        self.moving -= grains;
+        let mut tiles = resting.into_iter().zip(taken);
+        while let Some((key, grains)) = tiles.next() {
+            let stored = self.put_away(key, &grains, &materials);
+            if !matches!(stored, Ok(true)) {
+                let back: Vec<Grain> = grains
+                    .into_iter()
+                    .chain(tiles.flat_map(|(_, g)| g))
+                    .collect();
+                host.add(&back)?;
+                self.moving += back.len();
+                stored?;
+                break;
             }
         }
-        for (key, grains) in tiles {
-            self.put_away(host, key, grains, &materials)?;
-        }
+        self.check_grains(host)?;
         self.update_border(host, &materials)
     }
 
-    /// Stores one tile; if there is no room its grains go back to the solver.
+    /// Stores one tile. Without room for it nothing changes and the answer is no.
     fn put_away(
         &mut self,
-        host: &mut impl GrainHost,
         key: TileKey,
-        grains: Vec<Grain>,
+        grains: &[Grain],
         materials: &[GranularMaterial],
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let Some(tile) = self.awake.get(&key) else {
-            return Ok(());
+            return Ok(true);
         };
         let corner = self.corner(key);
         let local = shifted(grains.iter().copied(), [-corner[0], -corner[1]]);
@@ -453,24 +485,67 @@ impl Living {
             }
             Record::Kept(t) => t.grains().collect(),
         };
-        let kept = if self.is_untouched(&before, &local) {
-            self.counts.untouched += 1;
+        let same = self.is_untouched(&before, &local);
+        let kept = if same {
             match &tile.record {
-                Record::Given { .. } => None,
+                Record::Given { .. } => {
+                    self.taken -= before.len();
+                    None
+                }
                 Record::Kept(t) => Some(t.clone()),
             }
         } else {
-            self.counts.kept += 1;
             let side = self.config.ground.side() as f32;
             Some(KeptTile::new(&local, side, self.cells())?)
         };
-        if let Some(t) = kept
-            && let Err(e) = self.store.put(key, t)
-        {
-            host.add(&grains)?;
-            return Err(e);
+        if let Some(t) = kept {
+            if !self.has_room(t.bytes()) {
+                return Ok(false);
+            }
+            self.store.put(key, t)?;
         }
+        self.counts.untouched += u64::from(same);
+        self.counts.kept += u64::from(!same);
         self.awake.remove(&key);
+        Ok(true)
+    }
+
+    /// Whether a tile of `more` bytes fits the memory for ground at rest; says
+    /// so once when it does not.
+    fn has_room(&mut self, more: u64) -> bool {
+        let (used, limit) = (self.store.bytes(), self.store.limit());
+        if used + more <= limit {
+            self.short = None;
+            return true;
+        }
+        if !self.told {
+            self.told = true;
+            let mb = |b: u64| b as f64 * 1e-6;
+            eprintln!(
+                "molla: living ground: memory for ground at rest is full: {:.1} MB needed, {:.1} MB allowed by LivingConfig::memory_limit; ground that has moved stays grains and steps take longer",
+                mb(used + more),
+                mb(limit)
+            );
+        }
+        self.short = Some(more);
+        false
+    }
+
+    /// Whether ground stays grains because the memory for ground at rest is full.
+    pub fn is_full(&self) -> bool {
+        self.short.is_some()
+    }
+
+    /// An error when grains taken from the ground are neither in the solver nor
+    /// at rest.
+    fn check_grains(&self, host: &impl GrainHost) -> Result<()> {
+        let (held, resting) = (host.moving(), self.store.grains());
+        if held < self.moving || self.moving + resting != self.taken {
+            return Err(Error::Build(format!(
+                "living ground: of {} grains taken from the ground {} are held and {resting} rest; the solver has {held}",
+                self.taken, self.moving
+            )));
+        }
         Ok(())
     }
 

@@ -332,13 +332,21 @@ impl GrainHost for CpuGranular {
         Ok(tiles.into_iter().collect())
     }
 
-    fn take(&mut self, owners: &Owners, tiles: &[TileKey]) -> Result<Vec<Grain>> {
-        let (out, stay): (Vec<_>, Vec<_>) = self
-            .particles
-            .drain(..)
-            .partition(|p| tiles.binary_search(&owners.owner(p.x)).is_ok());
-        self.particles = stay;
-        Ok(out.iter().map(CpuParticle::grain).collect())
+    fn moving(&self) -> usize {
+        self.particles.len()
+    }
+
+    fn take(&mut self, owners: &Owners, tiles: &[TileKey]) -> Result<Vec<Vec<Grain>>> {
+        let mut out = vec![Vec::new(); tiles.len()];
+        self.particles
+            .retain(|p| match tiles.binary_search(&owners.owner(p.x)) {
+                Ok(i) => {
+                    out[i].push(p.grain());
+                    false
+                }
+                Err(_) => true,
+            });
+        Ok(out)
     }
 
     fn set_border(&mut self, solid: HeldGround, edge: &[Grain]) -> Result<()> {

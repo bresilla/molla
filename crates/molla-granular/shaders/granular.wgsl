@@ -1051,8 +1051,8 @@ fn cell_key(p: u32) -> u32 {
     return ((blk.z * blocks.y + blk.y) * blocks.x + blk.x) * 64u + local.x + 4u * local.y + 16u * local.z;
 }
 
-// sort keys that move the grains of leaving tiles and the frozen grains, in
-// this order, behind all others
+// sort keys that move the grains of leaving tiles, tile by tile, and then the
+// frozen grains behind all others; counts the grains of every leaving tile
 @compute @workgroup_size(WG)
 fn leaving_keys(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
     let p = thread_index(gid, nwg);
@@ -1065,11 +1065,16 @@ fn leaving_keys(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_work
     if is_frozen(p) {
         keys[p] = 0xfffffffeu;
         atomicAdd(&tiles[totals + 2u], 1u);
-    } else if tile_mark(owner_tile(ground_place(p))) == LEAVING {
-        keys[p] = 0xfffffffdu;
+        return;
+    }
+    let t = owner_tile(ground_place(p));
+    if tile_mark(t) == LEAVING {
+        let i = u32(t.y * n.x + t.x);
+        keys[p] = 0x80000000u + i;
+        atomicAdd(&tiles[TILE_WORDS * i], 1u);
         atomicAdd(&tiles[totals + 1u], 1u);
     } else {
-        keys[p] = cell_key(p);
+        keys[p] = cell_key(p) >> 1u;
     }
 }
 
