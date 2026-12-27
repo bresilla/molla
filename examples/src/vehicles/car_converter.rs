@@ -74,7 +74,7 @@ fn build() -> Result<Box<dyn Scene>> {
         coupling: Coupling::Converter(converter()),
         ..car_driveline()
     };
-    let engine = line.engine.clone();
+    let engine = line.engine.curve().ok_or("no torque curve")?.clone();
     car.vehicle = car
         .vehicle
         .clone()

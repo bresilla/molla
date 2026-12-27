@@ -8,6 +8,7 @@ pub mod double_pendulum;
 pub mod four_bar;
 pub mod gear_shift;
 pub mod gear_train;
+pub mod flyball_governor;
 pub mod gears;
 pub mod geneva_drive;
 pub mod gyro_tops;
@@ -15,8 +16,10 @@ pub mod long_chain;
 pub mod newtons_cradle;
 pub mod pendulum;
 pub mod pendulum_clock;
+pub mod planetary_modes;
 pub mod ragdoll_stairs;
 pub mod walking_linkage;
+pub mod worm_hoist;
 pub mod wrecking_ball;
 
 use crate::catalog::Entry;
@@ -34,8 +37,11 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&gear_train::SPEC),
     Entry::Scene(&differential::SPEC),
     Entry::Scene(&gear_shift::SPEC),
+    Entry::Scene(&planetary_modes::SPEC),
     Entry::Scene(&geneva_drive::SPEC),
+    Entry::Scene(&worm_hoist::SPEC),
     Entry::Scene(&pendulum_clock::SPEC),
+    Entry::Scene(&flyball_governor::SPEC),
     Entry::Scene(&wrecking_ball::SPEC),
     Entry::Scene(&ragdoll_stairs::SPEC),
     Entry::Scene(&walking_linkage::SPEC),

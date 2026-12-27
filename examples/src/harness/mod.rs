@@ -115,6 +115,21 @@ pub trait Scene {
     fn slowdown(&self) -> f64 {
         1.0
     }
+    /// Number of moments the next video frame averages, so that fast parts blur as in a real
+    /// film. The scene steps and draws once for each; panels and values stay those of the first.
+    fn moments(&self) -> usize {
+        1
+    }
+    /// Weight of the last video frame in the next one, from 0 to 1. It evens out light that
+    /// changes from frame to frame; panels and values then change only a few times a second.
+    fn afterglow(&self) -> f64 {
+        0.0
+    }
+    /// Sound of the film whose frames end at these simulated times, 48000 samples a second for
+    /// the left and the right ear.
+    fn sound(&self, _frames: &[f64]) -> Vec<[f32; 2]> {
+        Vec::new()
+    }
     /// Add the current state's geometry and HUD lines.
     fn draw(&self, canvas: &mut Canvas);
     /// Generic per-frame sample.

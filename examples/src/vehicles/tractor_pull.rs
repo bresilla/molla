@@ -3,8 +3,8 @@ use crate::harness::car::{self, Machine, MachineSpec, SkidMarks};
 use crate::harness::prelude::*;
 use molla_solvers::vehicle::VehicleInput;
 use molla_vehicle::{
-    BrushTire, Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, Output,
-    TireModel, TorqueCurve,
+    BrushTire, Clutch, Coupling, DiffNode, Differential, Driveline, Engine, EngineModel, Gear,
+    Gearbox, Output, TireModel, TorqueCurve,
 };
 use std::sync::Arc;
 
@@ -84,14 +84,14 @@ fn trailer_spec() -> MachineSpec {
 pub fn tractor_driveline() -> Driveline {
     let axle = |l, r| Output::Diff(Box::new(DiffNode::axle(Differential::Locked, l, r)));
     Driveline {
-        engine: Engine {
+        engine: EngineModel::Curve(Engine {
             curve: TorqueCurve::new(vec![[0.0, 400.0], [130.0, 800.0], [240.0, 650.0]])
                 .expect("torque curve"),
             inertia: 1.2,
             idle: 85.0,
             redline: 240.0,
             drag: 0.4,
-        },
+        }),
         coupling: Coupling::Clutch(Clutch {
             stiffness: 400.0,
             capacity: 1600.0,

@@ -385,20 +385,6 @@ impl Car {
         })
     }
 
-    /// Height of the lowest point of the belly (m).
-    pub fn belly(&self, world: &RigidWorld) -> f64 {
-        let p = self
-            .pose(world)
-            .compose(&Transform::from_translation(BELLY.0));
-        rigid::lowest(
-            &ColliderGeometry::Cuboid {
-                half_extents: BELLY.1,
-            },
-            p,
-        )
-        .unwrap_or(f64::NAN)
-    }
-
     /// Momentum of the whole car (N s).
     pub fn momentum(&self, world: &RigidWorld) -> Vec3 {
         let parts = self

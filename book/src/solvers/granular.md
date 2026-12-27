@@ -71,6 +71,12 @@ substep count. Colliders and bodies act on grid nodes; `body_load(id)` is the
 mean wrench the medium exerted on a body over the last step, with torque
 about the collider centre.
 
+Grains pass through a solid thinner than about four cells: the grid holds
+them only at the nodes inside it, and a grain past its middle is let out on
+the far side. `thin_colliders()` lists the colliders and bodies under
+`HOLDING_CELLS` cells with their thickness in cells, and `set_colliders` and
+`add_body` warn about each of them once.
+
 ## Sparse grid
 
 The grid stores only the 4x4x4 node blocks that particle stencils touch, so
