@@ -303,6 +303,15 @@ test-primitives-impact-identity:
 test-gpu:
 	@$(RUN_WITH) $(CARGO) test $(REL) -p $(P) --features $(GPU_FEATURES) --test $(T) -- --ignored $(A)
 
+# Every ignored test of the workspace, discovered from the test binaries, one process each;
+# results in target/ignored/results.tsv. Options in scripts/test-ignored.sh:
+#   make test-ignored                              # build, list and run all, resumable
+#   make test-ignored MODE=run BUDGET=840          # one slice of the remaining tests
+#   make test-ignored CRATES=molla-geometry TIMEOUTS='molla-solvers/airflow=1200'
+.PHONY: test-ignored
+test-ignored:
+	@CARGO='$(CARGO)' RUN_WITH='$(RUN_WITH)' RELEASE='$(RELEASE)' bash scripts/test-ignored.sh
+
 .PHONY: test-soil-gpu
 .PHONY: test-soil-sort test-soil-feedback
 
@@ -421,16 +430,6 @@ test-soil-native-geometry-runtime:
 test-soil-native-geometry-acceleration:
 	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu --release --lib paired_native_geometry_tractor_acceleration_cost --no-run'
 	@$(MAKE) test CARGO='timeout --kill-after=5s 90s $(RUN_WITH) cargo' APP_TARGET='-p molla-kernels --features gpu --release --lib paired_native_geometry_tractor_acceleration_cost -- --ignored --nocapture --test-threads=1'
-
-.PHONY: test-soil-rigorous-native-geometry-acceleration
-test-soil-rigorous-native-geometry-acceleration:
-	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu --release --lib paired_rigorous_native_geometry_tractor_acceleration_cost --no-run'
-	@$(MAKE) test CARGO='timeout --kill-after=5s 90s $(RUN_WITH) cargo' APP_TARGET='-p molla-kernels --features gpu --release --lib paired_rigorous_native_geometry_tractor_acceleration_cost -- --ignored --nocapture --test-threads=1'
-
-.PHONY: test-soil-switched-native-geometry-acceleration
-test-soil-switched-native-geometry-acceleration:
-	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu --release --lib paired_switched_native_geometry_tractor_acceleration_cost --no-run'
-	@$(MAKE) test CARGO='timeout --kill-after=5s 90s $(RUN_WITH) cargo' APP_TARGET='-p molla-kernels --features gpu --release --lib paired_switched_native_geometry_tractor_acceleration_cost -- --ignored --nocapture --test-threads=1'
 
 .PHONY: test-soil-acceleration-oracle
 test-soil-acceleration-oracle:
@@ -1367,6 +1366,7 @@ help:
 	@echo "  make run RUN_WITH=nixGL       # OpenGL wrapper instead of Vulkan"
 	@echo "  make run RUN_WITH=            # no wrapper (native run)"
 	@echo "  make test-gpu P=molla-geometry T=gjk_gpu A=--nocapture"
+	@echo "  make test-ignored MODE=run BUDGET=840    # resumable slice of every ignored test"
 	@echo "  make bench-sensors A=scene_queries_1024_rays/hierarchy.*warm"
 	@echo "  make bench-sensors SENSOR_BENCH=bench_sensor_lidar A=--test"
 	@echo
