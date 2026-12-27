@@ -1,10 +1,8 @@
 use super::diesel_pto::smooth;
-use super::field::{Field, Implement, Setup};
+use super::field::{Chart, Field, Implement, Setup, line, panel};
 use super::sound::{self, Track};
 use super::tractor_plough::{driveline, gas};
 use crate::harness::prelude::*;
-use crate::harness::sheet::{Area, Axes, Sheet};
-use crate::harness::tone;
 use molla_granular::{ColliderShape, SdfGrid};
 use molla_solvers::granular_coupling::GranularLink;
 use molla_vehicle::{Driveline, EngineRun, Pto, ShaftLine, ShaftStage, StageKind};
@@ -12,7 +10,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 
 pub const SPEC: Spec = Spec {
     name: "tractor_tiller_sand",
-    about: "A diesel tractor turns a rotary tiller over its power take-off, and the blades break up soil of grains.",
+    about: "A diesel tractor drives a rotary tiller over its power take-off.",
     look_for: "the shaft from the tractor, the gearbox and the chain turn the discs with the red blades; they cut the firm soil bite by bite and throw it back. Most of the engine's power goes over the shaft, not over the wheels.",
     view: View::Fixed(camera([0.0; 3], DISTANCE, YAW, PITCH)),
     seconds: 5.5,
@@ -27,6 +25,9 @@ pub const SPEC: Spec = Spec {
 const DISTANCE: f64 = 10.0;
 const YAW: f64 = -0.80;
 const PITCH: f64 = 0.38;
+/// Distance of the camera close to the chain, m, and when it begins to move there and arrives, s.
+const NEAR: f64 = 2.7;
+const MOVE: [f64; 2] = [2.0, 3.6];
 
 const DEPTH: f64 = 0.15;
 const RAISED: f64 = 0.12;
@@ -69,7 +70,7 @@ const BARS: [(&str, Color32); 5] = [
     ("tiller in the soil", palette::AMBER),
 ];
 
-fn line(bend: f64) -> std::result::Result<ShaftLine, &'static str> {
+fn shafts(bend: f64) -> std::result::Result<ShaftLine, &'static str> {
     let stage = |kind, efficiency, inertia, stiffness: f64, damping| ShaftStage {
         kind,
         efficiency,
@@ -146,7 +147,7 @@ fn depth(way: f64) -> f64 {
 
 fn gears() -> Result<Driveline> {
     let mut line = driveline()?;
-    line.gearbox.forward = vec![5.45 * 1.6 / SPEED * 1.02; 2];
+    line.gearbox.forward = vec![5.45 * 1.6 * 1.24 / SPEED; 2];
     line.pto = Some(POWER_TAKE_OFF);
     Ok(line)
 }
@@ -161,16 +162,20 @@ struct TractorTillerSand {
     line: ShaftLine,
     /// Work into and out of each stage, lost in its teeth or joint, and in its twist, J.
     stages: [[f64; 4]; 4],
-    /// Time, power of the shaft and of the wheels in kW, pull at the hitch in kN.
-    log: Vec<[f64; 4]>,
+    /// Time, power of the shaft and of the wheels in kW, pull at the hitch in kN, speed of the
+    /// rotor in rpm.
+    log: Vec<[f64; 5]>,
+    /// Time and torque in the shaft from the tractor, N m, in every step.
+    twist: Vec<[f64; 2]>,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
     let mut turning = None;
     let setup = Setup {
         driveline: gears()?,
+        ballast: 0.0,
         speed: SPEED,
-        topsoil: 0.06,
+        topsoil: 0.03,
         pto: 0.0,
     };
     let mut field = Field::new(setup, |world, sand, tractor, axle| {
@@ -216,7 +221,7 @@ fn build() -> Result<Box<dyn Scene>> {
     let (from, to) = shaft_ends(DEPTH);
     let run = to - from;
     let bend = (run.y / run.x).atan();
-    let line = line(bend)?;
+    let line = shafts(bend)?;
     let vehicle = field.tractor.vehicle.clone();
     field.tractor.vehicle = vehicle.with_pto_line(spin, line.clone())?;
     Ok(Box::new(TractorTillerSand {
@@ -228,6 +233,7 @@ fn build() -> Result<Box<dyn Scene>> {
         line,
         stages: [[0.0; 4]; 4],
         log: Vec::new(),
+        twist: Vec::new(),
     }))
 }
 
@@ -295,45 +301,36 @@ impl TractorTillerSand {
     }
 
     fn plots(&self) -> Panel {
-        let mut sheet = Sheet::default();
-        let area = Area(250, 50, 632, 250);
-        let axes = Axes {
-            x: (-20.0, 220.0),
-            y: (0.0, 1.0),
-            x_ticks: &[0.0, 50.0, 100.0, 150.0, 200.0],
-            y_ticks: &[],
-        };
-        sheet.text(24, 16, "power now, kW", tone::INK);
-        let map = sheet.axes(area, &axes);
-        for (i, ((name, colour), power)) in BARS.into_iter().zip(self.power).enumerate() {
-            let y = area.1 + 8 + 46 * i;
-            let to = |power: f64| map((1e-3 * power).clamp(-20.0, 220.0), 0.0).0 as usize;
-            let (start, end) = (to(power.min(0.0)), to(power.max(0.0)));
-            sheet.fill(Area(start, y, end - start, 32), colour);
-            sheet.text(24, y + 6, name, tone::INK);
-            let at = (end + 12).min(area.0 + area.2 - 80);
-            let words = format!("{:.0} kW", (1e-3 * power).round() + 0.0);
-            sheet.text(at, y + 6, words, tone::INK);
-        }
-        let axes = |low: f64, top: f64, ticks: &'static [f64]| Axes {
-            x: (0.0, SPEC.seconds),
-            y: (low, top),
-            x_ticks: &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
-            y_ticks: ticks,
-        };
-        let line = |k: usize| self.log.iter().map(move |p| (p[0], p[k]));
-        let area = Area(92, 420, 790, 190);
-        let map = sheet.axes(area, &axes(-10.0, 90.0, &[0.0, 30.0, 60.0]));
-        sheet.curve(area, &map, line(2), 4.0, palette::TEAL);
-        sheet.curve(area, &map, line(1), 4.0, palette::VIOLET);
-        let words = "power of the shaft and of the wheels, kW";
-        sheet.text(area.0, area.1 - 34, words, tone::INK);
-        let area = Area(92, 694, 790, 170);
-        let map = sheet.axes(area, &axes(-12.0, 12.0, &[-10.0, 0.0, 10.0]));
-        sheet.curve(area, &map, line(3), 4.0, palette::AMBER);
-        sheet.text(area.0, area.1 - 34, "pull of the tiller, kN", tone::INK);
-        sheet.text(740, 908, "seconds", tone::INK);
-        sheet.into_panel("Where the power goes")
+        let charts = vec![
+            Chart {
+                heading: "power over the shaft (violet) and the wheels, kW",
+                range: [-10.0, 90.0],
+                marks: &[0.0, 30.0, 60.0],
+                lines: vec![
+                    line(&self.log, 2, 4.0, palette::TEAL),
+                    line(&self.log, 1, 4.0, palette::VIOLET),
+                ],
+            },
+            Chart {
+                heading: "pull of the tiller, kN",
+                range: [-12.0, 12.0],
+                marks: &[-10.0, 0.0, 10.0],
+                lines: vec![line(&self.log, 3, 4.0, palette::AMBER)],
+            },
+            Chart {
+                heading: "torque in the shaft from the tractor, N m",
+                range: [-200.0, 1400.0],
+                marks: &[0.0, 500.0, 1000.0],
+                lines: vec![line(&self.twist, 1, 2.0, palette::VIOLET)],
+            },
+            Chart {
+                heading: "speed of the rotor, rpm",
+                range: [0.0, 280.0],
+                marks: &[0.0, 100.0, 200.0],
+                lines: vec![line(&self.log, 4, 4.0, palette::CORAL)],
+            },
+        ];
+        panel(&BARS, &self.power, charts, SPEC.seconds)
     }
 
     fn draw_wheel(canvas: &mut Canvas, hub: Transform, teeth: usize, colour: Color32) {
@@ -413,8 +410,8 @@ impl TractorTillerSand {
         let run = -chain[0] * TEETH[0] as f64 * PITCH_CHAIN / TAU;
         for i in 0..links {
             let ends = [0.12, 0.88].map(|k| hub(round.at(run + (i as f64 + k) * step)));
-            let colour = [palette::VIOLET, palette::IVORY][usize::from(i % 4 == 0)];
-            canvas.cylinder(ends[0], ends[1], 0.011, colour);
+            let colour = [palette::ROSE, palette::IVORY][usize::from(i % 4 == 0)];
+            canvas.cylinder(ends[0], ends[1], 0.013, colour);
         }
         let block = |canvas: &mut Canvas, at: Vec3, half: Vec3, colour| {
             canvas.cuboid(Transform::new(hub(at), frame.rotation), half, colour);
@@ -445,10 +442,13 @@ impl Scene for TractorTillerSand {
         self.field.pto = ((self.field.time - 0.05) / 0.6).clamp(0.0, 1.0);
         let shaft = &mut self.shaft;
         let stages = &mut self.stages;
+        let (twist, mut time) = (&mut self.twist, self.field.time);
         self.field.advance(dt, depth, |vehicle, _, h, _| {
             let Some(line) = vehicle.pto_line() else {
                 return;
             };
+            time += h;
+            twist.push([time, line[0].torque[1]]);
             let end = line[line.len() - 1];
             shaft[0] += h * line[0].torque[0] * line[0].speed[0];
             shaft[1] += h * end.torque[1] * end.speed[1];
@@ -479,11 +479,12 @@ impl Scene for TractorTillerSand {
             1e-3 * self.power[2],
             1e-3 * self.power[3],
             -1e-3 * field.loads[4].x,
+            turning,
         ]);
         if self.log.len().is_multiple_of(12) {
-            let ruts = field.ruts().map(|r| 100.0 * r[0]);
+            let sunk = field.sunk()?.map(|d| 100.0 * d);
             println!(
-                "t {:.2} speed {:.2} engine {:.0} rotor {:.0} rpm slip {:.3} depth {:.3} | kW shaft {:.1} soil {:.1} wheels {:.1} | tiller {:.1} {:.1} kN | ruts cm {:.1} {:.1}",
+                "t {:.2} speed {:.2} engine {:.0} rotor {:.0} rpm slip {:.3} depth {:.3} | kW shaft {:.1} soil {:.1} wheels {:.1} | tiller {:.1} {:.1} kN | treads cm {:.1} {:.1}",
                 field.time,
                 field.speed(),
                 field.engine_speed() * 60.0 / TAU,
@@ -495,8 +496,8 @@ impl Scene for TractorTillerSand {
                 1e-3 * self.power[3],
                 -1e-3 * field.loads[4].x,
                 1e-3 * field.loads[4].y,
-                ruts[0],
-                ruts[1],
+                sunk[2],
+                sunk[3],
             );
         }
         Ok(())
@@ -508,10 +509,14 @@ impl Scene for TractorTillerSand {
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::VEHICLE);
-        canvas.focus = Some(Vec3::new(self.field.axle() - 1.1, 0.95, 0.0));
+        let near = smooth((self.field.time - MOVE[0]) / (MOVE[1] - MOVE[0]));
+        let far = Vec3::new(self.field.axle() - 1.0, 0.85, 0.0);
+        let chain = Vec3::new(self.field.axle() - 1.42, self.field.level + 0.30, 0.60);
+        canvas.focus = Some(far.lerp(chain, near));
         canvas.locked = true;
         canvas.side = Some(0.36);
-        canvas.camera = Some(camera([0.0; 3], DISTANCE, YAW, PITCH));
+        let distance = DISTANCE * (NEAR / DISTANCE).powf(near);
+        canvas.camera = Some(camera([0.0; 3], distance, YAW, PITCH));
         let eye = Vec3::new(
             YAW.sin() * PITCH.cos(),
             PITCH.sin(),

@@ -1,10 +1,8 @@
 use super::diesel_pto::smooth;
-use super::field::{Field, HALF, Implement, LENGTH, Setup};
+use super::field::{Chart, Field, HALF, Implement, LENGTH, Setup, line, panel};
 use super::sound::{self, Track};
 use super::tractor_plough::{driveline, gas, train};
 use crate::harness::prelude::*;
-use crate::harness::sheet::{Area, Axes, Sheet};
-use crate::harness::tone;
 use crate::vehicles::car_slalom::gear_name;
 use molla_granular::{ColliderShape, SdfGrid};
 use molla_solvers::granular_coupling::GranularLink;
@@ -25,7 +23,7 @@ pub const SPEC: Spec = Spec {
     build,
 };
 
-const DISTANCE: f64 = 13.0;
+const DISTANCE: f64 = 11.5;
 const YAW: f64 = -0.72;
 const PITCH: f64 = 0.34;
 
@@ -34,13 +32,10 @@ fn set(name: &str, usual: f64) -> f64 {
     given.and_then(|v| v.parse().ok()).unwrap_or(usual)
 }
 
-fn deep() -> f64 {
+fn depth_set() -> f64 {
     set("PLOUGH_DEPTH", 0.19)
 }
 
-fn shares() -> &'static [Vec3] {
-    &SHARES[..set("PLOUGH_SHARES", 2.0) as usize]
-}
 /// Way of the tractor before the plough goes down, and over which it does, m.
 const DOWN: [f64; 2] = [1.6, 1.0];
 const RAISED: f64 = 0.10;
@@ -55,41 +50,47 @@ const SHARES: [Vec3; 2] = [Vec3::new(0.80, -0.62, 0.0), Vec3::new(-0.20, -0.62, 
 /// the board and length of the plate along the uncut soil, m.
 const WIDTH: f64 = 0.35;
 const HIGH: f64 = 0.42;
-const SWEEP: f64 = 0.9;
+const SWEEP: f64 = 1.4;
 const PLATE: f64 = 0.12;
 const LONG: f64 = 0.85;
+/// How much steeper the board stands for each metre across.
+const TWIST: f64 = 2.2;
 /// Rise of the underside for each metre behind the edge.
 const RELIEF: f64 = 0.12;
 
-const BARS: [(&str, Color32); 5] = [
+const BARS: [(&str, Color32); 6] = [
     ("in the fuel", palette::CORAL),
     ("at the crankshaft", palette::LIME),
     ("at the wheels", palette::TEAL),
     ("plough in the soil", palette::AMBER),
     ("tyres in the soil", palette::ROSE),
+    ("tractor speeding up", palette::VIOLET),
 ];
 
-/// How far the board leans back at height `y`, and how wide it is there.
-fn back(y: f64) -> f64 {
-    y - 1.1 * y * y
+/// How far the board leans back at height `y`: it lifts the soil at its front edge and hangs over
+/// it further across, which turns the slice.
+fn back(y: f64, z: f64) -> f64 {
+    (1.0 - TWIST * z.clamp(0.0, 0.6)) * y - 1.1 * y * y
 }
 
+/// How far the board reaches across at height `y`.
 fn wing(y: f64) -> f64 {
-    WIDTH + 0.5 * (y - 0.1).max(0.0)
+    WIDTH + 0.8 * (y - 0.05).clamp(0.0, 0.3)
 }
 
 /// Distance along the way of travel that makes the board [`PLATE`] thick at height `y`.
-fn stretch(y: f64) -> f64 {
-    let steep = 1.0 - 2.2 * y;
-    (1.0 + SWEEP * SWEEP + steep * steep).sqrt()
+fn stretch(y: f64, z: f64) -> f64 {
+    let steep = 1.0 - TWIST * z.clamp(0.0, 0.6) - 2.2 * y;
+    let swept = SWEEP - TWIST * y;
+    (1.0 + swept * swept + steep * steep).sqrt()
 }
 
 /// Distance to a share whose tip is the origin: the board and the plate behind it.
 fn share(p: Vec3) -> f64 {
     let y = p.y.clamp(0.0, HIGH);
-    let face = (p.x + SWEEP * p.z.max(0.0) + back(y)) / stretch(y);
+    let face = (p.x + SWEEP * p.z.max(0.0) + back(y, p.z)) / stretch(y, p.z);
     let under = -RELIEF * (p.x + SWEEP * p.z.max(0.0)) - p.y;
-    let slab = [under, p.y - HIGH, -p.z, (p.z - wing(p.y)) / 1.118];
+    let slab = [under, p.y - HIGH, -p.z, (p.z - wing(p.y)) / 1.28];
     let slab = slab.into_iter().fold(f64::MIN, f64::max);
     let board = slab.max(face).max(-face - PLATE);
     let plate = slab
@@ -101,27 +102,29 @@ fn share(p: Vec3) -> f64 {
 
 /// Depth of the shares after the tractor has gone `way`, m.
 fn depth(way: f64) -> f64 {
-    (deep() + RAISED) * smooth(((way - DOWN[0]) / DOWN[1]).clamp(0.0, 1.0)) - RAISED
+    (depth_set() + RAISED) * smooth(((way - DOWN[0]) / DOWN[1]).clamp(0.0, 1.0)) - RAISED
 }
 
 /// Draught of the plough by ASABE D497 in medium soil, N.
 fn standard(depth: f64, speed: f64) -> f64 {
     let kmh = 3.6 * speed;
-    let wide = WIDTH * shares().len() as f64;
+    let wide = WIDTH * SHARES.len() as f64;
     0.70 * (652.0 + 5.1 * kmh * kmh) * wide * 100.0 * depth.max(0.0)
 }
 
 struct TractorPloughSand {
     field: Field,
     sound: Track,
-    power: [f64; 5],
-    /// Time, pull of the plough and that of the standard in kN, engine speed in rpm.
-    log: Vec<[f64; 4]>,
+    power: [f64; 6],
+    /// Time, pull of the plough and that of the standard in kN, engine speed in rpm, slip in % and
+    /// depth in cm.
+    log: Vec<[f64; 6]>,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
     let setup = Setup {
         driveline: driveline()?,
+        ballast: 2000.0,
         speed: 1.6,
         topsoil: 0.12,
         pto: 0.0,
@@ -139,8 +142,8 @@ fn build() -> Result<Box<dyn Scene>> {
             axle + HITCH + up,
             Vec3::Y,
         )?;
-        let low = [-LONG as f32 - 0.09, -0.09, -0.09];
-        let grid = SdfGrid::from_fn(low, [0.09, HIGH as f32 + 0.09, 0.62], 0.015, |p| {
+        let low = [-1.2, -0.09, -0.09];
+        let grid = SdfGrid::from_fn(low, [0.09, HIGH as f32 + 0.09, 0.71], 0.015, |p| {
             share(Vec3::from_array(p.to_array().map(f64::from))) as f32
         });
         let sdf = sand.world.add_sdf(grid)?;
@@ -152,7 +155,7 @@ fn build() -> Result<Box<dyn Scene>> {
         Ok(Implement {
             body,
             lift,
-            links: shares().iter().map(link).collect(),
+            links: SHARES.iter().map(link).collect(),
             parts: Vec::new(),
             foot: Vec3::new(0.0, SHARES[0].y, 0.0),
             raised: RAISED,
@@ -161,66 +164,64 @@ fn build() -> Result<Box<dyn Scene>> {
     Ok(Box::new(TractorPloughSand {
         field,
         sound: Track::default(),
-        power: [0.0; 5],
+        power: [0.0; 6],
         log: Vec::new(),
     }))
 }
 
 impl TractorPloughSand {
-    fn stations(&self) -> Result<[f64; 5]> {
+    fn stations(&self) -> Result<[f64; 6]> {
         let fuel = gas(&self.field.tractor)?.tally.fuel - self.field.begun.fuel;
         let p = self.field.passed;
-        Ok([fuel, p.crank, p.wheels, p.tool, p.tread])
+        Ok([
+            fuel,
+            p.crank,
+            p.wheels,
+            p.tool,
+            p.tread,
+            self.field.energy()?,
+        ])
     }
 
     /// Stretch of the furrow that the last share has left behind at full depth.
     fn done(&self) -> [f64; 2] {
         let axle = self.field.axle();
-        let end = axle + PLOUGH.x + shares()[shares().len() - 1].x - LONG - 0.1;
-        let begin = 1.2 + DOWN[0] + DOWN[1] + PLOUGH.x + shares()[shares().len() - 1].x + 0.1;
+        let end = axle + PLOUGH.x + SHARES[SHARES.len() - 1].x - LONG - 0.1;
+        let begin = 1.2 + DOWN[0] + DOWN[1] + PLOUGH.x + SHARES[SHARES.len() - 1].x + 0.1;
         [begin.max(end - 1.0), end]
     }
 
     fn plots(&self) -> Panel {
-        let mut sheet = Sheet::default();
-        let area = Area(250, 50, 632, 250);
-        let axes = Axes {
-            x: (-20.0, 220.0),
-            y: (0.0, 1.0),
-            x_ticks: &[0.0, 50.0, 100.0, 150.0, 200.0],
-            y_ticks: &[],
-        };
-        sheet.text(24, 16, "power now, kW", tone::INK);
-        let map = sheet.axes(area, &axes);
-        for (i, ((name, colour), power)) in BARS.into_iter().zip(self.power).enumerate() {
-            let y = area.1 + 8 + 46 * i;
-            let to = |power: f64| map((1e-3 * power).clamp(-20.0, 220.0), 0.0).0 as usize;
-            let (start, end) = (to(power.min(0.0)), to(power.max(0.0)));
-            sheet.fill(Area(start, y, end - start, 32), colour);
-            sheet.text(24, y + 6, name, tone::INK);
-            let at = (end + 12).min(area.0 + area.2 - 80);
-            let words = format!("{:.0} kW", (1e-3 * power).round() + 0.0);
-            sheet.text(at, y + 6, words, tone::INK);
-        }
-        let axes = |top: f64, ticks: &'static [f64]| Axes {
-            x: (0.0, SPEC.seconds),
-            y: (0.0, top),
-            x_ticks: &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
-            y_ticks: ticks,
-        };
-        let area = Area(92, 420, 790, 190);
-        let map = sheet.axes(area, &axes(40.0, &[0.0, 10.0, 20.0, 30.0]));
-        let line = |k: usize| self.log.iter().map(move |p| (p[0], p[k]));
-        sheet.curve(area, &map, line(2), 3.0, palette::GRAPHITE);
-        sheet.curve(area, &map, line(1), 4.0, palette::AMBER);
-        sheet.text(area.0, area.1 - 34, "pull of the plough, kN", tone::INK);
-        sheet.text(area.0 + 400, area.1 - 34, "grey: ASABE standard", tone::INK);
-        let area = Area(92, 694, 790, 170);
-        let map = sheet.axes(area, &axes(2600.0, &[0.0, 1000.0, 2000.0]));
-        sheet.curve(area, &map, line(3), 4.0, palette::LIME);
-        sheet.text(area.0, area.1 - 34, "engine speed, rpm", tone::INK);
-        sheet.text(740, 908, "seconds", tone::INK);
-        sheet.into_panel("Where the power goes")
+        let charts = vec![
+            Chart {
+                heading: "pull of the plough, kN (grey: ASABE standard)",
+                range: [0.0, 25.0],
+                marks: &[0.0, 10.0, 20.0],
+                lines: vec![
+                    line(&self.log, 2, 3.0, palette::GRAPHITE),
+                    line(&self.log, 1, 4.0, palette::AMBER),
+                ],
+            },
+            Chart {
+                heading: "slip of the rear wheels, %",
+                range: [0.0, 70.0],
+                marks: &[0.0, 20.0, 40.0, 60.0],
+                lines: vec![line(&self.log, 4, 4.0, palette::ROSE)],
+            },
+            Chart {
+                heading: "depth of the plough, cm",
+                range: [0.0, 32.0],
+                marks: &[0.0, 10.0, 20.0, 30.0],
+                lines: vec![line(&self.log, 5, 4.0, palette::CORAL)],
+            },
+            Chart {
+                heading: "engine speed, rpm",
+                range: [0.0, 2600.0],
+                marks: &[0.0, 1000.0, 2000.0],
+                lines: vec![line(&self.log, 3, 4.0, palette::LIME)],
+            },
+        ];
+        panel(&BARS, &self.power, charts, SPEC.seconds)
     }
 
     fn draw_share(canvas: &mut Canvas, pose: &Transform) {
@@ -228,8 +229,8 @@ impl TractorPloughSand {
         let at = |j: usize, k: usize, rear: bool| {
             let y = HIGH * j as f64 / rows as f64;
             let z = wing(y) * k as f64 / columns as f64;
-            let thick = if rear { PLATE * stretch(y) } else { 0.0 };
-            let far = back(y) + thick;
+            let thick = if rear { PLATE * stretch(y, z) } else { 0.0 };
+            let far = back(y, z) + thick;
             let y = if rear { y.max(RELIEF * far) } else { y };
             pose.transform_point(Vec3::new(-SWEEP * z - far, y, z))
         };
@@ -309,7 +310,7 @@ impl TractorPloughSand {
             0.07,
             palette::AMBER,
         );
-        for &tip in shares() {
+        for &tip in SHARES {
             let foot = tip + Vec3::new(-0.55, HIGH - 0.06, 0.5 * PLATE);
             let head = Vec3::new(foot.x, 0.12, foot.z - 0.05);
             bar(
@@ -319,7 +320,7 @@ impl TractorPloughSand {
                 palette::AMBER,
             );
         }
-        for &tip in shares() {
+        for &tip in SHARES {
             let place = Transform::new(pose.transform_point(tip), pose.rotation);
             Self::draw_share(canvas, &place);
         }
@@ -348,12 +349,14 @@ impl Scene for TractorPloughSand {
             -1e-3 * field.loads[4].x,
             1e-3 * standard(field.depth(), field.speed()),
             field.engine_speed() * 60.0 / TAU,
+            100.0 * field.slip(),
+            100.0 * field.depth(),
         ]);
         if self.log.len().is_multiple_of(12) {
             let on = field.loads;
-            let ruts = field.ruts().map(|r| r.map(|d| 100.0 * d));
+            let sunk = field.sunk()?.map(|d| 100.0 * d);
             println!(
-                "t {:.2} axle {:.2} speed {:.2} rpm {:.0} gear {:?} slip {:.3} depth {:.3} | plough {:.1} {:.1} kN | wheels x {:.1} {:.1} {:.1} {:.1} y {:.1} {:.1} {:.1} {:.1} | ruts cm mean {:.1} {:.1} most {:.1} {:.1}",
+                "t {:.2} axle {:.2} speed {:.2} rpm {:.0} gear {:?} slip {:.3} depth {:.3} | plough {:.1} {:.1} kN | wheels x {:.1} {:.1} {:.1} {:.1} y {:.1} {:.1} {:.1} {:.1} | treads cm {:.1} {:.1} {:.1} {:.1}",
                 field.time,
                 field.axle(),
                 field.speed(),
@@ -371,10 +374,10 @@ impl Scene for TractorPloughSand {
                 1e-3 * on[1].y,
                 1e-3 * on[2].y,
                 1e-3 * on[3].y,
-                ruts[0][0],
-                ruts[1][0],
-                ruts[0][1],
-                ruts[1][1],
+                sunk[0],
+                sunk[1],
+                sunk[2],
+                sunk[3],
             );
         }
         Ok(())
@@ -387,7 +390,7 @@ impl Scene for TractorPloughSand {
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::VEHICLE);
         let axle = self.field.axle();
-        canvas.focus = Some(Vec3::new(axle - 1.2, 0.75, 0.0));
+        canvas.focus = Some(Vec3::new(axle - 1.7, 0.70, 0.0));
         canvas.locked = true;
         canvas.side = Some(0.36);
         canvas.camera = Some(camera([0.0; 3], DISTANCE, YAW, PITCH));
@@ -448,6 +451,16 @@ impl Scene for TractorPloughSand {
             1e-3 * s.hitch[1] / s.time,
             1e-3 * standard(s.depth / s.time, field.speed()),
         );
+        let [raised, brown] = field.overturned(self.done());
+        println!(
+            "turned: {raised:.2} of the deep soil lies higher, {brown:.2} of the top beside the furrow is from below"
+        );
+        if let Ok(layers) = field.firmness(self.done()) {
+            for (name, strips) in ["3 to 12", "12 to 30"].iter().zip(layers) {
+                let strips = strips.map(|s| format!("{s:.2}")).join(" ");
+                println!("cohesion left {name} cm deep, every 20 cm across: {strips}");
+            }
+        }
         let mut checks = field.checks();
         checks.push(Check::at_least(
             "deepest soil that moved / depth of the shares",
@@ -455,6 +468,28 @@ impl Scene for TractorPloughSand {
             1.0,
             "",
         ));
+        let end = field.time;
+        let late = || self.log.iter().filter(|p| p[0] > end - 3.0);
+        let span = |k: usize| {
+            let low = late().map(|p| p[k]).fold(f64::MAX, f64::min);
+            [low, late().map(|p| p[k]).fold(f64::MIN, f64::max)]
+        };
+        let (slip, depth, set) = (span(4), span(5), 100.0 * depth_set());
+        checks.extend([
+            Check::at_most(
+                "change of the slip, last 3 s",
+                slip[1] - slip[0],
+                5.0,
+                "points",
+            ),
+            Check::at_most("largest slip, last 3 s", slip[1], 35.0, "%"),
+            Check::at_most(
+                "depth off the one set, last 3 s",
+                (depth[1] - set).max(set - depth[0]),
+                2.0,
+                "cm",
+            ),
+        ]);
         checks
     }
 }

@@ -24,6 +24,7 @@ pub mod sand_silo_deep;
 pub mod sand_stamp;
 pub mod sand_wheel_braked;
 pub mod sand_wheel_heavy;
+pub mod disc_probe;
 pub mod soil_probe;
 
 use crate::catalog::Entry;
@@ -39,6 +40,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&sand_impact_large::SPEC),
     Entry::Scene(&sand_wheel_braked::SPEC),
     Entry::Scene(&sand_wheel_heavy::SPEC),
+    Entry::Scene(&disc_probe::SPEC),
     Entry::Scene(&soil_probe::SPEC),
     Entry::Scene(&sand_footprint::SPEC),
     Entry::Scene(&sand_footprint_fine::SPEC),

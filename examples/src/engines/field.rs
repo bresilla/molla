@@ -5,6 +5,8 @@ use super::tractor_plough::{Look, gas, spec, train};
 use crate::harness::car::{self, G, Machine};
 use crate::harness::prelude::*;
 use crate::harness::sand::{GrainView, LAYERS, Sand, seeds};
+use crate::harness::sheet::{Area, Axes, Sheet};
+use crate::harness::tone;
 use molla_combustion::{CombustionEngine, Tally};
 use molla_granular::{ColliderShape, GranularConfig, GranularMaterial, SdfGrid, YieldSurface};
 use molla_sim::JointTargetMode;
@@ -17,6 +19,8 @@ use std::f64::consts::TAU;
 /// What a scene asks of the tractor and its bed.
 pub struct Setup {
     pub driveline: Driveline,
+    /// Extra weights, half of it hung in front of the engine and half in the rear wheels, kg.
+    pub ballast: f64,
     /// Speed at the start, m/s.
     pub speed: f64,
     /// Thickness of the pale layer on top, m.
@@ -51,6 +55,9 @@ pub fn soil() -> GranularMaterial {
         cohesion,
         tensile_strength: 0.3 * cohesion,
         tear_strain: Some(0.02 / CELL as f32),
+        tear_pressure: std::env::var("FIELD_TEAR")
+            .map_or(Some(0.5 * 96.8e3), |v| v.parse().ok())
+            .filter(|p| *p > 0.0),
         yield_surface: YieldSurface::MohrCoulomb,
         ..GranularMaterial::dry_sand()
     }
@@ -108,7 +115,7 @@ pub struct Field {
     drive: f64,
     /// Height of the tool in the frame of the tractor with the lift at zero, m.
     rest: f64,
-    /// Ruts of both sides while the tractor drives freely: sum and number of readings.
+    /// How deep the treads of the rear wheels ran: sum of both sides and number of readings.
     pub rut: [f64; 3],
     pub time: f64,
     pub turned: f64,
@@ -125,6 +132,7 @@ pub struct Field {
     pub level: f64,
     /// Engagement of the power take-off, from 0 to 1.
     pub pto: f64,
+    ballast: f64,
 }
 
 /// Distance to a tyre with slanting lugs, the axle along Z.
@@ -188,7 +196,9 @@ impl Field {
 
         let mut world = RigidWorld::new()?;
         let axle = Vec3::new(START, level + 0.012, 0.0);
-        let mut tractor = car::build(&mut world, spec(), axle)?;
+        let mut spec = spec();
+        spec.chassis_mass += setup.ballast;
+        let mut tractor = car::build(&mut world, spec, axle)?;
         tractor.vehicle =
             tractor
                 .vehicle
@@ -233,6 +243,7 @@ impl Field {
             home,
             level,
             pto: setup.pto,
+            ballast: setup.ballast,
         };
         if let Some(p) = &mut field.tractor.vehicle.powertrain {
             p.state.engine_speed = CombustionEngine::from_rpm(2200.0);
@@ -268,7 +279,7 @@ impl Field {
     }
 
     /// Energy of height and motion of the whole machine.
-    fn energy(&self) -> Result<f64> {
+    pub fn energy(&self) -> Result<f64> {
         rigid::energy(&self.world, &self.bodies())
     }
 
@@ -312,7 +323,7 @@ impl Field {
         let wanted = self.drive - depth - self.tool.raised;
         let holds = wanted > self.hung()? - self.rest;
         if holds || more > 0.0 {
-            self.drive = (self.drive + more).clamp(-0.1, 0.1);
+            self.drive = (self.drive + more).clamp(-0.4, 0.4);
         }
         let motor = if holds {
             JointMotor {
@@ -403,9 +414,9 @@ impl Field {
             p.state.gear = Gear::Forward(1);
         }
         self.sand.read()?;
-        if self.speed() > 0.5 && self.slip() < 0.35 {
-            let ruts = self.ruts();
-            for (sum, x) in self.rut.iter_mut().zip([ruts[0][0], ruts[1][0], 1.0]) {
+        let sunk = self.sunk()?;
+        if self.time > 0.5 {
+            for (sum, x) in self.rut.iter_mut().zip([sunk[2], sunk[3], 1.0]) {
                 *sum += x;
             }
         }
@@ -501,27 +512,15 @@ impl Field {
         })
     }
 
-    /// Mean and largest depth of the two ruts just behind the rear axle, below the soil beside them, m.
-    pub fn ruts(&self) -> [[f64; 2]; 2] {
-        let axle = self.axle();
-        let heights = self.profile([axle - 0.95, axle - 0.55]);
-        let at = |k: usize| ((k as f64 + 0.5) * STRIP - HALF).abs();
-        let beside: Vec<f64> = (0..STRIPS)
-            .filter(|&k| (1.45..1.7).contains(&at(k)))
-            .map(|k| heights[k])
-            .collect();
-        let whole = beside.iter().sum::<f64>() / beside.len() as f64;
-        [-1.0, 1.0].map(|side| {
-            let middle = 0.5 * side * self.tractor.spec.track;
-            let half = 0.5 * self.tractor.spec.width - 0.03;
-            let inside = |k: &usize| ((*k as f64 + 0.5) * STRIP - HALF - middle).abs() < half;
-            let strips: Vec<f64> = (0..STRIPS)
-                .filter(inside)
-                .map(|k| whole - heights[k])
-                .collect();
-            let mean = strips.iter().sum::<f64>() / strips.len() as f64;
-            [mean, strips.iter().copied().fold(f64::MIN, f64::max)]
-        })
+    /// How far the lowest point of each tyre runs below the undisturbed soil without its lugs, m.
+    pub fn sunk(&self) -> Result<[f64; 4]> {
+        let mut out = [0.0; 4];
+        for (out, wheel) in out.iter_mut().zip(&self.tractor.vehicle.wheels) {
+            let radius = self.tractor.spec.wheel_radius(wheel.steer.is_some());
+            let hub = self.world.scene.body_pose(wheel.body)?.position.y;
+            *out = self.level - (hub - 0.94 * radius);
+        }
+        Ok(out)
     }
 
     /// Open depth and width of the furrow over a stretch, and the deepest and the widest soil in
@@ -549,6 +548,65 @@ impl Field {
         let most = span.iter().max().copied().unwrap_or(0);
         let cut = span.iter().filter(|&&n| n > most / 5).count() as f64 * STRIP;
         [open, wide, deep, cut]
+    }
+
+    /// How well a stretch was turned: the share of grains from 12 to 19 cm deep that moved by more
+    /// than 5 cm and lie higher now, and the share of soil from below 12 cm in the top 3 cm beside
+    /// the furrow.
+    pub fn overturned(&self, x: [f64; 2]) -> [f64; 2] {
+        const NODES: usize = 20;
+        let column = |p: Vec3| {
+            let k = ((p.x - x[0]) / STRIP) as usize;
+            let near = (x[0]..x[1]).contains(&p.x) && (0.2..1.0).contains(&p.z) && k < NODES;
+            near.then(|| k * 16 + ((p.z - 0.2) / STRIP) as usize)
+        };
+        let now = |g: &molla_granular::Particle| Vec3::from_array(g.position.map(f64::from));
+        let mut top = [f64::MIN; NODES * 16 + 1];
+        for g in &self.sand.grains {
+            let p = now(g);
+            if let Some(k) = column(p) {
+                top[k] = top[k].max(p.y);
+            }
+        }
+        let (mut raised, mut brown) = ([0.0; 2], [0.0; 2]);
+        for g in &self.sand.grains {
+            let (p, home) = (
+                now(g),
+                Vec3::from_array(self.home[g.id as usize].map(f64::from)),
+            );
+            let deep = self.level - home.y;
+            let along = (x[0]..x[1]).contains(&home.x) && home.z.abs() < 0.7;
+            if along && (0.12..0.19).contains(&deep) && p.distance(home) > 0.05 {
+                raised[0] += f64::from(u8::from(p.y > home.y));
+                raised[1] += 1.0;
+            }
+            if let Some(k) = column(p)
+                && p.y > top[k] - 0.03
+            {
+                brown[0] += f64::from(u8::from(deep > 0.12));
+                brown[1] += 1.0;
+            }
+        }
+        [raised, brown].map(|s| s[0] / s[1])
+    }
+
+    /// Mean share of the cohesion left over a stretch in strips of 20 cm across the bed, from 3 to
+    /// 12 cm and from 12 to 30 cm below the undisturbed soil.
+    pub fn firmness(&self, x: [f64; 2]) -> Result<[[f64; 18]; 2]> {
+        let soil = self.sand.world.materials()[0];
+        let mut sums = [[[0.0; 2]; 18]; 2];
+        for g in self.sand.world.read_grain_states()? {
+            let p = g.position.as_dvec3();
+            let deep = self.level - p.y;
+            if !(x[0]..x[1]).contains(&p.x) || !(0.03..0.3).contains(&deep) {
+                continue;
+            }
+            let strip = (((p.z + HALF) / 0.2) as usize).min(17);
+            let sum = &mut sums[usize::from(deep > 0.12)][strip];
+            sum[0] += f64::from(soil.cohesion_left(g.plastic));
+            sum[1] += 1.0;
+        }
+        Ok(sums.map(|layer| layer.map(|s| s[0] / s[1])))
     }
 
     pub fn finite(&self) -> bool {
@@ -582,8 +640,18 @@ impl Field {
                 2.0,
                 "%",
             ),
-            Check::at_most("rut of the left wheel", 100.0 * ruts[0], 3.0, "cm"),
-            Check::at_most("rut of the right wheel", 100.0 * ruts[1], 3.0, "cm"),
+            Check::at_most(
+                "tread of the left rear wheel below the soil",
+                100.0 * ruts[0],
+                3.0,
+                "cm",
+            ),
+            Check::at_most(
+                "tread of the right rear wheel below the soil",
+                100.0 * ruts[1],
+                3.0,
+                "cm",
+            ),
         ]
     }
 
@@ -613,6 +681,18 @@ impl Field {
             eye,
             phases: PHASES,
         };
+        let pose = self.tractor.pose(&self.world);
+        let base = Vec3::new(
+            self.tractor.spec.com_ahead,
+            self.tractor.spec.com_height,
+            0.0,
+        );
+        let size = 0.5 * (0.5 * self.ballast / 7800.0 / 0.7).sqrt();
+        if size > 0.0 {
+            let at = Vec3::new(3.52 + size, 0.72, 0.0) - base;
+            let at = Transform::new(pose.transform_point(at), pose.rotation);
+            canvas.cuboid(at, Vec3::new(size, size, 0.35), palette::VIOLET);
+        }
         look.draw(canvas)
     }
 
@@ -626,4 +706,75 @@ impl Field {
         };
         self.bodies().into_iter().map(mass).sum::<f64>() * G
     }
+}
+
+pub type Line = (Vec<(f64, f64)>, f64, Color32);
+
+/// Line of `width` pixels through column `k` of a log over its first one, the time.
+pub fn line<const N: usize>(log: &[[f64; N]], k: usize, width: f64, colour: Color32) -> Line {
+    (log.iter().map(|p| (p[0], p[k])).collect(), width, colour)
+}
+
+/// A plot over time: heading, range and marks of its axis, and its lines.
+pub struct Chart<'a> {
+    pub heading: &'a str,
+    pub range: [f64; 2],
+    pub marks: &'a [f64],
+    pub lines: Vec<Line>,
+}
+
+/// Bars of the power now in W, above plots over time.
+pub fn panel(bars: &[(&str, Color32)], power: &[f64], charts: Vec<Chart>, seconds: f64) -> Panel {
+    const HIGH: usize = 1370;
+    let mut sheet = Sheet::new(916, HIGH);
+    let area = Area(330, 50, 552, 14 + 44 * bars.len());
+    let axes = Axes {
+        x: (-20.0, 220.0),
+        y: (0.0, 1.0),
+        x_ticks: &[0.0, 100.0, 200.0],
+        y_ticks: &[],
+    };
+    sheet.text(24, 14, "power now, kW", tone::INK);
+    let map = sheet.axes(area, &axes);
+    for (i, ((name, colour), power)) in bars.iter().zip(power).enumerate() {
+        let y = area.1 + 10 + 44 * i;
+        let to = |power: f64| map((1e-3 * power).clamp(-20.0, 220.0), 0.0).0 as usize;
+        let (start, end) = (to(power.min(0.0)), to(power.max(0.0)));
+        sheet.fill(Area(start, y, end - start, 30), *colour);
+        sheet.text(24, y + 4, *name, tone::INK);
+        let at = (end + 12).min(area.0 + area.2 - 110);
+        let words = format!("{:.0} kW", (1e-3 * power).round() + 0.0);
+        sheet.text(at, y + 4, words, tone::INK);
+    }
+    let first = area.1 + area.3 + 100;
+    let each = (HIGH - first) / charts.len();
+    let marks: Vec<f64> = (0..=seconds as usize).map(|s| s as f64).collect();
+    for (k, chart) in charts.into_iter().enumerate() {
+        let area = Area(110, first + each * k, 772, each - 100);
+        let axes = Axes {
+            x: (0.0, seconds),
+            y: (chart.range[0], chart.range[1]),
+            x_ticks: &marks,
+            y_ticks: &[],
+        };
+        let map = sheet.axes(area, &axes);
+        for &mark in chart.marks {
+            let y = map(0.0, mark).1;
+            let (left, right) = (area.0 as f64, (area.0 + area.2) as f64);
+            sheet.line(area, (left, y), (right, y), 1.0, tone::GRID);
+            let words = format!("{mark:.0}");
+            sheet.text(
+                area.0 - 16 - 14 * words.len(),
+                y as usize - 12,
+                words,
+                tone::INK,
+            );
+        }
+        for (line, width, colour) in chart.lines {
+            sheet.curve(area, &map, line, width, colour);
+        }
+        sheet.text(area.0, area.1 - 36, chart.heading, tone::INK);
+    }
+    sheet.text(690, HIGH - 32, "seconds", tone::INK);
+    sheet.into_panel("Where the power goes")
 }

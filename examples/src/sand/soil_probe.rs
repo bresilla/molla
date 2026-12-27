@@ -113,6 +113,7 @@ fn soil(cell: f32) -> GranularMaterial {
         cohesion,
         tensile_strength: 0.3 * cohesion,
         tear_strain: (slip > 0.0).then(|| slip / cell),
+        tear_pressure: Some(1e3 * set("PROBE_TEAR", 48.4)).filter(|p| *p > 0.0),
         yield_surface: if set("PROBE_PYRAMID", 0.0) > 0.0 {
             YieldSurface::MohrCoulomb
         } else {
