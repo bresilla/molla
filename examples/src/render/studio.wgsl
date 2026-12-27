@@ -10,6 +10,8 @@ struct Camera {
     viewport: vec4<f32>,
     // Tile group size (m) and the drawn position of the world origin the tiles are fixed to.
     tiles: vec4<f32>,
+    // Centre of the fog (xyz) and its extinction (w, 1/m).
+    fog: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadows: texture_depth_2d;
@@ -226,6 +228,8 @@ fn tone(input: vec3<f32>) -> vec3<f32> {
     return mix(c*lowered/peak,vec3<f32>(lowered),g);
 }
 // Background seen along a ray: a pale studio sweep.
+// Colour of thick fog, linear: that of the ground.
+const FOG = vec3<f32>(0.617,0.624,0.617);
 fn backdrop(ray: vec3<f32>) -> vec3<f32> {
     let rise = smoothstep(0.0,0.55,ray.y);
     return mix(linear(vec3<f32>(214.0,214.0,212.0)),linear(vec3<f32>(150.0,161.0,176.0)),rise);
@@ -283,7 +287,8 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
 @fragment fn backdrop_fragment(v: Backdrop) -> @location(0) vec4<f32> {
     let ray = normalize(camera.right.xyz*(v.ndc.x/camera.projection.x)+camera.up.xyz*(v.ndc.y/2.5)-camera.forward.xyz);
     let noise = (dither(v.position.xy)-0.5)/255.0;
-    return vec4<f32>(pow(backdrop(ray),vec3<f32>(1.0/2.2))+noise,1.0);
+    let behind = mix(backdrop(ray),FOG,1.0-exp(-100.0*camera.fog.w));
+    return vec4<f32>(pow(behind,vec3<f32>(1.0/2.2))+noise,1.0);
 }
 @fragment fn fragment(v: Surface) -> @location(0) vec4<f32> {
     let n0 = normalize(v.normal); var n = n0;
@@ -415,6 +420,8 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
     let beyond = max(away/max(camera.distance,1.0)-1.4,0.0);
     let thin = 1.0-exp(-0.05*beyond*beyond);
     let haze = max(select(0.45*thin,thin,ground),smoothstep(60.0,92.0,away)*f32(ground));
-    let mapped = mix(tone(result),backdrop(-view),haze);
+    let clear = mix(tone(result),backdrop(-view),haze);
+    let veil = 1.0-exp(-camera.fog.w*distance(camera.fog.xyz,v.world));
+    let mapped = mix(clear,FOG,veil);
     return vec4<f32>(pow(max(mapped,vec3<f32>(0.0)),vec3<f32>(1.0/2.2))+(dither(v.position.xy)-0.5)/255.0,1.0);
 }

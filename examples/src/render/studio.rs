@@ -735,6 +735,7 @@ struct View {
     sun: [f32; 4],
     viewport: [f32; 4],
     tiles: [f32; 4],
+    fog: [f32; 4],
 }
 
 /// Tiled ground of a studio view.
@@ -746,6 +747,17 @@ pub struct Floor {
     pub origin: Vec3,
     /// Lay the level floor at the height of `origin`.
     pub level: bool,
+    /// Fog around a place of the scene.
+    pub fog: Option<Fog>,
+}
+
+/// Fog that hides things by their distance from `centre`, as whoever stands there sees them;
+/// glowing marks stay clear of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fog {
+    pub centre: Vec3,
+    /// Distance over which light keeps 5 % of its strength (m).
+    pub visibility: f64,
 }
 
 impl Floor {
@@ -759,6 +771,7 @@ impl Floor {
             },
             origin: Vec3::ZERO,
             level: true,
+            fog: None,
         }
     }
 }
@@ -944,6 +957,9 @@ fn paint_stage(
     let tiles = floor.map_or([1.0, 0.0, 0.0, 0.0], |floor| {
         [floor.tile, floor.origin.x, floor.origin.y, floor.origin.z].map(|v| v as f32)
     });
+    let fog = floor.and_then(|floor| floor.fog).map_or([0.0; 4], |fog| {
+        vector(fog.centre, 20.0_f64.ln() / fog.visibility)
+    });
     painter.add(egui_wgpu::Callback::new_paint_callback(
         rect,
         Frame {
@@ -969,6 +985,7 @@ fn paint_stage(
                 sun: vector(sun, 0.0),
                 viewport: [0.0; 4],
                 tiles,
+                fog,
             },
         },
     ));

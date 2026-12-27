@@ -3,8 +3,8 @@
 use super::panel::{self, Panel};
 use super::tone;
 use crate::render::draw::{Camera, Surface, Triangle};
-pub use crate::render::studio::tile;
 use crate::render::studio::{self, Floor, Grain};
+pub use crate::render::studio::{Fog, tile};
 use eframe::egui::{self, Align2, Color32, FontId};
 use molla_math::{Quat, Transform, Vec3};
 use std::f64::consts::{PI, TAU};
@@ -173,6 +173,8 @@ pub struct Canvas {
     pub tile: Option<f64>,
     /// The scene draws all of its ground itself: leave out the level floor.
     pub relief: bool,
+    /// Fog around a place of the scene.
+    pub fog: Option<Fog>,
     /// Ranges of `triangles` that are not the subject: ground, trails, paths and theory.
     pub notes: Vec<Range<usize>>,
     /// Ranges of `triangles` that the scene is about.
@@ -278,6 +280,7 @@ impl Canvas {
             camera: self.camera,
             tile: self.tile,
             relief: self.relief,
+            fog: self.fog,
             notes: self.notes.clone(),
             heroes: self.heroes.clone(),
             grains: self.grains.clone(),
@@ -909,6 +912,7 @@ pub fn paint(
         tile: canvas.tile.unwrap_or(setup.tile),
         origin: Vec3::ZERO,
         level: !canvas.relief,
+        fog: canvas.fog,
     };
     studio::paint_grains(
         &painter,

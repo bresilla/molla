@@ -61,7 +61,7 @@ fn view() -> Vec<Field> {
             )),*]
         };
     }
-    fields!(eye right up forward projection light occluded shadow_depth distance sun viewport tiles)
+    fields!(eye right up forward projection light occluded shadow_depth distance sun viewport tiles fog)
 }
 
 #[test]
