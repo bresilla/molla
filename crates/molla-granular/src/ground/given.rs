@@ -110,16 +110,22 @@ pub fn fill_column(
             let off = Vec3::new(unit(h), unit(h >> 8), unit(h >> 16)) * s;
             let below = (middle - off.y).clamp(0.0, deepest);
             let lean = column.slope[0] * off.x + column.slope[1] * off.z;
+            // The column's index tells its place in the world, its corner only that in the tile.
+            let cell = [i64::from(i), i64::from(j), i64::from(k)];
+            let [x, y, z] = cell.map(|c| (c as f64 + 0.5) * f64::from(s));
+            let place = [x, f64::from(column.top) - y, z];
+            let position = Vec3::new(
+                column.corner[0] + 0.5 * s + off.x,
+                column.top + lean - below,
+                column.corner[1] + 0.5 * s + off.z,
+            );
             out.push(Grain {
-                position: Vec3::new(
-                    column.corner[0] + 0.5 * s + off.x,
-                    column.top + lean - below,
-                    column.corner[1] + 0.5 * s + off.z,
-                ),
+                position,
                 stress: shape * (above + heavy * (below - upper)).max(0.0),
                 volume_gain: 0.0,
                 plastic: 0.0,
                 material: layer.material.0,
+                variation: material.variation.map_or(0, |v| v.code(place, cell)),
                 tag: layer.tag,
                 id: 0,
             });
@@ -210,5 +216,46 @@ mod tests {
             let want = m[0].density * 9.81 * depth;
             assert!((g.stress.y_axis.y + want).abs() < 1e-3 * want + 0.01);
         }
+    }
+
+    /// The same corner in a neighbouring tile holds other soil, the same tile always its own.
+    #[test]
+    fn tiles_do_not_repeat_the_variation() {
+        let m = [GranularMaterial {
+            variation: Some(crate::Variation::natural(4)),
+            ..GranularMaterial::dry_sand()
+        }];
+        let layers = [GroundLayer {
+            thickness: 1.0,
+            material: crate::MaterialId(0),
+            tag: 0,
+        }];
+        let bedding = Bedding {
+            layers: &layers,
+            materials: &m,
+            spacing: 0.02,
+            seed: 1,
+            gravity: 9.81,
+        };
+        let tile = |first: i32| -> Vec<u16> {
+            let mut out = Vec::new();
+            for i in 0..8 {
+                let column = GivenColumn {
+                    index: [first + i, 3],
+                    corner: [i as f32 * 0.02, 0.06],
+                    top: 0.4,
+                    slope: [0.0; 2],
+                };
+                fill_column(&column, 0..10, &bedding, &mut out);
+            }
+            out.iter().map(|g| g.variation).collect()
+        };
+        assert_eq!(tile(0), tile(0));
+        let same = tile(0)
+            .iter()
+            .zip(tile(8))
+            .filter(|(a, b)| **a == *b)
+            .count();
+        assert!(same < 4, "{same} of 80 grains repeat");
     }
 }

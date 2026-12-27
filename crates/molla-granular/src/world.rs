@@ -22,6 +22,9 @@ use crate::{GrainStrain, MAX_TAG, MaterialId, Particle};
 
 const WG: u32 = 128;
 const MAX_MATERIALS: usize = 16;
+/// The material word of a grain holds its material plus this many times its variation code.
+const CODES: u32 = 256;
+const _: () = assert!(MAX_MATERIALS <= CODES as usize);
 const MAX_COLLIDERS: usize = 64;
 const PARAM_STRIDE: u64 = 256;
 const SORT_BUCKET: u32 = 1 << 15;
@@ -71,6 +74,7 @@ struct GpuMaterial {
     elastic: [f32; 4],
     hardening: [f32; 4],
     cohesion: [f32; 4],
+    spread: [f32; 4],
 }
 
 impl GpuMaterial {
@@ -88,6 +92,9 @@ impl GpuMaterial {
                 f32::from(u8::from(m.yield_surface == YieldSurface::DruckerPrager)),
                 m.tear_strain.map_or(0.0, |q| 1.0 / q),
             ],
+            spread: m
+                .variation
+                .map_or([0.0; 4], |v| [v.log_spread(), v.friction, v.density, 0.0]),
         }
     }
 }
@@ -674,6 +681,7 @@ impl GranularWorld {
                 material,
                 tag,
                 id: 0,
+                variation: 0,
             })
             .collect();
         self.spawn_particles(&particles)
@@ -715,9 +723,14 @@ impl GranularWorld {
         let c: Vec<[f32; 12]> = vec![[0.0; 12]; n];
         let f: Vec<[f32; 12]> =
             vec![[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]; n];
+        let codes = self.variation_codes(particles);
         let s: Vec<[f32; 8]> = particles
             .iter()
-            .map(|p| [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, p.material.0 as f32])
+            .zip(codes)
+            .map(|(p, code)| {
+                let word = p.material.0 + CODES * u32::from(code);
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, word as f32]
+            })
             .collect();
         let set = &self.sets[self.current];
         let base = u64::from(self.count);
@@ -735,6 +748,26 @@ impl GranularWorld {
         self.count += n as u32;
         self.blocks_stale = true;
         Ok(n as u32)
+    }
+
+    /// The variation each grain brings along, or else has by its position.
+    fn variation_codes(&self, particles: &[Particle]) -> Vec<u16> {
+        let mut codes: Vec<u16> = particles.iter().map(|p| p.variation).collect();
+        for (id, material) in self.materials.iter().enumerate() {
+            let Some(variation) = material.variation else {
+                continue;
+            };
+            let new = |p: &Particle| p.material.0 as usize == id && p.variation == 0;
+            let open: Vec<usize> = (0..codes.len()).filter(|&i| new(&particles[i])).collect();
+            let places: Vec<[f64; 3]> = open
+                .iter()
+                .map(|&i| particles[i].position.map(f64::from))
+                .collect();
+            for (i, code) in open.into_iter().zip(variation.codes_at(&places)) {
+                codes[i] = code;
+            }
+        }
+        codes
     }
 
     /// Add a nozzle. A step seeds every layer it emits at the start, placed and
@@ -933,7 +966,7 @@ impl GranularWorld {
         let wave = self
             .materials
             .iter()
-            .map(GranularMaterial::wave_speed)
+            .map(GranularMaterial::fastest_wave)
             .fold(0.0f32, f32::max);
         let mut speed = 3.0f32;
         for (e, _) in &self.emitters {
@@ -1564,11 +1597,25 @@ impl GranularWorld {
                 let delay = (dt - ahead / e.speed).max(0.0);
                 let offset = -d * (e.speed * delay) + gravity * (0.5 * delay * delay);
                 let velocity = d * e.speed - gravity * delay;
-                let points: Vec<[f32; 3]> = nozzle_layer(&e, spacing, state.layers, offset)
+                // The stream varies as a rod of soil pushed through the opening would.
+                let variation = self
+                    .materials
+                    .get(e.material.0 as usize)
+                    .and_then(|m| m.variation);
+                let rod = d.as_dvec3() * (state.layers as f64 * f64::from(spacing));
+                let grains: Vec<Particle> = nozzle_layer(&e, spacing, state.layers, offset)
                     .iter()
-                    .map(|p| p.to_array())
+                    .map(|p| Particle {
+                        position: p.to_array(),
+                        velocity: velocity.to_array(),
+                        material: e.material,
+                        tag: e.tag,
+                        id: 0,
+                        variation: variation
+                            .map_or(0, |v| v.code_at((p.as_dvec3() - rod).to_array())),
+                    })
                     .collect();
-                if self.spawn(&points, velocity.to_array(), e.material, e.tag)? == 0 {
+                if self.spawn_particles(&grains)? == 0 {
                     break;
                 }
             }
@@ -1656,9 +1703,10 @@ impl GranularWorld {
             .map(|i| Particle {
                 position: [x[i][0], x[i][1], x[i][2]],
                 velocity: [v[i][0], v[i][1], v[i][2]],
-                material: MaterialId(s[i][7] as u32),
+                material: MaterialId(s[i][7] as u32 % CODES),
                 tag: x[i][3] as u32,
                 id: id[i],
+                variation: (s[i][7] as u32 / CODES) as u16,
             })
             .collect())
     }

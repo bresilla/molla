@@ -26,6 +26,8 @@ pub struct CpuParticle {
     pub volume_correction: f32,
     pub plastic: f32,
     pub material: u32,
+    /// Code of its material's variation, zero for none.
+    pub variation: u16,
     pub tag: u32,
     pub id: u32,
 }
@@ -89,6 +91,7 @@ impl CpuParticle {
             volume_gain: self.volume_correction,
             plastic: self.plastic,
             material: self.material,
+            variation: self.variation,
             tag: self.tag,
             id: self.id,
         }
@@ -126,6 +129,9 @@ impl CpuGranular {
                 volume_correction: 0.0,
                 plastic: 0.0,
                 material: 0,
+                variation: self.materials[0]
+                    .variation
+                    .map_or(0, |v| v.code_at(x.as_dvec3().to_array())),
                 tag: 0,
                 id: self.particles.len() as u32,
             });
@@ -143,6 +149,7 @@ impl CpuGranular {
             volume_correction: g.volume_gain,
             plastic: g.plastic,
             material: g.material,
+            variation: g.variation,
             tag: g.tag,
             id: g.id,
         }
@@ -168,7 +175,10 @@ impl CpuGranular {
         self.held_impulse = Vec3::ZERO;
 
         for p in self.particles.iter().chain(&self.edge) {
-            let mass = self.materials[p.material as usize].density * volume;
+            let mass = self.materials[p.material as usize]
+                .varied(p.variation)
+                .density
+                * volume;
             let xp = (p.x - origin) * inv_dx;
             let base = (xp - Vec3::splat(0.5)).floor();
             let fx = xp - base;
@@ -272,7 +282,7 @@ impl CpuGranular {
                 }
             }
             let f_trial = (Mat3::IDENTITY + dt * c) * p.f;
-            let m = self.materials[p.material as usize];
+            let m = self.materials[p.material as usize].varied(p.variation);
             let (mu, lambda) = m.lame();
             let phi = m
                 .hardening
@@ -295,6 +305,7 @@ impl CpuGranular {
                 volume_correction: pr.volume_correction,
                 plastic: p.plastic + pr.plastic,
                 material: p.material,
+                variation: p.variation,
                 tag: p.tag,
                 id: p.id,
             };

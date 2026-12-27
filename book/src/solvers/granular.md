@@ -85,6 +85,33 @@ any other span with an error naming the nearest valid ones. Particles are
 clamped to the domain box, so a mirror plane off the nodes would put the
 grid's symmetry plane and the particles' plane apart.
 
+## Natural variation
+
+Real soil is never the same in two places. With `GranularMaterial::variation`
+every grain carries two standard deviates: one scales cohesion and tensile
+strength (lognormal, with the mean kept), the other the friction angle and
+the density together. `Variation` holds their coefficients of variation, the
+scale of fluctuation `d` over which neighbours resemble each other, with a
+correlation of `exp(-pi r^2 / d^2)` at a distance `r`, the share of the
+variance each grain has for itself, and a seed. The deviates follow from the
+seed and from the place where a grain is created, and travel with it.
+
+The smooth field is the part that matters. A share of the grain's own averages
+out over the grains that act together: over a 10 cm cube of 125 grains it
+leaves 9 % of its scatter, the field of `Variation::natural` most of it.
+
+`Variation::natural` lies within the ranges Phoon and Kulhawy collect. Its
+length of 20 cm is not theirs: it is a choice for pits of a few metres, so that
+soil differs within them. Published are 0.1 to 2 m downwards in cone soundings,
+and tens of metres along the ground.
+
+The code of a grain takes no memory of its own. It fills the upper 16 of the
+24 whole bits of the `f32` that names the material. Code 0 is a grain without
+variation and gives the results of the plain material bit for bit. That is
+the default; the sand of the examples has it on. `sand_plough` calculates half
+of its bed and draws the other half as its mirror image, so there both sides
+still match.
+
 ## Stepping
 
 ```rust,ignore
@@ -348,6 +375,22 @@ a 0.32 m bed of `dry_sand()` comes to rest at
 so the wheel needs about seven cells across its tread. In these runs a wheel
 held by its brake sinks like a locked one, and both stand still after about
 three seconds. A measured sinkage has not been compared with these.
+
+Lugs need less. A wheel of that width and load, 0.6 m across, spins on the
+spot at 1.5 m/s rim speed on a 0.4 m bed, smooth or with ten lugs 45 mm high.
+Thrust and depth over the last quarter of 1.5 s:
+
+| bed | cell | smooth | with lugs |
+|---|---|---|---|
+| `dry_sand()` | 5 cm | 1032 N, 161 mm | 1886 N, 375 mm |
+| `dry_sand()` | 3.5 cm | 1303 N, 170 mm | 2173 N, 362 mm |
+| `dry_sand()` | 2.5 cm | 1306 N, 156 mm | 2494 N, 335 mm |
+| clay of 5 kPa | 5 cm | 1409 N, 160 mm | 2955 N, 412 mm |
+| clay of 5 kPa | 3.5 cm | 1566 N, 189 mm | 2897 N, 417 mm |
+| clay of 5 kPa | 2.5 cm | 1508 N, 172 mm | 2800 N, 391 mm |
+
+Lugs one cell high are enough in clay. In sand they dig in as deep as on finer
+cells, but their thrust comes out too low and has not settled at 2.5 cm.
 
 Errors grow with load. An earlier plane-strain lane, with the friction angle
 fitted on the slab to 21.75 deg, ran all nine slips at four loads. Mean

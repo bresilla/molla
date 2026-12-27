@@ -15,6 +15,8 @@ pub struct Grain {
     pub volume_gain: f32,
     pub plastic: f32,
     pub material: u32,
+    /// Code of its material's variation, zero for none.
+    pub variation: u16,
     pub tag: u32,
     pub id: u32,
 }
@@ -54,7 +56,7 @@ pub struct KeptScale {
     pub stress: f32,
 }
 
-/// Grain packed into 28 bytes relative to a [`KeptScale`].
+/// Grain packed into 30 bytes relative to a [`KeptScale`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeptGrain {
     position: [u16; 3],
@@ -63,7 +65,8 @@ pub struct KeptGrain {
     plastic: u16,
     /// Entry of the tile's list of material and tag pairs.
     pub kind: u16,
-    pub id: u32,
+    variation: u16,
+    id: [u16; 2],
 }
 
 const STEPS: f32 = 65535.0;
@@ -114,7 +117,8 @@ impl KeptScale {
             volume_gain: pack_strain(g.volume_gain),
             plastic: pack_strain(g.plastic),
             kind,
-            id: g.id,
+            variation: g.variation,
+            id: [g.id as u16, (g.id >> 16) as u16],
         }
     }
 
@@ -130,9 +134,10 @@ impl KeptScale {
             ),
             volume_gain: unpack_strain(k.volume_gain),
             plastic: unpack_strain(k.plastic),
+            variation: k.variation,
             material,
             tag,
-            id: k.id,
+            id: u32::from(k.id[0]) | u32::from(k.id[1]) << 16,
         }
     }
 }
@@ -153,8 +158,9 @@ mod tests {
             volume_gain: 0.003 * k as f32,
             plastic: 0.2 * k as f32,
             material: 1,
+            variation: 40_000 + k as u16,
             tag: 7,
-            id: k,
+            id: k << 14,
         }
     }
 
@@ -176,8 +182,8 @@ mod tests {
     }
 
     #[test]
-    fn packed_grain_is_28_bytes_and_keeps_its_state() {
-        assert_eq!(std::mem::size_of::<KeptGrain>(), 28);
+    fn packed_grain_is_30_bytes_and_keeps_its_state() {
+        assert_eq!(std::mem::size_of::<KeptGrain>(), 30);
         let grains: Vec<Grain> = (0..24).map(grain).collect();
         let scale = KeptScale::of(&grains);
         for g in &grains {
@@ -188,6 +194,7 @@ mod tests {
             assert!((b.volume_gain - g.volume_gain).abs() < 2e-5);
             assert!((b.plastic - g.plastic).abs() < 1e-3 * (1.0 + g.plastic));
             assert_eq!((b.material, b.tag, b.id), (g.material, g.tag, g.id));
+            assert_eq!(b.variation, g.variation);
         }
     }
 

@@ -5,7 +5,9 @@
 //! Run with `make test-granular-repose`.
 
 use molla_granular::measure::{HeapSlope, heap_slope, radial_profile};
-use molla_granular::{Emitter, GranularConfig, GranularMaterial, GranularWorld, YieldSurface};
+use molla_granular::{
+    Emitter, GranularConfig, GranularMaterial, GranularWorld, Variation, YieldSurface,
+};
 
 const BASE_CELL: f32 = 0.005;
 
@@ -140,4 +142,24 @@ fn gravel_and_grain_heap_at_their_friction_angles_and_grain_size() {
             material.friction_angle
         );
     }
+}
+
+/// Natural variation leaves a heap near the slope of the even one: the angle scatters by 9 % from
+/// place to place, yet a flank slides through many places at once.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_varied_heap_stands_near_the_even_one() {
+    let even = pour_heap(GranularMaterial::dry_sand(), BASE_CELL);
+    let varied = GranularMaterial {
+        variation: Some(Variation {
+            length: 8.0 * BASE_CELL,
+            ..Variation::natural(2)
+        }),
+        ..GranularMaterial::dry_sand()
+    };
+    let varied = pour_heap(varied, BASE_CELL);
+    let change = varied.angle_deg - even.angle_deg;
+    println!("variation changes the slope by {change:.2} deg");
+    assert!(varied.r2 > 0.98, "flank is not straight (r2 {})", varied.r2);
+    assert!(change.abs() < 2.0, "slope changed by {change} deg");
 }
