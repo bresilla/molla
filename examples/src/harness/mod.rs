@@ -13,6 +13,7 @@
 //! `Scene::checks` returns the scene's own invariants. `molla-examples verify` runs every
 //! scene for its full length and fails on any failed check.
 
+pub mod buggy;
 pub mod car;
 pub mod checks;
 pub mod cloud;

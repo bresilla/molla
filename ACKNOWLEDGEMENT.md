@@ -854,6 +854,29 @@ pressure trace and residual gas fractions, read from its figures and used for co
 
 Molla's implementation is original; no program code is copied from these sources.
 
+### [47] Wheels and cars on deformable ground
+
+**Hu, Y., Fang, Y., Ge, Z., Qu, Z., Zhu, Y., Pradhana, A. and Jiang, C. (2018).
+_A Moving Least Squares Material Point Method with Displacement Discontinuity
+and Two-Way Rigid Body Coupling_. ACM Transactions on Graphics 37(4).**
+[Paper](https://www.math.ucla.edu/~cffjiang/research/mlsmpm/hu2018mlsmpm.pdf).
+The momentum the grid loses at a body is given to the body. Molla passes it on
+once per exchange to a body of a jointed machine, and hands the load of the
+joints back to the body the grains see.
+
+**Yoshida, K. and Ishigami, G. (2004). _Steering Characteristics of a Rigid
+Wheel for Exploration on Loose Soil_. Proc. IEEE/RSJ IROS, 3995–4000.**
+[doi:10.1109/IROS.2004.1390039](https://doi.org/10.1109/IROS.2004.1390039).
+The side force of a wheel is the shear under it plus the resistance of the
+soil its side pushes away; the `sand_drift` example is checked in that form.
+
+**Wismer, R. D. and Luth, H. J. (1973). _Off-road traction prediction for
+wheeled vehicles_. Journal of Terramechanics 10, 49–61.** Read in Schreiber, M.
+and Kutzbach, H. D. (2008), Research in Agricultural Engineering 54(2), 43–49,
+[PDF](https://rae.agriculturejournals.cz/pdfs/rae/2008/02/02.pdf).
+Pull of a wheel from soil strength, size and load, compared with the
+`mud_stuck` example.
+
 ## Citation and attribution notes
 
 Suggested short attribution:
