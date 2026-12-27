@@ -206,6 +206,11 @@ fn wind() -> Result<Wind> {
 }
 
 fn build() -> Result<Box<dyn Scene>> {
+    Ok(Box::new(mill(wind()?, CHARGE)?))
+}
+
+/// The scene in this wind and with this charge of the battery.
+fn mill(wind: Wind, charge: f64) -> Result<WindLifts> {
     let turbine = Turbine {
         blades: 3,
         hub: ROOT,
@@ -254,10 +259,10 @@ fn build() -> Result<Box<dyn Scene>> {
     let mut scene = WindLifts {
         rotor: Shaft::new(&world, rotor, Vec3::X)?,
         drum: Shaft::new(&world, drum, Vec3::NEG_Z)?,
-        state: line.resting(CHARGE, WARMTH),
+        state: line.resting(charge, WARMTH),
         turning: [machine.resting(WARMTH); 2],
         machines: [machine.clone(), machine],
-        wind: wind()?,
+        wind,
         world,
         turbine,
         weight,
@@ -296,7 +301,7 @@ fn build() -> Result<Box<dyn Scene>> {
     scene.first = scene.kept();
     (scene.best, scene.stalled, scene.apart) = (0.0, 0.0, 0.0);
     scene.phases = vec![Books::default()];
-    Ok(Box::new(scene))
+    Ok(scene)
 }
 
 impl WindLifts {
@@ -973,5 +978,35 @@ impl Scene for WindLifts {
         ));
         checks.push(Check::at_least("height of the lift", height, 5.5, "m"));
         checks
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_a_full_battery_the_blades_hold_the_rotor_back() {
+        let mut spec = WindSpec::new(Vec3::X * WIND, Vec3::Y);
+        (spec.reference_height, spec.roughness, spec.turbulence) = (HUB.y, 0.0, 0.0);
+        let mut mill = mill(Wind::new(spec).unwrap(), 1.0).unwrap();
+        let refused = mill.state.tally.refused;
+        let (mut fastest, mut fullest): (f64, f64) = (0.0, 0.0);
+        for _ in 0..1200 {
+            mill.advance(1.0 / 60.0).unwrap();
+            fastest = fastest.max(mill.speeds()[0] / (RATIO * WIND / TIP));
+            fullest = fullest.max(mill.line.battery.fraction(&mill.state.battery));
+        }
+        let books = mill.books().unwrap();
+        let missing = (books.gap / books.through).abs();
+        let refused = (mill.state.tally.refused - refused) / books.through;
+        println!(
+            "speed {fastest:.3}, blades {:.1} degrees, charge {fullest:.6}, missing {missing:.1e}, refused {refused:.1e}, rise {:.3}",
+            mill.pitch.to_degrees(),
+            mill.slowest
+        );
+        assert!(fastest < 1.3, "{fastest}");
+        assert!(missing < 0.005 && refused < 0.005);
+        assert!(fullest < 1.0 + 1e-9 && mill.slowest > 0.95);
     }
 }
