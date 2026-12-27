@@ -648,35 +648,42 @@ fn g_a_coupling_set_while_running_places_its_joint_without_a_jolt() {
     }
 }
 
-/// A coupling driven by a coupled joint is placed after its driver, whichever was set
-/// first, and both hold while the chain swings.
+/// A coupling driven by a coupled joint is placed after its driver, whichever was inserted or set
+/// first, and both hold while the chain swings and after a write to all three rates.
 #[test]
 fn g_a_chain_of_couplings_is_placed_in_order_and_held() {
-    let (scene, joints) = pendulums(3);
-    let mut world = RigidWorld::from_scene(scene).unwrap();
-    for _ in 0..10 {
-        world.step(0.01).unwrap();
+    for order in [[0, 1, 2], [2, 1, 0]] {
+        let (scene, joints) = pendulums(3);
+        let joints = order.map(|k| joints[k]);
+        let mut world = RigidWorld::from_scene(scene).unwrap();
+        for _ in 0..10 {
+            world.step(0.01).unwrap();
+        }
+        let (first, second) = ([0.2, -1.0, 0.0, 0.0, 0.0], [0.1, 0.5, 0.0, 0.0, 0.0]);
+        world
+            .scene
+            .set_joint_equality(joints[2], gear(joints[1], second))
+            .unwrap();
+        world
+            .scene
+            .set_joint_equality(joints[1], gear(joints[0], first))
+            .unwrap();
+        assert_placed(&world.scene, joints[0], joints[1], first);
+        assert_placed(&world.scene, joints[1], joints[2], second);
+        for _ in 0..200 {
+            world.step(0.01).unwrap();
+            let [x, y, z] = joints.map(|joint| joint_at(&world.scene, joint).0);
+            assert!((y - first[0] - first[1] * x).abs() <= 1e-12, "{x} {y}");
+            assert!((z - second[0] - second[1] * y).abs() <= 1e-12, "{y} {z}");
+        }
+        assert!(joint_at(&world.scene, joints[0]).0.abs() > 0.1);
+        world
+            .scene
+            .set_generalized_velocities_with_wake(&[0.7, 0.3, -0.4], true)
+            .unwrap();
+        assert_placed(&world.scene, joints[0], joints[1], first);
+        assert_placed(&world.scene, joints[1], joints[2], second);
     }
-    let (first, second) = ([0.2, -1.0, 0.0, 0.0, 0.0], [0.1, 0.5, 0.0, 0.0, 0.0]);
-    world
-        .scene
-        .set_joint_equality(joints[2], gear(joints[1], second))
-        .unwrap();
-    world
-        .scene
-        .set_joint_equality(joints[1], gear(joints[0], first))
-        .unwrap();
-    assert_placed(&world.scene, joints[0], joints[1], first);
-    assert_placed(&world.scene, joints[1], joints[2], second);
-    for _ in 0..200 {
-        world.step(0.01).unwrap();
-        let x = joint_at(&world.scene, joints[0]).0;
-        let y = joint_at(&world.scene, joints[1]).0;
-        let z = joint_at(&world.scene, joints[2]).0;
-        assert!((y - first[0] - first[1] * x).abs() <= 1e-12, "{x} {y}");
-        assert!((z - second[0] - second[1] * y).abs() <= 1e-12, "{y} {z}");
-    }
-    assert!(joint_at(&world.scene, joints[0]).0.abs() > 0.1);
 }
 
 /// A coupling whose driver chain leads back to its driven joint is refused and leaves the
