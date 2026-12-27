@@ -1622,6 +1622,7 @@ dependencies = [
  "criterion",
  "molla-actuators",
  "molla-autograd",
+ "molla-combustion",
  "molla-compute",
  "molla-compute-primitives",
  "molla-core",
@@ -1667,6 +1668,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "molla-combustion"
+version = "0.0.1"
+dependencies = [
+ "molla-math",
+]
+
+[[package]]
 name = "molla-compute"
 version = "0.0.1"
 dependencies = [
@@ -1703,6 +1711,7 @@ dependencies = [
  "image",
  "libc",
  "molla-autograd",
+ "molla-combustion",
  "molla-compute",
  "molla-core",
  "molla-geometry",
@@ -1880,6 +1889,7 @@ dependencies = [
 name = "molla-vehicle"
 version = "0.0.1"
 dependencies = [
+ "molla-combustion",
  "molla-math",
 ]
 
