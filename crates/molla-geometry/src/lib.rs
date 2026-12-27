@@ -1,6 +1,7 @@
 //! Geometry and collision primitives.
 
 pub mod aabb;
+pub mod block_field;
 pub mod broad_phase;
 pub mod cell_contact;
 pub mod collider_query;
@@ -129,7 +130,7 @@ pub use self_contact_gpu::{SelfContactKernel, detect_vertex_triangle_self_contac
 #[cfg(feature = "gpu")]
 pub use shape_bounds_gpu::ResidentShapeBounds;
 pub use shape_world::{shape_world_aabb, shape_world_transform};
-pub use soft_bvh::SoftBvh;
+pub use soft_bvh::{NO_EDGE, SoftBvh};
 #[cfg(feature = "gpu")]
 pub use soft_bvh_gpu::soft_bvh_query_points_swept_gpu;
 pub use soft_ccd::{vt_ccd, vt_ccd_normal};

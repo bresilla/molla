@@ -15,6 +15,7 @@ fn native_prediction_control_shader_contract() {
     }
 }
 
+#[cfg(all(feature = "resource-counters", feature = "native-geometry-drift"))]
 fn read(device: &wgpu::Device, queue: &wgpu::Queue, b: &wgpu::Buffer) -> Vec<u32> {
     let (tx, rx) = std::sync::mpsc::channel();
     wgpu::util::DownloadBuffer::read_buffer(device, queue, &b.slice(..), move |r| {
@@ -34,6 +35,7 @@ fn read(device: &wgpu::Device, queue: &wgpu::Queue, b: &wgpu::Buffer) -> Vec<u32
         .collect()
 }
 
+#[cfg(all(feature = "resource-counters", feature = "native-geometry-drift"))]
 fn drain(device: &wgpu::Device, queue: &wgpu::Queue) {
     let submission = queue.submit([]);
     device
@@ -44,6 +46,7 @@ fn drain(device: &wgpu::Device, queue: &wgpu::Queue) {
         .unwrap();
 }
 
+#[cfg(all(feature = "resource-counters", feature = "native-geometry-drift"))]
 fn snapshot(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -69,6 +72,7 @@ fn snapshot(
     words
 }
 
+#[cfg(all(feature = "resource-counters", feature = "native-geometry-drift"))]
 fn difference(words: &[u32], cpu: &State) -> f64 {
     let f = |i| f64::from(f32::from_bits(words[i]));
     let mut error = 0.0f64;
@@ -161,6 +165,7 @@ fn native_prediction_budget_contract() {
 }
 
 #[test]
+#[cfg(all(feature = "resource-counters", feature = "native-geometry-drift"))]
 #[ignore = "requires f64 GPU and bounded cold paired drift construction"]
 fn native_prediction_drift_gpu_contract() {
     use crate::{
@@ -169,9 +174,15 @@ fn native_prediction_drift_gpu_contract() {
         sim::Contacts,
     };
     let start = std::time::Instant::now();
-    let capture =
-        std::path::PathBuf::from(std::env::var_os("MOLLA_NATIVE_PREDICTION_CAPTURE").unwrap());
-    std::fs::create_dir(&capture).unwrap();
+    let capture = std::env::var_os("MOLLA_NATIVE_PREDICTION_CAPTURE").map(std::path::PathBuf::from);
+    if let Some(dir) = &capture {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let save = |name: &str, bytes: &[u8]| {
+        if let Some(dir) = &capture {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+    };
     eprintln!("native prediction: engine begin");
     let engine = Engine::new_gpu_with_features(wgpu::Features::SHADER_F64).unwrap();
     let device = engine.device().unwrap();
@@ -300,7 +311,8 @@ fn native_prediction_drift_gpu_contract() {
         let after = device.get_internal_counters().hal;
         assert_eq!(allocations.finish().observations, 0);
         let transfers = transfers.finish();
-        assert_eq!(transfers.upload_bytes, 48);
+        // The Featherstone uniform block has eleven words.
+        assert_eq!(transfers.upload_bytes, 11 * 4);
         assert_eq!(transfers.readback_bytes, 0);
         assert!(!transfers.overflowed);
         let dispatches = dispatches.finish();
@@ -336,11 +348,7 @@ fn native_prediction_drift_gpu_contract() {
         worst = worst.max(error);
         eprintln!("native_prediction_step={step} error={error:e}");
         assert!(error <= 2e-5);
-        std::fs::write(
-            capture.join(format!("step-{step:02}.bin")),
-            bytemuck::cast_slice(&words),
-        )
-        .unwrap();
+        save(&format!("step-{step:02}.bin"), bytemuck::cast_slice(&words));
         if !asleep {
             let efforts = read(device, queue, prepared[index].applied_efforts());
             let expected =
@@ -439,11 +447,11 @@ fn native_prediction_drift_gpu_contract() {
         let error = difference(&words, co);
         assert!(error <= 2e-5);
         worst = worst.max(error);
-        std::fs::write(capture.join("recovered.bin"), bytemuck::cast_slice(&words)).unwrap();
+        save("recovered.bin", bytemuck::cast_slice(&words));
     }
     eprintln!(
         "native_prediction_drift_worst={worst:e} inactive_control_mutation_reset=pass elapsed={:?}",
         start.elapsed()
     );
-    std::fs::write(capture.join("result.json"),serde_json::to_vec_pretty(&serde_json::json!({"acceptance":false,"inactive_and_fault_preservation":true,"max_cpu_error":worst,"elapsed_seconds":start.elapsed().as_secs_f64()})).unwrap()).unwrap();
+    save("result.json", &serde_json::to_vec_pretty(&serde_json::json!({"acceptance":false,"inactive_and_fault_preservation":true,"max_cpu_error":worst,"elapsed_seconds":start.elapsed().as_secs_f64()})).unwrap());
 }

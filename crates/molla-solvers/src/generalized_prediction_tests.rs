@@ -40,11 +40,13 @@ fn generalized_prediction_model_array_contract() {
     assert!(validate_rates(&model).is_err());
 }
 
+#[cfg(feature = "resource-counters")]
 fn pair(v: f64) -> [f32; 2] {
     let high = v as f32;
     [high, (v - f64::from(high)) as f32]
 }
 
+#[cfg(feature = "resource-counters")]
 fn read(device: &wgpu::Device, queue: &wgpu::Queue, buffer: &wgpu::Buffer) -> Vec<u32> {
     let (tx, rx) = std::sync::mpsc::channel();
     wgpu::util::DownloadBuffer::read_buffer(device, queue, &buffer.slice(..), move |r| {
@@ -64,12 +66,14 @@ fn read(device: &wgpu::Device, queue: &wgpu::Queue, buffer: &wgpu::Buffer) -> Ve
         .collect()
 }
 
+#[cfg(feature = "resource-counters")]
 fn decoded(raw: &[u32]) -> Vec<f64> {
     raw.chunks_exact(2)
         .map(|x| f64::from(f32::from_bits(x[0])) + f64::from(f32::from_bits(x[1])))
         .collect()
 }
 
+#[cfg(feature = "resource-counters")]
 fn solve(a: &[f64], b: &[f64]) -> Vec<f64> {
     let n = b.len();
     let mut a = a.to_vec();
@@ -165,6 +169,7 @@ fn model() -> Model {
 }
 
 #[test]
+#[cfg(feature = "resource-counters")]
 #[ignore = "requires f64 GPU, timestamps and resource counters"]
 #[allow(clippy::assertions_on_constants)]
 fn generalized_prediction_gpu_physical_contract() {
@@ -174,8 +179,15 @@ fn generalized_prediction_gpu_physical_contract() {
     };
     assert!(molla_core::gpu_metrics::ENABLED);
     let capture =
-        std::path::PathBuf::from(std::env::var_os("MOLLA_GENERALIZED_PREDICTION_CAPTURE").unwrap());
-    std::fs::create_dir(&capture).unwrap();
+        std::env::var_os("MOLLA_GENERALIZED_PREDICTION_CAPTURE").map(std::path::PathBuf::from);
+    if let Some(dir) = &capture {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let save = |name: &str, bytes: &[u8]| {
+        if let Some(dir) = &capture {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+    };
     let engine = crate::compute::Engine::new_gpu_with_features(
         wgpu::Features::SHADER_F64
             | wgpu::Features::TIMESTAMP_QUERY
@@ -413,26 +425,19 @@ fn generalized_prediction_gpu_physical_contract() {
                 );
             }
         }
-        std::fs::write(
-            capture.join(format!("com-jacobians-{step}.bin")),
+        save(
+            &format!("com-jacobians-{step}.bin"),
             bytemuck::cast_slice(&jacobian_words),
-        )
-        .unwrap();
-        std::fs::write(
-            capture.join(format!("rates-{step}.bin")),
+        );
+        save(
+            &format!("rates-{step}.bin"),
             bytemuck::cast_slice(&predicted),
-        )
-        .unwrap();
-        std::fs::write(
-            capture.join(format!("delta-{step}.bin")),
-            bytemuck::cast_slice(&delta),
-        )
-        .unwrap();
-        std::fs::write(
-            capture.join(format!("acceleration-{step}.bin")),
+        );
+        save(&format!("delta-{step}.bin"), bytemuck::cast_slice(&delta));
+        save(
+            &format!("acceleration-{step}.bin"),
             bytemuck::cast_slice(&acceleration),
-        )
-        .unwrap();
+        );
     }
     eprintln!(
         "generalized_prediction_bias={:e} force={:e} rate={:e} matrix={:e}",
@@ -443,7 +448,7 @@ fn generalized_prediction_gpu_physical_contract() {
     encoder.resolve_query_set(&queries, 0..16, &timing, 0);
     queue.submit([encoder.finish()]);
     let raw = read(device, queue, &timing);
-    std::fs::write(capture.join("timestamps.bin"), bytemuck::cast_slice(&raw)).unwrap();
+    save("timestamps.bin", bytemuck::cast_slice(&raw));
     let timestamps: Vec<u64> = raw
         .chunks_exact(2)
         .map(|x| u64::from(x[0]) | (u64::from(x[1]) << 32))
@@ -461,7 +466,7 @@ fn generalized_prediction_gpu_physical_contract() {
         "generalized_prediction_gpu_median_ms={} samples={ms:?}",
         measured[3]
     );
-    std::fs::write(capture.join("timings.json"),serde_json::to_vec_pretty(&serde_json::json!({"period_ns":queue.get_timestamp_period(),"samples_ms":ms,"median_ms":measured[3],"warmup":1})).unwrap()).unwrap();
+    save("timings.json", &serde_json::to_vec_pretty(&serde_json::json!({"period_ns":queue.get_timestamp_period(),"samples_ms":ms,"median_ms":measured[3],"warmup":1})).unwrap());
     let previous: Vec<_> = out[..4].iter().map(|b| read(device, queue, b)).collect();
     let prior_jacobians = read(device, queue, predictor.com_jacobians());
     queue.write_buffer(&loads, 96, bytemuck::cast_slice(&[f32::NAN]));

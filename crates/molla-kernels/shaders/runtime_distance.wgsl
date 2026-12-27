@@ -85,6 +85,9 @@ fn anchor_velocity(e: Endpoint, point: vec3<f32>) -> vec3<f32> {
     return velocity;
 }
 fn finite(x: f32) -> bool { return abs(x) <= 3.402823e38; }
+fn projection_tolerance(n: u32, rhs: f32) -> f32 {
+    return max(select(1e-7, 2e-4, n > 32u)*(1.0+abs(rhs)), 1e-10);
+}
 fn radial_round(slot: u32, value: f32) -> f32 {
     atomicStore(&row_forces[slot],bitcast<u32>(value));
     return bitcast<f32>(atomicLoad(&row_forces[slot]));
@@ -902,7 +905,6 @@ fn execute(index: u32, export_rows: bool) {
     }
     }
     var needs_projection=false;
-    let proj_tol_scale = select(1e-7, 2e-4, n > 32u);
     for (var i=0u;i<r;i++) {
         var residual=-scratch[rhs+i];
         for (var j=0u;j<r;j++) {
@@ -920,8 +922,7 @@ fn execute(index: u32, export_rows: bool) {
         } else if !solved_bilateral(row,scratch[row_flags+i]) && value==0.0 {
             error=max(-residual,0.0);
         }
-        let proj_tol = max(proj_tol_scale*(1.0+abs(scratch[rhs+i])), 1e-10);
-        needs_projection=needs_projection || !finite(value) || !finite(residual) || error>proj_tol;
+        needs_projection=needs_projection || !finite(value) || !finite(residual) || error>projection_tolerance(n,scratch[rhs+i]);
     }
     if needs_projection {
         if bilateral_only {
@@ -967,8 +968,7 @@ fn execute(index: u32, export_rows: bool) {
                     else if value==bounds.x { error=max(-residual,0.0); }
                     else if value==bounds.y { error=max(residual,0.0); }
                 } else if !solved_bilateral(row,scratch[row_flags+i]) && value==0.0 { error=max(-residual,0.0); }
-                let proj_tol = max(proj_tol_scale*(1.0+abs(scratch[rhs+i])), 1e-10);
-                converged=converged && finite(value) && finite(residual) && error<=proj_tol;
+                converged=converged && finite(value) && finite(residual) && error<=projection_tolerance(n,scratch[rhs+i]);
             }
             if converged || !changed { break; }
         }
@@ -1032,14 +1032,20 @@ fn execute(index: u32, export_rows: bool) {
         let art = arts[island.art_start+a];
         for (var c = 0u; c < art.width; c++) {
             var change = 0.0;
-            for (var i = 0u; i < r; i++) { change += scratch[response+i*n+art.local+c]*scratch[impulse+i]; }
+            var terms = 0.0;
+            for (var i = 0u; i < r; i++) {
+                let term = scratch[response+i*n+art.local+c]*scratch[impulse+i];
+                change += term;
+                terms += abs(term);
+            }
             var solved_delta = velocity_delta[art.global+c]+change;
             var rate=input_velocities[art.global+c]+solved_delta;
             for (var i=0u;i<r;i++) {
                 let row=rows[island.row_start+i];
                 if row.kind==15u && row.enabled.x==0u && row.bound==0.0 && row.b.w==0.0 && row.dof==art.local+c {
-                    let roundoff=64.0*1.1920928955078125e-7*max(abs(input_velocities[art.global+c]),abs(velocities[art.global+c]));
-                    if !finite(rate) || abs(rate)>1e-10+roundoff { atomicOr(&status,512u); return; }
+                    let magnitude=max(abs(velocities[art.global+c]),abs(input_velocities[art.global+c])+abs(velocity_delta[art.global+c])+terms);
+                    let bound=projection_tolerance(n,scratch[rhs+i])+64.0*1.1920928955078125e-7*magnitude;
+                    if !finite(rate) || abs(rate)>bound { atomicOr(&status,512u); return; }
                     rate=0.0;
                     solved_delta=-input_velocities[art.global+c];
                 }

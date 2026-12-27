@@ -234,6 +234,11 @@ mod construction_tests;
 #[cfg(test)]
 #[path = "featherstone_external_prediction_tests.rs"]
 mod external_prediction_tests;
+#[path = "featherstone_model_checks.rs"]
+mod model_checks;
+#[cfg(test)]
+#[path = "featherstone_model_checks_tests.rs"]
+mod model_checks_tests;
 #[path = "featherstone_passes.rs"]
 mod passes;
 #[cfg(test)]
@@ -342,6 +347,7 @@ pub struct FeatherstoneKernel {
     stable_motor_feedback: bool,
     external_scalar_bounds: bool,
     mixed_stop_rows: usize,
+    model_checks: model_checks::ModelChecks,
     coordinate_count: usize,
     body_count: usize,
     coordinate_states: Vec<CompensatedState>,
@@ -2080,6 +2086,7 @@ impl FeatherstoneKernel {
             stable_motor_feedback: false,
             external_scalar_bounds: false,
             mixed_stop_rows,
+            model_checks: Default::default(),
             coordinate_count: model.joint_coord_total,
             body_count: model.body_count,
             coordinate_states: Vec::new(),
@@ -2650,22 +2657,14 @@ impl FeatherstoneKernel {
         if model.joint_count == 0 {
             return Ok(());
         }
-        if !self.joint_shape.covers(JointShape::of(model)) {
-            return Err(Error::Gpu(
-                "the model has joint kinds this kernel was compiled without; recreate the kernel"
-                    .into(),
-            ));
-        }
-        if !self.external_scalar_bounds && mixed_stop_capacity(model)? > self.mixed_stop_rows {
-            return Err(Error::Gpu(
-                "mixed joint stops exceed retained row capacity; recreate the kernel".into(),
-            ));
-        }
-        validate_compliance(model)?;
-        let reversed = model.joint_reversed.host()?;
-        if reversed.len() != model.joint_count || reversed.iter().any(|&value| value > 1) {
-            return Err(Error::Gpu("invalid GPU joint traversal flags".into()));
-        }
+        self.model_checks.run(
+            model,
+            model_checks::Compiled {
+                shape: self.joint_shape,
+                mixed_stop_rows: self.mixed_stop_rows,
+                external_bounds: self.external_scalar_bounds,
+            },
+        )?;
         if !control.body_external_f.is_empty() && control.body_external_f.len() != self.body_count {
             return Err(Error::Gpu(
                 "control body wrench count does not match bodies".into(),

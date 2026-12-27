@@ -98,6 +98,39 @@ fn compare(a: &[Real], b: &[f32], tolerance: Real, label: &str) {
     }
 }
 
+fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    struct WakeThread(std::thread::Thread);
+    impl std::task::Wake for WakeThread {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = std::task::Waker::from(std::sync::Arc::new(WakeThread(std::thread::current())));
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(value) => return value,
+            std::task::Poll::Pending => std::thread::park(),
+        }
+    }
+}
+
+/// Device on the default adapter: its own limits with `storage` bytes of workgroup
+/// memory, or the WebGPU default limits when `storage` is `None`.
+fn device_with_workgroup_storage(storage: Option<u32>) -> (wgpu::Device, wgpu::Queue) {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&Default::default())).unwrap();
+    let mut descriptor = wgpu::DeviceDescriptor::default();
+    if let Some(storage) = storage {
+        descriptor.required_limits = adapter.limits();
+        descriptor
+            .required_limits
+            .max_compute_workgroup_storage_size = storage;
+    }
+    block_on(adapter.request_device(&descriptor)).unwrap()
+}
+
 #[test]
 #[ignore = "requires a real GPU through make test-gpu"]
 fn gpu_mass_and_jacobian_cover_floating_locked_and_reversed_joints() {
@@ -201,33 +234,115 @@ fn gpu_free_body_mass_matches_analytic_inertia() {
     }
 }
 
+/// Joints per articulation accepted by the GPU CRBA and Jacobian kernels.
+const JOINT_LIMIT: usize = 128;
+
+fn chain(joints: usize) -> (Model, State) {
+    let mut builder = ModelBuilder::new();
+    builder.begin_articulation();
+    let mut parent = BodyId::NONE;
+    let link = Transform {
+        position: Vec3::new(0.0, 0.02, 0.0),
+        rotation: Quat::IDENTITY,
+    };
+    for i in 0..joints {
+        let child = builder.add_body(BodyParams::new().with_spatial_inertia(SpatialInertia {
+            mass: 0.5 + 0.01 * i as Real,
+            com: Vec3::new(0.0, 0.01, 0.0),
+            inertia: Mat3::from_diagonal(Vec3::new(1e-3, 2e-3, 3e-3)),
+        }));
+        let frame = if i == 0 { Transform::IDENTITY } else { link };
+        let axis = [Vec3::X, Vec3::Y, Vec3::Z][i % 3];
+        builder
+            .add_joint_revolute(parent, child, frame, Transform::IDENTITY, axis)
+            .unwrap();
+        parent = child;
+    }
+    let model = builder.build().unwrap();
+    let mut state = model.state().unwrap();
+    for (j, q) in state.joint_q.host_mut().unwrap().iter_mut().enumerate() {
+        *q = 0.1 * ((j % 7) as Real - 3.0);
+    }
+    eval_fk(&model, &mut state).unwrap();
+    (model, state)
+}
+
+/// Largest error over `4 n u max|cpu|`, the f32 accumulation bound of `n` joint terms.
+fn worst_of_bound(cpu: &[Real], gpu: &[f32], joints: usize) -> Real {
+    assert_eq!(cpu.len(), gpu.len());
+    let scale = cpu.iter().fold(0.0, |m: Real, v| m.max(v.abs()));
+    let bound = 4.0 * joints as Real * (f32::EPSILON as Real / 2.0) * scale;
+    cpu.iter().zip(gpu).fold(0.0, |m: Real, (&a, &b)| {
+        m.max(if b.is_finite() {
+            (a - b as Real).abs() / bound
+        } else {
+            Real::INFINITY
+        })
+    })
+}
+
+#[test]
+#[ignore = "requires a real GPU through make test-gpu"]
+fn gpu_mass_and_jacobian_match_cpu_up_to_the_joint_limit() {
+    let engine = Engine::new_gpu().unwrap();
+    let device = engine.device().unwrap();
+    let queue = engine.queue().unwrap();
+    for joints in [65, JOINT_LIMIT] {
+        let (mut model, mut state) = chain(joints);
+        let tip = joints - 1;
+        let point = Vec3::new(0.0, 0.01, 0.0);
+        let expected_mass = molla_solvers::response_mass_matrix(&model, &state, 0).unwrap();
+        let expected_j = molla_solvers::jacobian(&model, &state, 0, tip, point).unwrap();
+        model.upload_to_device(device, queue).unwrap();
+        state.upload_to_device(device, queue).unwrap();
+        let mass = MassMatrixKernel::new(&engine, &model).unwrap();
+        let mass_buffer = mass.create_output_buffer(device);
+        mass.dispatch(&engine, &model, &state, &mass_buffer)
+            .unwrap();
+        let gpu_mass = mass.read_back(&engine, &mass_buffer).unwrap();
+        let mass_worst = worst_of_bound(&expected_mass, &gpu_mass, joints);
+        let jacobian = JacobianKernel::new(&engine, &model).unwrap();
+        let width = 6 * model.joint_dof_total;
+        let jacobian_buffer = jacobian.create_output_buffer(device, width);
+        let request = JacobianRequest {
+            articulation: 0,
+            target_body: tip as u32,
+            output_offset: 0,
+            body_q_offset: 0,
+            point_local: [point.x as f32, point.y as f32, point.z as f32, 0.0],
+        };
+        jacobian
+            .dispatch(&engine, &model, &state, &[request], &jacobian_buffer)
+            .unwrap();
+        let gpu_j = jacobian
+            .read_back(&engine, &jacobian_buffer, width)
+            .unwrap();
+        let jacobian_worst = worst_of_bound(&expected_j, &gpu_j, joints);
+        eprintln!(
+            "{joints} joints: mass {mass_worst:e} and jacobian {jacobian_worst:e} of the bound"
+        );
+        assert!(
+            mass_worst <= 1.0 && jacobian_worst <= 1.0,
+            "{joints} joints: mass {mass_worst:e}, jacobian {jacobian_worst:e} of the bound"
+        );
+    }
+}
 #[test]
 #[ignore = "requires a real GPU through make test-gpu"]
 fn gpu_response_rejects_oversized_trees_and_invalid_buffers() {
     let engine = Engine::new_gpu().unwrap();
-    let mut builder = ModelBuilder::new();
-    builder.begin_articulation();
-    let mut parent = BodyId::NONE;
-    for _ in 0..65 {
-        let child = builder.add_body(BodyParams::new().with_spatial_inertia(SpatialInertia {
-            mass: 1.0,
-            com: Vec3::ZERO,
-            inertia: Mat3::IDENTITY,
-        }));
-        builder
-            .add_joint_revolute(
-                parent,
-                child,
-                Transform::IDENTITY,
-                Transform::IDENTITY,
-                Vec3::X,
-            )
-            .unwrap();
-        parent = child;
-    }
-    let oversized = builder.build().unwrap();
-    assert!(MassMatrixKernel::new(&engine, &oversized).is_err());
-    assert!(JacobianKernel::new(&engine, &oversized).is_err());
+    let (oversized, _) = chain(JOINT_LIMIT + 1);
+    let limit = format!("at most {JOINT_LIMIT} joints per articulation");
+    let mass_error = MassMatrixKernel::new(&engine, &oversized)
+        .err()
+        .expect("mass matrix kernel accepted an oversized tree")
+        .to_string();
+    let jacobian_error = JacobianKernel::new(&engine, &oversized)
+        .err()
+        .expect("jacobian kernel accepted an oversized tree")
+        .to_string();
+    assert!(mass_error.contains(&limit), "{mass_error}");
+    assert!(jacobian_error.contains(&limit), "{jacobian_error}");
     let (mut model, mut state) = fixture(false, Vec3::ZERO);
     let device = engine.device().unwrap();
     model
@@ -286,4 +401,27 @@ fn gpu_response_rejects_oversized_trees_and_invalid_buffers() {
     );
     let mass = MassMatrixKernel::new(&engine, &model).unwrap();
     assert!(mass.dispatch(&engine, &model, &state, &small).is_err());
+}
+
+#[test]
+#[ignore = "requires a real GPU through make test-gpu"]
+fn mass_matrix_kernel_names_its_workgroup_memory_limit() {
+    let (model, _) = fixture(false, Vec3::ZERO);
+    for (storage, allowed) in [
+        (Some(25_088), None),
+        (Some(25_087), Some(25_087)),
+        (None, Some(16_384)),
+    ] {
+        let (device, queue) = device_with_workgroup_storage(storage);
+        let built = MassMatrixKernel::new_on_device(&device, &queue, &model);
+        match allowed {
+            None => assert!(built.is_ok(), "{storage:?} bytes rejected"),
+            Some(allows) => assert_eq!(
+                built.err().map(|error| error.to_string()),
+                Some(format!(
+                    "gpu backend error: CRBA needs 25088 bytes of workgroup memory, this device allows {allows}"
+                ))
+            ),
+        }
+    }
 }

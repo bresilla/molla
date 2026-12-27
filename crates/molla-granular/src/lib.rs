@@ -34,6 +34,7 @@ pub mod cpu;
 pub mod emitter;
 #[cfg(feature = "gpu")]
 mod grid;
+pub mod ground;
 pub mod material;
 pub mod measure;
 pub mod plasticity;
@@ -43,7 +44,7 @@ pub mod wheel;
 mod world;
 
 pub use body::{Body, BodyId};
-pub use collider::{Collider, ColliderShape, Wrench};
+pub use collider::{Collider, ColliderShape, HOLDING_CELLS, ThinCollider, Wrench};
 pub use config::{GRID_MARGIN, GranularConfig, MAX_BLOCKS};
 pub use emitter::Emitter;
 #[cfg(feature = "gpu")]

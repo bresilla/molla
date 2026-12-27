@@ -9,7 +9,7 @@ use molla_sim::{
 };
 use molla_solvers::{BarrierSolver, Solver};
 
-const G: Real = 9.81;
+const G: Real = molla_math::GRAVITY;
 const H: Real = 1.0 / 240.0;
 const SECONDS: Real = 1.0;
 const GAP: Real = 5.0e-4;

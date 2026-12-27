@@ -379,15 +379,15 @@ impl Duel {
     fn sheet(&self) -> Panel {
         let ink = Color32::from_rgb(196, 206, 222);
         let dim = Color32::from_rgb(128, 140, 160);
-        let mut sheet = Sheet::default();
+        let mut sheet = Sheet::default().with_letters(20.0);
         let (w, h) = (452, 600);
-        let scale = h as f64 / 27.5;
+        let scale = h as f64 / 28.5;
         for side in 0..2 {
             let area = Area(side * (w + 12), 0, w, h);
             let at = |p: Vec3| {
                 (
                     area.0 as f64 + 0.5 * w as f64 + p.z * scale,
-                    h as f64 - (p.x + 0.5) * scale - 4.0,
+                    h as f64 - (p.x - 2.5) * scale - 4.0,
                 )
             };
             sheet.fill(area, tone::GROUND);
@@ -489,9 +489,9 @@ impl Duel {
                     (false, false) => (palette::LIME, dim),
                 };
                 sheet.text(x, y, format!("{share:3.0} %"), digits);
-                sheet.fill(Area(x + 68, y + 4, 110, 16), tone::GRID);
+                sheet.fill(Area(x + 76, y + 5, 110, 16), tone::GRID);
                 sheet.fill(
-                    Area(x + 68, y + 4, ((1.1 * share) as usize).max(4), 16),
+                    Area(x + 76, y + 5, ((1.1 * share) as usize).max(4), 16),
                     colour,
                 );
             }
@@ -582,11 +582,11 @@ impl Scene for Duel {
             self.detections.len()
         ));
         canvas.text("diamond on no object: mostly ground echo");
-        canvas.text(format!(
-            "car speed, typical error  {:.1} mm/s",
-            1000.0 * rms(self.speed_error)
-        ));
         canvas.panel(self.sheet());
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

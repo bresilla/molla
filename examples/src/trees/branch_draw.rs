@@ -143,6 +143,8 @@ pub struct Interaction {
     pub viewport: Option<Rect>,
     /// First camera of the view: it sets the light direction.
     pub opening: Option<Camera>,
+    /// Plain colour of the wood in place of its bark.
+    pub wood: Option<Color32>,
 }
 impl Default for Interaction {
     fn default() -> Self {
@@ -151,6 +153,7 @@ impl Default for Interaction {
             start: None,
             viewport: None,
             opening: None,
+            wood: None,
         }
     }
 }
@@ -220,10 +223,10 @@ pub fn paint_cinematic_foliage(
     opening: Camera,
     foliage: Vec<Triangle>,
 ) {
-    paint_cinematic_leaves(ui, model, camera, opening, foliage, Vec::new());
+    paint_cinematic_leaves(ui, model, camera, opening, foliage, Vec::new(), None);
 }
 
-/// Cinematic view with foliage triangles and GPU-instanced leaves.
+/// Cinematic view with foliage triangles, GPU-instanced leaves and wood in one plain colour.
 pub fn paint_cinematic_leaves(
     ui: &mut egui::Ui,
     model: &molla_solvers::strands::StrandModel,
@@ -231,10 +234,12 @@ pub fn paint_cinematic_leaves(
     opening: Camera,
     foliage: Vec<Triangle>,
     leaves: Vec<studio::LeafInstance>,
+    wood: Option<Color32>,
 ) {
     let mut state = Interaction {
         tool: Tool::Orbit,
         opening: Some(opening),
+        wood,
         ..Default::default()
     };
     paint_scene(
@@ -276,7 +281,11 @@ fn paint_scene(
         camera.distance = (camera.distance * (-f64::from(scroll) * 0.002).exp()).clamp(0.6, 64.0);
     }
     let mut triangles = foliage;
-    triangles.extend(wood(model, stand));
+    let mut limbs = wood(model, stand);
+    if let Some(color) = state.wood {
+        plain(&mut limbs, color);
+    }
+    triangles.extend(limbs);
     let floor = Some(studio::Floor {
         tile: studio::tile::ROBOT,
         ..studio::Floor::for_view(&opening)
@@ -376,6 +385,14 @@ fn paint_scene(
         );
     }
     action
+}
+
+/// Paints the bark in one plain colour; cut and broken faces keep theirs.
+pub fn plain(wood: &mut [Triangle], color: Color32) {
+    for triangle in wood.iter_mut().filter(|t| t.surface.is_some()) {
+        triangle.color = color;
+        triangle.material = 0.0;
+    }
 }
 
 /// Bark, cut and fracture triangles of every wood cell, with the bench stand when `stand`.

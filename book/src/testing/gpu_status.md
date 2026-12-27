@@ -28,6 +28,11 @@ Notation:
 | `VbdSolver` (soft friction) | yes | yes | `soft_friction_gpu.rs`        | Stage 33.2.1                                   |
 | `BarrierSolver` (barrier-Newton, C0) | yes | yes | `barrier_newton_gpu.rs` (7 tests: kernel + engine path + pair friction) | Invariant + energy-parity gates incl. on-device pair friction |
 
+On the graphics card a stiff motor behind a closed loop holds its speed too weakly; use the CPU
+solver for that, or smaller substeps. In `drive_limit_in_loop.rs` two shafts of 0.02 kg m^2, joined
+by a loop joint and braked with 60 N m, turn 0.42 rad/s too slowly after the first step of 1/960 s,
+for an expected 5.99 rad/s. `make test-gpu` skips the two tests of this gap.
+
 ## Sensors
 
 | Sensor                  | CPU | GPU | Parity test                       | Notes                                |

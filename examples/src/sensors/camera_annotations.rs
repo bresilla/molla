@@ -556,10 +556,11 @@ impl Scene for Annotated {
             "for a second, fixed camera the wall hides {:.1} % of the crate",
             100.0 * s.hidden_ratio
         ));
-        canvas.text(format!(
-            "motion right to within {:.4} pixels",
-            s.motion_error
-        ));
+        canvas.text("lower picture: moving things stand out from the yard");
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

@@ -1,3 +1,4 @@
+use super::grouped;
 use super::sensor_rover::loop_pose;
 use super::solids::{Solid, nearest, solids};
 use crate::harness::cloud::CloudImage;
@@ -12,10 +13,10 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 
 pub const SPEC: Spec = Spec {
     name: "lidar_mapping",
-    about: "A rover on a set path maps a yard with a 32-beam LiDAR and known poses.",
+    about: "A rover on a set path builds a map of a yard from the hits of its laser scanner.",
     look_for: "the sweep of laser hits runs around the yard on the left while the point cloud on the right fills in; walls, tanks and trees appear as the rover first sees them, and the holes behind them close as it drives past; the strip below is drawn a third of a turn at a time, so a thin trunk can be missing for one frame while it crosses from one third to the next.",
     view: View::Orbit {
-        start: camera([-1.0, 0.8, 0.6], 28.0, 0.55, 0.62),
+        start: camera([0.0, 0.8, 0.0], 33.0, 0.55, 0.62),
         rate: 0.03,
     },
     seconds: 16.0,
@@ -35,6 +36,8 @@ const ELEVATION: (f64, f64) = (-28.0, 22.0);
 const COLUMNS: u32 = 720;
 const SECTORS: u32 = 3;
 const RANGE: f64 = 40.0;
+/// Colour of beams without a hit in the distance picture.
+const SKY: Color32 = Color32::from_rgb(214, 214, 212);
 const NOISE: f64 = 0.02;
 /// Edge of a map cell (m).
 const CELL: f64 = 0.06;
@@ -448,7 +451,7 @@ impl Mapping {
         }
         map.polyline(&self.trail, 3, palette::AMBER);
         map.dot(self.head, 0.3, 6, palette::AMBER);
-        let mut sheet = Sheet::default();
+        let mut sheet = Sheet::default().with_letters(20.0);
         sheet.image(
             Area(0, 0, FULL.0, MAP_ROWS),
             (FULL.0, MAP_ROWS),
@@ -459,7 +462,7 @@ impl Mapping {
             .iter()
             .map(|&t| match t.is_finite() {
                 true => panel::turbo(0.95 - 0.85 * (t / 16.0).clamp(0.0, 1.0).sqrt()),
-                false => panel::EMPTY,
+                false => SKY,
             })
             .collect();
         let rows = BEAMS as usize * IMAGE_ROWS;
@@ -472,14 +475,11 @@ impl Mapping {
         let ink = Color32::from_rgb(196, 206, 222);
         sheet.text(
             0,
-            top - 22,
-            "range image: 32 beams x 720 columns, red = near",
+            top - 27,
+            "distance all around the rover, red = near",
             ink,
         );
-        sheet.into_panel(format!(
-            "map: {} cells of 6 cm, colour = height",
-            self.cells.len()
-        ))
+        sheet.into_panel("map of the yard, colour = height")
     }
 }
 
@@ -529,16 +529,15 @@ impl Scene for Mapping {
             }
         }
         canvas.panel(self.sheet());
-        canvas.text(format!("returns           {:9}", self.returns));
+        canvas.text(format!("laser hits so far  {:>9}", grouped(self.returns)));
         canvas.text(format!(
-            "range noise       {:6.2} mm (spec {:.0} mm)",
-            1000.0 * self.noise_std(),
-            1000.0 * NOISE
+            "points in the map  {:>9}",
+            grouped(self.cells.len())
         ));
-        canvas.text(format!(
-            "map off surfaces  {:6.2} mm rms",
-            1000.0 * self.surface_rms()
-        ));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

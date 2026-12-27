@@ -9,6 +9,7 @@ use crate::render::draw::Camera;
 use crate::render::video_capture::{Capture, FPS};
 use eframe::egui;
 use molla_math::Vec3;
+use molla_solvers::RowTotals;
 use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
@@ -21,7 +22,8 @@ use std::time::{Duration, Instant};
 /// scenes, counted from the moment the scene's build returns.
 pub const BUDGET: f64 = 300.0;
 
-/// Default wall-time budget of a scene's build (s), cold pipeline compiles included.
+/// Default budget of a scene's build (s): process CPU time, or wall time for GPU scenes, cold
+/// pipeline compiles included.
 pub const BUILD_BUDGET: f64 = 600.0;
 
 /// Default wall time a CPU-budgeted run may take, as a multiple of its budget, before it halts
@@ -58,6 +60,8 @@ pub struct Outcome {
     pub wall: f64,
     pub halted: Option<String>,
     pub checks: Vec<Check>,
+    /// Line about the constraint solves of a rigid world.
+    pub solves: Option<String>,
     /// Samples for the left and the right ear.
     pub sound: Vec<[f32; 2]>,
 }
@@ -121,6 +125,9 @@ impl Outcome {
         for check in &self.checks {
             println!("    {}", check.line());
         }
+        if let Some(solves) = &self.solves {
+            println!("    solver: {solves}");
+        }
     }
 }
 
@@ -139,8 +146,8 @@ enum Event {
         last: bool,
     },
     Halted(String),
-    /// Checks and the sound of the film.
-    Checks(Vec<Check>, Vec<[f32; 2]>),
+    /// Checks, constraint solves and the sound of the film.
+    Checks(Vec<Check>, Option<RowTotals>, Vec<[f32; 2]>),
     Failed(String),
 }
 
@@ -226,7 +233,11 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
         }
         ends.push(simulated);
     }
-    let _ = tx.send(Event::Checks(scene.checks(), scene.sound(&ends)));
+    let _ = tx.send(Event::Checks(
+        scene.checks(),
+        scene.rows(),
+        scene.sound(&ends),
+    ));
 }
 
 /// The stepping thread of one run and the channel it reports on.
@@ -278,8 +289,9 @@ impl Drop for Stepper {
 /// missing frame. The budget counts process CPU time, so box load does not change the result;
 /// GPU scenes count wall time, which also covers their GPU waits. A CPU-budgeted run still halts
 /// after `spec.limits.backstop` budgets of wall.
-/// These clocks start when the scene's build returns; the build has its own wall-time budget,
-/// `spec.limits.build_budget`, and a build past it fails the run before the first frame.
+/// These clocks start when the scene's build returns; the build has its own budget,
+/// `spec.limits.build_budget`, on the same kind of clock, and a build past it fails the run
+/// before the first frame.
 /// However the run ends, it returns once the stepping thread has finished its frame and
 /// dropped the scene, waiting at most [`STOP_GRACE`].
 fn drive(
@@ -290,11 +302,6 @@ fn drive(
     draw: bool,
 ) -> Result<Outcome> {
     let launched = (Instant::now(), cpu_seconds());
-    let (clock, backstop) = if spec.gpu {
-        ("wall", budget)
-    } else {
-        ("CPU", spec.limits.backstop * budget)
-    };
     let since =
         |(start, cpu0): (Instant, f64)| (cpu_seconds() - cpu0, start.elapsed().as_secs_f64());
     let mut build: Option<(f64, f64)> = None;
@@ -318,35 +325,31 @@ fn drive(
     let mut shown = 0;
     let mut last: Option<Box<Canvas>> = None;
     let mut scene_checks = None;
+    let mut rows = None;
     let mut sound = Vec::new();
     loop {
-        let (over, left) = match stepping {
-            None => {
-                let wall = since(launched).1;
-                let over = (wall >= spec.limits.build_budget).then(|| {
-                    format!(
-                        "build budget {:.0} s wall spent before the first frame",
-                        spec.limits.build_budget
-                    )
-                });
-                (over, spec.limits.build_budget - wall)
-            }
-            Some(from) => {
-                let (cpu, wall) = since(from);
-                let used = if spec.gpu { wall } else { cpu };
-                let limit = if used >= budget {
-                    Some(format!("{clock} budget {budget:.0} s"))
-                } else if wall >= backstop {
-                    Some(format!("wall backstop {backstop:.0} s"))
-                } else {
-                    None
-                };
-                let over = limit.map(|limit| format!("{limit} spent at t = {simulated:.3} s"));
-                (over, (budget - used).min(backstop - wall))
-            }
+        let (phase, budget, (cpu, wall)) = match stepping {
+            None => ("build ", spec.limits.build_budget, since(launched)),
+            Some(from) => ("", budget, since(from)),
         };
-        if over.is_some() {
-            halted = over;
+        let (clock, used, backstop) = if spec.gpu {
+            ("wall", wall, budget)
+        } else {
+            ("CPU", cpu, spec.limits.backstop * budget)
+        };
+        let limit = if used >= budget {
+            Some(format!("{clock} {phase}budget {budget:.0} s"))
+        } else if wall >= backstop {
+            Some(format!("wall {phase}backstop {backstop:.0} s"))
+        } else {
+            None
+        };
+        let left = (budget - used).min(backstop - wall);
+        if let Some(limit) = limit {
+            halted = Some(match stepping {
+                None => format!("{limit} spent before the first frame"),
+                Some(_) => format!("{limit} spent at t = {simulated:.3} s"),
+            });
             break;
         }
         match stepper
@@ -373,8 +376,8 @@ fn drive(
                 shown += usize::from(complete);
             }
             Ok(Event::Halted(reason)) => halted = Some(reason),
-            Ok(Event::Checks(checks, track)) => {
-                (scene_checks, sound) = (Some(checks), track);
+            Ok(Event::Checks(checks, solved, track)) => {
+                (scene_checks, rows, sound) = (Some(checks), solved, track);
                 break;
             }
             Ok(Event::Failed(error)) => return Err(error.into()),
@@ -417,6 +420,11 @@ fn drive(
         Some(scene_checks) => checks.extend(scene_checks),
         None => checks.push(Check::at_least("scene checks evaluated", 0.0, 1.0, "")),
     }
+    let solves = rows.filter(|rows| rows.steps > 0).map(|rows| {
+        let (held, line) = super::checks::solves(&rows);
+        checks.extend(held);
+        line
+    });
     Ok(Outcome {
         frames,
         seconds: simulated,
@@ -426,6 +434,7 @@ fn drive(
         wall,
         halted,
         checks,
+        solves,
         sound,
     })
 }
@@ -681,10 +690,14 @@ pub fn record(
         .halted
         .as_ref()
         .map_or(String::new(), |reason| format!(" Halted: {reason}."));
+    let solves = outcome
+        .solves
+        .as_ref()
+        .map_or(String::new(), |line| format!(" Solver: {line}."));
     std::fs::write(
         path.with_extension("txt"),
         format!(
-            "{}\nLook for: {} Verify ({}): {}.{halted}\n",
+            "{}\nLook for: {} Verify ({}): {}.{halted}{solves}\n",
             spec.about,
             spec.look_for,
             if outcome.pass() { "PASS" } else { "FAIL" },
@@ -772,6 +785,7 @@ mod tests {
             wall: 0.0,
             halted: None,
             checks: Vec::new(),
+            solves: None,
             sound: (0..48_000)
                 .map(|i| [level * (0.05 * i as f32).sin(); 2])
                 .collect(),
@@ -1023,6 +1037,38 @@ mod tests {
         ..GPU_SLOW_BUILD
     };
 
+    /// A build of 0.4 s of CPU time with half of that as its budget.
+    const BUSY_BUILD: Spec = Spec {
+        name: "busy build",
+        limits: Limits {
+            build_budget: 0.2,
+            ..PATIENT
+        },
+        ..SLOW_BUILD
+    };
+
+    /// A build that sleeps past its CPU budget without using it.
+    const SLEEPING_BUILD: Spec = Spec {
+        name: "sleeping build",
+        gpu: false,
+        limits: Limits {
+            build_budget: 0.2,
+            ..PATIENT
+        },
+        ..GPU_SLOW_BUILD
+    };
+
+    /// A sleeping build whose backstop is one budget of wall.
+    const BLOCKED_BUILD: Spec = Spec {
+        name: "blocked build",
+        limits: Limits {
+            build_budget: 0.2,
+            backstop: 1.0,
+            ..Limits::DEFAULT
+        },
+        ..SLEEPING_BUILD
+    };
+
     /// True in a child process that runs `test` alone, so no other test's CPU time lands in a
     /// budget; outside it, runs that child, asserts it passed and returns false.
     fn in_child(test: &str) -> bool {
@@ -1049,8 +1095,8 @@ mod tests {
     }
 
     #[test]
-    fn builds_have_their_own_wall_budget() {
-        if !in_child("builds_have_their_own_wall_budget") {
+    fn builds_have_their_own_budget() {
+        if !in_child("builds_have_their_own_budget") {
             return;
         }
         let halted = |o: &Outcome| o.halted.clone().unwrap_or_default();
@@ -1070,6 +1116,26 @@ mod tests {
         assert!(overdue.build_wall >= 0.2 && overdue.build_wall < 0.4);
         let named = |c: &&Check| c.line().contains("build finished in budget");
         assert!(overdue.checks.iter().find(named).is_some_and(|c| !c.pass()));
+    }
+
+    #[test]
+    fn build_budgets_count_cpu_time_and_gpu_builds_wall_time() {
+        if !in_child("build_budgets_count_cpu_time_and_gpu_builds_wall_time") {
+            return;
+        }
+        let run = |spec| {
+            let outcome = verify(spec, 1.0, BUDGET).unwrap();
+            (outcome.pass(), outcome.halted.unwrap_or_default())
+        };
+        assert_eq!(run(&SLEEPING_BUILD), (true, String::new()));
+        for (spec, limit) in [
+            (&BUSY_BUILD, "CPU build budget"),
+            (&BLOCKED_BUILD, "wall build backstop"),
+            (&OVERDUE_BUILD, "wall build budget"),
+        ] {
+            let (pass, halted) = run(spec);
+            assert!(!pass && halted.contains(limit), "{}: {halted}", spec.name);
+        }
     }
 
     #[test]

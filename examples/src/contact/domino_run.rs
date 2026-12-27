@@ -183,6 +183,10 @@ impl Scene for DominoRun {
         canvas.text(format!("published        {:5.2} m/s", PUBLISHED * unit));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         let mass = DENSITY * THICKNESS * HEIGHT * WIDTH;
         Ok(Sample {

@@ -7,6 +7,8 @@ mod ids;
 pub mod gpu_metrics;
 
 pub use error::{Error, Result};
+#[cfg(feature = "gpu")]
+pub use error::require_workgroup_storage;
 pub use ids::{ActuatorId, BodyId, JointId, ParticleId, ShapeId, SiteId, TendonId, WorldId};
 
 /// Sentinel for "no maximum" / "unbounded" in joint limits and similar

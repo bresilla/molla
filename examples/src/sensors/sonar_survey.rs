@@ -1,6 +1,7 @@
 use super::props::{sand_bed, survey_vehicle, wreck};
 use super::solids::{Shape, Solid, nearest};
 use crate::harness::prelude::*;
+use crate::harness::tone;
 use molla_sensors::echo::{EchoSurfaces, MaterialClass, Medium};
 use molla_sensors::sonar::{ImagingSonar, ImagingSonarSpec, SideScan, SonarImage};
 use molla_sensors::{CpuRaycaster, RigidRays};
@@ -24,9 +25,9 @@ pub const SPEC: Spec = Spec {
 const HEIGHT: f64 = 3.0;
 const SPEED: f64 = 1.0;
 const PITCH: f64 = 0.35;
-const FAN_W: usize = 320;
+const FAN_W: usize = 400;
 const FAN_H: usize = 220;
-const WATERFALL: usize = 200;
+const WATERFALL: usize = 236;
 /// Elevations traced per beam, and cells on each side of the ship's near side that are looked at.
 const ROWS: usize = 160;
 const AROUND: usize = 15;
@@ -301,6 +302,17 @@ impl SonarSurvey {
     }
 }
 
+/// Panel of echo levels in decibels, black to pale copper, pale where the sonar does not look.
+fn echoes(title: &str, width: usize, height: usize, values: &[f64], range: (f64, f64)) -> Panel {
+    let mut panel = Panel::scalar(title, width, height, values, range, copper);
+    for (pixel, value) in panel.pixels.iter_mut().zip(values) {
+        if value.is_nan() {
+            *pixel = tone::GROUND;
+        }
+    }
+    panel
+}
+
 /// Fan view of `image`: apex at the bottom centre, range up, colour over `range` dB.
 fn fan(image: &SonarImage, lo: f64, hi: f64) -> Panel {
     let reach = image.range(image.bins - 1);
@@ -322,13 +334,12 @@ fn fan(image: &SonarImage, lo: f64, hi: f64) -> Panel {
             values[py * FAN_W + px] = image.level_db(beam, bin);
         }
     }
-    Panel::scalar(
+    echoes(
         "sonar looking ahead, 20 m: echoes bright, shadows black",
         FAN_W,
         FAN_H,
         &values,
         (lo, hi),
-        copper,
     )
 }
 
@@ -398,13 +409,12 @@ impl Scene for SonarSurvey {
                     values[row * 2 * bins + bins + b] = line.starboard[b];
                 }
             }
-            canvas.panel(Panel::scalar(
+            canvas.panel(echoes(
                 "sonar looking left and right, newest line on top",
                 2 * bins,
                 WATERFALL,
                 &values,
                 (60.0, 130.0),
-                copper,
             ));
         }
         canvas.text(format!("height over the seabed  {HEIGHT:.1} m"));
@@ -412,13 +422,10 @@ impl Scene for SonarSurvey {
             "sound travels at        {:.0} m/s",
             Medium::SEA.speed()
         ));
-        let contrast = self.seabed - self.water_column;
-        if contrast.is_finite() {
-            canvas.text(format!(
-                "echo of the seabed      {:.0} x that of the water",
-                10f64.powf(0.1 * contrast)
-            ));
-        }
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

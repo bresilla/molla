@@ -138,6 +138,7 @@ fn paint_scene(
             tile: studio::tile::VEHICLE,
             origin: Vec3::NEG_Y * FLOOR_DEPTH,
             level: true,
+            fog: None,
         };
         studio::paint_lit(&painter, camera, rect, tris, sun, Some(floor), 0);
     }

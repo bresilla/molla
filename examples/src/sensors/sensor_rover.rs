@@ -1,9 +1,9 @@
+use super::backdrop;
 use crate::harness::prelude::*;
 use molla_compute::Engine;
 use molla_core::ShapeId;
 use molla_sensors::{
-    CameraLight, CameraLights, Lidar, LidarScan, ScanMetadata, ScanMotion, SensorScene,
-    TiledCamera, TiledCameraConfig,
+    Lidar, LidarScan, ScanMetadata, ScanMotion, SensorScene, TiledCamera, TiledCameraConfig,
 };
 use molla_sim::State;
 use molla_sim::runtime::{BodyDesc, BodyKind};
@@ -11,8 +11,8 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "sensor_rover",
-    about: "A rover circles a cluttered yard while its camera and laser scanner watch the falling objects.",
-    look_for: "the camera panels turn with the rover and show the falling and rolling bodies; depth brightens with range, every body keeps one segmentation colour, and the LiDAR rings, coloured by range, wrap around the obstacles beside the rover.",
+    about: "A rover circles a yard while its camera and laser scanner watch things fall.",
+    look_for: "the camera pictures turn with the rover and show the falling and rolling bodies; in the third one every body keeps one colour of its own; the rings of the laser scanner, coloured by distance, wrap around the obstacles beside the rover.",
     view: View::Orbit {
         start: camera([0.0, 0.3, 0.0], 10.5, 0.5, 0.55),
         rate: 0.035,
@@ -26,15 +26,17 @@ pub const SPEC: Spec = Spec {
 const SUBSTEPS: usize = 8;
 const LOOP: (f64, f64) = (3.4, 2.2);
 const LAP: f64 = 14.0;
+/// Time between two camera pictures (s).
+const FRAME: f64 = 1.0 / 30.0;
 const ROVER_HALF: Vec3 = Vec3::new(0.45, 0.16, 0.3);
 const WHEEL: f64 = 0.12;
 const MAST: f64 = 0.35;
-const IMAGE: (u32, u32) = (192, 120);
+const IMAGE: (u32, u32) = (160, 160);
+/// Side of the picture of laser hits (pixels).
+const PLAN: usize = 240;
 const COLUMNS: u32 = 450;
 const RANGE: f64 = 14.0;
 const PLOT: f64 = 8.0;
-/// Floor colour in the simulated camera.
-const FLOOR: Color32 = palette::IVORY;
 
 struct Sensors {
     engine: Engine,
@@ -56,6 +58,8 @@ struct Rover {
     ground_error: f64,
     depth_error: f64,
     ids_seen: usize,
+    /// Time (s) for which one object has filled over half of the camera picture, now and at most.
+    filled: [f64; 2],
     steep_misses: usize,
 }
 
@@ -177,7 +181,7 @@ fn build() -> Result<Box<dyn Scene>> {
     let roller = *bodies.last().expect("roller");
     world.scene.set_body_velocity(
         roller,
-        SpatialVector::new(Vec3::new(-1.6, 0.0, 0.3), Vec3::ZERO),
+        SpatialVector::new(Vec3::new(-1.6, 0.0, -0.3), Vec3::ZERO),
     )?;
     let sensors = sensors(&world)?;
     let mut scene = Rover {
@@ -191,6 +195,7 @@ fn build() -> Result<Box<dyn Scene>> {
         ground_error: 0.0,
         depth_error: 0.0,
         ids_seen: 0,
+        filled: [0.0; 2],
         steep_misses: 0,
     };
     scene.sense()?;
@@ -203,7 +208,7 @@ fn shape_colour(world: &RigidWorld, shape: usize) -> Color32 {
         .collider_handle(ShapeId::from_index(shape))
         .and_then(|c| world.scene.collider(c))
         .and_then(|desc| desc.parent);
-    body.map_or(FLOOR, |b| body_colour(world, b))
+    body.map_or(backdrop::FLOOR, |b| body_colour(world, b))
 }
 
 /// Colour of a body in the drawn scene and in the simulated camera.
@@ -212,7 +217,7 @@ fn body_colour(world: &RigidWorld, body: BodyHandle) -> Color32 {
     match world.scene.body(body).map(|b| b.kind) {
         Some(BodyKind::Dynamic) => palette::cycle(index),
         Some(BodyKind::Kinematic) => palette::AMBER,
-        _ if index == 0 => FLOOR,
+        _ if index == 0 => backdrop::FLOOR,
         _ => palette::cycle(index + 3),
     }
 }
@@ -245,11 +250,8 @@ fn sensors(world: &RigidWorld) -> Result<Sensors> {
         height: IMAGE.1,
         fov_y_radians: 62f32.to_radians(),
         max_distance: 40.0,
-        ambient: Vec3::new(0.35, 0.35, 0.4),
-        lights: CameraLights::one(
-            CameraLight::directional(Vec3::new(-0.4, -0.8, -0.45), Vec3::new(1.0, 1.0, 0.95))
-                .with_shadows(),
-        ),
+        ambient: backdrop::AMBIENT,
+        lights: backdrop::sun(Vec3::new(-0.4, -0.8, -0.45)),
         ..Default::default()
     };
     let camera = TiledCamera::new(&engine, config, 1)?;
@@ -291,7 +293,7 @@ impl Rover {
         s.camera.set_camera_look_at(
             0,
             eye,
-            eye + forward * 4.0 + inward * 1.6 - Vec3::Y * 0.7,
+            eye + forward * 4.0 + inward * 4.0 - Vec3::Y * 1.0,
             Vec3::Y,
         )?;
         s.camera.dispatch_scene(&s.engine, &s.scene, &s.state)?;
@@ -313,6 +315,17 @@ impl Rover {
         let projection = s.camera.config().camera_model();
         let mut seen: Vec<u32> = ids.iter().copied().filter(|&i| i != u32::MAX).collect();
         seen.sort_unstable();
+        let largest = seen
+            .chunk_by(|a, b| a == b)
+            .filter(|run| run[0] != s.ground)
+            .map(<[u32]>::len)
+            .max()
+            .unwrap_or(0);
+        self.filled[0] = match 2 * largest > ids.len() {
+            true => self.filled[0] + FRAME,
+            false => 0.0,
+        };
+        self.filled[1] = self.filled[1].max(self.filled[0]);
         seen.dedup();
         self.ids_seen = self.ids_seen.max(seen.len());
         for y in 0..IMAGE.1 {
@@ -363,23 +376,31 @@ impl Rover {
             .iter()
             .map(|&(p, t)| {
                 let local = inverse.transform_point(p);
-                (-local.z, local.x, panel::turbo(t / RANGE))
+                (-local.z, local.x, panel::nearness(t / RANGE))
             })
             .collect();
         self.panels = vec![
-            Panel::new("camera rgb", w, h, rgb),
-            Panel::scalar("camera depth", w, h, &depth, (0.0, 15.0), panel::grey),
-            Panel::labels("segmentation by shape id", w, h, &ids, u32::MAX),
+            Panel::new("camera", w, h, rgb),
+            Panel::scalar(
+                "distance, red = near",
+                w,
+                h,
+                &depth,
+                (0.0, 15.0),
+                panel::nearness,
+            ),
+            Panel::labels("object by colour", w, h, &ids, u32::MAX),
             Panel::scatter(
-                "lidar top view, colour = range",
-                h * 2,
-                h * 2,
+                "laser scanner from above",
+                PLAN,
+                PLAN,
                 &dots,
                 (-PLOT, PLOT),
                 (-PLOT, PLOT),
                 1,
             ),
         ];
+        backdrop::behind(&s.camera, &ids, &mut self.panels[..3])?;
         Ok(())
     }
 }
@@ -431,24 +452,20 @@ impl Scene for Rover {
             palette::IVORY,
         );
         for (p, t) in self.points.iter().step_by(3) {
-            canvas.dot(*p, 0.025, panel::turbo(t / RANGE));
+            canvas.dot(*p, 0.025, panel::nearness(t / RANGE));
         }
         for p in &self.panels {
             canvas.panel(p.clone());
         }
-        canvas.text(format!("t {:5.2} s   lap {:4.1} s", self.time, LAP));
+        canvas.text(format!("laser points           {:5}", self.points.len()));
         canvas.text(format!(
-            "camera {}x{}  ids in view {}",
-            IMAGE.0, IMAGE.1, self.ids_seen
+            "objects seen so far    {:5}",
+            self.ids_seen.saturating_sub(1)
         ));
-        canvas.text(format!(
-            "lidar 16 x {COLUMNS}, 10 Hz, rolling shutter, {} returns",
-            self.points.len()
-        ));
-        canvas.text(format!(
-            "ground return height error {:.1e} m, camera ground depth error {:.1e}",
-            self.ground_error, self.depth_error
-        ));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -486,6 +503,12 @@ impl Scene for Rover {
                 self.steep_misses as f64,
                 0.0,
                 "",
+            ),
+            Check::at_most(
+                "longest time one object fills half the camera picture",
+                self.filled[1],
+                0.5,
+                "s",
             ),
             Check::at_most(
                 "rover off its loop",

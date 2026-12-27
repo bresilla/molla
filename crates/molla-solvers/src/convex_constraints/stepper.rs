@@ -4,8 +4,8 @@ use molla_core::{Error, Result};
 use molla_math::{Quat, Real, SpatialVector, Vec3};
 use molla_sim::joint_control::MotorModel;
 use molla_sim::{
-    ContactMaterial, Contacts, Control, EqualityType, JointTargetMode, JointType, Model, State,
-    eval_body_velocities, eval_fk,
+    ContactMaterial, Contacts, Control, EqualityType, JointTargetMode, JointType, Model, SolImp,
+    SolRef, State, eval_body_velocities, eval_fk,
 };
 
 use super::multibody::{DofSource, Multibody};
@@ -16,7 +16,8 @@ use super::{ConvexSolverConfig, Integrator};
 
 /// Per-step cache of body inverse weights (MuJoCo `body_invweight0`): the
 /// mean diagonal of the translational and rotational blocks of `J M^{-1} J'`
-/// at each body's centre of mass, evaluated at the current configuration.
+/// at each body's centre of mass, evaluated at the current configuration in the first solve of
+/// a step.
 #[derive(Debug, Default)]
 struct BodyWeights {
     cache: Vec<[Real; 2]>,
@@ -78,8 +79,87 @@ impl BodyWeights {
     }
 }
 
+/// Impedance of a closing gap.
+const GAP: SolImp = SolImp {
+    dmin: 0.9999,
+    dmax: 0.9999,
+    width: 0.0,
+    midpoint: 0.5,
+    power: 1.0,
+};
+
+/// Overlap up to which a gap closes, so that the next step finds a contact.
+const TOUCH: Real = 1.0e-4;
+
+/// Solves of a step after which the grip of closed gaps stays as it is, and the relative change
+/// of a grip that asks for another solve.
+const GRIPS: usize = 4;
+const GRIP_CHANGE: Real = 0.01;
+
+/// Contact whose gap may close in the step.
+#[derive(Debug)]
+struct Gap {
+    contact: usize,
+    /// Row of the normal, and of the first of two friction rows once there are any.
+    normal: usize,
+    slide: Option<usize>,
+    friction: Real,
+    tangents: [Vec<(usize, Real)>; 2],
+    offsets: [Real; 2],
+}
+
+/// Grip of a closed gap: direction of the slide it works against and the largest force.
+#[derive(Clone, Copy, Debug)]
+struct Grip {
+    along: [Real; 2],
+    most: Real,
+}
+
+/// Share of its limit a motor may pass before it is held.
+const DRIVE_SLACK: Real = 1.0e-9;
+
+/// Solves of a step after which held motors stay held.
+const RELEASES: usize = 12;
+
+/// Motor of one dof in a step.
+#[derive(Clone, Copy, Debug)]
+struct Drive {
+    /// Force of its law at zero acceleration and its fall per unit of acceleration.
+    force: Real,
+    slope: Real,
+    bounds: [Real; 2],
+    /// Limit the motor is held at while its law is past it.
+    held: Option<Real>,
+}
+
+impl Drive {
+    const IDLE: Self = Self {
+        force: 0.0,
+        slope: 0.0,
+        bounds: [Real::NEG_INFINITY, Real::INFINITY],
+        held: None,
+    };
+
+    fn law(&self, acceleration: Real) -> Real {
+        self.force - self.slope * acceleration
+    }
+
+    /// Limit to hold the motor at for `acceleration`, or none where its law is within them.
+    fn wanted(&self, acceleration: Real) -> Option<Real> {
+        let (law, [lo, hi]) = (self.law(acceleration), self.bounds);
+        let slack = DRIVE_SLACK * lo.abs().max(hi.abs());
+        if law > hi + slack {
+            Some(hi)
+        } else if law < lo - slack {
+            Some(lo)
+        } else {
+            None
+        }
+    }
+}
+
 /// Rigid-body step in generalized coordinates with one convex constraint
-/// solve per step: contacts with pyramidal or elliptic cones (condim 1/3/4/6),
+/// solve per step, repeated with the motors held that went past their limit: contacts with pyramidal or elliptic cones (condim 1/3/4/6),
 /// joint limits and compliance bounds, equality constraints, PD drives and
 /// joint damping integrated implicitly.
 #[derive(Debug)]
@@ -95,6 +175,10 @@ pub struct ConvexConstraintSolver {
     qfrc_smooth: Vec<Real>,
     qacc_smooth: Vec<Real>,
     implicit: Vec<Real>,
+    drives: Vec<Drive>,
+    gaps: Vec<Gap>,
+    grips: Vec<Option<Grip>>,
+    solves: usize,
     contact_blocks: Vec<(u32, u32)>,
     frame: [Vec<(usize, Real)>; 6],
     weights: BodyWeights,
@@ -115,6 +199,10 @@ impl ConvexConstraintSolver {
             qfrc_smooth: Vec::new(),
             qacc_smooth: Vec::new(),
             implicit: Vec::new(),
+            drives: Vec::new(),
+            gaps: Vec::new(),
+            grips: Vec::new(),
+            solves: 0,
             contact_blocks: Vec::new(),
             frame: Default::default(),
             weights: BodyWeights::default(),
@@ -160,6 +248,77 @@ impl ConvexConstraintSolver {
         &self.qacc_smooth
     }
 
+    /// Force of the motor on tree dof `k` at the end of the last step.
+    #[must_use]
+    pub fn drive_force(&self, k: usize) -> Option<Real> {
+        let (drive, &a) = (self.drives.get(k)?, self.solution.qacc.get(k)?);
+        Some(drive.held.unwrap_or_else(|| drive.law(a)))
+    }
+
+    /// Constraint solves of the last step.
+    #[must_use]
+    pub fn solves(&self) -> usize {
+        self.solves
+    }
+
+    /// Whether every motor of the last step follows its law, or is held at a limit the law
+    /// is past.
+    #[must_use]
+    pub fn drives_settled(&self) -> bool {
+        self.drives
+            .iter()
+            .zip(&self.solution.qacc)
+            .all(|(d, &a)| d.held == d.wanted(a))
+    }
+
+    /// Hold the motors whose law went past a limit in the last solve and free those whose law
+    /// came back. After too many rounds only add holds.
+    fn hold_drives(&mut self, round: usize) -> bool {
+        let mut any = false;
+        for (drive, &a) in self.drives.iter_mut().zip(&self.solution.qacc) {
+            let wanted = drive.wanted(a);
+            if wanted != drive.held && (round < RELEASES || drive.held.is_none()) {
+                drive.held = wanted;
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// Set the grip of every gap from the load it carried in the last solve: against the slide
+    /// that was left without friction, at most friction times load.
+    fn grip_gaps(&mut self, qvel: &[Real], dt: Real) -> bool {
+        let (force, qacc) = (&self.solution.force, &self.solution.qacc);
+        let mut any = false;
+        for gap in &self.gaps {
+            let most = gap.friction * force[gap.normal].max(0.0);
+            let grip = &mut self.grips[gap.contact];
+            let before = grip.map_or(0.0, |g| g.most);
+            if (most - before).abs() <= GRIP_CHANGE * most.max(before) {
+                continue;
+            }
+            let along = grip.map_or_else(
+                || {
+                    let slide = [0, 1].map(|k| {
+                        let terms = gap.tangents[k].iter();
+                        let rate: Real = terms.map(|&(i, v)| v * (qvel[i] + dt * qacc[i])).sum();
+                        rate + gap.offsets[k]
+                    });
+                    let size = slide[0].hypot(slide[1]);
+                    if size > 0.0 {
+                        slide.map(|v| v.abs() / size)
+                    } else {
+                        [std::f64::consts::FRAC_1_SQRT_2; 2]
+                    }
+                },
+                |g| g.along,
+            );
+            *grip = Some(Grip { along, most });
+            any = true;
+        }
+        any
+    }
+
     /// Forget the previous accelerations used to warm-start the next solve.
     pub fn reset_warm_start(&mut self) {
         self.warm.clear();
@@ -192,6 +351,10 @@ impl ConvexConstraintSolver {
                 }
             }
         }
+        let slide = self.gaps.iter().find(|g| g.contact == contact);
+        if let Some(row) = slide.and_then(|g| g.slide) {
+            out[1..3].copy_from_slice(&f[row..row + 2]);
+        }
         Some(out)
     }
 
@@ -202,6 +365,7 @@ impl ConvexConstraintSolver {
         mb: &Multibody,
         q: &[Real],
         dt: Real,
+        first: bool,
     ) -> Result<()> {
         let nv = mb.nv;
         let coord = model.joint_coord_offset.host()?;
@@ -267,34 +431,48 @@ impl ConvexConstraintSolver {
                 ),
                 JointTargetMode::Effort => (get(target_q, d), 0.0, 0.0),
             };
-            let cap = motor_cap.get(d).copied().unwrap_or(Real::INFINITY);
-            if tau.abs() > cap {
-                tau = tau.clamp(-cap, cap);
-                ikd = 0.0;
-                ikp = 0.0;
-            }
             if integrator != Integrator::ImplicitFast {
                 ikd = 0.0;
                 ikp = 0.0;
             }
-            tau -= dt * ikp * v;
-            let mut total = tau + get(feed, d);
+            let cap = motor_cap.get(d).copied().unwrap_or(Real::INFINITY);
+            let fed = get(feed, d);
             let limit = effort_limit.get(d).copied().unwrap_or(Real::NAN);
-            if limit.is_finite() && total.abs() > limit {
-                total = total.clamp(-limit, limit);
-                tau = total - get(feed, d);
-                tau += dt * ikp * v;
-                ikd = 0.0;
-                ikp = 0.0;
-                total = tau + get(feed, d);
+            let mut bounds = [-cap, cap];
+            if limit.is_finite() && limit >= 0.0 {
+                bounds = bounds.map(|b| b.clamp(-limit - fed, limit - fed));
             }
-            self.qfrc_smooth[k] += total;
-            self.implicit[k] += ikd + dt * ikp;
+            let over = tau.abs() > cap;
+            tau -= dt * ikp * v;
+            let gain = ikd + dt * ikp;
+            let mut motor = Drive {
+                force: tau,
+                slope: dt * gain,
+                bounds,
+                held: self.drives[k].held,
+            };
+            if first {
+                motor.held = if over {
+                    Some(if tau > 0.0 { bounds[1] } else { bounds[0] })
+                } else {
+                    motor.wanted(0.0)
+                };
+            }
+            self.drives[k] = motor;
+            let gain = if motor.held.is_some() { 0.0 } else { gain };
+            self.qfrc_smooth[k] += motor.held.unwrap_or(tau) + fed;
+            self.implicit[k] += gain;
         }
         Ok(())
     }
 
-    fn contact_rows(&mut self, model: &Model, contacts: &Contacts, mb: &Multibody) -> Result<()> {
+    fn contact_rows(
+        &mut self,
+        model: &Model,
+        contacts: &Contacts,
+        mb: &Multibody,
+        dt: Real,
+    ) -> Result<()> {
         let n = contacts.count as usize;
         if n == 0 {
             return Ok(());
@@ -338,7 +516,8 @@ impl ConvexConstraintSolver {
             let (ma, mb_mat) = (material(a_shape[c]), material(b_shape[c]));
             let mu = friction[c].max(0.0);
             let mut dim = ma.cone_dim.max(mb_mat.cone_dim).condim();
-            if mu <= 0.0 {
+            let gap = self.config.closing_gaps && depth[c] < 0.0;
+            if mu <= 0.0 || gap {
                 dim = 1;
             }
             let mu_t = torsional[c]
@@ -361,7 +540,8 @@ impl ConvexConstraintSolver {
             v_rel += slip - nrm * slip.dot(nrm);
             let w_rel = mb.angular_velocity(b) - mb.angular_velocity(a);
             let mut offsets = [0.0; 6];
-            for (r, dir) in dirs.iter().enumerate().take(dim) {
+            let framed = if gap && mu > 0.0 { 3 } else { dim };
+            for (r, dir) in dirs.iter().enumerate().take(framed) {
                 let row = &mut self.frame[r];
                 row.clear();
                 for (side, sign) in [(b, 1.0), (a, -1.0)] {
@@ -388,19 +568,50 @@ impl ConvexConstraintSolver {
                 &self.frame[4],
                 &self.frame[5],
             ];
+            let (solref, solimp) = if gap {
+                let d = GAP.dmax;
+                (SolRef::direct(d / (dt * dt), d / dt), GAP)
+            } else {
+                (ma.solref.mix(mb_mat.solref), ma.solimp.mix(mb_mat.solimp))
+            };
             let block = self.rows.add_contact(
                 &frame[..dim],
                 &offsets[..dim],
                 -depth[c],
-                0.0,
+                if gap { -TOUCH } else { 0.0 },
                 [mu, mu, mu_t, mu_r, mu_r],
-                ma.solref.mix(mb_mat.solref),
-                ma.solimp.mix(mb_mat.solimp),
+                solref,
+                solimp,
                 c as u64,
             )?;
             let [tran, rot] = self.weights.pair(&self.mass, mb, &mut self.work, a, b);
             self.rows.set_body_weights(block, tran, rot)?;
             self.contact_blocks.push((c as u32, block as u32));
+            if gap && mu > 0.0 {
+                let normal = self.rows.block_rows(block).start;
+                let mut slide = None;
+                if let Some(grip) = self.grips[c] {
+                    slide = Some(self.rows.nefc());
+                    for k in 0..2 {
+                        self.rows.add_friction_loss(
+                            &self.frame[k + 1],
+                            grip.along[k] * grip.most,
+                            offsets[k + 1],
+                            solref,
+                            solimp,
+                            c as u64,
+                        )?;
+                    }
+                }
+                self.gaps.push(Gap {
+                    contact: c,
+                    normal,
+                    slide,
+                    friction: mu,
+                    tangents: [self.frame[1].clone(), self.frame[2].clone()],
+                    offsets: [offsets[1], offsets[2]],
+                });
+            }
         }
         Ok(())
     }
@@ -452,8 +663,7 @@ impl ConvexConstraintSolver {
             }
             if let Some(spring) = compliance.get(d).filter(|c| c.enabled != 0) {
                 let omega = std::f64::consts::TAU * spring.natural_frequency;
-                let soft =
-                    molla_sim::SolRef::direct(omega * omega, 2.0 * spring.damping_ratio * omega);
+                let soft = SolRef::direct(omega * omega, 2.0 * spring.damping_ratio * omega);
                 if spring.lower.is_finite() {
                     bound(&mut self.rows, qv - spring.lower, 1.0, soft)?;
                 }
@@ -740,47 +950,65 @@ impl crate::Solver for ConvexConstraintSolver {
         mb.mass_matrix(model, &mut self.mass)?;
         mb.bias(model, state_out, control, &mut self.bias)?;
         let q = state_out.joint_q.host()?.to_vec();
-        self.actuation(model, control, &mb, &q, dt)?;
-        for k in 0..nv {
-            self.qfrc_smooth[k] -= self.bias[k];
-            if self.implicit[k] != 0.0 {
-                self.mass.add(k, k, dt * self.implicit[k]);
-            }
-        }
-        self.mass.factor()?;
-        self.qacc_smooth.clone_from(&self.qfrc_smooth);
-        self.mass.solve(&mut self.qacc_smooth);
-
-        self.rows.reset(nv, self.config.cone);
-        self.weights.reset(mb.body_mode.len());
-        self.contact_blocks.clear();
-        self.contact_rows(model, contacts, &mb)?;
-        self.joint_rows(model, &mb, &q)?;
+        self.drives.clear();
+        self.drives.resize(nv, Drive::IDLE);
+        self.grips.clear();
+        self.grips.resize(contacts.count as usize, None);
         let mut map = vec![-1i32; model.joint_dof_total];
         for (k, src) in mb.dof_source.iter().enumerate() {
             if let DofSource::Joint { dof, .. } = *src {
                 map[dof as usize] = k as i32;
             }
         }
-        self.equality_rows(model, &mb, &q, &map)?;
-        self.rows.prepare(
-            &self.mass,
-            &mb.qvel,
-            dt,
-            self.config.impratio,
-            &mut self.work,
-        )?;
-        let warm = (self.warm.len() == nv).then_some(self.warm.as_slice());
-        solve_with_scratch(
-            &self.config,
-            &self.mass,
-            &self.rows,
-            &self.qacc_smooth,
-            &self.qfrc_smooth,
-            warm,
-            &mut self.solution,
-            &mut self.scratch,
-        )?;
+        self.weights.reset(mb.body_mode.len());
+        for round in 0.. {
+            self.solves = round + 1;
+            self.actuation(model, control, &mb, &q, dt, round == 0)?;
+            for k in 0..nv {
+                self.qfrc_smooth[k] -= self.bias[k];
+                if self.implicit[k] != 0.0 {
+                    self.mass.add(k, k, dt * self.implicit[k]);
+                }
+            }
+            self.mass.factor()?;
+            self.qacc_smooth.clone_from(&self.qfrc_smooth);
+            self.mass.solve(&mut self.qacc_smooth);
+
+            self.rows.reset(nv, self.config.cone);
+            self.contact_blocks.clear();
+            self.gaps.clear();
+            self.contact_rows(model, contacts, &mb, dt)?;
+            self.joint_rows(model, &mb, &q)?;
+            self.equality_rows(model, &mb, &q, &map)?;
+            self.rows.prepare(
+                &self.mass,
+                &mb.qvel,
+                dt,
+                self.config.impratio,
+                &mut self.work,
+            )?;
+            let warm = (self.warm.len() == nv).then_some(self.warm.as_slice());
+            solve_with_scratch(
+                &self.config,
+                &self.mass,
+                &self.rows,
+                &self.qacc_smooth,
+                &self.qfrc_smooth,
+                warm,
+                &mut self.solution,
+                &mut self.scratch,
+            )?;
+            let held = self.hold_drives(round);
+            let gripped = round < GRIPS && self.grip_gaps(&mb.qvel, dt);
+            if !held && !gripped {
+                break;
+            }
+            for k in 0..nv {
+                if self.implicit[k] != 0.0 {
+                    self.mass.add(k, k, -dt * self.implicit[k]);
+                }
+            }
+        }
         self.warm.clone_from(&self.solution.qacc);
         self.integrate(model, &mb, dt, state_out)
     }

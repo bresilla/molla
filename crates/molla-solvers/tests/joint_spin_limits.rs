@@ -664,14 +664,23 @@ fn stalled_impacts_fall_back_to_the_resting_rows() {
                     .step(DT)
                     .unwrap_or_else(|error| panic!("{case}: {error}"));
                 let stats = world.row_stats();
-                assert!(stats.stalled_impacts >= 1, "{case}: no stalled impact");
+                assert!(
+                    stats.stalled_impacts + stats.stalled_moves >= 1,
+                    "{case}: no stalled impact"
+                );
                 let accepted = if stats.stalled > 0 { STALL } else { 1e-9 };
                 assert!(
-                    stats.converged && stats.residual <= accepted,
+                    stats.rows_converged && stats.residual <= accepted,
                     "{case}: rows left at {:e} with {} stalled",
                     stats.residual,
                     stats.stalled
                 );
+                if name == "velocity" {
+                    assert!(
+                        !stats.converged(),
+                        "{case}: a dropped impact counts as converged"
+                    );
+                }
                 let reached = end(&world);
                 for &(anchor, length) in &ties[held.clone()] {
                     let error = ((reached - anchor).length() - length).abs();

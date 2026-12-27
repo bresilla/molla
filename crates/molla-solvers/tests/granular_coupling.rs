@@ -335,3 +335,214 @@ fn swung_paddle_drag_opposes_its_motion() {
         "sand drag along the paddle motion is {along} N"
     );
 }
+
+/// Wheel with its axle along z and `sprung` kilograms on a spring above it.
+fn loaded_wheel(rigid: &mut RigidWorld, at: Vec3, wheel: f64, sprung: f64) -> BodyHandle {
+    let (r, half) = (WHEEL.0, WHEEL.1);
+    let side = wheel * (3.0 * r * r + 4.0 * half * half) / 12.0;
+    let hub = body(rigid, at, wheel, Vec3::new(side, side, 0.5 * wheel * r * r));
+    if sprung == 0.0 {
+        return hub;
+    }
+    let up = Vec3::Y * 0.1;
+    let top = body(rigid, at + up, sprung, Vec3::splat(sprung * 1e-2));
+    let slide = rigid
+        .scene
+        .insert_joint(JointDesc {
+            parent: Some(hub),
+            child: top,
+            kind: JointType::Prismatic,
+            frame_parent: Transform::from_translation(up),
+            frame_child: Transform::IDENTITY,
+            axis: Vec3::Y,
+        })
+        .unwrap();
+    let stiffness = sprung * 60.0_f64.powi(2);
+    rigid
+        .scene
+        .set_joint_motor(
+            slide,
+            JointAxis::LinX,
+            JointMotor {
+                mode: JointTargetMode::Position,
+                stiffness,
+                damping: 1.2 * (stiffness * sprung).sqrt(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    hub
+}
+
+/// Radius and half width of the loaded wheel (m).
+const WHEEL: (f64, f64) = (0.05, 0.03);
+
+fn wheel_link(hub: BodyHandle) -> GranularLink {
+    let upright = Transform::from_rotation(Quat::from_rotation_x(std::f64::consts::FRAC_PI_2));
+    let shape = ColliderShape::Cylinder {
+        radius: WHEEL.0 as f32,
+        half_height: WHEEL.1 as f32,
+    };
+    GranularLink::new(hub, shape)
+        .with_local(upright)
+        .with_friction(0.5)
+}
+
+/// Mean load (N), sinkage (m) and mean speed of the grains under a wheel at rest that carries
+/// `sprung` kilograms.
+fn rest_under_load(engine: &molla_compute::Engine, wheel: f64, sprung: f64) -> [f64; 3] {
+    let (mut sand, surface) = bed(engine, [0.3, 0.25, 0.3], 0.08, CELL as f32);
+    let mut rigid = RigidWorld::new().unwrap();
+    let at = Vec3::new(0.15, surface + WHEEL.0, 0.15);
+    let hub = loaded_wheel(&mut rigid, at, wheel, sprung);
+    rigid
+        .scene
+        .insert_joint(JointDesc {
+            parent: None,
+            child: hub,
+            kind: JointType::Prismatic,
+            frame_parent: Transform::from_translation(at),
+            frame_child: Transform::IDENTITY,
+            axis: Vec3::Y,
+        })
+        .unwrap();
+    let links = vec![wheel_link(hub)];
+    let mut coupling = GranularCoupling::new(&rigid, &mut sand, links, EXCHANGES).unwrap();
+    let (mut load, mut speed) = (0.0, 0.0);
+    for frame in 0..90 {
+        coupling.step(&mut rigid, &mut sand, FRAME).unwrap();
+        if frame < 70 {
+            continue;
+        }
+        load += coupling.load(0).unwrap().force.y / 20.0;
+        let hub = rigid.scene.body_pose(hub).unwrap().position;
+        let near: Vec<f64> = sand
+            .read_particles()
+            .unwrap()
+            .iter()
+            .filter(|g| {
+                let p = Vec3::from(g.position.map(f64::from));
+                (p - hub).with_z(0.0).length() < 1.4 * WHEEL.0 && (p.z - hub.z).abs() < WHEEL.1
+            })
+            .map(|g| Vec3::from(g.velocity.map(f64::from)).length())
+            .collect();
+        speed += near.iter().sum::<f64>() / near.len() as f64 / 20.0;
+    }
+    let depth = surface - (rigid.scene.body_pose(hub).unwrap().position.y - WHEEL.0);
+    [load, depth, speed]
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn light_wheel_carries_a_sprung_load_like_one_heavy_body() {
+    let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
+    let (wheel, sprung) = (0.2, 7.8);
+    let one = rest_under_load(&engine, wheel + sprung, 0.0);
+    let two = rest_under_load(&engine, wheel, sprung);
+    let weight = (wheel + sprung) * 9.81;
+    for (name, r) in [("one body", one), ("wheel and load", two)] {
+        println!(
+            "{name}: load {:.2} of {weight:.2} N, sinkage {:.2} mm, grains under it move at {:.2} mm/s",
+            r[0],
+            1e3 * r[1],
+            1e3 * r[2]
+        );
+    }
+    assert!(
+        (two[0] / weight - 1.0).abs() < 0.03,
+        "sand carries {}",
+        two[0]
+    );
+    assert!(
+        (two[1] - one[1]).abs() < 0.25 * CELL,
+        "sinkage {} against {}",
+        two[1],
+        one[1]
+    );
+    assert!(two[2] < 2e-3, "grains shake at {} m/s", two[2]);
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn spinning_wheel_and_sand_keep_their_momentum() {
+    let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
+    let mut cfg = GranularConfig::new([0.0; 3], [0.6, 0.5, 0.3]);
+    cfg.cell_size = CELL as f32;
+    cfg.gravity = [0.0; 3];
+    let material = GranularMaterial::damp_sand();
+    let grain = f64::from(material.density * cfg.particle_volume());
+    let mut sand = GranularWorld::new(&engine, cfg, material).unwrap();
+    sand.spawn_box(
+        [0.15, 0.1, 0.05],
+        [0.45, 0.2, 0.25],
+        MaterialId(0),
+        0,
+        [0.0; 3],
+    )
+    .unwrap();
+    let mut rigid = RigidWorld::new().unwrap();
+    rigid.scene.set_gravity(Vec3::ZERO).unwrap();
+    let at = Vec3::new(0.3, 0.255, 0.15);
+    let hub = loaded_wheel(&mut rigid, at, 0.3, 0.0);
+    let load = body(&mut rigid, at, 2.0, Vec3::splat(5e-3));
+    rigid
+        .scene
+        .insert_joint(JointDesc {
+            parent: Some(load),
+            child: hub,
+            kind: JointType::Revolute,
+            frame_parent: Transform::IDENTITY,
+            frame_child: Transform::IDENTITY,
+            axis: Vec3::Z,
+        })
+        .unwrap();
+    let bodies = [load, hub];
+    let start = Vec3::new(0.4, -0.8, 0.1);
+    for &id in &bodies {
+        let spin = if id == hub {
+            Vec3::Z * -30.0
+        } else {
+            Vec3::ZERO
+        };
+        rigid
+            .scene
+            .set_body_velocity(id, molla_math::SpatialVector::new(start, spin))
+            .unwrap();
+    }
+    let links = vec![wheel_link(hub)];
+    let mut coupling = GranularCoupling::new(&rigid, &mut sand, links, EXCHANGES).unwrap();
+    let momentum = |rigid: &RigidWorld, sand: &GranularWorld| {
+        let cars: Vec3 = bodies
+            .iter()
+            .map(|&id| {
+                let mass = rigid.scene.body_mass_properties(id).unwrap().mass;
+                rigid.scene.body_velocity(id).unwrap().linear * mass
+            })
+            .sum();
+        let grains: Vec3 = sand
+            .read_particles()
+            .unwrap()
+            .iter()
+            .map(|g| Vec3::from(g.velocity.map(f64::from)))
+            .sum();
+        (cars, grains * grain)
+    };
+    let (before, _) = momentum(&rigid, &sand);
+    for _ in 0..12 {
+        coupling.step(&mut rigid, &mut sand, FRAME).unwrap();
+    }
+    let (cars, grains) = momentum(&rigid, &sand);
+    let lost = before - cars;
+    println!(
+        "wheel and load lost {lost:.5} N s, sand gained {grains:.5} N s, difference {:.2e} N s",
+        (lost - grains).length()
+    );
+    assert!(
+        lost.length() > 0.2 * before.length(),
+        "only {lost} was passed on"
+    );
+    assert!(
+        (lost - grains).length() < 2e-3 * lost.length(),
+        "{lost} lost, {grains} gained"
+    );
+}

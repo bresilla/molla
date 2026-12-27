@@ -5,7 +5,7 @@ use molla_sim::{BodyParams, JointType, Model, ModelBuilder};
 use std::collections::BTreeSet;
 
 /// Joint `at`, its lower and upper limits per DOF.
-type Limits<'a> = (usize, &'a [Real], &'a [Real]);
+pub(super) type Limits<'a> = (usize, &'a [Real], &'a [Real]);
 
 fn add_joint(builder: &mut ModelBuilder, kind: JointType, parent: BodyId, body: BodyId) -> JointId {
     let (xp, xc) = (Transform::IDENTITY, Transform::from_translation(Vec3::Y));
@@ -23,7 +23,7 @@ fn add_joint(builder: &mut ModelBuilder, kind: JointType, parent: BodyId, body: 
 }
 
 /// One world-rooted chain per entry, each with limits indexed within that chain.
-fn articulations(chains: &[(&[JointType], &[Limits])]) -> Model {
+pub(super) fn articulations(chains: &[(&[JointType], &[Limits])]) -> Model {
     let mut builder = ModelBuilder::new();
     for &(kinds, limits) in chains {
         builder.begin_articulation();
@@ -41,7 +41,7 @@ fn articulations(chains: &[(&[JointType], &[Limits])]) -> Model {
     builder.build().unwrap()
 }
 
-fn chain(kinds: &[JointType], limits: &[Limits]) -> Model {
+pub(super) fn chain(kinds: &[JointType], limits: &[Limits]) -> Model {
     articulations(&[(kinds, limits)])
 }
 
@@ -77,7 +77,7 @@ fn bits(s: JointShape) -> (bool, bool, bool, bool) {
     (s.free, s.mixed_stops, s.partial_locks, s.isolated_roots)
 }
 
-const OPEN: Real = Real::INFINITY;
+pub(super) const OPEN: Real = Real::INFINITY;
 const KINDS: [JointType; 7] = [
     JointType::Revolute,
     JointType::Prismatic,

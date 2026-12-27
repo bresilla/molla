@@ -1733,6 +1733,7 @@ dependencies = [
  "molla-solvers",
  "molla-vehicle",
  "pollster",
+ "rayon",
  "serde_json",
  "wgpu 30.0.0",
 ]
@@ -1782,6 +1783,7 @@ dependencies = [
  "molla-compute-primitives",
  "molla-core",
  "pollster",
+ "tracing",
  "wgpu 30.0.0",
 ]
 
@@ -1902,6 +1904,17 @@ dependencies = [
  "molla-combustion",
  "molla-electric",
  "molla-math",
+]
+
+[[package]]
+name = "molla-wind"
+version = "0.0.1"
+dependencies = [
+ "bytemuck",
+ "molla-compute",
+ "molla-core",
+ "molla-math",
+ "wgpu 30.0.0",
 ]
 
 [[package]]

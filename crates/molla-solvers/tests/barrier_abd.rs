@@ -176,17 +176,9 @@ fn fast_cube_into_cloth_needs_no_toi_patch() {
 fn zero_g_cube_cloth_impact_conserves_momentum() {
     let (pos, springs, tris, masses) = cloth_patch(7, 0.0, 0.3);
     let cloth_m: Real = masses.iter().sum();
-    let mut shell = BarrierShell::new(
-        pos,
-        masses,
-        springs,
-        Vec::new(),
-        BarrierParams {
-            gravity: Vec3::ZERO,
-            ..Default::default()
-        },
-    )
-    .expect("shell");
+    let mut shell = BarrierShell::new(pos, masses, springs, Vec::new(), BarrierParams::default())
+        .expect("shell")
+        .with_gravity(Vec3::ZERO);
     let (s, m) = cube_samples(Vec3::new(0.0, 0.1, 0.0), 0.04);
     let cube_m: Real = m.iter().sum();
     let body = shell.add_affine_body(s, m, 1.0e5);

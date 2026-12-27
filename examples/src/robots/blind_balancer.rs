@@ -5,16 +5,18 @@ use super::wheeled_balancer::{
     Robot, TORQUE, TRACK, draw_robot, place,
 };
 use crate::harness::prelude::*;
+use crate::harness::sheet::{Area, Axes, Sheet};
+use crate::harness::tone;
 use molla_sensors::{Mount, Noise, PhysicsFrame, Sensor, SensorId, SensorKind, SensorRig};
 
 pub const SPEC: Spec = Spec {
     name: "blind_balancer",
     about: "The amber robot balances on noisy sensors alone; its teal twin is told its exact state.",
     look_for: "both robots catch the same shoves; the amber one knows its lean only from a noisy \
-               gyro, an accelerometer and wheel encoders, and the coral needle shows where the \
+               gyro, an accelerometer and wheel encoders, and the coral curve shows where the \
                gyro alone would put it.",
     view: View::Orbit {
-        start: camera([0.04, 0.31, 0.06], 1.95, 0.42, 0.17),
+        start: camera([0.04, 0.31, 0.06], 2.3, 0.42, 0.17),
         rate: 0.014,
     },
     seconds: 14.5,
@@ -38,6 +40,8 @@ const GYRO_DRIFT: f64 = 1.0e-3;
 /// Steps of one wheel encoder per turn.
 const COUNTS: f64 = 1024.0;
 const SEED: u64 = 7;
+/// Leans the plot covers (deg).
+const LEANS: (f64, f64) = (-30.0, 10.0);
 
 /// Rig channels of the blind robot.
 #[derive(Clone, Copy)]
@@ -139,6 +143,8 @@ struct Blind {
     settled: f64,
     home: f64,
     log: Vec<(Readings, f64, f64)>,
+    /// Time of every frame, and the true lean, the summed gyro and the estimate then (s, deg).
+    history: Vec<(f64, [f64; 3])>,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -176,6 +182,7 @@ impl Blind {
             settled: 0.0,
             home: 0.0,
             log: Vec::new(),
+            history: Vec::new(),
         })
     }
 
@@ -276,6 +283,40 @@ impl Blind {
             .map_or(f64::NAN, |m| m.lean);
         (self.summed - truth).abs()
     }
+
+    /// The true lean of the blind robot, its own estimate, and the lean its gyro alone gives.
+    fn plot(&self) -> Panel {
+        let mut sheet = Sheet::default();
+        let area = Area(72, 124, 814, 740);
+        let axes = Axes {
+            x: (0.0, SPEC.seconds),
+            y: LEANS,
+            x_ticks: &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0],
+            y_ticks: &[-30.0, -20.0, -10.0, 0.0, 10.0],
+        };
+        let map = sheet.axes(area, &axes);
+        let curves = [
+            ("true lean", 7.0, palette::AMBER),
+            ("gyro alone", 3.0, palette::CORAL),
+            ("own estimate", 2.0, palette::VIOLET),
+        ];
+        for (k, (name, width, colour)) in curves.into_iter().enumerate() {
+            let points = self.history.iter().map(|(t, leans)| (*t, leans[k]));
+            sheet.curve(area, &map, points, width, colour);
+            let x = 72 + 290 * k;
+            let sample = [(x as f64, 58.0), (x as f64 + 50.0, 58.0)];
+            let tone = if k == 0 {
+                tone::band(colour)
+            } else {
+                tone::readable(colour, tone::GROUND, tone::LINE)
+            };
+            sheet.line(Area(x, 40, 60, 36), sample[0], sample[1], width, tone);
+            sheet.text(x + 64, 48, name, tone::INK);
+        }
+        sheet.text(72, 94, "lean, degrees", tone::INK);
+        sheet.text(790, 900, "time, s", tone::INK);
+        sheet.into_panel("How far the amber robot leans")
+    }
 }
 
 impl Scene for Blind {
@@ -283,6 +324,9 @@ impl Scene for Blind {
         for _ in 0..(dt / DT).round() as usize {
             self.advance()?;
         }
+        let truth = self.robots[0].motion(&self.world)?.lean;
+        let leans = [truth, self.summed, self.estimator.lean()].map(f64::to_degrees);
+        self.history.push((self.time, leans));
         Ok(())
     }
 
@@ -312,16 +356,6 @@ impl Scene for Blind {
                 kit::arrow(canvas, at - reach, reach, 1.0, 0.010, palette::ROSE);
             }
         }
-        if let Ok(pose) = self.world.scene.body_pose(self.robots[0].body) {
-            let axle = pose.transform_point(Vec3::Y * -LEVER) + Vec3::Z * 0.19;
-            let needle = |canvas: &mut Canvas, lean: f64, long: f64, tint: Color32| {
-                let tip = axle + Vec3::new(lean.sin(), lean.cos(), 0.0) * long;
-                canvas.capsule(axle, tip, 0.004, tint);
-                canvas.ball(tip, 0.011, tint);
-            };
-            needle(canvas, self.summed, 0.58, palette::CORAL);
-            needle(canvas, self.estimator.lean(), 0.64, palette::LIME);
-        }
         let truth = self.robots[0]
             .motion(&self.world)
             .map_or(f64::NAN, |m| m.lean);
@@ -331,7 +365,7 @@ impl Scene for Blind {
             self.estimator.lean().to_degrees()
         ));
         canvas.text(format!(
-            "gyro alone would be off by {:5.1} deg    its offset {:4.2} deg/s, found {:4.2}",
+            "gyro alone is off by {:5.1} deg, its offset {:4.2} deg/s, found {:4.2}",
             self.gyro_alone().to_degrees(),
             self.rig.bias(self.channels.gyro)[2].abs().to_degrees(),
             self.estimator.gyro_offset().abs().to_degrees()
@@ -343,10 +377,15 @@ impl Scene for Blind {
             None => "balancing",
         };
         canvas.text(format!(
-            "last shove {push:3.0} % of the largest a robot can take    amber {}, teal {}",
+            "last shove {push:3.0} % of the most it can take   amber {}, teal {}",
             state(0),
             state(1)
         ));
+        canvas.panel(self.plot());
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {
