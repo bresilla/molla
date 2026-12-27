@@ -202,7 +202,9 @@ The same scene moves the same way at rest and carried along at 3 or
 can tip it: in a pile of four layers, start speeds changed by
 1e-15 m/s moved single nodes by about a millimetre.
 
-What this changes, against planes that stand still at the middle:
+What this changes, against planes that stand still at the middle. That
+column is provisional: it was measured with a switch in a trial version
+of the solver.
 
 | scene | standing planes | flying planes |
 | --- | --- | --- |
