@@ -15,7 +15,7 @@ use std::f64::consts::{PI, TAU};
 pub const SPEC: Spec = Spec {
     name: "diesel_pto",
     about: "A governed diesel engine, slow at first and then at real speed, drives a shredder over its PTO shaft.",
-    look_for: "each thicker block pulls the engine speed down a little and the governor answers with more fuel; the last block needs more torque than the engine has, so it is dragged down and stalls.",
+    look_for: "each thicker block pulls the engine speed down a little and the governor answers with more fuel; the last block needs more torque than the engine has, so it is dragged down and stalls. The chips are drawn: as many as the cut volume gives, on a free flight to a heap; they do not act on the machine.",
     view: View::Fixed(WIDE),
     seconds: 28.4,
     limits: Limits::DEFAULT,
@@ -27,8 +27,8 @@ pub const SPEC: Spec = Spec {
 const PACE: Pace = Pace::new(60.0, 8.0, 6.0);
 const CLOSE: Camera = camera([-0.95, 0.74, -0.25], 1.75, 0.12, 0.42);
 const WIDE: Camera = camera([0.05, 0.55, -0.25], 5.3, 0.12, 0.42);
-/// Simulated time of the film.
-const SHOWN: f64 = 16.0;
+/// When the PTO clutch begins to close, and how long it takes, s.
+const ENGAGE: [f64; 2] = [0.3, 1.2];
 /// Longest step of the bodies, s.
 const STEP: f64 = 1.0 / 240.0;
 const PTO: Pto = Pto {
@@ -84,7 +84,7 @@ struct DieselPto {
     belt: f64,
     angle: f64,
     shaft: f64,
-    /// Time, engine speed in rpm, fuel per injection in mg, load at the crank in N m.
+    /// Seconds of film, engine speed in rpm, fuel per injection in mg, load at the crank in N m.
     log: Vec<[f64; 4]>,
     /// Sums of engine speed, fuel, crank torque, geared load and samples within each block.
     blocks: [[f64; 5]; 4],
@@ -216,7 +216,7 @@ impl DieselPto {
 
     fn plots(&self) -> Panel {
         let mut sheet = Sheet::default();
-        let last = self.time.max(1e-3);
+        let last = self.pace.film();
         let plots = [
             (
                 "engine speed, rpm",
@@ -243,9 +243,9 @@ impl DieselPto {
         for (k, (name, column, top, ticks, colour)) in plots.into_iter().enumerate() {
             let area = Area(92, 46 + 300 * k, 790, 216);
             let axes = Axes {
-                x: (0.0, SHOWN),
+                x: (0.0, SPEC.seconds),
                 y: (0.0, top),
-                x_ticks: &[0.0, 4.0, 8.0, 12.0, 16.0],
+                x_ticks: &[0.0, 5.0, 10.0, 15.0, 20.0, 25.0],
                 y_ticks: &ticks,
             };
             let map = sheet.axes(area, &axes);
@@ -257,7 +257,7 @@ impl DieselPto {
             }
             sheet.text(area.0, area.1 - 30, name, tone::INK);
         }
-        sheet.text(760, 890, "seconds", tone::INK);
+        sheet.text(700, 890, "seconds of film", tone::INK);
         sheet.into_panel("The governor at work")
     }
 
@@ -426,7 +426,7 @@ impl Scene for DieselPto {
         let mut crank = 0.0;
         let mut geared = 0.0;
         for _ in 0..steps as usize {
-            let ready = ((self.time - 0.3) / 1.2).clamp(0.0, 1.0);
+            let ready = ((self.time - ENGAGE[0]) / ENGAGE[1]).clamp(0.0, 1.0);
             let cut = block(self.belt).map_or(0.0, |(i, _)| CUT * HEIGHTS[i]);
             let (line, state) = (&self.line, &mut self.state);
             let (mut turned, mut held) = (0.0, 0.0);
@@ -471,8 +471,12 @@ impl Scene for DieselPto {
         let (rpm, fuel) = (self.rpm(), self.fuel());
         self.load += (geared - self.load) * (1.0 - (-dt / 0.04).exp());
         self.pace.advance(dt);
-        if self.log.last().is_none_or(|p| self.time > p[0] + 0.02) {
-            self.log.push([self.time, rpm, fuel, self.load]);
+        if self
+            .log
+            .last()
+            .is_none_or(|p| self.pace.film() > p[0] + 0.03)
+        {
+            self.log.push([self.pace.film(), rpm, fuel, self.load]);
         }
         if let Some((i, within)) = block(self.belt)
             && within > 0.4 * LENGTH
@@ -491,6 +495,10 @@ impl Scene for DieselPto {
 
     fn moments(&self) -> usize {
         self.pace.moments(0.4 * self.state.engine_speed).min(48)
+    }
+
+    fn afterglow(&self) -> f64 {
+        self.pace.afterglow()
     }
 
     fn draw(&self, canvas: &mut Canvas) {
@@ -526,6 +534,7 @@ impl Scene for DieselPto {
             self.draw_shredder(canvas);
         });
         canvas.panel(self.plots());
+        canvas.reserve(["9.4 times slower"]);
         canvas.text(self.pace.words());
         let load = block(self.belt).map(|(i, _)| 100.0 * HEIGHTS[i]);
         canvas.text(load.map_or("no block at the drum".into(), |h| {
@@ -536,11 +545,15 @@ impl Scene for DieselPto {
             self.rpm(),
             self.fuel()
         ));
-        canvas.text(format!(
-            "PTO shaft {:3.0} rpm, {:4.1} kW",
-            self.shaft * 60.0 / TAU,
-            1e-3 * self.load * PTO.ratio * PTO.efficiency * self.shaft
-        ));
+        canvas.text(if self.time < ENGAGE[0] {
+            "PTO shaft not engaged yet".into()
+        } else {
+            format!(
+                "PTO shaft {:3.0} rpm, {:4.1} kW",
+                self.shaft * 60.0 / TAU,
+                1e-3 * self.load * PTO.ratio * PTO.efficiency * self.shaft
+            )
+        });
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -608,6 +621,13 @@ impl Scene for DieselPto {
             100.0
                 * ((t.fuel + t.intake - t.exhaust - t.leak - t.wall - t.work - kept) / t.fuel).abs()
         });
+        let made = self.chips.len() as f64 * CHIP.element_product();
+        checks.push(Check::at_most(
+            "volume of the chips / volume cut",
+            100.0 * (made / self.cut - 1.0).abs(),
+            0.1,
+            "%",
+        ));
         checks.push(Check::at_most("energy balance of the gas", gap, 0.1, "%"));
         checks
     }
