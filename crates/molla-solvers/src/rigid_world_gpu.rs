@@ -766,7 +766,8 @@ impl RigidWorld {
                 }
                 upload_bytes += gpu.diagnostics.last_state_upload_bytes;
                 readback_bytes += gpu.diagnostics.last_state_readback_bytes;
-                let weight = (sub_dt * segment.completed as Real) / dt;
+                // Segment readings are averages over all substeps of the segment.
+                let weight = segment_dt / dt;
                 readings.accumulate(segment.readings, weight, dt);
                 // Track-law contacts report the law force in place of the
                 // device rows, which leave them out of the solve.
