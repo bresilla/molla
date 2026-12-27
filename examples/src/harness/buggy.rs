@@ -23,12 +23,8 @@ pub const TRACK: f64 = 1.5;
 const WHEEL_MASS: f64 = 18.0;
 const STRUT_MASS: f64 = 8.0;
 const KNUCKLE_MASS: f64 = 3.0;
-/// Chassis origin above the hubs at ride height (m).
-const HUB_DROP: f64 = 0.16;
 /// Centre and half extents of the belly in the chassis frame (m).
 const BELLY: (Vec3, Vec3) = (Vec3::new(-0.05, 0.0, 0.0), Vec3::new(1.25, 0.2, 0.5));
-/// Free travel of a wheel from ride height, down and up (m).
-const TRAVEL: [f64; 2] = [-0.12, 0.1];
 /// Bounce frequency of the body on its springs (Hz) and share of critical damping.
 const RIDE: (f64, f64) = (1.6, 0.35);
 const RUBBER_FRICTION: f32 = 0.7;
@@ -77,6 +73,10 @@ pub struct Build {
     pub engine: Engine,
     /// Bars across the tread that act on the ground as well: their number and height (m).
     pub lugs: Option<(usize, f64)>,
+    /// Chassis origin above the hubs at ride height (m).
+    pub ride: f64,
+    /// Free travel of a wheel from ride height, down and up (m).
+    pub travel: [f64; 2],
     pub paint: Color32,
 }
 
@@ -178,7 +178,7 @@ impl Build {
 impl Car {
     /// Car that faces +X with its wheels standing on the height of `ground`, below its middle.
     pub fn new(world: &mut RigidWorld, build: Build, ground: Vec3) -> Result<Self> {
-        let at = ground + Vec3::Y * (RADIUS + HUB_DROP);
+        let at = ground + Vec3::Y * (RADIUS + build.ride);
         let chassis = world.scene.insert_body(BodyDesc {
             params: BodyParams::new().with_pose(Transform::from_translation(at)),
             additional_mass: Some(build.chassis()),
@@ -187,7 +187,7 @@ impl Car {
         let mut wheels = Vec::new();
         for (front, side) in [(true, -1.0), (true, 1.0), (false, -1.0), (false, 1.0)] {
             let along = if front { 0.5 } else { -0.5 } * WHEELBASE;
-            let mount = Vec3::new(along, -HUB_DROP, side * 0.5 * TRACK);
+            let mount = Vec3::new(along, -build.ride, side * 0.5 * TRACK);
             let hub = at + mount;
             let pose = Transform::from_translation(hub);
             let strut = rigid::body(world, pose, STRUT_MASS - KNUCKLE_MASS, Vec3::splat(0.08))?;
@@ -214,7 +214,7 @@ impl Car {
             )?;
             world
                 .scene
-                .set_joint_limits(slide, JointAxis::LinX, Some(TRAVEL))?;
+                .set_joint_limits(slide, JointAxis::LinX, Some(build.travel))?;
             let carrier = rigid::body(world, pose, KNUCKLE_MASS, Vec3::splat(0.05))?;
             let kind = if front {
                 JointType::Revolute
@@ -437,7 +437,11 @@ impl Car {
             }
             let lamp = pose.transform_point(Vec3::new(1.38, 0.08, side * 0.34));
             canvas.ball(lamp, 0.055, palette::IVORY);
-            for x in [0.5, -0.5] {
+            let guards: &[f64] = match self.build.lugs {
+                Some(_) => &[],
+                None => &[0.5, -0.5],
+            };
+            for x in guards {
                 let guard = Vec3::new(x * WHEELBASE, 0.24, side * 0.62);
                 outdoor::block(canvas, pose, guard, Vec3::new(0.3, 0.018, 0.14), paint);
             }
@@ -613,6 +617,8 @@ mod tests {
             driven: [false, true],
             engine: ENGINE,
             lugs: None,
+            ride: 0.16,
+            travel: [-0.12, 0.1],
             paint: Color32::WHITE,
         };
         for (rate, torque) in [(0.0, 960.0), (100.0, 300.0)] {
