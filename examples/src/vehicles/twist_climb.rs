@@ -17,7 +17,7 @@ pub const SPEC: Spec = Spec {
     name: "twist_climb",
     about: "Three vehicles climb a twisted slope with rear drive. Only their differentials differ.",
     look_for: "the ground lifts one front and the opposite rear wheel, so one driven wheel hardly touches. The open differential gives both wheels the little force that this one can hold: it spins and the vehicle stays behind.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 4.6, 1.0, 0.24)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 3.4, -2.35, 0.22)),
     seconds: 18.0,
     limits: Limits {
         budget: 900.0,
@@ -92,7 +92,10 @@ struct Cart {
     /// Ground forces on both driven wheels (N), smoothed.
     loads: [f64; 2],
     lightest: f64,
-    history: Vec<(f64, [f64; 2])>,
+    /// Torques on the left and right driven wheel, smoothed (N m).
+    torques: [f64; 2],
+    /// Rim speeds (m/s) and torques of both driven wheels over the time.
+    history: Vec<(f64, [[f64; 2]; 2])>,
 }
 
 struct Climb {
@@ -177,6 +180,7 @@ impl Cart {
             spins: [0.0; 2],
             loads: [0.25 * mass() * 9.81; 2],
             lightest: f64::INFINITY,
+            torques: [0.0; 2],
             history: Vec::new(),
         })
     }
@@ -217,6 +221,9 @@ impl Cart {
         let torques = self.kind.split(total, self.spins);
         for (wheel, torque) in self.wheels[2..].iter().zip(torques) {
             wheel.set_drive(world, torque)?;
+        }
+        for (smooth, torque) in self.torques.iter_mut().zip(torques) {
+            *smooth += (torque - *smooth) * h / 0.05;
         }
         world.step(h)?;
         let mut loads = [0.0; 2];
@@ -317,21 +324,29 @@ impl Climb {
             sheet.text(20, top, name, tone::INK);
             let up = 1e2 * (cart.pose(world).position.y - RIDE).max(0.0);
             sheet.text(330, top, format!("{up:4.0} cm up"), tone::INK);
-            let area = Area(76, top + 66, 430, 200);
-            sheet.text(76, top + 34, "load on the driven wheels (N)", tone::INK);
-            let axes = Axes {
-                x: (0.0, SPEC.seconds),
-                y: (0.0, 200.0),
-                x_ticks: if k == 2 { &[0.0, 5.0, 10.0, 15.0] } else { &[] },
-                y_ticks: &[0.0, 50.0, 100.0, 150.0],
-            };
-            let map = sheet.axes(area, &axes);
-            for (side, paint) in [(0, colour), (1, palette::GRAPHITE)] {
-                let points = cart.history.iter().map(|(t, l)| (*t, l[side]));
-                sheet.curve(area, &map, points, 3.0, paint);
+            let last = k == FLEET.len() - 1;
+            let graphs = [
+                ("speed (m/s)", -0.2, 1.5, [0.0, 0.5, 1.0]),
+                ("torque (N m)", -10.0, 30.0, [0.0, 10.0, 20.0]),
+            ];
+            for (g, (title, low, high, ticks)) in graphs.into_iter().enumerate() {
+                let left = 62 + 252 * g;
+                sheet.text(left, top + 34, title, tone::INK);
+                let area = Area(left, top + 66, 184, 200);
+                let axes = Axes {
+                    x: (0.0, SPEC.seconds),
+                    y: (low, high),
+                    x_ticks: if last { &[0.0, 5.0, 10.0, 15.0] } else { &[] },
+                    y_ticks: &ticks,
+                };
+                let map = sheet.axes(area, &axes);
+                for (side, paint) in [(0, colour), (1, palette::GRAPHITE)] {
+                    let points = cart.history.iter().map(|(t, all)| (*t, all[g][side]));
+                    sheet.curve(area, &map, points, 3.0, paint);
+                }
             }
         }
-        sheet.into_panel("Coloured: left, dark: right")
+        sheet.into_panel("Driven wheels: left, right in dark")
     }
 }
 
@@ -350,7 +365,8 @@ impl Scene for Climb {
         }
         self.time += dt;
         for (_, cart) in &mut self.carts {
-            cart.history.push((self.time, cart.loads));
+            let speeds = cart.spins.map(|s| s * RADIUS);
+            cart.history.push((self.time, [speeds, cart.torques]));
         }
         Ok(())
     }
