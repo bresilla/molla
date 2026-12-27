@@ -42,7 +42,7 @@ use matrix::HessianLayout;
 use molla_math::constitutive::MaterialResponse;
 use molla_sim::ElasticElement;
 use pair_hessian::PairBlock;
-use validation::{finite_scalars, finite_vectors};
+use validation::{ClearMesh, finite_scalars, finite_vectors};
 
 /// Hessian terms of one Newton iterate.
 struct Linearization {
@@ -366,6 +366,8 @@ pub struct BarrierShell {
     lagged_pair_friction: Vec<PairFrictionContact>,
     /// Places of the mesh terms in the Hessian, kept from step to step.
     layout: HessianLayout,
+    /// Surface at the end of the last step; the next start check does not search it again.
+    clear_mesh: ClearMesh,
     /// Per-vertex Σ of incident spring stiffnesses (the local elastic
     /// eigen-stiffness bound feeding the elasticity-inclusive κ).
     vertex_ksum: Vec<Real>,
@@ -505,6 +507,7 @@ impl BarrierShell {
             lagged_friction: Vec::new(),
             lagged_pair_friction: Vec::new(),
             layout: HessianLayout::default(),
+            clear_mesh: ClearMesh::default(),
             vertex_ksum,
             affine_bodies: Vec::new(),
             proxy_of: vec![None; n],
@@ -1885,6 +1888,7 @@ impl BarrierShell {
         stats.energy = self.energy(&x, &x_tilde, h, &pairs);
         finite_scalars(&[stats.energy], "accepted energy")?;
         self.validate_geometry(&x, "accepted", true)?;
+        self.clear_mesh = ClearMesh::of(&x, self);
         let velocities = self.candidate_velocities(&x, h)?;
         self.velocities = velocities;
         self.positions = x;
@@ -2169,6 +2173,7 @@ impl BarrierShell {
             self.energy(&x, &x_tilde, h, &pairs) + self.abd_energy(&poses, &body_tilde, h);
         finite_scalars(&[stats.energy], "accepted affine energy")?;
         self.validate_geometry(&x, "accepted", true)?;
+        self.clear_mesh = ClearMesh::of(&x, self);
         let velocities = self.candidate_velocities(&x, h)?;
         let body_velocities: Vec<_> = poses
             .iter()
