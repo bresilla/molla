@@ -68,6 +68,21 @@ Q = q1·|ω|·ω − q2·|ω|·V     clamped to the rotor motor's torque
 
 The body takes the thrust and `−Q` about the shaft, as in Webots.
 
+The law is `molla_wind::propeller::Propeller`, which a fan without a rigid body can use on its own.
+`Propeller::new` takes measured coefficients, a diameter and the density of the air.
+`Coefficients::PITCH_12_OF_19` holds those of a two-bladed propeller, 19 inches across, from the UIUC
+propeller database. Compared with that database:
+
+| | Off by at most | Limit |
+|---|---|---|
+| Standing, 1500 to 3000 rpm, thrust | 7.8 % | 8 %, met |
+| Standing, torque | 2.3 % | 8 %, met |
+| Moving forward, torque | 2.9 % | 10 %, met |
+| Moving forward, thrust | 5.6 % | 5 %, **missed** |
+
+The limits were set before the table was opened. The law holds up to about half the advance at which the
+thrust is gone; beyond that it was not compared.
+
 ## Belts
 
 `ColliderDesc::surface_velocity` gives a collider's surface a velocity in its

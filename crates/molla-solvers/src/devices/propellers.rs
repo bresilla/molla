@@ -170,10 +170,12 @@ impl Propellers {
             let arm = shaft.position - com;
             let air = velocities[i].linear + velocities[i].angular.cross(arm) - wind(spec.body);
             let advance = air.dot(axis);
-            let spin = omega.abs();
-            let thrust = spec.thrust[0] * spin * omega - spec.thrust[1] * spin * advance;
-            let torque = (spec.torque[0] * spin * omega - spec.torque[1] * spin * advance)
-                .clamp(-spec.max_torque, spec.max_torque);
+            let law = molla_wind::propeller::Propeller {
+                thrust: spec.thrust,
+                torque: spec.torque,
+            };
+            let [thrust, torque] = law.loads(omega, advance);
+            let torque = torque.clamp(-spec.max_torque, spec.max_torque);
             let force = axis * thrust;
             wrenches[i].linear += force;
             wrenches[i].angular += arm.cross(force) - axis * torque;
