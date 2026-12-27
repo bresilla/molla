@@ -27,15 +27,14 @@ A light crate released under water ends its first 24 steps at 0.77 m/s with `max
 
 The first two steps after a body is released depend on the estimate the solver starts from. With an estimate twice too large the body is 0.08 m/s off there; from the third step on no difference is left that the test could tell from its own noise. The number that shows a solve ending off its judged twists is `CouplingStats::unsettled`, not the path.
 
-## Refused and stopped rounds
+## Restarted rounds
 
-A round is never asked about if it loads a body enough to move it more than a kernel radius per step (`h / dt`) on its free response.
+A round that runs out of iterations off its prediction starts again from the first pressure, with half the response for each body it missed. A round whose load on a body is not finite is not asked about either, and that body goes to half its free response.
 
-The GPU stops such a round at the first iteration that loads a body that hard. The host refuses the round, puts that body on half its free response, and starts the round again from the first pressure.
+An earlier version also stopped rounds that moved a body more than a kernel radius per step. It was removed: on a crate struck to 5.8 to 12 m/s under water it fired four times, the crate ended no better, and the step took 126 to 296 ms instead of 96 to 131 ms.
 
 `CouplingStats` counts:
-- rounds, restarts, refused rounds and stopped rounds;
-- the iterations the stopped rounds took;
+- rounds, restarts and rounds not asked about;
 - fallbacks, asks and reads;
 - resumes, the steps that hit the iteration cap unsettled, and the largest leftover over the tolerance.
 
@@ -49,4 +48,4 @@ The likely cause, not proven: a contact that forms inside the step makes the cra
 
 An earlier version of this page gave 3.3 times the kinetic energy for a sheet of water between two crates. That number came from water that was already compressed at the start. A sheet that starts under rest density passes on the earlier solver too and proves nothing; the proof is the single caught particle, whose crates left with 1.34 times the energy they brought and now leave with 0.06 times.
 
-A crate of 200 kg/m³ struck to 5.8 to 12 m/s under water left that step going the other way about as fast, where the water should only have slowed it down. The likely cause, not proven: the divergence solve at the start of a step holds every body on its velocity, as if it could not give way. The round that is stopped for such a push does not end better than one that is not.
+A crate of 200 kg/m³ struck to 5.8 to 12 m/s under water left that step going the other way about as fast, where the water should only have slowed it down. The likely cause, not proven: the divergence solve at the start of a step holds every body on its velocity, as if it could not give way.
