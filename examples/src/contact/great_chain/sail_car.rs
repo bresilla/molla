@@ -1,8 +1,8 @@
 //! Stage 19: the jet of the fan pushes a car with a sail, and the sail slows the air.
 
-use super::Loads;
 use super::fan::Fan;
 use super::ribbon::Ribbon;
+use super::{Loads, tried};
 use crate::harness::prelude::*;
 use molla_core::{Pack, Unpack};
 use molla_sim::joint_control::{JointAxis, JointMotor};
@@ -59,10 +59,11 @@ fn weight() -> MassProperties {
         let own = Mat3::from_diagonal(rigid::box_inertia(m, half));
         inertia += own + (Mat3::from_diagonal(Vec3::splat(d.length_squared())) - away) * m;
     }
+    let more = tried("car mass", 1.0);
     MassProperties {
-        mass,
+        mass: more * mass,
         local_com,
-        inertia,
+        inertia: inertia * more,
     }
 }
 
@@ -78,7 +79,7 @@ pub fn add(world: &mut RigidWorld, at: Vec3) -> Result<SailCar> {
         let mut desc = ColliderDesc::new(ColliderGeometry::Cuboid { half_extents });
         desc.parent = Some(body);
         desc.pose = Transform::from_translation(place);
-        desc.friction = 0.3;
+        desc.friction = tried("car friction", 0.3);
         world.scene.insert_collider(desc)
     };
     block(car, Vec3::ZERO, HALF)?;
@@ -96,14 +97,14 @@ pub fn add(world: &mut RigidWorld, at: Vec3) -> Result<SailCar> {
             world,
             wheel,
             ColliderGeometry::Ball { radius: WHEEL },
-            0.8,
+            tried("wheel grip", 0.8),
             0.0,
         )?;
         let axle = rigid::joint(world, Some(car), wheel, JointType::Revolute, hub, Vec3::Z)?;
         let motor = JointMotor {
             mode: JointTargetMode::Velocity,
             damping: 0.01,
-            max_force: DRAG,
+            max_force: tried("rolling", DRAG),
             ..Default::default()
         };
         world.scene.set_joint_motor(axle, JointAxis::AngX, motor)?;
@@ -147,7 +148,8 @@ impl SailCar {
                 let point = state.pose.transform_point(piece);
                 let wind = fan.air.velocity_at(point)? - state.velocity_at(point);
                 let across = wind.dot(normal);
-                let press = 0.5 * fan.air.config().density * DRAG_COEFFICIENT * area;
+                let drag = tried("sail drag", DRAG_COEFFICIENT);
+                let press = 0.5 * fan.air.config().density * drag * area;
                 let push = normal * (press * across * wind.length() * self.part);
                 fan.forces.add(point, -push * fan.share())?;
                 force += push;
@@ -250,7 +252,7 @@ impl SailCar {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fan;
+    use super::super::{fan, vary};
     use super::*;
     use molla_solvers::coupling::add_wrench;
 
@@ -258,6 +260,10 @@ mod tests {
 
     struct Run {
         closed: bool,
+        /// How often the switch closed or opened, and motion of the car along the row beyond the
+        /// work of the air on it, J.
+        changes: usize,
+        gift: f64,
         fastest: f64,
         thrust: f64,
         way: f64,
@@ -268,28 +274,72 @@ mod tests {
         cut: f64,
     }
 
+    impl Run {
+        /// Nothing but the air has pushed the car; one millijoule is the car at 0.04 m/s.
+        fn by_air(&self) -> bool {
+            self.gift < 1e-3
+        }
+
+        /// Closed exactly once and still closed.
+        fn once(&self) -> bool {
+            self.closed && self.changes == 1
+        }
+    }
+
     /// Energy of the ball that the chain drops on the switch, J.
     const FALL: f64 = 0.3 * 9.81 * 0.19;
 
-    /// Drops a ball of 0.3 kg with this much energy on the switch and lets the machine run.
+    /// What the stage before may do a little differently.
+    #[derive(Clone, Copy)]
+    struct Start {
+        /// Steps until the ball falls, its place off the plan, m, and its speed over the planned one.
+        late: usize,
+        aside: Vec3,
+        speed: f64,
+        /// A strange hand for a tenth of a second: push on the car, lift on the switch, N.
+        hand: [f64; 2],
+        /// Place of the car off the plan, m.
+        car: Vec3,
+    }
+
+    const PLAN: Start = Start {
+        late: 0,
+        aside: Vec3::ZERO,
+        speed: 1.0,
+        hand: [0.0; 2],
+        car: Vec3::ZERO,
+    };
+
     fn run(energy: Option<f64>, charge: f64, part: f64, seconds: f64) -> Run {
+        run_from(PLAN, energy, charge, part, seconds)
+    }
+
+    /// Drops a ball of 0.3 kg with this much energy on the switch and lets the machine run.
+    fn run_from(start: Start, energy: Option<f64>, charge: f64, part: f64, seconds: f64) -> Run {
         let mut world = RigidWorld::new().unwrap();
         world.solver.substeps = 4;
-        rigid::ground(&mut world, 0.8).unwrap();
+        rigid::ground(&mut world, tried("floor grip", 0.8)).unwrap();
         let mut fan = fan::add(&mut world, Vec3::ZERO, charge).unwrap();
         let mut car = add(&mut world, Vec3::ZERO).unwrap();
         car.part = part;
-        if let Some(energy) = energy {
-            let radius = 0.03;
-            let high = 0.5 + 0.0121 + 0.006 + radius + energy / (0.3 * 9.81);
-            let pose = Transform::from_translation(Vec3::new(0.0, high, 0.55));
-            let ball =
-                rigid::body(&mut world, pose, 0.3, rigid::ball_inertia(0.3, radius)).unwrap();
-            let shape = ColliderGeometry::Ball { radius };
-            rigid::collider(&mut world, ball, shape, 0.4, 0.0).unwrap();
+        for body in [&[car.car][..], &car.wheels].concat() {
+            let mut pose = world.scene.body_pose(body).unwrap();
+            pose.position += start.car;
+            world.scene.set_body_pose(body, pose).unwrap();
         }
+        let drop = |world: &mut RigidWorld, energy: f64| {
+            let radius = 0.03;
+            let fall = energy * start.speed * start.speed / (0.3 * 9.81);
+            let high = 0.5 + 0.0121 + 0.006 + radius + fall;
+            let pose = Transform::from_translation(Vec3::new(0.0, high, 0.55) + start.aside);
+            let ball = rigid::body(world, pose, 0.3, rigid::ball_inertia(0.3, radius)).unwrap();
+            let shape = ColliderGeometry::Ball { radius };
+            rigid::collider(world, ball, shape, tried("ball friction", 0.4), 0.0).unwrap();
+        };
         let mut found = Run {
             closed: false,
+            changes: 0,
+            gift: 0.0,
             fastest: 0.0,
             thrust: 0.0,
             way: 0.0,
@@ -298,14 +348,36 @@ mod tests {
             lift: 0.0,
             cut: 0.0,
         };
+        let mass = weight().mass + 4.0 * WHEEL_MASS;
+        let (mut work, mut before, mut on) = (0.0, 0.0, false);
         for i in 0..(seconds / H) as usize {
+            if let Some(energy) = energy.filter(|_| i == start.late) {
+                drop(&mut world, energy);
+            }
             fan.load(&mut world, H).unwrap();
             car.load(&mut world, &mut fan, H).unwrap();
+            found.changes += usize::from(fan.closed != on);
+            on = fan.closed;
+            let hand = if (300..330).contains(&i) {
+                start.hand
+            } else {
+                [0.0; 2]
+            };
+            let held = [(car.car, Vec3::X * hand[0]), (fan.arm, Vec3::Y * hand[1])];
+            for (body, force) in held {
+                add_wrench(&mut world, body, force, Vec3::ZERO).unwrap();
+            }
             world.step(H).unwrap();
+            for (body, force) in held {
+                add_wrench(&mut world, body, -force, Vec3::ZERO).unwrap();
+            }
             car.unload(&mut world).unwrap();
             fan.unload(&mut world, H).unwrap();
             let turning = body_state(&world, fan.rotor).unwrap().angular_velocity.x;
             let [way, speed] = car.rolled(&world).unwrap();
+            work += car.push * 0.5 * (before + speed) * H;
+            before = speed;
+            found.gift = found.gift.max(0.5 * mass * speed * speed - work);
             found.fastest = found.fastest.max(turning);
             found.thrust = found.thrust.max(fan.thrust);
             found.way = way;
@@ -344,15 +416,139 @@ mod tests {
             "ribbons up to {:.2} rad, ray cut for {:.3} s",
             found.lift, found.cut
         );
-        assert!(found.closed && found.covered > 0.075, "{}", found.covered);
+        assert!(found.once(), "{} changes", found.changes);
+        assert!(found.by_air(), "{} J not from the air", found.gift);
+        assert!(found.covered > 0.075, "{}", found.covered);
         assert!(found.cut > found.covered - 2.0 * H);
         assert!(found.lift > 0.8, "{}", found.lift);
     }
 
     #[test]
+    fn a_strange_hand_on_car_or_switch_is_noticed() {
+        for hand in [[2.0, 0.0], [0.0, 30.0]] {
+            let r = run_from(Start { hand, ..PLAN }, Some(0.51), 0.8, 1.0, 1.5);
+            println!(
+                "HAND {hand:?}: {} changes, {:.2} mJ",
+                r.changes,
+                1e3 * r.gift
+            );
+            assert_eq!([!r.by_air(), !r.once()], hand.map(|force| force > 0.0));
+        }
+    }
+
+    #[test]
+    fn three_starts_all_reach_the_beam() {
+        // Scatter of the ball assumed, not measured: 10 % of its speed, 1 cm to both sides, 10 ms.
+        // The car stands 3 mm off and feels 10 % less or more of the air.
+        let weak = Start {
+            late: 3,
+            aside: Vec3::new(0.01, 0.0, 0.01),
+            speed: 0.9,
+            hand: [0.0; 2],
+            car: Vec3::new(-0.003, 0.0, 0.003),
+        };
+        let strong = Start {
+            late: 7,
+            aside: Vec3::new(-0.01, 0.0, -0.01),
+            speed: 1.1,
+            hand: [0.0; 2],
+            car: Vec3::new(0.003, 0.0, -0.003),
+        };
+        let mut worked = 0;
+        for (name, start, part) in [
+            ("plan", PLAN, 1.0),
+            ("weak", weak, 0.9),
+            ("strong", strong, 1.1),
+        ] {
+            let r = run_from(start, Some(0.51), 0.8, part, 9.0);
+            println!(
+                "START {name}: {} changes, covered {:.3} s at {:.2} m/s, reserve {:.1}, {:.2} mJ not from the air",
+                r.changes,
+                r.covered,
+                r.speed,
+                r.covered / 0.05,
+                1e3 * r.gift
+            );
+            worked += usize::from(r.once() && r.by_air() && r.covered > 0.075);
+        }
+        assert_eq!(worked, 3);
+    }
+
+    #[test]
+    fn a_ball_with_less_than_two_thirds_of_its_fall_closes_the_switch() {
+        // The ball of stage 17 brings 0.51 J.
+        for energy in [0.34, 0.2, 0.1, 0.05] {
+            let found = run(Some(energy), 0.8, 1.0, 1.5);
+            println!(
+                "{energy} J: closed {}, {} changes",
+                found.closed, found.changes
+            );
+            assert!(found.once() || energy < 0.34, "{energy} J");
+        }
+    }
+
+    #[test]
+    #[ignore = "takes minutes; every free value 0.8 and 1.25 times as large"]
+    fn free_values_of_fan_and_car() {
+        let names = [
+            "switch spring",
+            "switch friction",
+            "ball friction",
+            "ball energy",
+            "battery voltage",
+            "motor torque",
+            "motor magnets",
+            "motor winding",
+            "motor bearings",
+            "fan inertia",
+            "thrust",
+            "blade drag",
+            "sail drag",
+            "car mass",
+            "car friction",
+            "rolling",
+            "wheel grip",
+            "floor grip",
+        ];
+        // The ball of stage 17 brings 0.51 J; the crane needs 0.05 s of darkness.
+        let found = vary(&names, || {
+            run(Some(tried("ball energy", 0.51)), 0.8, 1.0, 9.0)
+        });
+        let mut failed = Vec::new();
+        for (name, times, r) in &found {
+            println!(
+                "TABLE {name} x{times}: closed {}, {} changes, {:.2} N, covered {:.3} s at {:.2} m/s, reserve {:.1}, {:.2} mJ not from the air",
+                r.closed,
+                r.changes,
+                r.thrust,
+                r.covered,
+                r.speed,
+                r.covered / 0.05,
+                1e3 * r.gift
+            );
+            if !r.once() || !r.by_air() || r.covered < 0.075 {
+                failed.push((name, times));
+            }
+        }
+        // The switch once more, with two thirds of the ball's energy.
+        for (name, times, r) in vary(&names[..3], || run(Some(0.34), 0.8, 1.0, 1.5)) {
+            println!(
+                "TABLE 0.34 J, {name} x{times}: closed {}, {} changes",
+                r.closed, r.changes
+            );
+            if !r.once() {
+                failed.push((&"0.34 J", &1.0));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    #[test]
     fn two_thirds_of_the_weight_and_of_the_push_are_enough() {
         let found = run(Some(FALL / 1.5), 0.8, 1.0 / 1.5, 11.0);
-        assert!(found.closed && found.covered > 0.05, "{}", found.covered);
+        assert!(found.once(), "{} changes", found.changes);
+        assert!(found.by_air(), "{} J not from the air", found.gift);
+        assert!(found.covered > 0.05, "{}", found.covered);
     }
 
     #[test]
@@ -390,13 +586,27 @@ mod tests {
         for (energy, charge) in [(None, 0.8), (Some(FALL), 0.0)] {
             let found = run(energy, charge, 1.0, 4.0);
             assert!(found.lift < 0.05 && found.cut == 0.0, "{}", found.lift);
-            assert_eq!(found.closed, energy.is_some());
+            assert_eq!(
+                (found.once(), found.changes),
+                (energy.is_some(), usize::from(energy.is_some()))
+            );
             assert!(
                 found.way.abs() < 1e-3 && found.covered == 0.0,
                 "{}",
                 found.way
             );
         }
+    }
+
+    #[test]
+    fn a_jet_that_the_sail_does_not_feel_leaves_the_car() {
+        let found = run(Some(FALL), 0.8, 0.0, 6.0);
+        assert!(found.once() && found.thrust > 3.0, "{} N", found.thrust);
+        assert!(
+            found.way.abs() < 1e-3 && found.covered == 0.0,
+            "{}",
+            found.way
+        );
     }
 
     #[test]
