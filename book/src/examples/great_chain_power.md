@@ -33,7 +33,7 @@ light beam for 0.193 s where the next stage needs 0.05 s, and it still does so w
 The generator has magnets and a bridge of diodes. Its current is worked out as is usual for the
 alternators of cars, so it limits itself at high speed. The filament of the lamp heats up and glows,
 and the sensor gets its light only when a ray between the two meets nothing. From 20 microamperes on
-the sensor switches the coil.
+the sensor switches the coil, and it lets the coil go again below 10.
 
 The coil takes part of the current, so the lamp gets dimmer as soon as the bolt is pulled: 8.8 V in
 place of 12 V. A second program had given 8.7 V before the first run.
@@ -47,12 +47,22 @@ on the floor is chosen for the eye; how it falls off with the distance is that o
 |---|---|---|
 | force that closes the switch | at most 3 N | 1.02 N |
 | time that the car covers the beam | 0.075 s | 0.193 s |
-| light on the sensor over what switches it | 1.5 | 1.85 |
+| light on the sensor over what switches the coil on | 1.5 | 4.32 |
+| the same with the coil on, over what lets it go | 1.5 | 3.83 |
 | pull on the bolt over what holds it | 1.5 | 2.04 |
-| torque that the generator takes | at most 0.6 N m | 0.38 N m |
+| torque that the generator takes | at most 0.6 N m, a number of our own; the engine has 1.42 to spare at 89 rad/s | 0.38 N m |
 
 Each stage also runs without its cause: no ball, an empty battery, a covered lamp, a shaft at rest.
 Then the car or the bolt stays where it is.
+
+Every free value is tried 0.8 and 1.25 times as large, one at a time: magnets, friction, masses,
+springs and so on, 35 in all. The switch has to close exactly once, the coil has to switch on exactly
+once, and the car may never have more motion than the air has given it. The smallest reserve is that
+of the pull on the bolt with weaker magnets, 1.31.
+
+That trial found a fault. At first the sensor let the coil go at the same 20 microamperes. With weaker
+magnets the lamp got so dim when the coil switched on that the sensor switched it off again, 825 times
+in eight seconds. The bolt came down all the same, and every test of the end state passed.
 
 A picture found a fault that the tests had missed. The coil had current, but the bolt stayed: the
 slot in the tilted ramp was cut too narrow, and its lower edge stood 2.2 mm inside the bolt. The slot
