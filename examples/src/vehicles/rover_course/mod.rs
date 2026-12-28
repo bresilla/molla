@@ -186,7 +186,7 @@ impl Drive {
                 let off = (pose.position.x - x).hypot(pose.position.z - z);
                 self.off_spot = self.off_spot.max(off);
             }
-            Part::Up if self.edge[0].is_nan() => {
+            Part::Up => {
                 let mut loads = [0.0; 2];
                 for pair in self.world.contact_pairs() {
                     let wheel = (0..4).find(|k| pair.bodies.contains(&Some(self.rover.wheel(*k))));
@@ -203,7 +203,9 @@ impl Drive {
                 let hub = self.world.scene.body_pose(self.rover.wheel(2))?.position;
                 let near = way::STEPS_UP + 3.0 * way::TREAD - LAYOUT.radius;
                 let tread = DECK - RISER + LAYOUT.radius;
-                if self.way.corner[1] - hub.z > near && hub.y > tread + 0.005 {
+                // The last time counts: a wheel that rolls against the edge first hops a little.
+                let lift = hub.y - tread;
+                if self.way.corner[1] - hub.z > near && (0.002..0.005).contains(&lift) {
                     self.edge = [self.lean()[1], self.share];
                 }
             }

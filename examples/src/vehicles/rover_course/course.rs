@@ -121,6 +121,20 @@ fn spread(random: &mut Random) -> Vec<([f64; 2], f64)> {
     out
 }
 
+/// Part of the ground at `pose`. It belongs to no body, so it is never tested against other ground.
+fn still(
+    world: &mut RigidWorld,
+    pose: Transform,
+    shape: ColliderGeometry,
+    friction: f64,
+) -> Result<()> {
+    let mut desc = ColliderDesc::new(shape);
+    desc.pose = pose;
+    desc.friction = friction;
+    world.scene.insert_collider(desc)?;
+    Ok(())
+}
+
 impl Course {
     /// Point of the second leg `s` metres past the turn, `right` of its middle and `y` above
     /// the floor.
@@ -218,9 +232,8 @@ impl Course {
         let last = STEPS_UP + 3.0 * TREAD;
         slab([low, cz - FINISH - 1.1], [end, cz - last], DECK, tile);
         for &(centre, half, _) in &self.decks {
-            let body = rigid::fixed(world, Transform::from_translation(centre))?;
             let cuboid = ColliderGeometry::Cuboid { half_extents: half };
-            rigid::collider(world, body, cuboid, friction, 0.0)?;
+            still(world, Transform::from_translation(centre), cuboid, friction)?;
         }
         Ok(())
     }
@@ -236,12 +249,11 @@ impl Course {
 
     fn add_logs(&self, world: &mut RigidWorld, friction: f64) -> Result<()> {
         for k in 0..LOGS.len() {
-            let body = rigid::fixed(world, self.log(k))?;
             let shape = ColliderGeometry::Cylinder {
                 half_height: HALF_WIDTH - 0.05,
                 radius: LOG_RADIUS,
             };
-            rigid::collider(world, body, shape, friction, 0.0)?;
+            still(world, self.log(k), shape, friction)?;
         }
         Ok(())
     }
@@ -269,19 +281,21 @@ impl Course {
             };
             let place = Vec3::new(at[0], ground + rise, at[1]);
             let pose = Transform::from_translation(place);
+            let hull = ColliderGeometry::ConvexHull(vertices.clone());
             let body = if loose {
                 let mass = 2500.0 * 4.19 * 0.72 * size.powi(3);
-                rigid::body(world, pose, mass, rigid::ball_inertia(mass, size))?
+                let body = rigid::body(world, pose, mass, rigid::ball_inertia(mass, size))?;
+                rigid::collider(world, body, hull, friction, 0.0)?;
+                Some(body)
             } else {
-                rigid::fixed(world, pose)?
+                still(world, pose, hull, friction)?;
+                None
             };
-            let hull = ColliderGeometry::ConvexHull(vertices.clone());
-            rigid::collider(world, body, hull, friction, 0.0)?;
             self.rocks.push(Rock {
                 vertices,
                 faces,
                 at: place,
-                loose: loose.then_some(body),
+                loose: body,
             });
         }
         Ok(())
