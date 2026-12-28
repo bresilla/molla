@@ -1,5 +1,5 @@
 //! A long strip of soil that is grains around the machine and rests everywhere else. Slices that
-//! rest are drawn from pictures made once, in three grades of fineness.
+//! rest are drawn from pictures kept until their distance from the eye asks for another fineness.
 
 use crate::harness::prelude::*;
 use crate::harness::sand::{GrainView, LAYERS, draw_bed, in_parts};
@@ -12,7 +12,7 @@ use molla_granular::{
 };
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// Side of a tile, m.
 pub const TILE: f64 = 0.24;
@@ -31,8 +31,24 @@ pub fn spacing() -> f64 {
     TILE / f64::from(columns())
 }
 
-/// Small grains drawn for each one, and how far from the eye that is done, m.
-const GRADES: [(u32, f64); 3] = [(8, 9.0), (2, 22.0), (1, f64::INFINITY)];
+/// Small grains drawn for each one, as a mean, `far` from the eye, m: 8 when near, and from there on
+/// fewer in small steps down to 1, for moving ground as for ground at rest. The older ways are for
+/// comparison: in `step` it falls at two lines, in `old` for ground at rest only.
+fn small_grains(far: f64, rests: bool, mode: &str) -> f32 {
+    const NEAR: f64 = 7.0;
+    const FAR: f64 = 20.0;
+    const STEPS: f64 = 32.0;
+    match mode {
+        "old" if !rests => 8.0,
+        "old" | "step" if far < 9.0 => 8.0,
+        "old" | "step" if far < 22.0 => 2.0,
+        "old" | "step" => 1.0,
+        _ => {
+            let share = ((far - NEAR) / (FAR - NEAR)).clamp(0.0, 1.0);
+            8.0f64.powf(1.0 - (STEPS * share).round() / STEPS) as f32
+        }
+    }
+}
 /// Room for grains around the strip: soil wakes there too, m.
 const BESIDE: f64 = 4.08;
 
@@ -57,9 +73,15 @@ pub struct Strip {
 
 #[derive(Default)]
 struct Slice {
-    /// Whether it rests, and what is seen of it then, made when it first comes into view.
+    /// Whether it rests, and what is seen of it then with so many small grains for each one.
     fresh: bool,
-    pictures: [OnceLock<Vec<Dot>>; GRADES.len()],
+    picture: Mutex<(f32, Vec<Dot>)>,
+}
+
+impl Slice {
+    fn seen(&self) -> MutexGuard<'_, (f32, Vec<Dot>)> {
+        self.picture.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 fn particle(g: &Grain) -> Particle {
@@ -203,9 +225,9 @@ impl Strip {
         Ok(())
     }
 
-    /// What is seen of some slices with `detail` small grains for each one, with the soil beside
+    /// What is seen of some slices with `means` small grains for each one, with the soil beside
     /// them taken into account.
-    fn picture(&self, slices: Range<usize>, detail: u32) -> Vec<Dot> {
+    fn picture(&self, slices: Range<usize>, means: &[f32]) -> Vec<Dot> {
         let around = slices.start.saturating_sub(1)..(slices.end + 1).min(self.slices.len());
         let edge = |i: usize| (i as f64 * self.side) as f32;
         let mut cfg = *self.world().config();
@@ -217,15 +239,19 @@ impl Strip {
             let near = |g: &&Particle| (low..high).contains(&g.position[0]);
             grains.extend(self.grains.iter().filter(near));
         }
-        for i in around {
+        for i in around.clone() {
             grains.extend(self.resting(i).iter().map(particle));
+        }
+        // the number of a grain changes when its ground first wakes, its variation never does
+        for g in &mut grains {
+            g.id = u32::from(g.variation);
         }
         let own = edge(slices.start)..edge(slices.end);
         let mut canvas = Canvas::default();
         let view = GrainView {
             colors: &LAYERS,
             hidden: &[[1, 0], [0, 0], [0, 1], [2, 0]],
-            detail,
+            means: Some((&means[around.clone()], self.side as f32)),
             ..Default::default()
         };
         draw_bed(&cfg, &grains, &mut canvas, view);
@@ -235,37 +261,31 @@ impl Strip {
 
     /// Draws the strip as seen from `eye`.
     pub fn draw(&self, canvas: &mut Canvas, eye: Vec3) {
-        let grade = |i: usize| {
+        let clock = std::time::Instant::now();
+        let mode = std::env::var("EDGE").unwrap_or_default();
+        let mean = |i: usize, rests: bool| {
             let middle = Vec3::new((i as f64 + 0.5) * self.side, 0.0, 0.0);
             let across = Vec3::Z * eye.z.clamp(-self.half, self.half);
-            let far = (eye - middle - across).length();
-            GRADES.iter().position(|g| far < g.1).unwrap_or(0)
+            small_grains((eye - middle - across).length(), rests, &mode)
         };
-        let clock = std::time::Instant::now();
-        let resting = (0..self.slices.len()).filter(|&i| self.slices[i].fresh);
-        let missing: Vec<usize> = resting
-            .filter(|&i| self.slices[i].pictures[grade(i)].get().is_none())
+        let means: Vec<f32> = (0..self.slices.len())
+            .map(|i| mean(i, self.slices[i].fresh))
+            .collect();
+        let missing: Vec<usize> = (0..self.slices.len())
+            .filter(|&i| self.slices[i].fresh && self.slices[i].seen().0 != means[i])
             .collect();
         let made: Vec<(usize, Vec<Dot>)> = in_parts(&missing, 1, |part, out| {
-            out.extend(
-                part.iter()
-                    .map(|&i| (i, self.picture(i..i + 1, GRADES[grade(i)].0))),
-            );
+            out.extend(part.iter().map(|&i| (i, self.picture(i..i + 1, &means))));
         });
         for (i, picture) in made {
-            self.slices[i].pictures[grade(i)].set(picture).ok();
+            *self.slices[i].seen() = (means[i], picture);
         }
         let count = missing.len();
         let took = clock.elapsed();
         let mut i = 0;
         while i < self.slices.len() {
             if self.slices[i].fresh {
-                canvas.grains.extend(
-                    self.slices[i].pictures[grade(i)]
-                        .get()
-                        .into_iter()
-                        .flatten(),
-                );
+                canvas.grains.extend(&self.slices[i].seen().1);
                 i += 1;
                 continue;
             }
@@ -273,7 +293,7 @@ impl Strip {
             while i < self.slices.len() && !self.slices[i].fresh {
                 i += 1;
             }
-            canvas.grains.extend(self.picture(start..i, GRADES[0].0));
+            canvas.grains.extend(self.picture(start..i, &means));
         }
         eprintln!(
             "TIME draw: {count} slices in {took:.1?}, all in {:.1?}, {} dots",

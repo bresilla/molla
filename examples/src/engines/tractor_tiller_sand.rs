@@ -6,7 +6,7 @@ use crate::harness::prelude::*;
 use molla_granular::{ColliderShape, SdfGrid};
 use molla_solvers::granular_coupling::GranularLink;
 use molla_vehicle::{Driveline, EngineRun, Pto, ShaftLine, ShaftStage, StageKind};
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 pub const SPEC: Spec = Spec {
     name: "tractor_tiller_sand",
@@ -50,7 +50,13 @@ fn stand(time: f64) -> Stand {
     let (a, b) = (&STANDS[i - 1], STANDS.get(i).unwrap_or(&last));
     let share = smooth((time - a.0) / (b.0 - a.0));
     let mix = |a: f64, b: f64| a + (b - a) * share;
-    let aim = std::array::from_fn(|k| mix(a.1[k], b.1[k]));
+    // on its way round behind the tractor it aims higher, so that the cab stays below the title
+    let behind = if b.0 == LOW.0 {
+        (PI * share).sin().powi(2)
+    } else {
+        0.0
+    };
+    let aim = std::array::from_fn(|k| mix(a.1[k], b.1[k]) + [0.0, 0.7, 0.0][k] * behind);
     let distance = a.2 * (b.2 / a.2).powf(share);
     Stand(time, aim, distance, mix(a.3, b.3), mix(a.4, b.4))
 }

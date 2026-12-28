@@ -290,6 +290,9 @@ pub struct GrainView<'a> {
     pub clear: &'a [(Transform, Vec3)],
     /// Round grains drawn for each simulated one, one to eight: they fill its share of the bed.
     pub detail: u32,
+    /// Small grains for each simulated one as a mean over many, in slices of the given width along x
+    /// from the bed's side: every grain has so many whole ones, and one more or not by its number.
+    pub means: Option<(&'a [f32], f32)>,
     /// Draw the bed's mirror image in the plane z = 0 as well.
     pub mirror: bool,
     /// How far the small grains of each simulated one have flown apart (m), by its number.
@@ -304,6 +307,7 @@ impl Default for GrainView<'_> {
             solid: &[],
             clear: &[],
             detail: 8,
+            means: None,
             mirror: false,
             apart: &[],
         }
@@ -357,6 +361,7 @@ pub fn draw_bed(cfg: &GranularConfig, grains: &[Particle], canvas: &mut Canvas, 
         walls: Wall::all(&view, spacing),
         cells: &cells,
         detail: view.detail.clamp(1, 8),
+        means: view.means,
         apart: view.apart,
         spacing,
     };
@@ -672,6 +677,7 @@ struct Split<'a> {
     backed: &'a [[usize; 2]],
     walls: Vec<Wall>,
     detail: u32,
+    means: Option<(&'a [f32], f32)>,
     apart: &'a [f32],
     spacing: f64,
 }
@@ -679,6 +685,17 @@ struct Split<'a> {
 impl Split<'_> {
     /// Eighths of a grain's share in the order they are filled: the first four lie farthest apart.
     const ORDER: [u32; 8] = [0, 3, 5, 6, 7, 4, 2, 1];
+
+    /// Small grains drawn for `g`. A smaller mean takes them away one after the other.
+    fn detail(&self, g: &Particle) -> u32 {
+        let Some((means, width)) = self.means else {
+            return self.detail;
+        };
+        let slice = ((g.position[0] - self.cells.min[0] as f32) / width).max(0.0) as usize;
+        let mean = means[slice.min(means.len() - 1)];
+        let own = hash(g.id ^ 0x5bd1_e995) as f32 / u32::MAX as f32;
+        ((mean + own) as u32).clamp(1, 8)
+    }
 
     /// Add the small grains of `g` that lie near a free surface, and whole ones behind them.
     /// Places, sizes and shades follow from the number of `g` alone.
@@ -738,7 +755,8 @@ impl Split<'_> {
         if filled > DEEP.1 + 0.14 {
             return;
         }
-        let half = if self.detail > 1 { 0.65 } else { 0.0 } * self.spacing;
+        let detail = self.detail(g);
+        let half = if detail > 1 { 0.65 } else { 0.0 } * self.spacing;
         let crowd = self.cells.at(&self.crowd, home);
         let mut loose = spread(crowd);
         if on_box || on_face {
@@ -746,11 +764,11 @@ impl Split<'_> {
         }
         let flown = self.apart.get(g.id as usize).map_or(0.0, |d| f64::from(*d));
         let flown = flown * airy(crowd);
-        let full = 0.74 * self.spacing / f64::from(self.detail).cbrt();
+        let full = 0.74 * self.spacing / f64::from(detail).cbrt();
         let turn = hash(!g.id) & 7;
         for piece in Self::ORDER
             .into_iter()
-            .take(self.detail as usize)
+            .take(detail as usize)
             .map(|i| i ^ turn)
         {
             let place = hash(g.id.wrapping_mul(0x8da6_b343) ^ hash(piece.wrapping_add(1)));
