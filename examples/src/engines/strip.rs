@@ -261,6 +261,51 @@ impl Strip {
         canvas.grains
     }
 
+    /// The two slices on each side of the front end of moving ground: mean height of the highest
+    /// grains in squares of 3 cm, its spread, and the grains drawn for each square decimetre with
+    /// all their small ones.
+    pub fn front(&self) -> String {
+        const SQUARE: f32 = 0.03;
+        let Some(last) = (0..self.slices.len()).rfind(|&i| !self.slices[i].fresh) else {
+            return "all at rest".into();
+        };
+        let means = vec![8.0; self.slices.len()];
+        let slices = last.saturating_sub(1)..(last + 3).min(self.slices.len());
+        let told = slices.map(|i| {
+            let (from, to) = (
+                i as f32 * self.side as f32,
+                (i + 1) as f32 * self.side as f32,
+            );
+            let mut tops: HashMap<[i32; 2], f32> = HashMap::new();
+            let resting: Vec<Particle> = self.resting(i).iter().map(particle).collect();
+            let moving = self.grains.iter();
+            for g in moving
+                .chain(&resting)
+                .filter(|g| (from..to).contains(&g.position[0]))
+            {
+                let [x, y, z] = g.position;
+                let top = tops.entry([x, z].map(|v| (v / SQUARE) as i32)).or_insert(y);
+                *top = top.max(y);
+            }
+            let n = tops.len() as f32;
+            let mean = tops.values().sum::<f32>() / n;
+            let spread = tops.values().map(|y| (y - mean).powi(2)).sum::<f32>() / n;
+            let area = 200.0 * self.half * self.side;
+            let dots = self.picture(i..i + 1, &means).len() as f64 / area;
+            let state = if self.slices[i].fresh {
+                "rests"
+            } else {
+                "moves"
+            };
+            format!(
+                "{state} {:.2} +- {:.2} mm {dots:.0}",
+                1e3 * mean,
+                1e3 * spread.sqrt()
+            )
+        });
+        told.collect::<Vec<_>>().join(" | ")
+    }
+
     /// Draws the strip as seen from `eye`.
     pub fn draw(&self, canvas: &mut Canvas, eye: Vec3) {
         let clock = std::time::Instant::now();

@@ -616,6 +616,7 @@ impl Field {
             rows.collect::<Vec<_>>().join(" | ")
         );
         println!("AWAKE more than 2, 4, 6, 8, 10 m behind the tool: {beyond:?} tiles");
+        println!("FRONT end of moving ground: {}", self.soil.front());
         let way = self.axle() - START;
         if way % 2.0 < 0.5 {
             let end = tool - back;
