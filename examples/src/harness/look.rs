@@ -708,6 +708,7 @@ const TITLES: &[(&str, &str)] = &[
     ("wheeled_balancer", "One push too many"),
     ("wind_drones", "Two drones in a gust"),
     ("wind_meadow", "A gust crosses a meadow"),
+    ("wind_race", "Faster than the wind"),
     ("wing_flower", "The flower that turns itself inside out"),
 ];
 

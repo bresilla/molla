@@ -144,6 +144,34 @@ The blue drone holds its height but not its place. The wind carries it 20.8 m aw
 scene, and it never comes lower than 2.18 m. In an earlier version it only kept level. Nothing then
 replaced the lift the wind took, and it sank to the ground.
 
+### `wind_race`: faster than the wind that pushes
+
+A row of balloons drifts with a wind of 10 m/s. Every car crosses the line at that speed, with the same
+sail of 6 m². The red ones sail straight with the wind, the green one 30 degrees off it.
+
+A sail straight before the wind feels less the faster the car goes, and nothing at all at the speed of
+the wind. Rolling resistance then holds the red cars at 8.9 m/s. The green car also moves across the
+wind, so the air it feels never fades: it comes from ahead and from the side, and still pushes the sail
+forwards. Its speed along the wind passes that of the wind after about 5 s and is 12.1 m/s after 20 s.
+
+The sail is a stiff plate. It is pushed only square to its surface, by 1.2 times its area and the
+pressure of the air speed square to it. A real curved sail pulls harder at small angles, so the car here is the slower
+one. The tyres hold it on its course; the lightest wheel still carries 57 N.
+
+| after 20 s | full scene | calculated, car as one point |
+| --- | --- | --- |
+| green passes the balloons, s | 10.9 | 10.7 |
+| green ahead of the balloons, m | 15.1 | 15.2 |
+| balloon let go at rest behind the air, m | within 0.03 of the calculated | 16.0 |
+
+The balloons of the row start at the speed of the air, so in a steady wind they would stay with it at any
+drag. The balloon let go at rest is not drawn and shows that mass and drag do the carrying.
+
+The red cars are one simulated car drawn in several lanes, in a world apart from the green one, so
+nothing would stop two of them from driving through each other. The scene therefore measures the
+distance between the outlines of cars, sails, balloons, strings and posts in every frame. An early
+version failed this: the green car drove through four red ones, and sails cut through balloons.
+
 ## Limits
 
 - A single seed is not the average. With 128 waves the variance of one seed over a long time
