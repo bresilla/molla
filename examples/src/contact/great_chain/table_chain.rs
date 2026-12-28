@@ -137,6 +137,57 @@ pub fn add_rubbing(
     friction: f64,
     keeper: f64,
 ) -> Result<TableChain> {
+    let chain = build(world, place, back, friction, keeper)?;
+    let poses = rest(back, friction, keeper)?;
+    for (body, pose) in chain.bodies().into_iter().zip(poses) {
+        world.scene.set_body_pose(body, place.compose(&pose))?;
+    }
+    Ok(chain)
+}
+
+/// Poses of all bodies, seen from the table, once the chain has settled against the shut hook in
+/// a world of its own: straight links cannot follow the round edge, so the line they are drawn in
+/// is only a first guess. The last half second runs undamped and slower than 1 mm/s.
+fn rest(back: f64, friction: f64, keeper: f64) -> Result<Vec<Transform>> {
+    const STEP: f64 = 1.0 / 300.0;
+    let mut world = RigidWorld::new()?;
+    world.solver.substeps = 4;
+    let chain = build(&mut world, Transform::IDENTITY, back, friction, keeper)?;
+    let bodies = chain.bodies();
+    let mut quiet = 0;
+    for step in 0..3000 {
+        world.step(STEP)?;
+        let mut fastest: f64 = 0.0;
+        for &body in &bodies {
+            let mut speed = world.scene.body_velocity(body)?;
+            fastest = fastest.max(speed.linear.length() + 0.1 * speed.angular.length());
+            if step < 300 {
+                speed.linear *= 0.9;
+                speed.angular *= 0.9;
+                world.scene.set_body_velocity(body, speed)?;
+            }
+        }
+        quiet = if step < 300 || fastest > 1.0e-3 {
+            0
+        } else {
+            quiet + 1
+        };
+        if quiet == 150 {
+            let poses = bodies.iter().map(|&body| world.scene.body_pose(body));
+            return Ok(poses.collect::<std::result::Result<_, _>>()?);
+        }
+    }
+    Err("the chain does not come to rest on its table".into())
+}
+
+/// Table, chain and hook, with the links along [`line`].
+fn build(
+    world: &mut RigidWorld,
+    place: Transform,
+    back: f64,
+    friction: f64,
+    keeper: f64,
+) -> Result<TableChain> {
     let axis = place.rotation * Vec3::Z;
     let seat = |p: Vec3| place.transform_point(p);
     let table = rigid::fixed(world, place)?;
@@ -242,6 +293,13 @@ pub fn add_rubbing(
 }
 
 impl TableChain {
+    /// Every body that can move.
+    pub fn bodies(&self) -> Vec<BodyHandle> {
+        let mut bodies = vec![self.block, self.ball, self.hook];
+        bodies.extend(&self.links);
+        bodies
+    }
+
     /// How far the block has been pulled along the table (m).
     pub fn run(&self, world: &RigidWorld) -> f64 {
         let start = self.place.transform_point(line(0.0));

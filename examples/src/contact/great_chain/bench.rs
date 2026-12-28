@@ -501,10 +501,43 @@ mod tests {
         );
     }
 
+    /// Undriven, hook, arm and every piece of the chain stay within the millimetre that the recorder
+    /// allows for settling, a point 0.1 m from its middle included.
+    #[test]
+    fn the_chain_lies_still_from_the_start() {
+        for k in [0.8, 1.0, 1.25] {
+            let table = k * table_chain::FRICTION;
+            let mut rig = Rig::new(Case {
+                speed: None,
+                table,
+                ..Case::WHOLE
+            })
+            .unwrap();
+            let mut parts = rig.chain.bodies();
+            parts.push(rig.arm.body);
+            let start: Vec<Transform> = parts
+                .iter()
+                .map(|&part| rig.world.scene.body_pose(part).unwrap())
+                .collect();
+            let mut most: f64 = 0.0;
+            while rig.time < 1.0 {
+                rig.step().unwrap();
+                for (&part, from) in parts.iter().zip(&start) {
+                    let pose = rig.world.scene.body_pose(part).unwrap();
+                    let turn = (pose.rotation * from.rotation.conjugate()).normalize();
+                    let angle = 2.0 * turn.w.abs().min(1.0).acos();
+                    most = most.max(pose.position.distance(from.position) + 0.1 * angle);
+                }
+            }
+            println!("friction x {k}: farthest {:.3} mm", 1e3 * most);
+            assert!(most < 1.0e-3, "friction x {k}: {most}");
+        }
+    }
+
     /// The machine seen by the recorder that all stages share.
     #[test]
-    #[ignore = "probe"]
-    fn probe_touches() {
+    #[ignore = "long: one whole run"]
+    fn the_recorder_sees_each_part_set_off_the_next() {
         let mut rig = Rig::new(Case::WHOLE).unwrap();
         let mut seen = Touches::default();
         let names = [
@@ -541,12 +574,56 @@ mod tests {
             Link::after("chain", "chain ball"),
             Link::hits("chain ball", "switch"),
         ];
-        println!(
-            "faults {:#?}\nties {:?}",
-            seen.faults(&list),
-            seen.ties(&list)
-        );
-        println!("{}", seen.story());
+        let faults = seen.faults(&list);
+        println!("ties {:?}\n{}", seen.ties(&list), seen.story());
+        assert!(faults.is_empty(), "{faults:#?}");
+    }
+
+    /// What comes past the tail and the catch of the real switch, which stand behind its hinge.
+    #[test]
+    #[ignore = "probe"]
+    fn probe_passes_the_tail() {
+        let low = Vec3::new(0.05, 0.44, 0.0);
+        let high = Vec3::new(0.19, 0.53, 0.0);
+        for latched in [true, false] {
+            let mut rig = Rig::new(Case {
+                switch: 1.53,
+                latched,
+                ..Case::WHOLE
+            })
+            .unwrap();
+            let mut parts = vec![
+                ("ball".to_owned(), rig.chain.ball, 0.03, 0.0),
+                ("block".to_owned(), rig.chain.block, 0.037, 0.0),
+            ];
+            for (i, &link) in rig.chain.links.iter().enumerate() {
+                parts.push((format!("link {}", i + 1), link, 0.01, 0.02));
+            }
+            let mut seen = vec![None; parts.len()];
+            while rig.time < 10.0 {
+                rig.step().unwrap();
+                for ((_, body, radius, half), slot) in parts.iter().zip(&mut seen) {
+                    let pose = rig.world.scene.body_pose(*body).unwrap();
+                    let speed = rig.world.scene.body_velocity(*body).unwrap().linear;
+                    for end in [-1.0, 0.0, 1.0] {
+                        let at = pose.transform_point(Vec3::Y * (end * half));
+                        let near = at.clamp(low, high.with_z(1.0));
+                        let inside = at.distance(near) < *radius;
+                        let faster = slot
+                            .is_none_or(|(_, _, v): (f64, Vec3, Vec3)| speed.length() > v.length());
+                        if inside && faster {
+                            *slot = Some((rig.time, at, speed));
+                        }
+                    }
+                }
+            }
+            println!("stand-in locks {latched}");
+            for ((name, ..), slot) in parts.iter().zip(seen) {
+                if let Some((time, at, speed)) = slot {
+                    println!("  {name}: {time:.3} s at {at:.3?} with {speed:.2?} m/s");
+                }
+            }
+        }
     }
 
     #[test]
