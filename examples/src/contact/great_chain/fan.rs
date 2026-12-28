@@ -4,6 +4,7 @@
 use super::ribbon::Ribbon;
 use super::{Loads, strip};
 use crate::harness::prelude::*;
+use molla_core::{Pack, Unpack};
 use molla_electric::{
     Battery, Cell, DriveState, ElectricDrive, FluxMap, Inverter, Iron, Motor, MotorHeat,
 };
@@ -237,6 +238,39 @@ impl Fan {
             }
         }
         Ok(())
+    }
+
+    /// Everything the steps have changed apart from the bodies, between two steps.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn save(&self) -> Vec<u8> {
+        let mut pack = Pack::new();
+        pack.flag(self.closed);
+        pack.flag(self.awake);
+        pack.whole(self.waited as u64);
+        pack.reals(&[self.thrust]);
+        pack.bytes(&self.power.save());
+        pack.bytes(&self.air.save());
+        pack.bytes(&self.forces.save());
+        for ribbon in &self.ribbons {
+            ribbon.save(&mut pack);
+        }
+        pack.finish()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn restore(&mut self, saved: &[u8]) -> Result<()> {
+        let mut from = Unpack::new(saved);
+        self.closed = from.flag()?;
+        self.awake = from.flag()?;
+        self.waited = from.whole()? as usize;
+        [self.thrust] = from.reals()?;
+        self.power = self.drive.restore(from.bytes()?)?;
+        self.air.restore(from.bytes()?)?;
+        self.forces.restore(from.bytes()?)?;
+        for ribbon in &mut self.ribbons {
+            ribbon.restore(&mut from)?;
+        }
+        Ok(from.end()?)
     }
 
     /// The jet blows.

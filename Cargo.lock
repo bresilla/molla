@@ -1709,6 +1709,7 @@ dependencies = [
 name = "molla-electric"
 version = "0.0.1"
 dependencies = [
+ "molla-core",
  "molla-math",
 ]
 

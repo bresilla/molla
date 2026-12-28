@@ -11,4 +11,5 @@ description = "Batteries, inverters and electric motors for molla."
 workspace = true
 
 [dependencies]
+molla-core = { path = "../molla-core" }
 molla-math = { path = "../molla-math" }

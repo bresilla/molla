@@ -4,6 +4,7 @@ use super::Loads;
 use super::fan::Fan;
 use super::ribbon::Ribbon;
 use crate::harness::prelude::*;
+use molla_core::{Pack, Unpack};
 use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_sim::runtime::{BodyDesc, ColliderDesc};
 use molla_sim::{JointTargetMode, MassProperties};
@@ -171,6 +172,23 @@ impl SailCar {
         let beam = self.at + Vec3::new(BEAM[0], BEAM[1], 0.0);
         let local = pose.inverse_transform_point(beam.with_z(pose.position.z)) - PLATE;
         local.x.abs() < PLATE_HALF.x && local.y.abs() < PLATE_HALF.y
+    }
+
+    /// Everything the steps have changed apart from the bodies, between two steps.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn save(&self) -> Vec<u8> {
+        let mut pack = Pack::new();
+        pack.reals(&[self.push]);
+        self.ribbon.save(&mut pack);
+        pack.finish()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn restore(&mut self, saved: &[u8]) -> Result<()> {
+        let mut from = Unpack::new(saved);
+        [self.push] = from.reals()?;
+        self.ribbon.restore(&mut from)?;
+        Ok(from.end()?)
     }
 
     /// Way and speed of the car along the row.

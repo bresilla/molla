@@ -2,6 +2,7 @@
 
 pub mod crane;
 pub mod fan;
+pub mod lamp;
 pub mod ribbon;
 pub mod sail_car;
 

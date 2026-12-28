@@ -11,6 +11,7 @@
 //! - [`machine`]: inverter and motor without a battery, as motor or generator.
 //! - [`line`]: one battery that sources and machines share.
 //! - [`drive`]: [`ElectricDrive`], which joins them and keeps the balance of energy.
+//! - [`saved`]: saving and restoring the states of all of them.
 //!
 //! Units are SI: charge in C, temperature in K. Currents and powers are positive when the
 //! battery gives energy and negative when it takes energy.
@@ -25,6 +26,7 @@ pub mod inverter;
 pub mod line;
 pub mod machine;
 pub mod motor;
+pub mod saved;
 pub mod table;
 
 pub use battery::{Battery, BatteryState, BatteryStep, BatteryTally, Cooling, Demand, Limits, Mark};
