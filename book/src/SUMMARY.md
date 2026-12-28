@@ -197,6 +197,7 @@
   - [Inside an electric motor](./examples/motor_field.md)
   - [From battery to wheels](./examples/battery_to_wheels.md)
   - [Wind lifts a weight](./examples/wind_lifts.md)
+  - [Fan, sail and lamp of the great chain](./examples/great_chain_power.md)
 
 ---
 
