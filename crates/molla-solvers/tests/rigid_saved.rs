@@ -6,6 +6,7 @@ use molla_sim::runtime::{
     BodyDesc, BodyHandle, BodyKind, ColliderDesc, ColliderGeometry, JointDesc, JointHandle,
 };
 use molla_sim::{BodyParams, JointType, MassProperties};
+use molla_solvers::devices::{Coil, SpringId, SpringSpec};
 use molla_solvers::rigid_world::{RigidWorld, SleepSettings};
 
 const DT: Real = 1.0 / 300.0;
@@ -100,6 +101,49 @@ fn bits(world: &RigidWorld, bodies: &[BodyHandle]) -> Vec<u64> {
         out.extend(twist.angular.to_array().map(f64::to_bits));
     }
     out
+}
+
+/// A box that bounces on a spring with a damper and stops, over a floor.
+fn bouncing() -> (RigidWorld, BodyHandle, SpringId) {
+    let mut world = world(false);
+    let at = Transform::from_translation(Vec3::Y * 0.6);
+    let body = body(&mut world, at, 2.0, Vec3::splat(0.05));
+    let coil = Coil {
+        rate: 300.0,
+        free_length: 0.4,
+        bump: 2.0,
+        rebound: 5.0,
+        lengths: [0.2, 0.42],
+        stop_rate: 5000.0,
+        stop_damping: 20.0,
+    };
+    let spec = SpringSpec {
+        bodies: [None, Some(body)],
+        points: [Vec3::new(0.05, 0.1, 0.0), Vec3::ZERO],
+        coil,
+    };
+    let scene = &world.scene;
+    let spring = world.devices.springs.insert(scene, spec).unwrap();
+    (world, body, spring)
+}
+
+#[test]
+fn springs_keep_their_forces_and_lost_energy() {
+    let (mut whole, body, spring) = bouncing();
+    for _ in 0..90 {
+        whole.step(DT).unwrap();
+    }
+    let (mut again, ..) = bouncing();
+    again.restore(&whole.save().unwrap()).unwrap();
+    let reading = |w: &RigidWorld| w.devices.springs.reading(spring).unwrap();
+    assert!(reading(&whole).damper_loss > 0.0);
+    assert_eq!(reading(&whole), reading(&again));
+    for _ in 0..60 {
+        whole.step(DT).unwrap();
+        again.step(DT).unwrap();
+    }
+    assert_eq!(reading(&whole), reading(&again));
+    assert_eq!(bits(&whole, &[body]), bits(&again, &[body]));
 }
 
 /// Every state on the way, saved while bodies fall, hit, slide and sleep, leads to the same steps.
