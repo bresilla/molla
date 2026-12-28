@@ -332,8 +332,8 @@ impl Scene for DamBreak {
             "front speed in theory  {:6.2} m/s",
             self.bore_speed
         ));
-        let speed = reading(self.measured_bore_speed(), 6, 2);
-        canvas.text(format!("front speed measured   {speed} m/s"));
+        let speed = reading(self.measured_bore_speed(), 3, 1);
+        canvas.text(format!("front speed measured, about {speed} m/s"));
     }
 
     fn sample(&self) -> Result<Sample> {
