@@ -1,7 +1,7 @@
 //! Every grain of a stretch of the strip with what it went through, written to the file that
 //! `STRETCH` names.
 use super::strip::Strip;
-use molla_core::Result;
+use crate::harness::prelude::*;
 use std::io::Write;
 
 /// Appends the grains of the stretch `x` at `time`, with the last edge of the tool at `edge`. The
