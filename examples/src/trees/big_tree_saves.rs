@@ -1,5 +1,6 @@
 //! Saved states of the big tree scenes, so that a long film can be made in several runs.
 use crate::harness::Result;
+use crate::harness::follow::Film;
 use molla_math::Vec3;
 use std::path::{Path, PathBuf};
 
@@ -85,6 +86,25 @@ impl Saved {
         Some(self.take()).filter(|x| !x.is_nan())
     }
 
+    /// Write down where the camera of a film is, the time of its last step and the time now.
+    pub fn put_film(&mut self, film: &(Film, f64), clock: f64) {
+        film.0.numbers().into_iter().for_each(|x| self.put(x));
+        self.put(film.1);
+        self.put(clock);
+    }
+
+    /// Read back what [`Self::put_film`] wrote; the time now, which is `clock` for a state
+    /// without a camera.
+    pub fn take_film(&mut self, film: &mut (Film, f64), clock: f64) -> f64 {
+        if self.numbers.len() < self.next + Film::NUMBERS + 2 {
+            return clock;
+        }
+        let numbers: Vec<f64> = (0..Film::NUMBERS).map(|_| self.take()).collect();
+        film.0.set(&numbers);
+        film.1 = self.take();
+        self.take()
+    }
+
     pub fn take_vec(&mut self) -> Vec3 {
         Vec3::from_array([0; 3].map(|_| self.take()))
     }
@@ -103,7 +123,7 @@ impl Saved {
         Ok(std::fs::rename(part, path)?)
     }
 
-    fn load(path: &Path) -> Result<Self> {
+    pub fn load(path: &Path) -> Result<Self> {
         let bytes = std::fs::read(path)?;
         let words = |b: &[u8]| -> Vec<[u8; 8]> {
             b.chunks_exact(8).map(|w| w.try_into().unwrap()).collect()
@@ -127,6 +147,24 @@ impl Saved {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_of_a_film_comes_back_from_a_state() {
+        let view = |x: f64| crate::harness::camera([x, 1.0, 0.0], 5.0 + x, 0.2 * x, 0.1);
+        let mut film = (Film::default(), 0.0);
+        for i in 0..30 {
+            film.0.step(i / 10, view(f64::from(i / 10)), 0.04);
+            film.1 += 0.04;
+        }
+        let mut saved = Saved::default();
+        saved.put_film(&film, 1.24);
+        let mut other = (Film::default(), 0.0);
+        assert_eq!(saved.take_film(&mut other, 7.0), 1.24);
+        assert_eq!((other.1, other.0.numbers()), (film.1, film.0.numbers()));
+        // Without a camera in the state the film and its time stay as they are.
+        assert_eq!(Saved::default().take_film(&mut other, 7.0), 7.0);
+        assert_eq!(other.0.numbers(), film.0.numbers());
+    }
 
     #[test]
     fn states_are_due_twice_a_second_and_skipped_up_to_their_time() {

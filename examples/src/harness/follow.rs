@@ -64,6 +64,33 @@ impl Default for Follow {
 }
 
 impl Follow {
+    /// All that the next step depends on, for [`Self::set`].
+    fn numbers(&self) -> Vec<f64> {
+        let (from, since) = self.held.unwrap_or((Vec3::ZERO, f64::NAN));
+        let at = self.at.unwrap_or(Vec3::splat(f64::NAN));
+        let points = [
+            at,
+            self.velocity,
+            self.drift,
+            self.drift_change,
+            self.goal,
+            from,
+        ];
+        let mut numbers: Vec<f64> = points.iter().flat_map(|p| p.to_array()).collect();
+        numbers.extend([self.frames as f64, f64::from(self.subject), since]);
+        numbers
+    }
+
+    fn set(&mut self, numbers: &[f64]) {
+        let point = |k: usize| Vec3::new(numbers[3 * k], numbers[3 * k + 1], numbers[3 * k + 2]);
+        self.at = Some(point(0)).filter(|p| p.is_finite());
+        (self.velocity, self.drift, self.drift_change) = (point(1), point(2), point(3));
+        self.goal = point(4);
+        self.frames = numbers[18] as u64;
+        self.subject = numbers[19] as u32;
+        self.held = Some((point(5), numbers[20])).filter(|h| h.1.is_finite());
+    }
+
     /// Next position after `dt`. A new `subject` number passes the aim over to it smoothly.
     pub fn step(&mut self, subject: u32, target: Vec3, lag: f64, dt: f64) -> Vec3 {
         let Some(at) = self.at else {
@@ -145,6 +172,20 @@ impl Default for Film {
 }
 
 impl Film {
+    /// How many numbers describe where the camera is on its way.
+    pub const NUMBERS: usize = 42;
+
+    pub fn numbers(&self) -> Vec<f64> {
+        [self.aim.numbers(), self.view.numbers()].concat()
+    }
+
+    /// Go on from the numbers of another film camera.
+    pub fn set(&mut self, numbers: &[f64]) {
+        let (aim, view) = numbers.split_at(Self::NUMBERS / 2);
+        self.aim.set(aim);
+        self.view.set(view);
+    }
+
     /// Camera after `dt`, on its way to `wanted`, the camera of the view `number`.
     pub fn step(&mut self, number: u32, wanted: Camera, dt: f64) -> Camera {
         let view = Vec3::new(wanted.yaw, wanted.pitch, wanted.distance.ln());
@@ -273,6 +314,31 @@ impl CameraPath {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn film_camera_goes_on_from_its_numbers() {
+        let view = |k: f64| Camera {
+            target: Vec3::new(k, 1.0, 0.5 * k),
+            yaw: 0.2 * k,
+            pitch: 0.1,
+            distance: 5.0 + k,
+        };
+        let wanted = |i: u32| (i / 20, view(f64::from(i / 20)));
+        let mut whole = Film::default();
+        for i in 0..50 {
+            let (number, camera) = wanted(i);
+            whole.step(number, camera, 0.04);
+        }
+        let numbers = whole.numbers();
+        assert_eq!(numbers.len(), Film::NUMBERS);
+        let mut second = Film::default();
+        second.set(&numbers);
+        for i in 50..90 {
+            let (number, camera) = wanted(i);
+            let [a, b] = [&mut whole, &mut second].map(|f| f.step(number, camera, 0.04));
+            assert_eq!((a.target, a.yaw, a.distance), (b.target, b.yaw, b.distance));
+        }
+    }
 
     const DT: f64 = 1.0 / 30.0;
 

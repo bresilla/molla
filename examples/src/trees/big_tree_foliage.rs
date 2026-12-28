@@ -37,6 +37,13 @@ fn folded(speed: f64) -> f64 {
     (streamlined(speed) / streamlined(0.0)).sqrt()
 }
 
+/// Wind that pushes an open leaf moving at `velocity` as hard as `wind` pushes the folded one. The
+/// leaf folds in the air that it feels, whether the air moves or the leaf.
+fn fold(wind: Vec3, velocity: Vec3) -> Vec3 {
+    let felt = wind - velocity;
+    velocity + felt * folded(felt.length())
+}
+
 pub struct Blade {
     pub leaf: Leaf,
     hold: Attachment,
@@ -218,13 +225,13 @@ impl Twig {
                     angular_velocity: spin,
                 };
                 let at = blade.body.position;
+                let wind = blade.air + eddy(at, now) * blade.air.length();
                 let config = Config {
                     dt,
                     wind: if blade.body.attached {
-                        let wind = blade.air + eddy(at, now) * blade.air.length();
-                        wind * folded(wind.length())
+                        fold(wind, blade.body.velocity)
                     } else {
-                        blade.air + eddy(at, now) * blade.air.length()
+                        wind
                     },
                     ..Config::default()
                 };
@@ -411,6 +418,45 @@ impl Foliage {
         }
     }
 
+    /// Everything that [`Self::draw`] needs, in single precision.
+    pub fn picture(&self, numbers: &mut Vec<f32>) {
+        let mut put = |v: Vec3| numbers.extend(v.to_array().map(|x| x as f32));
+        for twig in &self.twigs {
+            twig.ends.into_iter().for_each(&mut put);
+            for body in twig.blades.iter().map(|b| &b.body) {
+                // A direction of length two marks a loose leaf.
+                let length = if body.attached { 1.0 } else { 2.0 };
+                put(body.position);
+                if let Some(leaf) = body.leaf {
+                    put(leaf.frame.direction * length);
+                    put(leaf.frame.normal);
+                }
+            }
+        }
+    }
+
+    pub fn show(&mut self, take: &mut dyn FnMut() -> Vec3) {
+        for twig in &mut self.twigs {
+            twig.ends = [take(), take()];
+            for body in twig.blades.iter_mut().map(|b| &mut b.body) {
+                body.position = take();
+                if let Some(leaf) = &mut body.leaf {
+                    let direction = take();
+                    body.attached = direction.length() < 1.5;
+                    leaf.frame.direction = direction.normalize();
+                    leaf.frame.normal = take();
+                }
+            }
+        }
+    }
+
+    /// Leaves that have come off, and all of them.
+    pub fn loose(&self) -> [usize; 2] {
+        let blades = || self.twigs.iter().flat_map(|t| &t.blades);
+        let loose = blades().filter(|b| !b.body.attached).count();
+        [loose, blades().count()]
+    }
+
     pub fn restore(&mut self, saved: &mut Saved) {
         self.gap = saved.take();
         for twig in &mut self.twigs {
@@ -439,12 +485,12 @@ impl Foliage {
 mod tests {
     use super::*;
 
-    fn twig(first: usize) -> (Twig, RigidCellMotion) {
+    fn held(first: usize, grip: f64) -> (Twig, RigidCellMotion) {
         let shoot = Shoot {
             cell: 0,
             ends: [Vec3::ZERO, Vec3::new(0.3, 0.2, 0.0)],
         };
-        let mut twig = Twig::new(&shoot, first, &mut || 200.0);
+        let mut twig = Twig::new(&shoot, first, &mut || grip);
         let cell = RigidCellMotion {
             pose: Transform::new(Vec3::Y * 5.0, Quat::IDENTITY),
             linear_velocity: Vec3::ZERO,
@@ -452,6 +498,63 @@ mod tests {
         };
         twig.rest(&cell);
         (twig, cell)
+    }
+
+    fn twig(first: usize) -> (Twig, RigidCellMotion) {
+        held(first, 200.0)
+    }
+
+    /// Share of the leaves that hold when the air streams past them at up to `speed`: as wind, or
+    /// because the twig moves through still air.
+    fn holding(grip: f64, speed: f64, moves: bool) -> f64 {
+        let (mut all, mut on) = (0, 0);
+        for first in (0..400).step_by(8) {
+            let (mut twig, mut cell) = held(first, grip);
+            for k in 0..500 {
+                let now = Vec3::X * (speed * (f64::from(k) / 375.0).min(1.0));
+                let before = cell;
+                if moves {
+                    cell.linear_velocity = -now;
+                    cell.pose.position -= now * 0.008;
+                } else {
+                    twig.air = now;
+                    twig.blades.iter_mut().for_each(|b| b.air = now);
+                }
+                let time = 0.008 * f64::from(k);
+                twig.step([&before, &cell], 0.008, time).unwrap();
+            }
+            all += twig.blades.len();
+            on += twig.blades.iter().filter(|b| b.body.attached).count();
+        }
+        on as f64 / all as f64
+    }
+
+    #[test]
+    fn a_leaf_feels_only_the_difference_between_wind_and_its_own_speed() {
+        for wind in [Vec3::ZERO, Vec3::new(3.0, 1.0, -2.0), Vec3::X * 35.0] {
+            for velocity in [Vec3::ZERO, Vec3::Y * -24.0, Vec3::new(-9.0, 4.0, 2.0)] {
+                let moving = fold(wind, velocity) - velocity;
+                let still = fold(wind - velocity, Vec3::ZERO);
+                assert!(moving.distance(still) < 1e-9, "{moving} and {still}");
+            }
+        }
+    }
+
+    #[test]
+    fn half_the_leaves_are_off_at_the_same_speed_of_wind_and_of_twig() {
+        let shares = [0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 2.0, 2.5];
+        for grip in [40.0, 80.0] {
+            let half = [false, true].map(|moves| {
+                let hold = shares.map(|share| holding(grip, share * grip, moves));
+                eprintln!("grip {grip} m/s, twig moves {moves}: {hold:.2?} hold at {shares:?}");
+                let after = hold.iter().position(|&h| h < 0.5).unwrap();
+                assert!(after > 0);
+                let part = (hold[after - 1] - 0.5) / (hold[after - 1] - hold[after]);
+                grip * (shares[after - 1] + part * (shares[after] - shares[after - 1]))
+            });
+            eprintln!("grip {grip} m/s: half are off at {half:.1?} m/s of wind and of twig");
+            assert!((half[1] / half[0]).ln().abs() < 1.25_f64.ln(), "{half:?}");
+        }
     }
 
     #[test]

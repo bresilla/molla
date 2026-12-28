@@ -21,6 +21,11 @@ pub struct ExplicitState {
     pub damage: Vec<Real>,
     /// Most neighbours without a bond any cell has had; more than 24 are not all kept.
     pub fullest: u32,
+    /// Greatest speed any cell has had in any step (m/s).
+    pub fastest: Real,
+    /// Deepest contact (m) that a search found without the search before having listed the two
+    /// cells, and the speed (m/s) between them.
+    pub missed: [Real; 2],
 }
 
 /// Explicit stepping on the GPU; the state stays there until [`Self::read`].
@@ -38,6 +43,11 @@ pub struct GpuExplicitStrands {
     mask: u32,
     side: usize,
     steps: u64,
+    /// Steps from one search to the next and the speed any cell may be given meanwhile, from the
+    /// last state that was read.
+    pace: (usize, Real),
+    /// Whether the lists of the search before are there.
+    searched: bool,
 }
 
 fn with(v: Vec3, w: Real) -> [f32; 4] {
@@ -103,10 +113,9 @@ impl GpuExplicitStrands {
                 more: [limit(l.strength.twist) as f32, 0.0, 0.0, 0.0],
             })
             .collect();
-        let states: Vec<_> = start_states(model, &lattice)
-            .iter()
-            .map(state_record)
-            .collect();
+        let starts = start_states(model, &lattice);
+        let pace = lattice.pace(starts.iter().map(|s| s.velocity.length()));
+        let states: Vec<_> = starts.iter().map(state_record).collect();
         let link_states: Vec<_> = start_links(model)
             .iter()
             .map(|l| LinkStateRecord {
@@ -127,7 +136,7 @@ impl GpuExplicitStrands {
             .collect();
         let count = cells.len();
         let table = (2 * count).next_power_of_two().max(64) as u32;
-        let program = engine.cached_gpu_program("strands-explicit-v4", ExplicitProgram::new)?;
+        let program = engine.cached_gpu_program("strands-explicit-v5", ExplicitProgram::new)?;
         engine.checked_gpu_setup(|device| {
             let storage = wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_SRC
@@ -204,6 +213,8 @@ impl GpuExplicitStrands {
                 mask: table - 1,
                 side: 0,
                 steps: 0,
+                pace,
+                searched: false,
                 lattice,
             })
         })
@@ -268,10 +279,12 @@ impl GpuExplicitStrands {
         Ok(())
     }
 
-    /// Queue `steps` steps. Pairs of cells that may touch are searched once, at the start.
+    /// Queue `steps` steps. Pairs of cells that may touch are searched at the start, and again as often
+    /// as the speeds of the state that was read last ask for.
     pub fn advance(&mut self, engine: &Engine, steps: usize) -> Result<()> {
         let queue = self.queue(engine)?;
         let (c, dt) = (&self.config, self.lattice.step);
+        let batch = steps.min(self.pace.0);
         let on = |v: bool| if v { 1.0 } else { 0.0 };
         let params = ExplicitParams {
             gravity: with(c.gravity, dt),
@@ -291,13 +304,19 @@ impl GpuExplicitStrands {
                 (CONTACT_STIFFNESS / (dt * dt)) as f32,
                 (CONTACT_DAMPING / dt) as f32,
                 (1.25 * self.lattice.span) as f32,
-                (steps as Real * dt) as f32,
+                (batch as Real * dt) as f32,
             ],
             counts: [
                 self.lattice.cells.len() as u32,
                 self.lattice.links.len() as u32,
                 self.mask,
                 NEIGHBORS as u32,
+            ],
+            more: [
+                c.rebound.map_or(0.0, |v| 1.0 / v) as f32,
+                on(self.searched),
+                self.pace.1 as f32,
+                0.0,
             ],
         };
         molla_core::gpu_write_buffer!(queue, &self.params, 0, bytemuck::bytes_of(&params));
@@ -306,9 +325,15 @@ impl GpuExplicitStrands {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("explicit strands"),
             });
-        self.side = self
-            .dispatch
-            .encode(&mut encoder, self.side, steps, c.contacts);
+        let mut left = steps;
+        while left > 0 {
+            let some = left.min(batch);
+            self.side = self
+                .dispatch
+                .encode(&mut encoder, self.side, some, c.contacts);
+            left -= some;
+        }
+        self.searched |= steps > 0 && c.contacts;
         self.steps += steps as u64;
         queue.submit([encoder.finish()]);
         Ok(())
@@ -334,9 +359,19 @@ impl GpuExplicitStrands {
         molla_core::gpu_write_buffer!(queue, &self.states[0], 0, &saved[..cells]);
         molla_core::gpu_write_buffer!(queue, &self.links, 0, &saved[cells..links]);
         molla_core::gpu_write_buffer!(queue, &self.status, 0, &saved[links..status]);
+        self.set_pace(saved);
+        self.searched = false;
         self.side = 0;
         self.steps = u64::from_le_bytes(saved[status..].try_into().unwrap());
         Ok(())
+    }
+
+    /// Set the time between two searches from the speeds in a copy of the states.
+    fn set_pace(&mut self, bytes: &[u8]) {
+        let bytes = &bytes[..self.states[0].size() as usize];
+        let states: Vec<StateRecord> = bytemuck::pod_collect_to_vec(bytes);
+        let speeds = states.iter().map(|s| vec3(s.velocity).length());
+        self.pace = self.lattice.pace(speeds);
     }
 
     /// Wait for the queued steps and copy the states of cells and bonds and the status.
@@ -365,6 +400,7 @@ impl GpuExplicitStrands {
         let bytes = molla_core::gpu_readback!(slice).to_vec();
         self.staging.unmap();
         engine.check_device()?;
+        self.set_pace(&bytes);
         Ok(bytes)
     }
 
@@ -407,6 +443,11 @@ impl GpuExplicitStrands {
             motions,
             damage,
             fullest: status[1],
+            fastest: f32::from_bits(status[2]).into(),
+            missed: [
+                1e-6 * f64::from(status[3] >> 16),
+                1e-2 * f64::from(status[3] & 0xffff),
+            ],
         })
     }
 }

@@ -5,6 +5,7 @@ struct Params {
     relax: vec4<f32>,    // branch ratio, decay per step, bond damping time, contacts on
     contact: vec4<f32>,  // stiffness and damping per effective mass, grid spacing, search horizon
     counts: vec4<u32>,   // cells, links, hash mask, neighbours per cell
+    more: vec4<f32>,     // one over the fastest rebound or zero, on after a first search, speed any cell may get
 }
 struct Cell {
     inverse0: vec4<f32>, // w: inverse mass
@@ -44,7 +45,7 @@ struct LinkLoad { force: vec4<f32>, torque0: vec4<f32>, torque1: vec4<f32> } // 
 @group(0) @binding(8) var<storage, read_write> link_loads: array<LinkLoad>;
 @group(0) @binding(9) var<storage, read_write> grid: array<atomic<u32>>; // heads, then chain
 @group(0) @binding(10) var<storage, read_write> pairs: array<u32>; // count + 256 * crowd, then cells
-@group(0) @binding(11) var<storage, read_write> status: array<atomic<u32>>; // faults, fullest list
+@group(0) @binding(11) var<storage, read_write> status: array<atomic<u32>>; // faults, fullest list, bits of the top speed, deepest missed contact
 
 const END: u32 = 0xffffffffu;
 
@@ -66,6 +67,8 @@ fn logarithm(input: vec4<f32>) -> vec3<f32> {
 fn finite3(v: vec3<f32>) -> bool {
     return all((bitcast<vec3<u32>>(v) & vec3<u32>(0x7f800000u)) != vec3<u32>(0x7f800000u));
 }
+// Share of its push that a contact keeps while its sides part at the speed `opening`.
+fn kept(opening: f32) -> f32 { return clamp(1.0 - max(opening, 0.0) * params.more.x, 0.0, 1.0); }
 fn inverse_mass(i: u32) -> f32 { return cells[i].inverse0.w; }
 fn half_axis(i: u32) -> vec3<f32> {
     return rot(states[i].rotation, vec3<f32>(0.0, 0.0, cells[i].inverse2.w));
@@ -114,7 +117,7 @@ fn touch(a: u32, b: u32, reach: f32, slip: vec3<f32>, spring: bool) -> Touch {
     let spread = weight * max(0.5 * f32(max(crowd(a), crowd(b))), 1.0);
     let stiffness = params.contact.x / spread; let damping = params.contact.y / spread;
     let normal = dot(slide, n);
-    let push = max(stiffness * (reach - distance) - damping * normal, 0.0);
+    let push = max(stiffness * (reach - distance) - damping * normal, 0.0) * kept(normal);
     let across = slide - n * normal; let limit = params.ground.z * push;
     var drag = across * damping;
     if spring {
@@ -241,7 +244,7 @@ fn integrate(@builtin(global_invocation_id) id: vec3<u32>) {
             if depth > 0.0 {
                 let arm = ball - vec3<f32>(0.0, radius - 0.5 * depth, 0.0);
                 let velocity = states[i].velocity.xyz + cross(states[i].omega.xyz, arm);
-                let push = max(stiffness * depth - damping * velocity.y, 0.0);
+                let push = max(stiffness * depth - damping * velocity.y, 0.0) * kept(velocity.y);
                 moved = select(s.slip.xy, s.slip.zw, side == 1u) + velocity.xz * dt;
                 var drag = moved * stiffness + velocity.xz * damping;
                 let limit = params.ground.z * push; let size = length(drag);
@@ -267,6 +270,9 @@ fn integrate(@builtin(global_invocation_id) id: vec3<u32>) {
     s.rotation = rotation.high; s.rotation_low = rotation.low;
     s.omega = vec4<f32>(spin(i, s.rotation, s.momentum.xyz), 0.0);
     if !finite3(s.center.xyz) || !finite3(s.omega.xyz) { atomicOr(&status[0], 1u); }
+    // Bits of positive floats sort like the floats.
+    let speed = bitcast<u32>(length(s.velocity.xyz));
+    if speed > atomicLoad(&status[2]) { atomicMax(&status[2], speed); }
     next[i] = s;
 }
 
@@ -311,13 +317,30 @@ fn rim_speed(i: u32) -> f32 {
     return length(states[i].omega.xyz) * (cells[i].inverse2.w + cells[i].inverse1.w);
 }
 
-// Whether two cells may come to touch before the next search.
-fn near(i: u32, other: u32, touching: f32, u: vec3<f32>) -> bool {
+// 0 for two cells that cannot touch before the next search, 1 for two that may, 2 for two so close
+// that they count as a crowd.
+fn near(i: u32, other: u32, touching: f32, u: vec3<f32>) -> u32 {
     let speed = distance(states[i].velocity.xyz, states[other].velocity.xyz) + rim_speed(i) + rim_speed(other);
-    let reach = touching + 1.5 * speed * params.contact.w
-        + 0.15 * min(cells[i].inverse1.w, cells[other].inverse1.w);
+    let margin = 0.15 * min(cells[i].inverse1.w, cells[other].inverse1.w);
+    // One cell may be stopped while the other goes on, or be hit and then move like the fast.
+    let alone = max(max(length(states[i].velocity.xyz), length(states[other].velocity.xyz)), params.more.z);
+    let reach = touching + 1.5 * speed * params.contact.w + margin;
+    let far = reach + max(alone * params.contact.w - margin, 0.0);
     let gap = between(i, other); let v = half_axis(other); let st = closest(gap, u, v);
-    return length(gap + v * st.y - u * st.x) < reach;
+    let distance = length(gap + v * st.y - u * st.x);
+    return select(select(0u, 1u, distance < far), 2u, distance < reach);
+}
+
+// Note a contact deeper than any before that the last search did not list: micrometres in the high
+// half, centimetres per second in the low half.
+fn note_missed(i: u32, other: u32, touching: f32, u: vec3<f32>) {
+    let slot = i * (params.counts.w + 1u); let listed = min(pairs[slot] & 255u, params.counts.w);
+    for (var k = 1u; k <= listed; k++) { if pairs[slot + k] == other { return; } }
+    let gap = between(i, other); let v = half_axis(other); let st = closest(gap, u, v);
+    let depth = touching - length(gap + v * st.y - u * st.x);
+    if depth <= 0.0 { return; }
+    let speed = distance(states[i].velocity.xyz, states[other].velocity.xyz);
+    atomicMax(&status[3], (u32(min(depth * 1e6, 65535.0)) << 16u) | u32(min(speed * 100.0, 65535.0)));
 }
 
 @compute @workgroup_size(64)
@@ -326,7 +349,7 @@ fn find_pairs(@builtin(global_invocation_id) id: vec3<u32>) {
     if i >= params.counts.x { return; }
     let most = params.counts.w; let slot = i * (most + 1u);
     let home = box_of(states[i].center.xyz); let u = half_axis(i);
-    var found: array<u32, 48>; var count = 0u; var seen = 0u;
+    var found: array<u32, 48>; var count = 0u; var listed = 0u; var seen = 0u;
     for (var n = 0; n < 27; n++) {
         let place = home + vec3<i32>(n % 3 - 1, (n / 3) % 3 - 1, n / 9 - 1);
         var j = atomicLoad(&grid[bucket(place)]);
@@ -334,19 +357,21 @@ fn find_pairs(@builtin(global_invocation_id) id: vec3<u32>) {
             let other = j; j = atomicLoad(&grid[params.counts.z + 1u + j]);
             if other == i || inverse_mass(i) + inverse_mass(other) == 0.0
                 || any(box_of(states[other].center.xyz) != place) { continue; }
-            if !near(i, other, cells[i].more.x + cells[other].more.x, u) || joined(i, other) { continue; }
-            seen++;
+            let close = near(i, other, cells[i].more.x + cells[other].more.x, u);
+            if close == 0u || joined(i, other) { continue; }
+            if params.more.y > 0.0 && i < other { note_missed(i, other, cells[i].more.x + cells[other].more.x, u); }
+            seen += close / 2u; listed++;
             var at = min(count, most - 1u);
             if count == most && found[at] < other { continue; }
             while at > 0u && found[at - 1u] > other { found[at] = found[at - 1u]; at--; }
             found[at] = other; count = min(count + 1u, most);
         }
     }
-    atomicMax(&status[1], seen);
+    atomicMax(&status[1], listed);
     for (var k = edges[i]; k < edges[i + 1u]; k++) {
         let edge = edges[params.counts.x + 1u + k]; let link = links[edge / 2u];
         let other = select(link.cells.x, link.cells.y, edge % 2u == 0u);
-        if link_states[edge / 2u].slip.w >= 1.0 && near(i, other, link.anchor1.w, u) { seen++; }
+        if link_states[edge / 2u].slip.w >= 1.0 && near(i, other, link.anchor1.w, u) == 2u { seen++; }
     }
     pairs[slot] = count + (seen << 8u);
     for (var k = 0u; k < count; k++) { pairs[slot + 1u + k] = found[k]; }

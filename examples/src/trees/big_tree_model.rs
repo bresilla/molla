@@ -21,6 +21,15 @@ pub const BEECH: Grain = Grain {
     damage_rate: 2000.0,
 };
 
+/// Pressure across the grain at which green beech is crushed (Pa).
+const CRUSHING: f64 = 3.7e6;
+
+/// Speed (m/s) at which crushed wood springs back.
+#[allow(dead_code)]
+pub fn rebound() -> f64 {
+    CRUSHING / (BEECH.young_across * BEECH.density).sqrt()
+}
+
 /// Limbs of a larger radius carry no leafy shoots of their own (m).
 const THICK: f64 = 0.15;
 

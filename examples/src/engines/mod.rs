@@ -14,7 +14,12 @@ pub mod motor_field;
 pub mod pace;
 pub mod sound;
 pub mod tractor_hydrogen;
+pub mod tractor_giant;
+pub mod tractor_recoil;
 pub mod tractor_plough;
+pub mod tractor_tree;
+pub mod tractor_tree_slim;
+pub mod tractor_slim_look;
 pub mod wind_lifts;
 
 use crate::catalog::Entry;
@@ -26,6 +31,8 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&diesel_pto::SPEC),
     Entry::Scene(&fuel_to_wheels::SPEC),
     Entry::Scene(&tractor_plough::SPEC),
+    Entry::Scene(&tractor_tree::SPEC),
+    Entry::Scene(&tractor_tree_slim::SPEC),
     Entry::Scene(&motor_field::SPEC),
     Entry::Scene(&battery_to_wheels::SPEC),
     Entry::Scene(&wind_lifts::SPEC),

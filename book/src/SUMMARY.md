@@ -92,6 +92,7 @@
 - [Convex constraint solver](./solvers/convex_constraints.md)
 - [Fluids coupled to rigid bodies](./solvers/sph_coupling.md)
 - [Ropes and nets](./solvers/ropes.md)
+- [Falling leaves](./solvers/falling_leaves.md)
 - [Wind](./solvers/wind.md)
 - [Wind turbine rotor](./solvers/wind_turbine.md)
 
@@ -192,6 +193,7 @@
   - [Leafy tree](./examples/leafy_tree.md)
     - [Leafy bending detail](./examples/leafy_detail.md)
   - [Big trees](./examples/big_trees.md)
+    - [Tractor pulls a tree over](./examples/tractor_tree.md)
   - [Drone orchard](./examples/drone_orchard.md)
     - [Drone flight](./examples/drone_flight.md)
     - [Agricultural spray](./examples/ag_spray.md)

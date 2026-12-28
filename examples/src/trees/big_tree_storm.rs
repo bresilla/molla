@@ -352,6 +352,7 @@ impl Storm {
         ] {
             saved.put(x);
         }
+        saved.put_film(&self.film.borrow(), self.clock);
         saved.store(path)
     }
 
@@ -373,6 +374,7 @@ impl Storm {
             phase: saved.take(),
             rest: saved.take(),
         };
+        self.clock = saved.take_film(self.film.get_mut(), self.clock);
         Ok(())
     }
 

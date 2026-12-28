@@ -246,6 +246,7 @@ impl Felling {
         let [ratio, aside] = self.fall.unwrap_or([f64::NAN; 2]);
         saved.put(ratio);
         saved.put(aside);
+        saved.put_film(&self.film.borrow(), self.clock);
         saved.store(path)
     }
 
@@ -271,6 +272,7 @@ impl Felling {
             .partition(|&i| self.sim.state.damage[i] >= 1.0);
         self.sim.mark_sawn(&gone);
         self.sim.sever(&last)?;
+        self.clock = saved.take_film(self.film.get_mut(), self.clock);
         Ok(())
     }
 
@@ -393,7 +395,7 @@ impl Scene for Felling {
         let wind = if self.free.is_none() { WIND } else { 0.0 };
         self.sim
             .step(dt, &|_, _| Vec3::X * wind, &|i, _| pushes[i])?;
-        self.fastest = self.fastest.max(self.sim.speeds()[0]);
+        self.fastest = self.fastest.max(self.sim.state.fastest);
         self.swing = self.swing();
         let share = self.hinge_torn() as f64 / self.hinge.len() as f64;
         let sawn = self.sim.time > SAW[1][1];

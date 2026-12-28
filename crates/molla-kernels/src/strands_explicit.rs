@@ -28,6 +28,8 @@ pub struct ExplicitParams {
     pub contact: [f32; 4],
     /// Cells, links, hash mask and neighbours per cell.
     pub counts: [u32; 4],
+    /// One over the fastest rebound of a contact, or zero for no limit.
+    pub more: [f32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
