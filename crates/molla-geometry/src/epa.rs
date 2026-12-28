@@ -70,6 +70,9 @@ pub fn epa_with_hulls(
 }
 
 const MAX_ITERS: usize = 128;
+/// Difference in direction, and in place as a fraction of the polytope's size, up to which two faces
+/// lie in one plane.
+const SAME_PLANE: Real = 1e-9;
 
 /// EPA on two support maps; `None` when the polytope degenerates before
 /// the support stops gaining on its nearest face.
@@ -105,12 +108,12 @@ pub(crate) fn epa_search<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(
     let tolerance = 1e-12 * scale.max(Real::MIN_POSITIVE);
 
     let mut best: Option<(Real, Face)> = None;
-    let degenerate = |vertices: &[SupportPoint], best: Option<(Real, Face)>| {
-        best.map(|(_, face)| EpaSearch::Degenerate(extract_contact(vertices, &face)))
+    let degenerate = |vertices: &[SupportPoint], faces: &[Face], best: Option<(Real, Face)>| {
+        best.map(|(_, face)| EpaSearch::Degenerate(extract_contact(vertices, faces, &face)))
     };
     for _ in 0..MAX_ITERS {
         let Some(face_idx) = nearest_face(&faces) else {
-            return degenerate(&vertices, best);
+            return degenerate(&vertices, &faces, best);
         };
         let face = faces[face_idx];
         let new = support_point(a, b, face.normal);
@@ -119,16 +122,22 @@ pub(crate) fn epa_search<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(
             best = Some((overlap, face));
         }
         if overlap - face.distance <= tolerance {
-            return Some(EpaSearch::Finished(extract_contact(&vertices, &face)));
+            return Some(EpaSearch::Finished(extract_contact(
+                &vertices, &faces, &face,
+            )));
         }
         let new_idx = vertices.len();
         vertices.push(new);
         if !expand(&mut faces, &vertices, new_idx, scale, tolerance) {
-            return degenerate(&vertices, best);
+            return degenerate(&vertices, &faces, best);
         }
     }
     let idx = nearest_face(&faces)?;
-    Some(EpaSearch::Finished(extract_contact(&vertices, &faces[idx])))
+    Some(EpaSearch::Finished(extract_contact(
+        &vertices,
+        &faces,
+        &faces[idx],
+    )))
 }
 
 /// Replaces the faces that see the vertex `new_idx` by a fan from their outline to it;
@@ -311,20 +320,39 @@ fn tetra_faces(vertices: &[SupportPoint]) -> Option<Vec<Face>> {
     Some(faces)
 }
 
-/// Witness points from the face's barycentrics, plus normal and depth.
-fn extract_contact(vertices: &[SupportPoint], face: &Face) -> EpaContact {
-    let [i, j, k] = face.indices;
-    let (u, v, w) = bary_triangle(
-        vertices[i].w,
-        vertices[j].w,
-        vertices[k].w,
-        face.normal * face.distance,
-    );
+/// Normal and depth of the nearest face, with the witness points where its plane is closest to the
+/// origin. Several triangles can share that plane, as on the side of a box; the witness comes from the
+/// one that holds this point.
+fn extract_contact(vertices: &[SupportPoint], faces: &[Face], nearest: &Face) -> EpaContact {
+    let Face {
+        normal, distance, ..
+    } = *nearest;
+    let foot = normal * distance;
+    let scale = vertices.iter().map(|v| v.w.length()).fold(0.0, Real::max);
+    let witness = |face: &Face| {
+        let [i, j, k] = face.indices.map(|i| vertices[i]);
+        let (u, v, w) = bary_triangle(i.w, j.w, k.w, foot);
+        let point_a = i.a * u + j.a * v + k.a * w;
+        let point_b = i.b * u + j.b * v + k.b * w;
+        (point_a, point_b, (point_a - point_b - foot).length())
+    };
+    let mut best = witness(nearest);
+    if best.2 > SAME_PLANE * scale {
+        for face in faces {
+            let level = face.normal.dot(foot) - face.distance;
+            if face.normal.dot(normal) > 1.0 - SAME_PLANE && level.abs() <= SAME_PLANE * scale {
+                let other = witness(face);
+                if other.2 < best.2 {
+                    best = other;
+                }
+            }
+        }
+    }
     EpaContact {
-        point_a: vertices[i].a * u + vertices[j].a * v + vertices[k].a * w,
-        point_b: vertices[i].b * u + vertices[j].b * v + vertices[k].b * w,
-        normal: face.normal,
-        depth: face.distance.max(0.0),
+        point_a: best.0,
+        point_b: best.1,
+        normal,
+        depth: distance.max(0.0),
     }
 }
 

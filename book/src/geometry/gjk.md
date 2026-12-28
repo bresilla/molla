@@ -92,6 +92,12 @@ if v_dot_v - v_dot_w <= 1e-10 * v_dot_v {
 }
 ```
 
+The distance is only as good as the simplex. On a floor 120 m wide GJK could
+report a gap for a wheel that stood up to 0.4 um in it. The contact search
+(`closest_contact`) therefore believes a gap only when the supports of both
+shapes lie apart along the line between the closest points, which proves it.
+Otherwise it looks for the depth (`a_body_in_a_wide_floor_always_touches_it`).
+
 ## Simplex update
 
 `reduce_simplex` replaces the simplex by the vertices that carry its point

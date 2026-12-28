@@ -13,7 +13,7 @@ use molla_sim::ShapeGeometry;
 
 use crate::contact_reduction::spread_indices;
 use crate::epa::{EpaSearch, epa_search};
-use crate::gjk::{GjkResult, bary_triangle, gjk_maps};
+use crate::gjk::{GjkDistance, GjkResult, bary_triangle, gjk_maps};
 use crate::hull::convex_hull;
 use crate::support::{Placed, Shifted, SupportMap, support_extent};
 
@@ -451,6 +451,12 @@ fn cone_feature(half_height: Real, radius: Real, d: Vec3) -> Vec<Vec3> {
     ]
 }
 
+/// Whether the supports of `a` and `b` lie apart along the line between the closest points `d`.
+fn apart<A: SupportMap, B: SupportMap>(a: &A, b: &B, d: &GjkDistance) -> bool {
+    let normal = (d.point_b - d.point_a) / d.distance;
+    (b.support(-normal) - a.support(normal)).dot(normal) > 0.0
+}
+
 /// Closest or deepest contact between `a` and `b`, if they are within
 /// `max_dist` of each other.
 #[must_use]
@@ -458,7 +464,7 @@ pub fn closest_contact(a: &Convex, b: &Convex, max_dist: Real) -> Option<Contact
     let scale = a.scale().max(b.scale()).max(Real::MIN_POSITIVE);
     let rounding = a.radius + b.radius;
     let start = match gjk_maps(&a.core, &b.core) {
-        GjkResult::Disjoint(d) if d.distance > 1e-10 * scale => {
+        GjkResult::Disjoint(d) if d.distance > 1e-10 * scale && apart(&a.core, &b.core, &d) => {
             let separation = d.distance - rounding;
             if separation > max_dist {
                 return None;
