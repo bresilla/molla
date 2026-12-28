@@ -116,7 +116,11 @@ sets every rotor's speed:
     tilt limit across. Setpoint changes never pass through it, so there is no
     overshoot.
 - **Attitude mode:** roll (right side down), pitch (nose down), yaw rate and
-  climb rate.
+  climb rate. Nothing holds the height: in wind the copter sinks or rises,
+  because the disturbance is not cancelled here.
+- **Attitude and height mode:** the same with a height instead of the climb
+  rate, like a drone with a barometer. The disturbance along up is cancelled.
+  The place is not held.
 - **Attitude loop:** the geometric error `½·vee(R_dᵀR − RᵀR_d)` sets body
   rates, with a critically damped cascade at `attitude_frequency`. The yaw
   rate is fed straight in.

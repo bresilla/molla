@@ -4,7 +4,7 @@
 
 use molla_math::{Real, Vec3};
 use molla_solvers::airflow::{Quadrotor, QuadrotorConfig};
-use molla_solvers::devices::CopterLimits;
+use molla_solvers::devices::{CopterCommand, CopterLimits};
 
 const DT: Real = 1.0 / 480.0;
 
@@ -86,7 +86,7 @@ fn a_drone_leans_into_the_wind_as_measured() {
 #[test]
 fn a_drone_without_control_is_carried_off_by_the_wind() {
     let mut drone = drone();
-    let level = molla_solvers::devices::CopterCommand::Attitude {
+    let level = CopterCommand::Attitude {
         roll: 0.0,
         pitch: 0.0,
         yaw_rate: 0.0,
@@ -141,4 +141,54 @@ fn holding_the_place_costs_a_drone_extra_lean_in_a_short_gust() {
     );
     assert!(place > free);
     assert!((free - AT_REST).abs() < 1.5, "{free}");
+}
+
+/// Lowest height (m) and those after 8 s and 16 s of the small drone in 5 m/s wind under
+/// `command`, from 10 m in still air.
+fn heights_in_wind(command: CopterCommand) -> [Real; 3] {
+    let mut drone = drone();
+    let mut heights = [Real::INFINITY, 0.0, 0.0];
+    for half in 1..3 {
+        for _ in 0..(8.0 / DT) as usize {
+            let copter = drone.controller;
+            drone
+                .world
+                .devices
+                .copters
+                .command(copter, command)
+                .unwrap();
+            drone.step(DT, Vec3::X * 5.0).unwrap();
+            heights[half] = drone.pose().unwrap().position.y;
+            heights[0] = heights[0].min(heights[half]);
+        }
+    }
+    heights
+}
+
+#[test]
+fn only_the_mode_that_holds_the_height_keeps_it_in_wind() {
+    // Hand calculation: the wind over the drone fades as exp(-t / 3.2 s) and the lift with it;
+    // the estimate of that, 0.5 s late, leaves the drone this much (m) too high after 8 s.
+    const LAG: Real = 0.023;
+    let [roll, pitch, yaw_rate] = [0.0; 3];
+    let [_, level, _] = heights_in_wind(CopterCommand::Attitude {
+        roll,
+        pitch,
+        yaw_rate,
+        climb: 0.0,
+    });
+    let [lowest, early, late] = heights_in_wind(CopterCommand::AttitudeHeight {
+        roll,
+        pitch,
+        yaw_rate,
+        height: 10.0,
+    });
+    println!(
+        "height from 10 m: level {level:.2} m after 8 s; with height {early:.4} m after 8 s, \
+         {late:.4} m after 16 s, lowest {lowest:.3} m"
+    );
+    assert!(level < 9.0, "{level}");
+    assert!(lowest > 9.7, "{lowest}");
+    assert!((early - 10.0 - LAG).abs() < 0.005, "{early}");
+    assert!((late - 10.0).abs() < 0.02, "{late}");
 }
