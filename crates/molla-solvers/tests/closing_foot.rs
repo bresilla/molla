@@ -3,7 +3,7 @@
 
 use molla_math::{Mat3, Real, SpatialVector, Transform, Vec3};
 use molla_sim::runtime::{
-    BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry, JointDesc, RigidScene,
+    BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry, JointDesc, JointHandle, RigidScene,
 };
 use molla_sim::{
     BodyParams, ColliderMass, ContactMaterial, FrictionCoefficients, JointType, MassProperties,
@@ -33,6 +33,12 @@ fn sink() -> Real {
 }
 
 fn scene(start: [Real; 4]) -> (RigidScene, [BodyHandle; 2]) {
+    let (scene, bodies, _) = linked(start, false);
+    (scene, bodies)
+}
+
+/// The foot carries the upper body, or `hanging` is the last link below it.
+fn linked(start: [Real; 4], hanging: bool) -> (RigidScene, [BodyHandle; 2], JointHandle) {
     let mut scene = RigidScene::new().unwrap();
     scene.set_gravity(-Vec3::Y * GRAVITY).unwrap();
     let material = |stiffness, damping| ContactMaterial {
@@ -78,17 +84,24 @@ fn scene(start: [Real; 4]) -> (RigidScene, [BodyHandle; 2]) {
             scene.insert_collider(ball).unwrap();
         }
     }
-    scene
+    let mut ends = [
+        (foot, Transform::IDENTITY),
+        (upper, Transform::from_translation(-centre)),
+    ];
+    if hanging {
+        ends.reverse();
+    }
+    let joint = scene
         .insert_joint(JointDesc {
-            parent: Some(foot),
-            child: upper,
+            parent: Some(ends[0].0),
+            child: ends[1].0,
             kind: JointType::Revolute,
             axis: Vec3::Z,
-            frame_parent: Transform::IDENTITY,
-            frame_child: Transform::from_translation(-centre),
+            frame_parent: ends[0].1,
+            frame_child: ends[1].1,
         })
         .unwrap();
-    (scene, [foot, upper])
+    (scene, [foot, upper], joint)
 }
 
 /// Impulses of heel and toe and the spins of foot and upper body after one implicit step with
@@ -175,6 +188,57 @@ fn check(mut world: RigidWorld, bodies: [BodyHandle; 2], tolerance: Real) {
     }
 }
 
+/// The toe strikes at 0.4 m/s while the heel already rests on its springs. Without friction only
+/// the contacts turn the foot about its ankle, so what they report must explain its change of spin.
+fn strike(mut world: RigidWorld, foot: BodyHandle) {
+    world.solver.substeps = 1;
+    world.step(DT).unwrap();
+    let spin = world.scene.body_velocity(foot).unwrap().angular.z;
+    let given = INERTIA[0] * (spin - STRIKE[2]);
+    let (mut told, mut size) = (0.0, 0.0);
+    for point in world.contact_pairs().iter().flat_map(|pair| &pair.points) {
+        let arm = if point.point.x > 0.0 { TOE } else { HEEL };
+        told += arm * point.normal_impulse;
+        size += arm.abs() * point.normal_impulse;
+    }
+    eprintln!("told {told:.6}, given {given:.6}, all contacts {size:.6}");
+    assert!(
+        size > 0.0 && (told - given).abs() <= 1e-3 * size,
+        "told {told}, given {given}"
+    );
+}
+
+const STRIKE: [Real; 4] = [-0.048, 0.003, -2.4, 0.286];
+
+/// The striking foot as the last link: only gravity and the ankle act on the upper body, so its
+/// change of momentum gives the force the ankle has to report.
+fn ankle(mut world: RigidWorld, upper: BodyHandle, joint: JointHandle) {
+    world.solver.substeps = 1;
+    world.set_reaction_readout(true).unwrap();
+    let before = world.scene.body_velocity(upper).unwrap().linear.y;
+    world.step(DT).unwrap();
+    let after = world.scene.body_velocity(upper).unwrap().linear.y;
+    let given = UPPER * (after - before + DT * GRAVITY);
+    let told = -DT * world.joint_reaction(joint).unwrap().child.linear.y;
+    eprintln!("ankle told {told:.6}, given {given:.6}");
+    assert!(
+        given > 0.0 && (told - given).abs() <= 0.02 * given,
+        "ankle told {told}, given {given}"
+    );
+}
+
+#[test]
+fn the_ankle_of_a_striking_foot_reports_what_it_carried() {
+    let (scene, bodies, joint) = linked(STRIKE, true);
+    ankle(RigidWorld::from_scene(scene).unwrap(), bodies[1], joint);
+}
+
+#[test]
+fn contacts_of_a_striking_foot_report_what_they_gave() {
+    let (scene, bodies) = scene(STRIKE);
+    strike(RigidWorld::from_scene(scene).unwrap(), bodies[0]);
+}
+
 #[test]
 fn a_slowly_closing_foot_is_carried_by_its_springs() {
     let (scene, bodies) = scene(START);
@@ -192,4 +256,22 @@ fn a_slowly_closing_foot_is_carried_by_its_springs_on_the_gpu() {
     let (scene, bodies) = scene(START);
     let world = RigidWorld::from_scene_gpu(scene, hardware_engine::engine()).unwrap();
     check(world, bodies, 1e-3);
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires GPU"]
+fn contacts_of_a_striking_foot_report_what_they_gave_on_the_gpu() {
+    let (scene, bodies) = scene(STRIKE);
+    let world = RigidWorld::from_scene_gpu(scene, hardware_engine::engine()).unwrap();
+    strike(world, bodies[0]);
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires GPU"]
+fn the_ankle_of_a_striking_foot_reports_what_it_carried_on_the_gpu() {
+    let (scene, bodies, joint) = linked(STRIKE, true);
+    let world = RigidWorld::from_scene_gpu(scene, hardware_engine::engine()).unwrap();
+    ankle(world, bodies[1], joint);
 }
