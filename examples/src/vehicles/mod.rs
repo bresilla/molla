@@ -7,6 +7,7 @@ pub mod car_converter;
 pub mod car_fleet_gpu;
 pub mod car_slalom;
 pub mod diff_split_mu;
+pub mod leaf_springs;
 pub mod rover_climb;
 pub mod soft_field_ruts;
 pub mod suspension_course;
@@ -36,6 +37,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&soft_field_ruts::SPEC),
     Entry::Scene(&truck_trailer::SPEC),
     Entry::Scene(&bale_loader::SPEC),
+    Entry::Scene(&leaf_springs::SPEC),
     Entry::Scene(&suspension_course::SPEC),
     Entry::Scene(&suspension_rig::SPEC),
     Entry::Scene(&suspension_setups::SPEC),

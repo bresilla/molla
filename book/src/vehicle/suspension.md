@@ -64,6 +64,16 @@ axle of the test, fitted for 25 N/mm at 3000 N per wheel:
 A separate model that seeks the least energy of the leaves, without a world, gives
 the same rates within 1 % and the same travel within 0.5 mm.
 
+Braking twists the axle on its springs and bends the leaves into an S. With the brake
+torque `T` of both wheels the twist is `T / (2 k a b)`; the scene `leaf_springs`
+follows it as calculated by hand. Both use the same straight-line springs, so this
+shows that the forces reach the axle and the frame, not how a real stack of leaves
+behaves.
+
+The leaves of a real stack rub on each other. That friction damps the ride and makes
+the load differ between pressing and letting go. `LeafAxle` leaves it out for now. It is
+the next step here, to be checked by the area of the measured load loop over one stroke.
+
 ### Bump rubbers
 
 `Corner::set_rubber` puts a `BumpRubber` on the damper rod. It takes up the last

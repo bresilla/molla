@@ -647,6 +647,7 @@ const TITLES: &[(&str, &str)] = &[
     ("imu_dead_reckoning", "Finding the way by feel alone"),
     ("incline_rest", "Resting on a slope"),
     ("jelly_stairs", "Jelly on the stairs"),
+    ("leaf_springs", "Springs made of leaves"),
     ("learned_policy", "Learning to reach"),
     ("lidar_mapping", "Mapping a yard with a lidar"),
     ("lidar_presets", "Six laser scanners in one hall"),
