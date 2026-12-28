@@ -34,6 +34,19 @@ impl DoubleWishbone {
         }
     }
 
+    /// The same with every point moved by `by`.
+    pub fn moved(self, by: Vec3) -> Self {
+        Self {
+            lower: self.lower.moved(by),
+            upper: self.upper.moved(by),
+            toe_link: self.toe_link.map(|p| p + by),
+            spring_body: self.spring_body + by,
+            spring_arm: self.spring_arm + by,
+            wheel: self.wheel.moved(by),
+            ..self
+        }
+    }
+
     /// Takes the coil that gives `rates` at the wheel.
     pub fn with_wheel_rates(mut self, rates: WheelRates) -> Result<Self> {
         self.coil = self.coil_for(rates)?;
@@ -115,11 +128,17 @@ impl DoubleWishbone {
         };
 
         let (wheel, spin, tread) = add_wheel(world, base, &upright, &self.wheel)?;
+        let mut parts = vec![lower.body, upper.body, carrier.body];
+        if upright.body != carrier.body {
+            parts.push(upright.body);
+        }
+        parts.push(wheel);
         let ends = [self.spring_body, self.spring_arm];
         let spring = add_spring(world, base, &lower, ends, self.coil)?;
         Ok(Corner {
             chassis,
             arms: vec![lower.body, upper.body],
+            parts,
             carrier: carrier.body,
             upright: upright.body,
             wheel,

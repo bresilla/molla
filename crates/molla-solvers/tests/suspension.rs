@@ -13,6 +13,8 @@ use molla_solvers::suspension::{
 };
 
 const STEP: Real = 1.0 / 960.0;
+/// Step while a wheel comes to rest.
+const REST_STEP: Real = 1.0 / 240.0;
 const RADIUS: Real = 0.3;
 const RATES: WheelRates = WheelRates {
     load: 3000.0,
@@ -241,8 +243,8 @@ fn press(world: &mut RigidWorld, corner: &Corner, force: Real) {
     let up = SpatialVector::new(Vec3::Y * force, Vec3::ZERO);
     world.scene.reset_body_forces(corner.wheel).unwrap();
     world.scene.add_body_wrench(corner.wheel, up).unwrap();
-    for _ in 0..3000 {
-        world.step(STEP).unwrap();
+    for _ in 0..800 {
+        world.step(REST_STEP).unwrap();
     }
 }
 
@@ -369,17 +371,17 @@ fn quarter_car(linkage: &DoubleWishbone, mass: Real) -> (RigidWorld, Corner) {
     (world, corner)
 }
 
-#[test]
-fn a_quarter_car_rides_at_its_frequency_and_damping() {
-    let linkage = linkage();
+/// Frequency (Hz) and damping ratio of the free ride of `linkage` over those
+/// that theory gives for `intended`.
+fn ride(linkage: &DoubleWishbone, intended: &DoubleWishbone) -> [Real; 2] {
     let mass = 310.0;
-    let (mut world, corner) = quarter_car(&linkage, mass);
-    for _ in 0..4000 {
-        world.step(STEP).unwrap();
+    let (mut world, corner) = quarter_car(linkage, mass);
+    for _ in 0..1000 {
+        world.step(REST_STEP).unwrap();
     }
     let rest = corner.reading(&world).unwrap().travel;
     // The arms carry half of their weight and move at half the body's speed.
-    let arms = linkage.lower.mass + linkage.upper.mass;
+    let arms = intended.lower.mass + intended.upper.mass;
     let moved = mass + 0.25 * arms;
     let kick = SpatialVector::new(Vec3::Y * 0.05, Vec3::ZERO);
     world.scene.set_body_velocity(corner.chassis, kick).unwrap();
@@ -401,18 +403,30 @@ fn a_quarter_car_rides_at_its_frequency_and_damping() {
             break;
         }
     }
-    let rate = linkage.wheel_rate(&linkage.coil, rest).unwrap();
-    let ratio = linkage.motion_ratio(rest).unwrap();
+    let rate = intended.wheel_rate(&intended.coil, rest).unwrap();
+    let ratio = intended.motion_ratio(rest).unwrap();
     let natural = (rate / moved).sqrt();
-    let damping = linkage.coil.bump * ratio * ratio / (2.0 * moved * natural);
+    let damping = intended.coil.bump * ratio * ratio / (2.0 * moved * natural);
     let half = peaks[2][0] - peaks[1][0];
     let decay = (peaks[1][1] / peaks[2][1]).ln();
     let found = decay / (decay * decay + (0.5 * TAU).powi(2)).sqrt();
     let frequency = 0.5 / half;
     let expected = natural * (1.0 - damping * damping).sqrt() / TAU;
     println!("frequency {frequency} vs {expected} Hz, damping {found} vs {damping}");
-    assert!((frequency / expected - 1.0).abs() < 0.01);
-    assert!((found / damping - 1.0).abs() < 0.03);
+    let r = corner.reading(&world).unwrap();
+    assert_eq!(r.limited, 0.0);
+    assert!(r.full_damping_substep > STEP);
+    [frequency / expected, found / damping]
+}
+
+const DAMPING_LIMIT: Real = 0.01;
+
+#[test]
+fn a_quarter_car_rides_at_its_frequency_and_damping() {
+    let linkage = linkage();
+    let [frequency, damping] = ride(&linkage, &linkage);
+    assert!((frequency - 1.0).abs() < 0.01, "{frequency}");
+    assert!((damping - 1.0).abs() < DAMPING_LIMIT, "{damping}");
 }
 
 fn mechanical(world: &RigidWorld, bodies: &[BodyHandle]) -> Real {
@@ -434,7 +448,7 @@ fn spring_damper_and_stops_account_for_the_energy() {
     let (mut world, corner) = quarter_car(&linkage, 310.0);
     let fall = SpatialVector::new(Vec3::Y * -2.5, Vec3::ZERO);
     world.scene.set_body_velocity(corner.chassis, fall).unwrap();
-    let mut bodies = corner.bodies();
+    let mut bodies = corner.bodies().to_vec();
     bodies.push(corner.chassis);
     world.step(STEP).unwrap();
     let account = |world: &RigidWorld| {
@@ -532,8 +546,8 @@ fn a_rack_steers_both_wheels() {
             world.scene.reset_body_forces(corner.wheel).unwrap();
             world.scene.add_body_wrench(corner.wheel, load).unwrap();
         }
-        for _ in 0..3000 {
-            world.step(STEP).unwrap();
+        for _ in 0..800 {
+            world.step(REST_STEP).unwrap();
         }
         let slid = world.scene.body_pose(rack.body).unwrap().position.z;
         assert!((slid - shift).abs() < 5e-4, "{slid} vs {shift}");
@@ -578,6 +592,10 @@ fn a_damper_far_above_the_step_limit_stays_calm() {
     assert!(world.scene.body_velocity(light).unwrap().linear.y.abs() < 1e-2);
     let lost = world.devices.springs.reading(spring).unwrap().damper_loss;
     assert!(lost > 0.0);
+    let r = world.devices.springs.reading(spring).unwrap();
+    assert!((r.limited - 1.0).abs() < 1e-9, "the limit is reported");
+    // Free mass over damping.
+    assert!((r.full_damping_substep / (0.1 / 1e7) - 1.0).abs() < 1e-6);
 }
 
 /// Prints the closing gap over the step size; `--ignored --nocapture`.
@@ -618,41 +636,44 @@ fn planted_mistakes_are_caught() {
     let bare = right.coil.rate * ratio * ratio;
     assert!((bare / RATES.rate - 1.0).abs() > 3.0 * 5e-3);
 
-    let mass = 310.0;
-    let decay = |linkage: &DoubleWishbone| {
-        let (mut world, corner) = quarter_car(linkage, mass);
-        for _ in 0..200 {
-            world.step(STEP).unwrap();
-        }
-        corner.reading(&world).unwrap().travel
-    };
     let mut strong = right;
     strong.coil.bump *= 1.05;
     strong.coil.rebound *= 1.05;
-    assert!((decay(&strong) - decay(&right)).abs() > 1e-5);
+    let [_, damping] = ride(&strong, &right);
+    assert!((damping - 1.0).abs() > 3.0 * DAMPING_LIMIT, "{damping}");
+}
+
+/// Processor time of this thread (s), as Linux counts it.
+fn thread_seconds() -> Real {
+    let text = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
+    text.split(' ').next().unwrap().parse::<Real>().unwrap() * 1e-9
 }
 
 /// Prints the time one wheel costs per step; `--ignored --nocapture`.
 #[test]
 #[ignore = "table of run times, not a check"]
 fn cost_of_one_wheel() {
-    const WHEELS: usize = 4;
-    const STEPS: usize = 2000;
+    const STEPS: usize = 500;
     let time = |name: &str, build: &dyn Fn(&mut RigidWorld, BodyHandle, usize)| {
-        let mut world = RigidWorld::new().unwrap();
-        let chassis = body(&mut world, BodyKind::Dynamic, Vec3::ZERO, 1200.0);
-        let slide = joint(None, chassis, JointType::Prismatic, Vec3::ZERO, Vec3::Y);
-        world.scene.insert_joint(slide).unwrap();
-        for i in 0..WHEELS {
-            build(&mut world, chassis, i);
-        }
-        world.step(STEP).unwrap();
-        let start = std::time::Instant::now();
-        for _ in 0..STEPS {
+        for wheels in [1, 2, 4] {
+            let mut world = RigidWorld::new().unwrap();
+            let chassis = body(&mut world, BodyKind::Dynamic, Vec3::ZERO, 1200.0);
+            let slide = joint(None, chassis, JointType::Prismatic, Vec3::ZERO, Vec3::Y);
+            world.scene.insert_joint(slide).unwrap();
+            for i in 0..wheels {
+                build(&mut world, chassis, i);
+            }
             world.step(STEP).unwrap();
+            let start = thread_seconds();
+            for _ in 0..STEPS {
+                world.step(STEP).unwrap();
+            }
+            let each = (thread_seconds() - start) / (STEPS * wheels) as Real;
+            println!(
+                "{name}, {wheels} wheels: {:.1} us per wheel and step",
+                each * 1e6
+            );
         }
-        let each = start.elapsed().as_secs_f64() / (STEPS * WHEELS) as Real;
-        println!("{name}: {:.1} us per wheel and step", each * 1e6);
     };
     let place = |i: usize| {
         let mut l = linkage();
