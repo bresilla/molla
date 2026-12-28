@@ -166,6 +166,9 @@ fn rotor() -> SdfGrid {
 
 /// Depth of the tips after the tractor has gone `way`, m.
 fn depth(way: f64) -> f64 {
+    if std::env::var_os("LIFTED").is_some() {
+        return -RAISED;
+    }
     (DEPTH + RAISED) * smooth(((way - DOWN[0]) / DOWN[1]).clamp(0.0, 1.0)) - RAISED
 }
 
@@ -201,7 +204,7 @@ fn build() -> Result<Box<dyn Scene>> {
         speed: SPEED,
         topsoil: 0.03,
         pto: 0.0,
-        slip: 0.01,
+        slip: 0.02,
         watched: 5.0..6.0,
     };
     let mut field = Field::new(setup, |world, soil, tractor, axle| {
