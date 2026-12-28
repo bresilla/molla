@@ -3,7 +3,7 @@ use crate::grid::{Faces, Grid, Side, build, index, largest, total};
 use crate::invalid;
 use crate::particles::{Gas, Surface};
 use crate::poisson::{Poisson, Solve};
-use crate::solids::{Cut, Load, Solid, Within, nearest};
+use crate::solids::{Cut, Load, Push, Solid, Within, nearest};
 use crate::transport::Field;
 use molla_core::Result;
 use molla_granular::{SdfGrid, SdfId};
@@ -140,6 +140,8 @@ pub struct GasBox {
     shapes: Vec<SdfGrid>,
     cut: Cut,
     loads: Vec<Load>,
+    /// What the air in the box does to each solid, whether its load comes from it or not.
+    pushes: Vec<Load>,
     contents: Contents,
     /// Whether temperature or smoke differ anywhere.
     mixed: bool,
@@ -167,6 +169,7 @@ impl GasBox {
             ahead: None,
             shapes: Vec::new(),
             loads: Vec::new(),
+            pushes: Vec::new(),
             contents: Contents::new(&cut, config.density),
             mixed: false,
             sources: Vec::new(),
@@ -385,6 +388,7 @@ impl GasBox {
             self.pressure[i] = if count > 0.0 { sum / count } else { 0.0 };
         }
         self.loads = vec![Load::default(); solids.len()];
+        self.pushes = self.loads.clone();
         self.weigh();
     }
 
@@ -392,9 +396,24 @@ impl GasBox {
         &self.solids
     }
 
-    /// Mean load on each solid over the last step.
+    /// Mean load on each solid over the last step, to be put on its body. Zero for a solid with
+    /// [`Push::Formula`].
     pub fn loads(&self) -> &[Load] {
         &self.loads
+    }
+
+    /// Mean load of the air in the box on each solid over the last step, also on those with
+    /// [`Push::Formula`]: for comparison and for the balance of momentum, not for a body.
+    pub fn pushes(&self) -> &[Load] {
+        &self.pushes
+    }
+
+    fn handed_out(&self, loads: &[Load]) -> Vec<Load> {
+        let hand_out = |(solid, load): (&Solid, &Load)| match solid.push {
+            Push::Air => *load,
+            Push::Formula => Load::default(),
+        };
+        self.solids.iter().zip(loads).map(hand_out).collect()
     }
 
     /// Mean force of the air on a side of the box over the last step by pressure (N), outwards.
@@ -678,7 +697,8 @@ impl GasBox {
         self.continue_into_solids(Within::Closed);
         self.cut
             .press(&self.solids, &self.shapes, &grid, &self.felt, &mut loads);
-        self.loads = loads;
+        self.loads = self.handed_out(&loads);
+        self.pushes = loads;
         if self.mixed {
             self.contents.carry(&grid, &self.cut, &self.velocity, dt);
             self.weigh();

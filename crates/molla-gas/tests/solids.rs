@@ -1,6 +1,6 @@
 //! Air around solids: closed surfaces, momentum, smoke and drag.
 
-use molla_gas::{GasBox, GasConfig, Grid, Side, Solid, Source};
+use molla_gas::{GasBox, GasConfig, Grid, Load, Push, Side, Solid, Source};
 use molla_granular::{Collider, ColliderShape};
 use molla_math::{Real, Vec3};
 
@@ -199,4 +199,26 @@ fn hot_smoke_rises_and_swells() {
     assert!(gas.velocity_at(above).y > 0.2 && gas.temperature_at(above) > 300.0);
     let mut shut = closed([8; 3], 1e-6, DOWN);
     assert!(shut.set_sources(&[source]).is_err());
+}
+
+#[test]
+fn a_ball_with_a_drag_formula_gets_no_second_force() {
+    let run = |push: Push| {
+        let mut gas = closed([24; 3], 1e-6, Vec3::ZERO);
+        let mut solid = ball(Vec3::splat(0.5), 0.2, Vec3::X);
+        solid.push = push;
+        gas.set_solids(&[solid]);
+        for _ in 0..5 {
+            gas.step(0.005).unwrap();
+        }
+        gas
+    };
+    let (air, formula) = (run(Push::Air), run(Push::Formula));
+    assert!(air.loads()[0].force().x < 0.0);
+    assert_eq!(air.loads(), air.pushes());
+    assert_eq!(formula.loads(), [Load::default()]);
+    // The air feels both balls alike.
+    assert_eq!(formula.pushes(), air.pushes());
+    let p = Vec3::new(0.75, 0.55, 0.5);
+    assert_eq!(formula.velocity_at(p), air.velocity_at(p));
 }

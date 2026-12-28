@@ -19,6 +19,17 @@ const DEEP: Real = 3.0;
 /// Points along each edge of a cut cell at which its free volume is measured.
 const SAMPLES: usize = 4;
 
+/// Where the force of the air on a solid comes from. The air feels the solid either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Push {
+    /// From the pressure and friction in the box.
+    #[default]
+    Air,
+    /// From a drag formula of the caller. The box then hands out no load for this solid, so that
+    /// the drag cannot be counted twice.
+    Formula,
+}
+
 /// A rigid body in the air.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Solid {
@@ -26,6 +37,7 @@ pub struct Solid {
     pub collider: Collider,
     /// The air sticks to the surface; else it slides along freely.
     pub grip: bool,
+    pub push: Push,
 }
 
 impl Solid {
@@ -33,6 +45,7 @@ impl Solid {
         Self {
             collider,
             grip: true,
+            push: Push::Air,
         }
     }
 

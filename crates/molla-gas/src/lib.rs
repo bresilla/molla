@@ -25,7 +25,7 @@ pub use particles::{
     Uniform, burst_time,
 };
 pub use poisson::{Poisson, Solve};
-pub use solids::{Load, Solid};
+pub use solids::{Load, Push, Solid};
 
 fn invalid(what: &str) -> molla_core::Error {
     molla_core::Error::Build(format!("gas: {what}"))
