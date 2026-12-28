@@ -306,3 +306,56 @@ fn dust_flies_a_parabola_without_gas() {
     let expected = start + DVec3::new(3000.0, 120.0 - 50.0 * MOON, -400.0);
     assert!((cloud[0].position - expected).length() < 1e-8);
 }
+
+#[test]
+fn gas_inside_a_circle_is_the_share_of_the_jet_that_struck_there() {
+    let jet = landing_jet(10.0);
+    let width = 1e-3;
+    for radius in [2.0, 5.0, 12.0] {
+        let push: f64 = (0..(radius / width) as u32)
+            .map(|i| (f64::from(i) + 0.5) * width)
+            .map(|r| jet.pressure(r) * TAU * r * width)
+            .sum();
+        let share = jet.flow_through(radius) / jet.mass_flow();
+        near(share, push / jet.thrust, 1e-5, "share of the gas");
+    }
+}
+
+#[test]
+fn viscosity_falls_with_the_root_of_the_temperature() {
+    let jet = landing_jet(10.0);
+    let (hot, cool) = (jet.at(DVec3::ZERO), jet.at(DVec3::X * 15.0));
+    near(hot.viscosity, 7.5e-5, 1e-12, "viscosity in the chamber");
+    let colder = cool.thermal_speed / hot.thermal_speed;
+    assert!(colder < 0.7, "{colder}");
+    near(cool.viscosity / hot.viscosity, colder, 1e-9, "viscosity");
+}
+
+/// Share of its speed that the gas keeps 5 m from the axis with grains of `mass` each in it. The
+/// gas there must be denser by as much as it is slower.
+fn kept_with(mass: f64) -> f64 {
+    let jet = landing_jet(3.0);
+    let mut layer = GasLayer::new(16, 40, 10.0);
+    let mut cloud = dust(2000, mass);
+    for _ in 0..20 {
+        layer.blow(&jet, DVec3::ZERO, &mut cloud, 1e-3);
+    }
+    let place = DVec3::new(4.0, 0.0, 3.0);
+    let (clean, laden) = (jet.at(place), layer.at(&jet, place));
+    let kept = laden.velocity.length() / clean.velocity.length();
+    println!("{mass} kg a grain: the gas keeps {kept:.4} of its speed");
+    near(laden.density * kept, clean.density, 1e-9, "density");
+    kept
+}
+
+#[test]
+fn laden_gas_is_slower_and_denser_by_as_much() {
+    let kept = kept_with(5e-3);
+    assert!((0.05..0.95).contains(&kept), "{kept}");
+}
+
+#[test]
+fn nearly_stopped_gas_is_denser_by_as_much_too() {
+    let kept = kept_with(0.05);
+    assert!((1e-4..0.01).contains(&kept), "{kept}");
+}

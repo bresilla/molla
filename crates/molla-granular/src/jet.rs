@@ -211,6 +211,9 @@ impl Dust {
     }
 }
 
+/// Least share of its speed for which the density of laden gas is worked out, against a division by zero.
+const NEARLY_STILL: f64 = 1e-5;
+
 /// The gas along the ground, slowed by the dust in it. The area around the nozzle axis is cut
 /// into sectors and rings; in each sector the gas runs outward from ring to ring, and what it
 /// gives to the dust it has lost. Every grain keeps its own drag in the gas of its cell.
@@ -220,6 +223,7 @@ pub struct GasLayer {
     ring: f64,
     /// Share of the clean speed that the gas keeps, sector by sector from the centre outward.
     kept: Vec<f64>,
+    nearly_still: f64,
 }
 
 impl GasLayer {
@@ -229,6 +233,7 @@ impl GasLayer {
             sectors,
             ring: reach / rings as f64,
             kept: vec![1.0; sectors * rings],
+            nearly_still: NEARLY_STILL,
         }
     }
 
@@ -249,7 +254,7 @@ impl GasLayer {
         let kept = self.kept[self.cell(place)];
         Gas {
             velocity: clean.velocity * kept,
-            density: clean.density / kept.max(0.01),
+            density: clean.density / kept.max(self.nearly_still),
             ..clean
         }
     }
@@ -304,5 +309,66 @@ impl GasLayer {
             d.advance(wind, share, gravity, dt);
         }
         left
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Middle speed of grains that leave a circle of 10 m, fed at `rate` (kg/s) into the jet of a
+    /// 7.5 t lander on the Moon 3 m over the ground.
+    fn leaving_speed(rate: f64, nearly_still: f64) -> f64 {
+        let jet = Jet {
+            exhaust: Exhaust::STORABLE,
+            exit_radius: 0.8,
+            exit_mach: 5.0,
+            thrust: 12_150.0,
+            height: 3.0,
+        };
+        let mut layer = GasLayer {
+            nearly_still,
+            ..GasLayer::new(16, 40, 10.0)
+        };
+        let dt = 1.0 / 600.0;
+        let each = 0.1 * rate * dt;
+        let mut dust = Vec::new();
+        let mut speeds = Vec::new();
+        for i in 0..18_000_u32 {
+            let turn = 2.399_963 * f64::from(i);
+            let radius = 2.0 + 4.0 * (0.618_034 * f64::from(i)).fract();
+            dust.push(Dust {
+                position: DVec3::new(turn.cos(), 0.0, turn.sin()) * radius,
+                velocity: DVec3::ZERO,
+                grain: LightGrain {
+                    diameter: 7e-5,
+                    density: 3100.0,
+                },
+                mass: each,
+                rise: 0.04,
+            });
+            if i % 10 == 9 {
+                layer.blow(&jet, DVec3::ZERO, &mut dust, dt);
+                dust.retain(|d| {
+                    let inside = d.position.x.hypot(d.position.z) < 10.0;
+                    if !inside {
+                        speeds.push(d.velocity.length());
+                    }
+                    inside
+                });
+            }
+        }
+        assert!(speeds.len() > 1000, "only {} grains left", speeds.len());
+        let half = speeds.len() / 2;
+        *speeds.select_nth_unstable_by(half, f64::total_cmp).1
+    }
+
+    /// The least share only guards a division: a smaller one must not change the dust, as it did
+    /// after one of 1 % in a landing. So much dust all but stops the gas.
+    #[test]
+    fn dust_speed_does_not_hang_on_the_least_share() {
+        let speed = [NEARLY_STILL, 0.1 * NEARLY_STILL].map(|least| leaving_speed(4800.0, least));
+        println!("the dust leaves at {speed:.3?} m/s");
+        assert!((speed[0] / speed[1] - 1.0).abs() < 0.01, "{speed:?}");
     }
 }
