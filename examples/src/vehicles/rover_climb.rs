@@ -8,7 +8,7 @@ use std::f64::consts::FRAC_PI_2;
 pub const SPEC: Spec = Spec {
     name: "rover_climb",
     about: "A six-wheeled rocker-bogie rover climbs over blocks taller than its wheels.",
-    look_for: "each wheel in turn is pressed against a block face by the other five and walks up it, while the differential keeps the body at the average tilt of its two rockers. Blocks on one side must stand further apart than the wheelbase: closer, and the rear wheels still climb down one while the front pushes at the next.",
+    look_for: "each wheel in turn is pressed against a block face by the other five and walks up it, while the differential keeps the body at the average tilt of its two rockers. An average is never steeper than the steeper of the two, so the body passes the steepest rocker at most by the error of the differential. Blocks on one side must stand further apart than the wheelbase: closer, and the rear wheels still climb down one while the front pushes at the next.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 4.4, 0.55, 0.26)),
     seconds: 20.0,
     limits: Limits::DEFAULT,
@@ -564,10 +564,10 @@ impl Scene for Rover {
                 "deg",
             ),
             Check::at_most(
-                "body tilt / steepest rocker tilt",
-                self.peak_tilt / self.peak_rocker,
-                1.0,
-                "",
+                "body tilt past the steepest rocker tilt",
+                (self.peak_tilt - self.peak_rocker).to_degrees(),
+                self.differential_error.to_degrees(),
+                "deg",
             ),
             Check::at_least(
                 "lowest wheel at the top",
