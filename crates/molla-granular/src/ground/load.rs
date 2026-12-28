@@ -19,9 +19,83 @@ pub fn line_load_radius(force: f32, unit_weight: f32, depth: f32, share: f32) ->
     (z * (a - z)).max(0.0).sqrt()
 }
 
+/// Time over which the usual load is averaged, s, and how far above it a rise
+/// is carried on.
+const USUAL: f32 = 0.2;
+const MOST: f32 = 1.5;
+
+/// Load of a tool or wheel, how fast it grows, and what it usually is.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LoadTrend {
+    pub load: f32,
+    /// Growth over the last look, N/s.
+    rate: f32,
+    usual: f32,
+    seen: f32,
+}
+
+impl LoadTrend {
+    /// Adds the load `force` averaged over `dt` seconds.
+    pub fn add(&mut self, force: f32, dt: f32) {
+        let force = force.max(0.0);
+        if dt <= 0.0 {
+            return;
+        }
+        self.rate = (force - self.load) / dt;
+        self.load = force;
+        self.seen += dt;
+        // a plain mean until there is as much to average
+        let part = (dt / self.seen.min(USUAL)).min(1.0);
+        self.usual += (force - self.usual) * part;
+    }
+
+    /// Growth to carry on for `ahead` seconds, N/s: single blows, as of the lugs
+    /// of a wheel, are not carried on beyond 1.5 times the usual load.
+    pub fn rise(&self, ahead: f32) -> f32 {
+        if ahead <= 0.0 {
+            return 0.0;
+        }
+        let room = (MOST * self.usual - self.load).max(0.0);
+        self.rate.clamp(0.0, room / ahead)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blow_is_not_carried_on_but_a_growing_load_is() {
+        let frame = 1.0 / 60.0;
+        let ahead = 0.05;
+        let mut steady = LoadTrend::default();
+        for _ in 0..60 {
+            steady.add(1000.0, frame);
+        }
+        let mut blow = steady;
+        blow.add(5000.0, frame);
+        assert_eq!((blow.load, blow.rise(ahead)), (5000.0, 0.0));
+        // back after the blow: nothing rises
+        blow.add(1000.0, frame);
+        assert_eq!(blow.rise(ahead), 0.0);
+        // a small blow is carried on to half as much again and no further
+        steady.add(1300.0, frame);
+        let ahead_of_it = steady.load + steady.rise(ahead) * ahead;
+        assert!((1500.0..1600.0).contains(&ahead_of_it), "{ahead_of_it}");
+        // 1 kN more every second for a second and a half
+        let mut growing = LoadTrend::default();
+        for i in 1..=90 {
+            growing.add(1000.0 * i as f32 * frame, frame);
+        }
+        assert!((growing.rise(ahead) - 1000.0).abs() < 1.0);
+        // the first load of a ball that lands is not carried on beyond half more
+        let mut ball = LoadTrend::default();
+        for _ in 0..30 {
+            ball.add(0.0, frame);
+        }
+        ball.add(800.0, frame);
+        assert_eq!((ball.load, ball.rise(ahead)), (800.0, 0.0));
+    }
 
     const WEIGHT: f32 = 16_677.0;
 
