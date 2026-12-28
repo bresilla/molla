@@ -20,11 +20,13 @@ use crate::rigid_world::RigidWorld;
 pub use crate::devices::Coil;
 
 mod corner;
+mod creep;
 mod geometry;
 mod parts;
 mod wishbone;
 
 pub use corner::{Corner, CornerPoints, CornerReading};
+pub use creep::Creep;
 pub use geometry::{Linkage, Stance};
 pub use wishbone::DoubleWishbone;
 

@@ -32,6 +32,21 @@ These are the usual front-view constructions of suspension textbooks, such as
 Milliken and Milliken, *Race Car Vehicle Dynamics*, and Gillespie, *Fundamentals
 of Vehicle Dynamics*.
 
+## Sideways creep
+
+A wheel with its own tread (`friction: Some(..)`) is rigid. Rolling without sliding it holds any side
+force up to its friction for ever, and with it a wishbone wheel that has to move sideways to spring
+back: a spring that a bump has extended stays extended. `Creep` lets such a tread drift while it rolls,
+by `side force / stiffness` per way rolled, through the surface velocity of its collider.
+
+- It is off unless a scene calls `Creep::apply` before every step.
+- A wheel at rest does not drift.
+- It is the slope at small slip. Near the friction limit a tyre drifts faster.
+- `slope` is the only state; keep it with a saved world.
+
+`rover_course` uses 12 N/rad per newton of wheel load and a relaxation length of 0.10 m. The first is
+from a bicycle tyre test, not measured for this wheel; the second is assumed.
+
 ## Steps and stability
 
 A substep limits damping to `1 / (h w)`, where `w` is the speed a unit impulse
@@ -55,3 +70,4 @@ mass:
 | Ride frequency and damping ratio | 1 %, 3 % |
 | Energy of spring, damper and stops after a hard drop | 1 % of what they took |
 | Opening of the loop in that drop | 0.05 mm |
+| Way over which a creeping tread lets an extended spring come back, at half and double stiffness and relaxation too | 15 % of the way by hand |
