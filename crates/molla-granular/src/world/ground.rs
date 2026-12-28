@@ -7,12 +7,13 @@ use rayon::prelude::*;
 
 use super::{CODES, GranularWorld, MAX_COLLIDERS, SORT_BUCKET, WG, dispatch_groups, storage};
 use crate::ground::{
-    Activity, Grain, GrainHost, HeldGround, Look, Owners, TileKey, stretch_of_stress,
+    Activity, BLOCK, Grain, GrainHost, HeldGround, Look, Owners, TileKey, stretch_of_stress,
 };
 use crate::material::GranularMaterial;
 
 const HEAD: usize = 10;
-const TILE_WORDS: usize = 6;
+/// Words of a tile ahead of those of its blocks.
+const TILE_HEAD: usize = 9;
 const TOTALS: usize = 3;
 const AWAKE: u32 = 1;
 const LEAVING: u32 = 2;
@@ -29,6 +30,10 @@ pub(super) struct CardGround {
     /// Way of a grain from its place in cells, and the time since the last look
     /// over the cell size, s/m, and in 63rds of a swing.
     pub look: ([f32; 2], u32),
+    /// Grains beyond the solid ground at the last look.
+    pub strays: usize,
+    /// Counters of a tile on the card.
+    pub tile_words: usize,
 }
 
 impl CardGround {
@@ -39,6 +44,8 @@ impl CardGround {
             tiles: storage(device, "granular tiles", (TOTALS * 4) as u64),
             frozen: 0,
             look: ([1.0, 0.0], 63),
+            strays: 0,
+            tile_words: TILE_HEAD + 4,
         }
     }
 }
@@ -199,13 +206,15 @@ impl GranularWorld {
         words[8] = self.ground.look.0[1].to_bits();
         words[9] = self.ground.look.1;
         words.extend(solid.tops.iter().map(|t| t.max(NOTHING).to_bits()));
-        let mut tiles = 0;
+        let (mut tiles, mut columns) = (0, 0);
         if let Some(o) = owners.filter(|_| !solid.tops.is_empty()) {
             let (first, size, cells) = self.tile_window(o.side);
             words[4] = cells as u32;
+            self.ground.tile_words = TILE_HEAD + 4 * cells.div_ceil(BLOCK).pow(2);
             words[5] = size[0] as u32;
             words[6] = size[1] as u32;
             tiles = size[0] * size[1];
+            columns = tiles * cells * cells;
             let mut marks = vec![0u32; tiles];
             let marked = o.awake.iter().map(|k| (k, AWAKE));
             for (k, mark) in marked.chain(leaving.iter().map(|k| (k, LEAVING))) {
@@ -216,7 +225,7 @@ impl GranularWorld {
             }
             words.extend(marks);
         }
-        let counters = tiles * TILE_WORDS + TOTALS;
+        let counters = tiles * self.ground.tile_words + TOTALS + columns;
         let grown = |b: &wgpu::Buffer, n: usize| {
             ((n * 4) as u64 > b.size()).then(|| (n * 4).next_power_of_two() as u64)
         };
@@ -264,7 +273,7 @@ impl GranularWorld {
         let keys = self.pipelines.leaving.clone();
         self.encode_sort_by(&mut encoder, 0, sort_len, None, &keys)?;
         self.queue.submit(Some(encoder.finish()));
-        let at = (tiles * TILE_WORDS * 4) as u64;
+        let at = (tiles * self.ground.tile_words * 4) as u64;
         let raw = self.read_range(&self.ground.tiles, at, 12)?;
         let [_, leaving, frozen]: [u32; 3] = bytemuck::pod_read_unaligned(&raw);
         let stay = self.count - leaving - frozen;
@@ -339,6 +348,14 @@ impl GrainHost for GranularWorld {
         self.config.max_particles as usize
     }
 
+    fn extent(&self) -> [[f32; 2]; 2] {
+        [self.config.domain_min, self.config.domain_max].map(|p| [p[0], p[2]])
+    }
+
+    fn strays(&self) -> usize {
+        self.ground.strays
+    }
+
     fn materials(&self) -> &[GranularMaterial] {
         &self.materials
     }
@@ -357,7 +374,7 @@ impl GrainHost for GranularWorld {
         let share = (63.0 * look.dt / look.swing.max(f32::MIN_POSITIVE)).round();
         self.ground.look = (
             [look.limit, look.dt / self.config.cell_size],
-            share.clamp(1.0, 63.0) as u32,
+            share.clamp(1.0, 63.0) as u32 | (u32::from(look.renew) << 6),
         );
         self.write_ground(Some(owners), &[]);
         self.write_still_params();
@@ -365,24 +382,30 @@ impl GrainHost for GranularWorld {
         {
             let mut pass = super::begin_pass(&mut encoder, "granular activity", None);
             self.bind(&mut pass, 0);
+            pass.set_pipeline(&self.pipelines.tops);
+            dispatch_groups(&mut pass, self.count.div_ceil(WG));
             pass.set_pipeline(&self.pipelines.activity);
             dispatch_groups(&mut pass, self.count.div_ceil(WG));
         }
         self.queue.submit(Some(encoder.finish()));
         let (first, size, _) = self.tile_window(owners.side);
         let tiles = size[0] * size[1];
-        let bytes = ((tiles * TILE_WORDS + TOTALS) * 4) as u64;
+        let bytes = ((tiles * self.ground.tile_words + TOTALS) * 4) as u64;
         let raw = self.read_range(&self.ground.tiles, 0, bytes)?;
         let raw: &[u32] = bytemuck::cast_slice(&raw);
-        let strays = raw[tiles * TILE_WORDS];
-        if strays > 0 {
-            return Err(Error::Solver(format!(
-                "{strays} grains crossed a whole tile at rest within one step"
-            )));
-        }
+        self.ground.strays = raw[tiles * self.ground.tile_words] as usize;
         let sides = |w: &[u32]| std::array::from_fn(|i| w[2 + i] != 0);
-        Ok(raw[..tiles * TILE_WORDS]
-            .chunks_exact(TILE_WORDS)
+        let way = |w: &[u32]| {
+            let of = |n: u32, first: usize| {
+                let sum = [0, 1, 2].map(|i| w[first + i] as i32 as f32 / 65536.0);
+                Vec3::from(sum) / n.max(1) as f32
+            };
+            let whole = of(w[0].saturating_sub(w[1]), 6);
+            let blocks = (TILE_HEAD..w.len()).step_by(4).map(|b| of(w[b], b + 1));
+            std::iter::once(whole).chain(blocks).collect()
+        };
+        Ok(raw[..tiles * self.ground.tile_words]
+            .chunks_exact(self.ground.tile_words)
             .enumerate()
             .filter(|(_, w)| w[0] > 0)
             .map(|(t, w)| {
@@ -392,8 +415,9 @@ impl GrainHost for GranularWorld {
                 };
                 let activity = Activity {
                     grains: w[0],
-                    left: w[1] != 0,
+                    left: w[1],
                     sides: sides(w),
+                    way: way(w),
                 };
                 (key, activity)
             })
@@ -409,7 +433,7 @@ impl GrainHost for GranularWorld {
         let (first, size, _) = self.tile_window(owners.side);
         let window = size[0] * size[1];
         let range = self.split_leaving(window)?;
-        let bytes = (window * TILE_WORDS * 4) as u64;
+        let bytes = (window * self.ground.tile_words * 4) as u64;
         let raw = self.read_range(&self.ground.tiles, 0, bytes)?;
         let counts: &[u32] = bytemuck::cast_slice(&raw);
         let grains = self.read_grains(range)?;
@@ -417,7 +441,7 @@ impl GrainHost for GranularWorld {
             let (i, j) = (k.x - first[0], k.z - first[1]);
             let inside = i >= 0 && j >= 0 && (i as usize) < size[0] && (j as usize) < size[1];
             if inside {
-                counts[TILE_WORDS * (j as usize * size[0] + i as usize)] as usize
+                counts[self.ground.tile_words * (j as usize * size[0] + i as usize)] as usize
             } else {
                 0
             }

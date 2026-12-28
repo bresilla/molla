@@ -6,10 +6,12 @@
 
 use glam::{Quat, Vec3};
 use molla_compute::Engine;
-use molla_granular::ground::{GivenGround, GivenSurface, GroundLayer, LivingConfig, LivingGround};
+use molla_granular::ground::{
+    GivenGround, GivenSurface, GroundCounts, GroundLayer, LivingConfig, LivingGround,
+};
 use molla_granular::{
-    BodyId, Collider, ColliderShape, DrivenWheel, GranularConfig, GranularMaterial, MaterialId,
-    SdfGrid,
+    Body, BodyId, Collider, ColliderShape, DrivenWheel, GranularConfig, GranularMaterial,
+    MaterialId, SdfGrid,
 };
 
 const CELL: f32 = 0.02;
@@ -637,6 +639,17 @@ fn awake_does_not_grow_with_the_way(bed: Bed) {
     }
     println!("tiles awake every 0.5 m: {awake:?}");
     println!("farthest behind, ahead and beside, m: {reach:.1?}");
+    let x = g.world().body(id).unwrap().collider.position[0];
+    // time since the middle of the wheel passed the nearest side of every tile
+    let behind = |time: f32| {
+        let far = time * LUG_WHEEL.forward_speed;
+        let tiles = g.living().awake();
+        tiles.filter(|k| x - (k.x + 1) as f32 * side >= far).count()
+    };
+    println!(
+        "tiles awake at the end 0, 1, 2, 2.3, 3, 3.7, 4, 6 and 7.5 s or longer behind the wheel: {:?}",
+        [0.0, 1.0, 2.0, 2.3, 3.0, 3.7, 4.0, 6.0, 7.5].map(behind)
+    );
     println!(
         "wheel {:.0} mm deep at most; {:?}",
         1e3 * deepest,
@@ -654,7 +667,7 @@ fn ground_awake_does_not_grow_with_the_way_on_firm_soil() {
 }
 
 #[test]
-#[ignore = "dry sand: tail grows with the way, 74 to 213 tiles over 8 m"]
+#[ignore = "needs a GPU adapter"]
 fn ground_awake_does_not_grow_with_the_way_on_dry_sand() {
     awake_does_not_grow_with_the_way(sandy());
 }
@@ -700,10 +713,519 @@ fn firm_soil_at_rest_carries_a_lugged_wheel_like_grains() {
     assert!((rests.1 - grains.1).abs() < 2e-3);
 }
 
+/// How the surface of some tiles changes in the two seconds after they are first
+/// looked at, measured in two ways from the same grains.
+struct Surfaces {
+    side: f32,
+    tiles: std::collections::BTreeMap<molla_granular::ground::TileKey, Surface>,
+}
+
+/// Highest grain of every column one grain wide.
+type Tops = std::collections::HashMap<(i32, i32), (u32, Vec3)>;
+type Places = std::collections::HashMap<u32, Vec3>;
+
+struct Surface {
+    since: u32,
+    tops: [Tops; 3],
+    /// Places of the first top grains added up from 0, 1 and 2 s on, their
+    /// number, and their lowest and highest in the first of these times.
+    sums: [std::collections::HashMap<u32, (Vec3, f32)>; 3],
+    swing: std::collections::HashMap<u32, (Vec3, Vec3)>,
+}
+
+/// Change of a surface, mm.
+#[derive(Debug)]
+struct Change {
+    height: f32,
+    height_99: f32,
+    way: f32,
+    /// Share of the grains that went more than 5 mm, and the farthest.
+    far: f32,
+    most: f32,
+}
+
+impl Change {
+    fn of(mut heights: Vec<f32>, mut ways: Vec<f32>) -> Self {
+        heights.sort_by(f32::total_cmp);
+        ways.sort_by(f32::total_cmp);
+        let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+        Self {
+            height: mean(&heights),
+            height_99: heights[(heights.len() - 1) * 99 / 100],
+            way: mean(&ways),
+            far: ways.iter().filter(|w| **w > 5.0).count() as f32 / ways.len() as f32,
+            most: ways[ways.len() - 1],
+        }
+    }
+
+    fn is_small(&self) -> bool {
+        self.height < 1.0
+            && self.height_99 < 5.0
+            && self.way < 1.0
+            && self.far <= 0.01
+            && self.most < 50.0
+    }
+}
+
+impl Surfaces {
+    /// Frames over which places are averaged: two lugs of the wheel pass.
+    const MEAN: u32 = 20;
+
+    fn new(side: f32) -> Self {
+        Self {
+            side,
+            tiles: Default::default(),
+        }
+    }
+
+    fn cell(v: f32, size: f32) -> i32 {
+        (v / size).floor() as i32
+    }
+
+    fn look(
+        &mut self,
+        frame: u32,
+        places: &Places,
+        fresh: impl IntoIterator<Item = molla_granular::ground::TileKey>,
+    ) {
+        for k in fresh {
+            self.tiles.entry(k).or_insert_with(|| Surface {
+                since: frame,
+                tops: Default::default(),
+                sums: Default::default(),
+                swing: Default::default(),
+            });
+        }
+        for (n, later) in [0, 60, 120].into_iter().enumerate() {
+            let side = self.side;
+            let due = self.tiles.values().any(|t| t.since + later == frame);
+            for (id, p) in places.iter().filter(|_| due) {
+                let key = molla_granular::ground::TileKey {
+                    z: Self::cell(p.z, side),
+                    x: Self::cell(p.x, side),
+                };
+                let Some(t) = self.tiles.get_mut(&key) else {
+                    continue;
+                };
+                if t.since + later == frame {
+                    let at = (Self::cell(p.z, 0.5 * FINE), Self::cell(p.x, 0.5 * FINE));
+                    let top = t.tops[n].entry(at).or_insert((*id, *p));
+                    if p.y > top.1.y {
+                        *top = (*id, *p);
+                    }
+                }
+            }
+            for t in self.tiles.values_mut() {
+                if !(t.since + later..t.since + later + Self::MEAN).contains(&frame) {
+                    continue;
+                }
+                for (id, _) in t.tops[0].values() {
+                    let Some(p) = places.get(id) else { continue };
+                    let sum = t.sums[n].entry(*id).or_default();
+                    *sum = (sum.0 + *p, sum.1 + 1.0);
+                    if n == 0 {
+                        let s = t.swing.entry(*id).or_insert((*p, *p));
+                        *s = (s.0.min(*p), s.1.max(*p));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Change after 1 s and 2 s: by the highest grain of each column at one
+    /// moment, and by the same grains at their mean places.
+    fn tell(&self, name: &str) -> Vec<[Change; 2]> {
+        let square = |at: &(i32, i32)| (at.0.div_euclid(4), at.1.div_euclid(4));
+        type Squares = std::collections::HashMap<(i32, i32), (f32, f32)>;
+        let add = |s: &mut Squares, at: &(i32, i32), v: f32| {
+            let s = s.entry(square(at)).or_default();
+            *s = (s.0 + v, s.1 + 1.0);
+        };
+        let mut swing: Vec<f32> = self
+            .tiles
+            .values()
+            .flat_map(|t| {
+                t.swing
+                    .values()
+                    .map(|(lo, hi)| 500.0 * (*hi - *lo).length())
+            })
+            .collect();
+        swing.sort_by(f32::total_cmp);
+        println!(
+            "{name}: {} tiles; grains swing by {:.3} mm on average, 99 % by less than {:.3}",
+            self.tiles.len(),
+            swing.iter().sum::<f32>() / swing.len() as f32,
+            swing[(swing.len() - 1) * 99 / 100]
+        );
+        let mut out = Vec::new();
+        for n in 1..3 {
+            let mut found: [(Vec<f32>, Vec<f32>); 2] = Default::default();
+            for t in self.tiles.values().filter(|t| !t.tops[n].is_empty()) {
+                let mut squares: [Squares; 2] = Default::default();
+                let now: Places = t.tops[n].values().copied().collect();
+                for (at, (id, p)) in &t.tops[0] {
+                    if let Some((_, q)) = t.tops[n].get(at) {
+                        add(&mut squares[0], at, 1e3 * (q.y - p.y));
+                    }
+                    if let Some(q) = now.get(id) {
+                        found[0].1.push(1e3 * q.distance(*p));
+                    }
+                    let full = |m: &&(Vec3, f32)| m.1 == Self::MEAN as f32;
+                    let (a, b) = (t.sums[0].get(id), t.sums[n].get(id));
+                    if let (Some(a), Some(b)) = (a.filter(full), b.filter(full)) {
+                        let way = 1e3 * (b.0 - a.0) / Self::MEAN as f32;
+                        add(&mut squares[1], at, way.y);
+                        found[1].1.push(way.length());
+                    }
+                }
+                for (f, s) in found.iter_mut().zip(squares) {
+                    f.0.extend(s.values().map(|s| (s.0 / s.1).abs()));
+                }
+            }
+            let both = found.map(|(h, w)| Change::of(h, w));
+            for (how, c) in ["highest grain, one moment", "same grains, mean places  "]
+                .iter()
+                .zip(&both)
+            {
+                println!(
+                    "  {n} s, {how}: height {:.3} mm, 99 % {:.3}; way {:.3} mm, {:.2} % above 5 mm, most {:.1}: {}",
+                    c.height,
+                    c.height_99,
+                    c.way,
+                    100.0 * c.far,
+                    c.most,
+                    if c.is_small() { "within" } else { "OVER" }
+                );
+            }
+            out.push(both);
+        }
+        out
+    }
+}
+
+/// Ground at rest with no wheel, and the same grains moved as given: the measure
+/// must see creep, and nothing where nothing moves.
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn the_measure_of_a_surface_sees_creep_and_only_creep() {
+    use molla_granular::ground::TileKey;
+    let engine = engine();
+    // once awake, the ground stays so
+    let (mut g, id) = lugged_drive(&engine, sandy(), 1.0, |c| {
+        c.rest_margin = 12.0;
+        c.rest_time = f32::INFINITY;
+    });
+    // near enough to wake the ground, too high to touch it
+    g.world_mut().body_mut(id).unwrap().collider.position[1] = LUG_WHEEL.radius + 0.06;
+    let body = g.world_mut().body_mut(id).unwrap();
+    (body.free_linear, body.free_angular) = ([false; 3], [false; 3]);
+    body.collider.linear_velocity = [0.0; 3];
+    let side = g.living().config().ground.side() as f32;
+    let tiles = || (-3..3).flat_map(|z| (-3..3).map(move |x| TileKey { z, x }));
+    let lug = std::f32::consts::TAU / 10.0;
+    type Move = Box<dyn Fn(f32) -> Vec3>;
+    let cases: [(&str, bool, Move); 6] = [
+        ("at rest", true, Box::new(|_| Vec3::ZERO)),
+        (
+            "creeps 2 mm/s sideways",
+            false,
+            Box::new(|t| Vec3::X * 0.002 * t),
+        ),
+        ("sinks 2 mm/s", false, Box::new(|t| Vec3::NEG_Y * 0.002 * t)),
+        (
+            "creeps 2 mm/s down a slope",
+            false,
+            Box::new(|t| Vec3::new(0.0016, -0.0012, 0.0) * t),
+        ),
+        (
+            "moved 1.28 mm sideways once",
+            false,
+            Box::new(|t| Vec3::X * 0.00128 * t.min(1.0)),
+        ),
+        (
+            "swings by 0.7 mm in time with the lugs",
+            true,
+            Box::new(move |t| Vec3::X * 0.0007 * (t * 60.0 * lug + 1.0).sin()),
+        ),
+    ];
+    let mut found: Vec<Surfaces> = cases.iter().map(|_| Surfaces::new(side)).collect();
+    // the first step wakes the ground
+    g.step(FRAME).unwrap();
+    for frame in 0..=140 {
+        if frame > 0 {
+            g.step(FRAME).unwrap();
+        }
+        let mut all = g.world().read_particles().unwrap();
+        // the surface of the tiles that are looked at
+        all.retain(|p| {
+            let [x, y, z] = p.position;
+            x.abs().max(z.abs()) < 3.0 * side + 0.05 && y > -0.05
+        });
+        assert!(all.len() > 1000, "only {} grains are looked at", all.len());
+        for (s, (_, _, way)) in found.iter_mut().zip(&cases) {
+            let by = way(frame as f32 * FRAME);
+            let places = all.iter().map(|p| (p.id, Vec3::from(p.position) + by));
+            s.look(frame, &places.collect(), tiles().filter(|_| frame == 0));
+        }
+    }
+    let mut wrong = Vec::new();
+    for (s, (name, small, _)) in found.iter().zip(&cases) {
+        let last = s.tell(name).pop().unwrap();
+        if last[1].is_small() != *small {
+            wrong.push(*name);
+        }
+    }
+    assert!(wrong.is_empty(), "misjudged: {wrong:?}");
+}
+
+/// Tiles behind a lugged wheel that count as quiet but are kept as grains: how
+/// far the grains at their surface still go in the next two seconds is what is
+/// cut off when they rest.
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn quiet_dry_sand_hardly_moves_any_more() {
+    let engine = engine();
+    let (mut g, id) = lugged_drive(&engine, sandy(), 7.0, |c| {
+        c.wake_margin = 10.0 * FINE;
+        c.rest_margin = 12.0;
+    });
+    let side = g.living().config().ground.side() as f32;
+    let mut found = Surfaces::new(side);
+    for frame in 1..=(7.0 / LUG_WHEEL.forward_speed / FRAME) as u32 {
+        g.step(FRAME).unwrap();
+        let x = g.world().body(id).unwrap().collider.position[0];
+        let mut all = g.world().read_particles().unwrap();
+        // the surface of the tiles in the middle, behind the wheel
+        all.retain(|p| {
+            let [px, y, z] = p.position;
+            z.abs() < side + 0.05 && y > -0.2 && px < x - 0.4
+        });
+        let fresh: Vec<_> = g
+            .living()
+            .awake()
+            .filter(|k| {
+                let passed = (k.x + 1) as f32 * side < x - 0.6 && k.x as f32 * side > -3.1;
+                let settled = g.living().unrest(*k).is_some_and(|u| u.settled);
+                passed && settled && (k.z == 0 || k.z == -1)
+            })
+            .collect();
+        let places = all.iter().map(|p| (p.id, p.position.into())).collect();
+        found.look(frame, &places, fresh);
+    }
+    let changes = found.tell("rut of a lugged wheel");
+    assert!(changes.iter().all(|c| c[1].is_small()), "{changes:?}");
+}
+
+/// What a hill did: way of the grains at its surface, when all of it rested, and
+/// the fastest that a tile moved, as a whole or at its top, when it came to rest.
+struct Slide {
+    way: f32,
+    rested: Option<f32>,
+    fastest: f32,
+    /// Tiles that found no room in the solver.
+    refused: u64,
+}
+
+/// Sand whose slopes give way at a known angle, and that angle in degrees.
+fn known_sand() -> (GranularMaterial, f32) {
+    let sand = GranularMaterial {
+        yield_surface: molla_granular::YieldSurface::MohrCoulomb,
+        ..GranularMaterial::dry_sand()
+    };
+    let holds = sand.friction_angle.to_radians().sin().atan().to_degrees();
+    (sand, holds)
+}
+
+/// A round hill of `sand` with sides of `degrees`, let go for `time`.
+fn hill(engine: &Engine, sand: GranularMaterial, degrees: f32, rests: bool, time: f32) -> Slide {
+    use molla_granular::GranularWorld;
+    use molla_granular::ground::{Disturber, Living, TileKey};
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+    let slope = f64::from(degrees.to_radians().tan());
+    let (step, n, high) = (0.02, 241, 0.6);
+    let half = 0.5 * (n - 1) as f64 * step;
+    let place = |i: usize| i as f64 * step - half;
+    let height = |i: usize, k: usize| (high - slope * place(i).hypot(place(k))).max(0.0) as f32;
+    let given = GivenGround {
+        surface: GivenSurface::Heights {
+            origin: [-half; 2],
+            spacing: step,
+            size: [n; 2],
+            heights: (0..n)
+                .flat_map(|k| (0..n).map(move |i| height(i, k)))
+                .collect(),
+        },
+        layers: vec![GroundLayer {
+            thickness: 0.3,
+            material: MaterialId(0),
+            tag: 0,
+        }],
+        spacing: 0.5 * FINE,
+        columns: 16,
+        grains: 24,
+        seed: 1,
+    };
+    let mut config = LivingConfig::new(given, FINE);
+    if !rests {
+        config.rest_time = f32::INFINITY;
+    }
+    let side = config.ground.side() as f32;
+    let mut cfg = GranularConfig::new([-2.2, -0.5, -2.2], [2.2, 1.0, 2.2]);
+    cfg.cell_size = FINE;
+    cfg.max_particles = 3_200_000;
+    let mut living = Living::new(config, &[sand]).unwrap();
+    let mut world = GranularWorld::new(engine, cfg, sand).unwrap();
+    let radius = (high / slope) as f32 + 0.2;
+    let all = [Disturber {
+        min: [-radius, -0.3, -radius],
+        max: [radius, 1.0, radius],
+        velocity: [0.0; 3],
+        load: 0.0,
+        load_rate: 0.0,
+    }];
+    living.wake(&mut world, &all).unwrap();
+    let places = |world: &GranularWorld| -> HashMap<u32, Vec3> {
+        let all = world.read_particles().unwrap();
+        all.iter().map(|p| (p.id, p.position.into())).collect()
+    };
+    let start = places(&world);
+    // grains in the top two cells of the sides, away from the tip and the foot
+    let foot = (high / slope) as f32;
+    let seen = |p: &Vec3| {
+        let r = p.x.hypot(p.z);
+        let top = high as f32 - slope as f32 * r;
+        (0.2 * foot..0.8 * foot).contains(&r) && p.y > top - 2.0 * FINE
+    };
+    let key = |p: &Vec3| TileKey {
+        z: (p.z / side).floor() as i32,
+        x: (p.x / side).floor() as i32,
+    };
+    let cell = |v: f32| (v / FINE).floor() as i32;
+    // places by the number of the grain
+    let compact = |of: &HashMap<u32, Vec3>| -> Vec<Vec3> {
+        let most = of.keys().max().map_or(0, |id| *id as usize + 1);
+        let mut out = vec![Vec3::NAN; most];
+        of.iter().for_each(|(id, p)| out[*id as usize] = *p);
+        out
+    };
+    let mut past = std::collections::VecDeque::from([compact(&start)]);
+    let mut last: BTreeMap<u32, Vec3> = BTreeMap::new();
+    let (mut rested, mut fastest, mut fastest_long) = (None, 0.0f32, 0.0f32);
+    let window = 15;
+    for frame in 1..=(time / FRAME).round() as usize {
+        living.wake(&mut world, &[]).unwrap();
+        world.step(FRAME).unwrap();
+        let now = places(&world);
+        let before: BTreeSet<TileKey> = living.awake().collect();
+        living.rest(&mut world, &[], FRAME).unwrap();
+        let slept: BTreeSet<TileKey> = before
+            .iter()
+            .filter(|k| !living.is_awake(**k))
+            .copied()
+            .collect();
+        if !slept.is_empty() {
+            let mut tops: HashMap<(i32, i32), f32> = HashMap::new();
+            for p in now.values().filter(|p| slept.contains(&key(p))) {
+                let top = tops.entry((cell(p.x), cell(p.z))).or_insert(p.y);
+                *top = top.max(p.y);
+            }
+            let mut ways: BTreeMap<(TileKey, bool), (Vec3, f32)> = BTreeMap::new();
+            let mut whole: BTreeMap<(TileKey, bool), Vec3> = BTreeMap::new();
+            for (id, p) in now.iter().filter(|(_, p)| slept.contains(&key(p))) {
+                last.insert(*id, *p);
+                // mean places over two times that follow each other, so that neither
+                // swinging nor what happened long before counts
+                let mean = |of: std::ops::Range<usize>| -> Option<Vec3> {
+                    let n = of.len() as f32;
+                    let sum: Vec3 = of
+                        .map(|k| past[k].get(*id as usize))
+                        .sum::<Option<Vec3>>()?;
+                    (!sum.is_nan()).then_some(sum / n)
+                };
+                if past.len() < window {
+                    continue;
+                }
+                let (Some(q), Some(late)) = (mean(5..10), mean(10..15)) else {
+                    continue;
+                };
+                let top = tops[&(cell(p.x), cell(p.z))] - p.y < 2.0 * FINE;
+                for upper in [Some(false), top.then_some(true)].into_iter().flatten() {
+                    let sum = ways.entry((key(p), upper)).or_default();
+                    *sum = (sum.0 + (late - q) / FINE, sum.1 + 1.0);
+                    let long = whole.entry((key(p), upper)).or_default();
+                    *long += (*p - past[0][*id as usize]) / FINE;
+                }
+            }
+            for (at, (sum, n)) in ways.iter().filter(|(_, w)| w.1 > 50.0) {
+                let long = whole[at].length() / n / (window as f32 * FRAME);
+                fastest_long = fastest_long.max(long);
+                let speed = sum.length() / n / (5.0 * FRAME);
+                fastest = fastest.max(speed);
+            }
+        }
+        if living.awake().next().is_none() {
+            rested = Some(frame as f32 * FRAME);
+            break;
+        }
+        past.push_back(compact(&now));
+        if past.len() > window {
+            past.pop_front();
+        }
+    }
+    let end = places(&world);
+    let ways: Vec<f32> = start
+        .iter()
+        .filter(|(_, p)| seen(p))
+        .filter_map(|(id, p)| Some(end.get(id).or(last.get(id))?.distance(*p) / FINE))
+        .collect();
+    let slide = Slide {
+        way: ways.iter().sum::<f32>() / ways.len() as f32,
+        rested,
+        fastest,
+        refused: living.counts().refused,
+    };
+    println!(
+        "{degrees:.1} degrees, rests {rests}: {} surface grains moved {:.3} cells on average, all at rest after {:?} s, {} tiles awake; fastest tile as it came to rest {:.4} cells/s, over the last quarter second {fastest_long:.4}; {:?}",
+        ways.len(),
+        slide.way,
+        slide.rested,
+        living.awake().count(),
+        slide.fastest,
+        living.counts()
+    );
+    slide
+}
+
+/// Sides that must slide for long do so as far as without resting, and none of
+/// their tiles rests while it still moves.
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn a_long_slide_is_not_cut_short() {
+    let engine = engine();
+    let (sand, holds) = known_sand();
+    println!("gives way at {holds:.1} degrees");
+    let full = hill(&engine, sand, holds + 7.0, false, 2.0);
+    let rests = hill(&engine, sand, holds + 7.0, true, 2.0);
+    assert!(full.way > 5.0, "slides only {} cells", full.way);
+    assert!((rests.way / full.way - 1.0).abs() < 0.05);
+    assert!(rests.fastest <= 0.02, "{} cells/s", rests.fastest);
+}
+
+/// Sides flatter than the sand holds come to rest all over.
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn a_flat_enough_hill_rests() {
+    let (sand, holds) = known_sand();
+    let hill = hill(&engine(), sand, holds - 3.0, true, 2.0);
+    assert!(hill.rested.is_some() && hill.way < 0.5);
+    assert!(hill.fastest <= 0.02, "{} cells/s", hill.fastest);
+    assert_eq!(hill.refused, 0, "tiles without room");
+}
+
 /// A ridge steeper than its sand can hold slides, and ends as it would on
 /// ground that never rests: no tile stops it halfway.
 #[test]
-#[ignore = "dry heap doesn't come to rest within 4 s; whether any tile rests is not known yet"]
+#[ignore = "needs a GPU adapter"]
 fn a_steep_heap_slides_to_its_end_before_it_rests() {
     let engine = engine();
     let sand = GranularMaterial::dry_sand();
@@ -729,6 +1251,18 @@ fn a_steep_heap_slides_to_its_end_before_it_rests() {
         columns: 16,
         grains: 24,
         seed: 1,
+    };
+    // mean height of the grains in strips one cell wide across the ridge
+    let shape = |all: &[molla_granular::ground::Grain]| {
+        let mut strips = [(0.0f32, 0.0f32); 32];
+        for p in all.iter().filter(|p| p.position.z.abs() < 0.2) {
+            let i = (p.position.x / FINE + 16.0).floor();
+            if (0.0..32.0).contains(&i) {
+                strips[i as usize].0 += p.position.y;
+                strips[i as usize].1 += 1.0;
+            }
+        }
+        strips.map(|(y, n)| y / n)
     };
     let run = |rests: bool| {
         let mut cfg = GranularConfig::new([-2.0, -0.6, -2.0], [2.0, 0.8, 2.0]);
@@ -762,15 +1296,6 @@ fn a_steep_heap_slides_to_its_end_before_it_rests() {
         for k in kept {
             all.extend(g.living().resting_grains(k, &[sand]));
         }
-        // mean height of the grains in strips one cell wide across the ridge
-        let mut strips = [(0.0f32, 0.0f32); 32];
-        for p in all.iter().filter(|p| p.position.z.abs() < 0.2) {
-            let i = (p.position.x / FINE + 16.0).floor();
-            if (0.0..32.0).contains(&i) {
-                strips[i as usize].0 += p.position.y;
-                strips[i as usize].1 += 1.0;
-            }
-        }
         let top = |x: f32| {
             let near = all
                 .iter()
@@ -785,7 +1310,7 @@ fn a_steep_heap_slides_to_its_end_before_it_rests() {
             1e3 * 0.5 * (top(0.1) + top(-0.1)),
             1e3 * 0.5 * (top(0.3) + top(-0.3))
         );
-        (strips.map(|(y, n)| y / n), rested, top(0.0))
+        (shape(&all), rested, top(0.0))
     };
     let (full, _, high) = run(false);
     let (rests, rested, _) = run(true);
@@ -795,4 +1320,70 @@ fn a_steep_heap_slides_to_its_end_before_it_rests() {
     assert!(high < 0.22, "the ridge does not slide");
     assert!(rested.is_some());
     assert!(far < 0.1, "{far} cells");
+}
+
+/// A steel ball dropped on living ground, eight steps to a picture. Returns how
+/// deep it lies after a second, the upward impulse that the ground reports and
+/// the one that stopped the ball, N s.
+fn drop_ball(bed: Bed, seed: u32, margin: Option<f32>) -> (f32, [f32; 2], GroundCounts) {
+    let engine = engine();
+    let mut cfg = GranularConfig::new([-1.6, -0.7, -1.6], [1.6, 1.0, 1.6]);
+    cfg.cell_size = FINE;
+    cfg.max_particles = 1 << 22;
+    let given = GivenGround {
+        surface: GivenSurface::Flat(0.0),
+        layers: vec![GroundLayer {
+            thickness: bed.1,
+            material: MaterialId(0),
+            tag: 0,
+        }],
+        spacing: 0.5 * FINE,
+        columns: 16,
+        grains: (bed.1 / (0.5 * FINE)).round() as u32,
+        seed,
+    };
+    let mut living = LivingConfig::new(given, FINE);
+    living.wake_margin = margin.map_or(1.0, |m| m * FINE);
+    if margin.is_none() {
+        living.rest_time = f32::INFINITY;
+    }
+    let mut g = LivingGround::new(&engine, cfg, living, &[bed.0]).unwrap();
+    let radius = 0.1f32;
+    let mass = 7800.0 * 4.0 / 3.0 * std::f32::consts::PI * radius.powi(3);
+    let ball = Collider::new(ColliderShape::Sphere { radius }, [0.0, radius + 0.4, 0.0]);
+    let round = 0.4 * mass * radius * radius;
+    let ball = Body::new(ball, mass, [round; 3]);
+    let id = g.world_mut().add_body(ball).unwrap();
+    let mut told = 0.0;
+    let frames = 60;
+    for _ in 0..frames {
+        g.wake().unwrap();
+        for _ in 0..8 {
+            g.world_mut().step(FRAME / 8.0).unwrap();
+        }
+        g.rest().unwrap();
+        told += g.loads().sum::<f32>() * FRAME;
+    }
+    let c = g.world().body(id).unwrap().collider;
+    let stopped = mass * (c.linear_velocity[1] + 9.81 * frames as f32 * FRAME);
+    (radius - c.position[1], [told, stopped], g.living().counts())
+}
+
+/// A ball that drops on living ground lies as deep as on grains all around it,
+/// and a blow shorter than a picture counts in full.
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn a_dropped_ball_wakes_enough_ground_and_no_blow_is_lost() {
+    for (name, bed) in [("dry sand", sandy()), ("firm soil", firm())] {
+        let (deep, _, _) = drop_ball(bed, 1, None);
+        let (living, [told, stopped], counts) = drop_ball(bed, 1, Some(10.0));
+        println!(
+            "{name}: ball {:.2} mm deep on grains, {:.2} mm on living ground; impulse {told:.2} N s reported, {stopped:.2} N s stopped it; {counts:?}",
+            1e3 * deep,
+            1e3 * living
+        );
+        assert!((deep - living).abs() < 1e-3, "{name}");
+        assert!((told / stopped - 1.0).abs() < 0.02, "{name}");
+        assert_eq!((counts.missed, counts.refused), (0, 0));
+    }
 }

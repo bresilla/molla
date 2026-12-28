@@ -11,6 +11,7 @@ const DEEP: f32 = 0.16;
 const WIDE: f32 = 0.06;
 const DT: f32 = 6e-5;
 
+/// Firm soil that crumbles after 2 cm of slip, a length picked without a measurement.
 fn soil(tear_pressure: Option<f32>) -> GranularMaterial {
     GranularMaterial {
         density: 1700.0,
@@ -150,6 +151,7 @@ fn a_slice_cut_off_comes_loose_and_breaks_up() {
     );
     assert!(torn.len() > 100, "only {} pairs came apart", torn.len());
     assert!(band <= 0.1, "torn soil keeps {band} of its cohesion");
+    // half the way of the blade, picked without a measurement
     assert!(long <= 0.3, "a piece {long} m long hangs together");
     let below = (0..home.len()).filter(|&i| home[i].y < 0.02);
     let (sum, count) = below.fold((0.0, 0), |(s, n), i| (s + left[i], n + 1));

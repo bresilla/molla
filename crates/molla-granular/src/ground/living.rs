@@ -15,14 +15,22 @@ use super::surface::GivenGround;
 use crate::material::GranularMaterial;
 
 /// Motion of the grains in one tile.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activity {
     pub grains: u32,
-    /// Whether a grain has left its place.
-    pub left: bool,
+    /// Grains that have left their place. In a tile at rest, where grains are
+    /// about to land, the sum of the decelerations with which they stop, m/s^2.
+    pub left: u32,
     /// The same within two cells of each side: -x, +x, -z, +z.
     pub sides: [bool; 4],
+    /// Mean way of the others from their places, in cells, then block by block that of
+    /// those among them in the two topmost cells: along x, then z, [`BLOCK`] cells wide.
+    pub way: Vec<Vec3>,
 }
+
+/// Cells along the side of the blocks of a tile whose creep is looked at one by one. The
+/// grid hardly moves a patch that is smaller.
+pub const BLOCK: usize = 2;
 
 /// Which tile a grain belongs to: the one it lies in, or the one that is awake
 /// beside it when the grain is only `slack` past the side of ground at rest.
@@ -72,6 +80,8 @@ pub struct Look {
     pub strip: f32,
     /// Time since the last look, s.
     pub dt: f32,
+    /// Whether every grain gets a new place after this look.
+    pub renew: bool,
 }
 
 /// Solver that holds the grains of the tiles that are awake.
@@ -87,6 +97,14 @@ pub trait GrainHost {
     /// Most grains it holds, moving and frozen.
     fn capacity(&self) -> usize {
         usize::MAX
+    }
+    /// Lowest and highest x and z that grains can reach.
+    fn extent(&self) -> [[f32; 2]; 2] {
+        [[f32::NEG_INFINITY; 2], [f32::INFINITY; 2]]
+    }
+    /// Grains beyond the solid ground at the last look.
+    fn strays(&self) -> usize {
+        0
     }
     /// Removes the grains of `tiles`, which are in order, and returns those of
     /// each. The solver alone says which tile a grain leaves with.
@@ -122,8 +140,16 @@ pub struct LivingConfig {
     /// Time ahead for which a disturber's path is woken, s.
     pub look_ahead: f32,
     /// Farthest a grain may be from its place in a quiet tile, in cells, for
-    /// longer than `swing`. One at a side that is farther wakes the tile beyond it.
+    /// longer than `swing`; places are renewed every `rest_time`. In a tile that is
+    /// not quiet, one at a side that is farther wakes the tile beyond it.
     pub still: f32,
+    /// Share of the grains of a quiet tile that may leave their places in one
+    /// `rest_time`: somewhere a single grain always rolls.
+    pub strays: f32,
+    /// Fastest that all grains of a quiet tile together, or those in the top two cells of
+    /// any of its blocks, may move, in cells per second. Swing and single grains cancel out
+    /// in it, creep does not.
+    pub creep: f32,
     /// Time in which swinging ground comes back to its place, s; `None` takes a little more than the slowest swing of the
     /// ground, four times the way of a shear wave down through its layers.
     pub swing: Option<f32>,
@@ -151,12 +177,79 @@ impl LivingConfig {
             rest_margin: 4.0 * cell,
             look_ahead: 0.05,
             still: 0.1,
+            strays: 0.002,
+            creep: 0.02,
             swing: None,
             rest_time: 0.25,
             rest_beyond: None,
             untouched: 0.02,
             memory_limit: 4 << 30,
         }
+    }
+}
+
+/// What keeps a tile of grains awake.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Unrest {
+    /// Time since more than a few grains left their places, s.
+    pub quiet: f32,
+    /// Grains that had left their places at the last look.
+    pub left: u32,
+    /// Speed of all grains together or of the fastest block at the top, in cells per second.
+    pub creep: f32,
+    pub settled: bool,
+}
+
+/// Mean way of the grains of a tile, and of those at the top of its blocks, over the time it has
+/// been quiet. The slope of a line through it is their speed; swinging to and fro hardly tilts
+/// the line.
+#[derive(Clone, Debug, Default)]
+struct Drift {
+    /// Way up to the last time the grains got new places, in cells.
+    past: Vec<Vec3>,
+    way: Vec<(f32, Vec<Vec3>)>,
+}
+
+impl Drift {
+    /// Notes the `way` at `time` and forgets what is older than two resting times.
+    fn add(&mut self, time: f32, way: &[Vec3], rest_time: f32) {
+        self.past.resize(way.len(), Vec3::ZERO);
+        if self
+            .way
+            .last()
+            .is_some_and(|w| time - w.0 < rest_time / 16.0)
+        {
+            return;
+        }
+        let far = self.past.iter().zip(way).map(|(past, way)| *past + *way);
+        self.way.push((time, far.collect()));
+        self.way.retain(|w| time - w.0 <= 2.0 * rest_time);
+    }
+
+    /// Notes that every grain has got a new place, `way` from its last one.
+    fn renew(&mut self, way: &[Vec3]) {
+        self.past.resize(way.len(), Vec3::ZERO);
+        for (past, way) in self.past.iter_mut().zip(way) {
+            *past += *way;
+        }
+    }
+
+    /// The fastest of them.
+    fn speed(&self) -> f32 {
+        let n = self.way.len() as f32;
+        let middle = self.way.iter().map(|w| w.0).sum::<f32>() / n;
+        let spread: f32 = self.way.iter().map(|w| (w.0 - middle).powi(2)).sum();
+        if spread <= 0.0 {
+            return 0.0;
+        }
+        let lean = |i: usize| {
+            let of = self
+                .way
+                .iter()
+                .filter_map(|w| Some((w.0 - middle) * *w.1.get(i)?));
+            of.sum::<Vec3>().length()
+        };
+        (0..self.past.len()).map(lean).fold(0.0, f32::max) / spread
     }
 }
 
@@ -171,6 +264,10 @@ enum Record {
 struct Awake {
     record: Record,
     quiet: f32,
+    left: u32,
+    /// Grains that have left since all got new places or the tile was last restless.
+    gone: u32,
+    drift: Drift,
     footing: Vec<Grain>,
 }
 
@@ -214,6 +311,8 @@ pub struct Living {
     unit_weight: f32,
     /// Time in which swinging ground comes back, s.
     swing: f32,
+    /// Time since the grains got new places, s.
+    since: f32,
     rest_time: f32,
     store: TileStore,
     awake: BTreeMap<TileKey, Awake>,
@@ -230,7 +329,15 @@ pub struct Living {
     told: bool,
     /// Whether it was said that the solver has no room for all tiles.
     crowded: bool,
+    /// Tiles of solid ground laid out beside the ring around the grains, where
+    /// thrown grains land.
+    apron: i32,
+    /// First and last tile, x and z, of the ring around the grains.
+    window: Option<[[i32; 2]; 2]>,
 }
+
+/// Tiles of solid ground laid out at first beside the ring around the grains.
+const APRON: i32 = 4;
 
 /// Cells of frozen ground kept beside and under the grains: the reach of a grid node.
 const REACH: f32 = 1.5;
@@ -278,12 +385,14 @@ impl Living {
             config.wake_margin,
             config.load_share,
             config.still,
+            config.creep,
         ];
         let whole = |v: f64| (v - v.round()).abs() < 1e-3 && v.round() >= 1.0;
         if positive.iter().any(|v| !(*v > 0.0 && v.is_finite()))
             || config.rest_margin < 0.0
             || config.look_ahead < 0.0
             || config.still > 0.4
+            || !(0.0..1.0).contains(&config.strays)
             || swing < 0.0
             || !swing.is_finite()
             || !(config.rest_time > 0.0)
@@ -308,6 +417,7 @@ impl Living {
         Ok(Self {
             unit_weight: lightest * config.gravity,
             swing,
+            since: 0.0,
             rest_time: config.rest_time.max(1.25 * swing),
             store: TileStore::new(config.memory_limit),
             config,
@@ -321,6 +431,8 @@ impl Living {
             short: None,
             told: false,
             crowded: false,
+            apron: APRON,
+            window: None,
         })
     }
 
@@ -334,6 +446,22 @@ impl Living {
 
     pub fn counts(&self) -> GroundCounts {
         self.counts
+    }
+
+    /// What keeps a tile of grains awake.
+    pub fn unrest(&self, key: TileKey) -> Option<Unrest> {
+        self.awake.get(&key).map(|t| Unrest {
+            quiet: t.quiet,
+            left: t.left,
+            creep: t.drift.speed(),
+            settled: self.is_quiet(t),
+        })
+    }
+
+    /// Whether a tile has hardly moved for long enough, its grains one by one and
+    /// all together.
+    fn is_quiet(&self, tile: &Awake) -> bool {
+        tile.quiet >= self.rest_time && tile.drift.speed() <= self.config.creep
     }
 
     /// Tiles that are grains, in order.
@@ -462,6 +590,9 @@ impl Living {
                 let awake = Awake {
                     record,
                     quiet: 0.0,
+                    left: 0,
+                    gone: 0,
+                    drift: Drift::default(),
                     footing: shifted(footing.into_iter(), corner),
                 };
                 (grains, awake)
@@ -549,6 +680,37 @@ impl Living {
         fit
     }
 
+    /// Tiles at rest that grains have reached or are about to hit, and those around
+    /// that feel the blow: it presses like a tool, together with what lands beside it.
+    fn hit(&self, activity: &[(TileKey, Activity)]) -> Vec<TileKey> {
+        let blows: BTreeMap<TileKey, u32> = activity
+            .iter()
+            .filter(|(k, _)| !self.awake.contains_key(k))
+            .map(|(k, a)| (*k, a.left))
+            .collect();
+        let ground = &self.config.ground;
+        let grain = self.unit_weight / self.config.gravity * ground.spacing.powi(3);
+        let depth = ground.spacing * ground.grains as f32;
+        let mut out = Vec::new();
+        for (key, own) in &blows {
+            let beside: u32 = around(*key).filter_map(|k| blows.get(&k)).sum();
+            let force = own.saturating_add(beside) as f32 * grain;
+            let radius = load_radius(force, self.unit_weight, depth, self.config.load_share);
+            // from the middle of the tile, a small blow stays inside it
+            let reach = (f64::from(radius) / ground.side()).round() as i32;
+            for (z, x) in (-reach..=reach).flat_map(|z| (-reach..=reach).map(move |x| (z, x))) {
+                let near = TileKey {
+                    z: key.z + z,
+                    x: key.x + x,
+                };
+                if !self.awake.contains_key(&near) {
+                    out.push(near);
+                }
+            }
+        }
+        out
+    }
+
     /// Puts quiet tiles away and marks tiles that moving grains have reached.
     /// Call after every step of `dt` seconds.
     pub fn rest(
@@ -562,31 +724,74 @@ impl Living {
             slack: 0.5 * self.config.cell,
             awake: self.awake.keys().copied().collect(),
         };
+        // way is counted over one resting time: a place kept longer would add up
+        // creep far too slow to see, until no tile is ever quiet
+        self.since += dt;
         let look = Look {
             limit: self.config.still,
             swing: self.swing,
             strip: 2.0 * self.config.cell,
             dt,
+            renew: self.since >= self.rest_time,
         };
+        if look.renew {
+            self.since = 0.0;
+        }
         let far: BTreeSet<TileKey> = owners
             .awake
             .iter()
             .filter(|k| self.is_far(**k, disturbers))
             .copied()
             .collect();
-        for (key, a) in host.activity(&owners, look)? {
+        let mut activity = host.activity(&owners, look)?;
+        // grains fly beyond the solid ground around: it grows, and where they are
+        // about to land is seen now, not one look too late
+        let mut strays = usize::MAX;
+        while host.strays() > 0 && host.strays() < strays {
+            strays = host.strays();
+            self.apron = self.apron.saturating_mul(2);
+            let materials = host.materials().to_vec();
+            self.update_border(host, &materials)?;
+            let again = Look {
+                renew: false,
+                ..look
+            };
+            let landing = host.activity(&owners, again)?;
+            activity.retain(|(k, _)| self.awake.contains_key(k));
+            activity.extend(
+                landing
+                    .into_iter()
+                    .filter(|(k, _)| !self.awake.contains_key(k)),
+            );
+            activity.sort_by_key(|(k, _)| *k);
+        }
+        self.pending.extend(self.hit(&activity));
+        for (key, a) in activity {
             let Some(tile) = self.awake.get_mut(&key) else {
-                self.pending.insert(key);
                 continue;
             };
-            tile.quiet = if a.left { 0.0 } else { tile.quiet + dt };
+            tile.left = a.left;
+            tile.gone += a.left;
+            if tile.gone as f32 > self.config.strays * a.grains as f32 {
+                tile.quiet = 0.0;
+                tile.gone = 0;
+                tile.drift = Drift::default();
+            } else {
+                tile.quiet += dt;
+                tile.drift.add(tile.quiet, &a.way, self.rest_time);
+            }
+            if look.renew {
+                tile.gone = 0;
+                tile.drift.renew(&a.way);
+            }
+            let wakes = tile.quiet == 0.0 && !far.contains(&key);
             let beyond = [(0, -1), (0, 1), (-1, 0), (1, 0)];
             for (left, (z, x)) in a.sides.iter().zip(beyond) {
                 let next = TileKey {
                     z: key.z + z,
                     x: key.x + x,
                 };
-                if *left && !far.contains(&key) && !self.awake.contains_key(&next) {
+                if wakes && *left && !self.awake.contains_key(&next) {
                     self.pending.insert(next);
                 }
             }
@@ -602,7 +807,7 @@ impl Living {
         let settled = |k: &TileKey| {
             self.awake
                 .get(k)
-                .is_none_or(|t| t.quiet >= self.rest_time || far.contains(k))
+                .is_none_or(|t| self.is_quiet(t) || far.contains(k))
         };
         let resting: Vec<TileKey> = self
             .awake
@@ -636,7 +841,7 @@ impl Living {
                 break;
             };
             let moved = self.awake.get(&key);
-            let moved = moved.is_some_and(|t| t.quiet < self.rest_time);
+            let moved = moved.is_some_and(|t| !self.is_quiet(t));
             let stored = packed.and_then(|p| self.put_away(key, p));
             self.counts.cut += u64::from(moved && matches!(stored, Ok(true)));
             if !matches!(stored, Ok(true)) {
@@ -817,12 +1022,29 @@ impl Living {
             .collect::<Result<_>>()?;
         self.rims.extend(new.into_iter().zip(rims));
         let all = || self.awake.keys().chain(&ring);
-        let min = all().fold([i32::MAX; 2], |m, k| [m[0].min(k.x), m[1].min(k.z)]);
-        let max = all().fold([i32::MIN; 2], |m, k| [m[0].max(k.x), m[1].max(k.z)]);
-        if self.awake.is_empty() {
+        if !self.awake.is_empty() {
+            let min = all().fold([i32::MAX; 2], |m, k| [m[0].min(k.x), m[1].min(k.z)]);
+            let max = all().fold([i32::MIN; 2], |m, k| [m[0].max(k.x), m[1].max(k.z)]);
+            self.window = Some([min, max]);
+        }
+        // grains in the air keep the ground they were thrown from under them
+        let Some([min, max]) = self.window.filter(|_| host.moving() > 0) else {
             let none = HeldGround::new([0.0; 2], self.config.cell, [0, 0]);
             return host.set_border(none, &[]);
-        }
+        };
+        let side = self.config.ground.side();
+        let [low, high] = host.extent();
+        let tile = |v: f32| (f64::from(v) / side).floor() as i32;
+        let min = std::array::from_fn::<_, 2, _>(|a| {
+            (min[a].saturating_sub(self.apron))
+                .max(tile(low[a]))
+                .min(min[a])
+        });
+        let max = std::array::from_fn::<_, 2, _>(|a| {
+            (max[a].saturating_add(self.apron))
+                .min(tile(high[a]))
+                .max(max[a])
+        });
         let n = self.cells();
         let size = [
             (max[0] - min[0] + 1) as usize * n,
@@ -834,8 +1056,15 @@ impl Living {
         });
         let mut solid = HeldGround::new(origin, self.config.cell, size);
         let half = 0.5 * f64::from(self.config.cell);
-        for &key in all() {
-            let rim = self.rims.get(&key);
+        let every =
+            (min[1]..=max[1]).flat_map(|z| (min[0]..=max[0]).map(move |x| TileKey { z, x }));
+        for key in every {
+            let tops = match (self.rims.get(&key), self.store.get(key)) {
+                (Some(r), _) => Some(&r.tops[..]),
+                (None, Some(t)) => Some(t.tops()),
+                (None, None) => None,
+            };
+            let awake = self.awake.contains_key(&key);
             let corner = [
                 f64::from(key.x) * self.config.ground.side(),
                 f64::from(key.z) * self.config.ground.side(),
@@ -845,7 +1074,11 @@ impl Living {
                     let x = corner[0] + f64::from(self.config.cell) * i as f64 + half;
                     let z = corner[1] + f64::from(self.config.cell) * k as f64 + half;
                     let bottom = self.config.ground.bottom(x, z) as f32;
-                    let top = rim.map_or(bottom, |r| r.tops[k * n + i].max(bottom));
+                    let top = match tops {
+                        _ if awake => bottom,
+                        Some(t) => t[k * n + i].max(bottom),
+                        None => self.config.ground.surface.height(x, z) as f32,
+                    };
                     let a = (key.x - min[0]) as usize * n + i;
                     let b = (key.z - min[1]) as usize * n + k;
                     solid.tops[b * size[0] + a] = top;
@@ -920,18 +1153,27 @@ impl Living {
 
 impl Activity {
     /// Counts a grain at `local` in a tile of side `side`. One without a place
-    /// so far is `new`: it counts as moving but wakes no other tile.
-    pub fn count(&mut self, local: Vec3, side: f32, strip: f32, left: bool, new: bool) {
+    /// so far is `new`: it counts as moving but wakes no other tile. It wakes the
+    /// one beyond a side only where it `touches` the ground there.
+    pub fn count(
+        &mut self,
+        local: Vec3,
+        side: f32,
+        strip: f32,
+        left: bool,
+        new: bool,
+        touches: [bool; 4],
+    ) {
         self.grains += 1;
-        self.left |= left | new;
+        self.left += u32::from(left | new);
         let near = [
             local.x < strip,
             local.x > side - strip,
             local.z < strip,
             local.z > side - strip,
         ];
-        for (s, hit) in self.sides.iter_mut().zip(near) {
-            *s |= hit & left;
+        for (i, s) in self.sides.iter_mut().enumerate() {
+            *s |= near[i] & touches[i] & left;
         }
     }
 }
