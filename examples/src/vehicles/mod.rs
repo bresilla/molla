@@ -12,7 +12,6 @@ mod rover;
 pub mod rover_climb;
 pub mod rover_course;
 pub mod rover_tray;
-mod signs;
 pub mod six_turns;
 pub mod soft_field_ruts;
 pub mod suspension_course;
