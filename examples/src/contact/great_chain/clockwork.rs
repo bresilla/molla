@@ -39,6 +39,8 @@ pub struct Clockwork {
     pub wheel: Shaft,
     pub weight: Option<BodyHandle>,
     pub swing: Shaft,
+    /// Mass of the weight (kg).
+    mass: f64,
     place: Transform,
     parts: [Vec<Vec<Vec3>>; 2],
     /// Pull of the rope in the running step (N), and its largest value.
@@ -107,7 +109,19 @@ fn wheel_axis() -> Vec3 {
 }
 
 /// The clock with its pendulum's axis at `place`, along Z; without `weighted` its rope is bare.
+#[allow(dead_code)]
 pub fn add(world: &mut RigidWorld, place: Transform, weighted: bool) -> Result<Clockwork> {
+    let mass = if weighted { WEIGHT } else { 0.0 };
+    add_with(world, place, mass, worm_cam::RUB)
+}
+
+/// [`add`] with a weight of `mass`, none at zero, and the friction `rub` of the arm on the cam.
+pub fn add_with(
+    world: &mut RigidWorld,
+    place: Transform,
+    mass: f64,
+    rub: f64,
+) -> Result<Clockwork> {
     let lean = Quat::from_rotation_z(START);
     let pose = place.compose(&Transform::new(lean * Vec3::NEG_Y * LENGTH, lean));
     let anchor = rigid::body_of(world, pose, &pendulum_parts())?;
@@ -138,7 +152,7 @@ pub fn add(world: &mut RigidWorld, place: Transform, weighted: bool) -> Result<C
     );
     tip.memberships = CAM;
     tip.filter = CAM;
-    tip.friction = worm_cam::RUB;
+    tip.friction = rub;
     world.scene.insert_collider(tip)?;
 
     let pose = place.compose(&Transform::from_translation(wheel_axis()));
@@ -155,10 +169,10 @@ pub fn add(world: &mut RigidWorld, place: Transform, weighted: bool) -> Result<C
         -axis,
     )?;
 
-    let weight = if weighted {
+    let weight = if mass > 0.0 {
         let at = place.transform_point(WEIGHT_AT);
-        let inertia = rigid::box_inertia(WEIGHT, HALF_WEIGHT);
-        let body = rigid::body(world, Transform::new(at, place.rotation), WEIGHT, inertia)?;
+        let inertia = rigid::box_inertia(mass, HALF_WEIGHT);
+        let body = rigid::body(world, Transform::new(at, place.rotation), mass, inertia)?;
         rigid::joint(world, None, body, JointType::Prismatic, at, Vec3::NEG_Y)?;
         let shape = ColliderGeometry::Cuboid {
             half_extents: HALF_WEIGHT,
@@ -172,6 +186,7 @@ pub fn add(world: &mut RigidWorld, place: Transform, weighted: bool) -> Result<C
         anchor,
         wheel: Shaft::new(world, wheel, -axis)?,
         weight,
+        mass,
         swing: Shaft::new(world, anchor, axis)?,
         place,
         parts: [pallets, cogs],
@@ -189,6 +204,11 @@ impl Clockwork {
     /// Whether the arm has just dropped off the cam's edge; true again on later swings.
     pub fn off_the_cam(&self) -> bool {
         self.angle() < 0.95 * START
+    }
+
+    /// How far the tip of the arm is below its place on the cam (m).
+    pub fn dropped(&self) -> f64 {
+        ARM * (START - self.angle())
     }
 
     /// How far the weight has come down (m).
@@ -212,7 +232,7 @@ impl Clockwork {
             return Ok(());
         };
         let fall = -body_state(world, weight)?.linear_velocity.y;
-        let stretch = self.sunk(world) - DRUM * self.wheel.angle + WEIGHT * GRAVITY / ROPE[0];
+        let stretch = self.sunk(world) - DRUM * self.wheel.angle + self.mass * GRAVITY / ROPE[0];
         let rate = fall - DRUM * self.wheel.rate(world);
         self.pull = (ROPE[0] * stretch + ROPE[1] * rate).max(0.0);
         let turn = self.place.rotation * Vec3::NEG_Z * (self.pull * DRUM);

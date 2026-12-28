@@ -42,6 +42,7 @@ pub struct TableChain {
     pub block: BodyHandle,
     pub hook: BodyHandle,
     back: f64,
+    friction: f64,
     place: Transform,
     ends: Vec<f64>,
 }
@@ -103,13 +104,17 @@ fn hook(back: f64) -> [(Vec3, Vec3); 6] {
 }
 
 /// The hook about its hinge: its boxes, the rod along the hinge and the block on its bar.
-fn hook_parts(back: f64) -> Vec<Part> {
+fn hook_parts(back: f64, keeper: f64) -> Vec<Part> {
     let at = Transform::from_translation;
     let middle = Vec3::Z * (-0.5 * back);
     let rod = Transform::new(middle, Quat::from_rotation_x(FRAC_PI_2));
     let mut parts = vec![
         made(rod, Solid::Cylinder(ROD, 0.5 * back + 0.05), ALUMINIUM),
-        made(at(KEEPER.0), Solid::Box(Vec3::splat(KEEPER.1)), STEEL),
+        made(
+            at(KEEPER.0),
+            Solid::Box(Vec3::splat(KEEPER.1)),
+            keeper * STEEL,
+        ),
     ];
     for (middle, half) in hook(back) {
         parts.push(made(at(middle), Solid::Box(half), ALUMINIUM));
@@ -119,16 +124,18 @@ fn hook_parts(back: f64) -> Vec<Part> {
 
 /// The table with the top of its left edge at `place`, chain and hook on it, and the hook's pad
 /// `back` behind them.
+#[allow(dead_code)]
 pub fn add(world: &mut RigidWorld, place: Transform, back: f64) -> Result<TableChain> {
-    add_rubbing(world, place, back, FRICTION)
+    add_rubbing(world, place, back, FRICTION, 1.0)
 }
 
-/// [`add`] with a friction of the chain's own.
+/// [`add`] with a friction of the chain's own and `keeper` times the weight that shuts the hook.
 pub fn add_rubbing(
     world: &mut RigidWorld,
     place: Transform,
     back: f64,
     friction: f64,
+    keeper: f64,
 ) -> Result<TableChain> {
     let axis = place.rotation * Vec3::Z;
     let seat = |p: Vec3| place.transform_point(p);
@@ -205,7 +212,7 @@ pub fn add_rubbing(
     )?;
 
     let pose = Transform::new(seat(HINGE), place.rotation);
-    let hook_body = rigid::body_of(world, pose, &hook_parts(back))?;
+    let hook_body = rigid::body_of(world, pose, &hook_parts(back, keeper))?;
     for (at, half) in hook(back) {
         let pose = Transform::from_translation(at);
         let shape = ColliderGeometry::Cuboid { half_extents: half };
@@ -228,6 +235,7 @@ pub fn add_rubbing(
         block,
         hook: hook_body,
         back,
+        friction,
         place,
         ends,
     })
@@ -243,8 +251,34 @@ impl TableChain {
 
     /// Whether something presses the hook's pad down.
     pub fn pressed(&self, world: &RigidWorld) -> bool {
+        self.tilt(world) > 0.008
+    }
+
+    /// Angle by which the hook is open (rad).
+    pub fn tilt(&self, world: &RigidWorld) -> f64 {
         let pose = world.scene.body_pose(self.hook);
-        pose.is_ok_and(|p| (self.place.rotation.conjugate() * p.rotation).z.abs() > 0.004)
+        pose.map_or(f64::NAN, |p| {
+            -2.0 * (self.place.rotation.inverse() * p.rotation).z.asin()
+        })
+    }
+
+    /// Pull of what hangs over the edge, less what rubs off there, over what friction can hold
+    /// on the table.
+    pub fn overhang(&self, world: &RigidWorld) -> f64 {
+        let (mut hangs, mut lies) = (0.0, 0.0);
+        let parts = self.links.iter().map(|&link| (link, LINK));
+        for (body, mass) in parts.chain([(self.ball, BALL_MASS), (self.block, BLOCK_MASS)]) {
+            let Ok(pose) = world.scene.body_pose(body) else {
+                return f64::NAN;
+            };
+            let at = self.place.inverse().transform_point(pose.position);
+            if at.y < -EDGE {
+                hangs += mass;
+            } else if at.x > EDGE {
+                lies += mass;
+            }
+        }
+        hangs * (-self.friction * FRAC_PI_2).exp() / (self.friction * lies)
     }
 
     /// Whether the chain is on its way off the table.
@@ -297,7 +331,7 @@ impl TableChain {
             canvas.cuboid(hook_pose.compose(&rise), half, palette::LIME);
         }
         for (x, y, z) in [
-            (0.12, -thick, 0.0),
+            (0.22, -thick, 0.0),
             (0.7, -thick, 0.0),
             (HINGE.x, 0.0, -self.back - 0.045),
         ] {

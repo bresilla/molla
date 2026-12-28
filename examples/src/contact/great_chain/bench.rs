@@ -3,7 +3,8 @@
 
 use super::clockwork::{self, Clockwork};
 use super::table_chain::{self, TableChain};
-use super::worm_cam::{self, WormCam};
+use super::watch::Watch;
+use super::worm_cam::{self, Rub, WormCam};
 use crate::harness::prelude::*;
 use crate::joints::gears::{self, Shaft, drive, ease};
 use crate::render::draw::Camera;
@@ -39,7 +40,7 @@ const BACK: f64 = EDGE.z - clockwork::WEIGHT_AT.z;
 const ROOM: f64 = 0.06;
 /// The water wheel's shaft right of the cam, and its middle in front of the bevel gears.
 const REACH: f64 = 0.908;
-const SHAFT: f64 = 0.2;
+const SHAFT: f64 = 0.32;
 const SPEED: f64 = 3.0;
 const SOLVER_STEPS: usize = 4;
 const STEP: f64 = 1.0 / 300.0;
@@ -54,7 +55,18 @@ pub struct Case {
     pub speed: Option<f64>,
     /// Largest torque that drives the shaft (N m).
     pub effort: f64,
-    pub weighted: bool,
+    /// Mass of the clock's weight (kg); at zero there is none.
+    pub weight: f64,
+    pub rub: Rub,
+    /// Friction of chain and table, and how heavy the block that shuts the hook is.
+    pub table: f64,
+    pub keeper: f64,
+    /// Whether the switch's arm is locked once it is shut, as by a perfect latch.
+    pub latched: bool,
+    /// How far clock and table stand off their places (m).
+    pub off: [Vec3; 2],
+    /// Mass and inertia of the wheel on the shaft against the usual ones.
+    pub wheel: f64,
     /// Force at the ball that the switch resists with (N).
     pub switch: f64,
 }
@@ -63,7 +75,13 @@ impl Case {
     pub const WHOLE: Self = Self {
         speed: Some(SPEED),
         effort: f64::INFINITY,
-        weighted: true,
+        weight: clockwork::WEIGHT,
+        rub: Rub::USUAL,
+        table: table_chain::FRICTION,
+        keeper: 1.0,
+        latched: false,
+        off: [Vec3::ZERO; 2],
+        wheel: 1.0,
         switch: 3.33,
     };
 }
@@ -81,12 +99,14 @@ pub struct Rig {
     pub world: RigidWorld,
     case: Case,
     motor: JointHandle,
+    hinge: JointHandle,
     pub shaft: Shaft,
     pub cam: WormCam,
     pub clock: Clockwork,
     pub chain: TableChain,
     pub arm: Shaft,
     pub times: Times,
+    pub watch: Watch,
     shot: usize,
     pub time: f64,
     /// Largest torque of the bevel gears on the shaft until the cam lets go (N m), and their work (J).
@@ -110,13 +130,17 @@ impl Rig {
         world.solver.substeps = SOLVER_STEPS;
         rigid::ground(&mut world, 0.5)?;
         let [clock_at, cam_at] = places(EDGE);
+        let [clock_at, table_at] = [clock_at.position, EDGE];
+        let clock_at = Transform::from_translation(clock_at + case.off[0]);
+        let table_at = Transform::from_translation(table_at + case.off[1]);
         let axis = cam_at.position + worm_cam::crossing(REACH) + Vec3::Z * SHAFT;
         let (mass, inertia) = gears::disc(0.24, 0.06);
+        let (mass, inertia) = (case.wheel * mass, inertia * case.wheel);
         let wheel = rigid::body(&mut world, Transform::from_translation(axis), mass, inertia)?;
         let motor = rigid::joint(&mut world, None, wheel, JointType::Revolute, axis, Vec3::Z)?;
-        let cam = worm_cam::add(&mut world, wheel, cam_at, REACH, 1.0)?;
-        let clock = clockwork::add(&mut world, clock_at, case.weighted)?;
-        let chain = table_chain::add(&mut world, Transform::from_translation(EDGE), BACK)?;
+        let cam = worm_cam::add_rubbing(&mut world, wheel, cam_at, REACH, 1.0, case.rub)?;
+        let clock = clockwork::add_with(&mut world, clock_at, case.weight, case.rub.cam)?;
+        let chain = table_chain::add_rubbing(&mut world, table_at, BACK, case.table, case.keeper)?;
         let mass = 0.03;
         let at = HINGE + Vec3::X * ARM.x;
         let arm = rigid::body(
@@ -143,10 +167,12 @@ impl Rig {
             world,
             case,
             motor,
+            hinge,
             cam,
             clock,
             chain,
             times: Times::default(),
+            watch: Watch::default(),
             shot: 0,
             time: 0.0,
             torque: [0.0; 2],
@@ -188,11 +214,17 @@ impl Rig {
             self.shot += 1;
         }
         // The electric switch closes after 20 mm at the ball.
-        mark(
-            &mut self.times.switched,
-            self.arm.angle * -HINGE.x > 0.02,
-            self.time,
-        );
+        let closed = self.arm.angle * -HINGE.x > 0.02;
+        if closed && self.case.latched && self.times.switched.is_none() {
+            let shut = Some([-0.35, 0.02 / HINGE.x - 0.02]);
+            self.world
+                .scene
+                .set_joint_limits(self.hinge, JointAxis::AngX, shut)?;
+        }
+        mark(&mut self.times.switched, closed, self.time);
+        let parts = (&self.cam, &self.clock, &self.chain);
+        let switch = (self.arm.body, closed);
+        self.watch.follow(&self.world, self.time, parts, switch);
         if self.times.freed.is_none() {
             let body = self.shaft.body;
             let at = self.world.scene.body_pose(body)?.position;
@@ -212,7 +244,7 @@ impl Rig {
         let at = |b: BodyHandle| self.world.scene.body_pose(b).unwrap_or(Transform::IDENTITY);
         let wheel = at(self.shaft.body);
         let axle = |z: f64| wheel.transform_point(Vec3::Z * z);
-        canvas.cylinder(axle(-0.15), axle(0.12), 0.012, palette::IVORY);
+        canvas.cylinder(axle(-SHAFT), axle(0.12), 0.012, palette::IVORY);
         gears::band(canvas, wheel, [0.22, 0.24], [0.0, 0.1], palette::SKY);
         gears::spokes(
             canvas,
@@ -276,7 +308,8 @@ impl Scene for Bench {
 
     fn checks(&self) -> Vec<Check> {
         let t = self.0.times;
-        [t.freed, t.landed, t.unhooked, t.switched]
+        let faults = self.0.watch.faults().len() as f64;
+        let mut checks: Vec<Check> = [t.freed, t.landed, t.unhooked, t.switched]
             .iter()
             .zip([
                 "pendulum freed",
@@ -285,14 +318,18 @@ impl Scene for Bench {
                 "switch closed",
             ])
             .map(|(time, name)| Check::at_most(name, time.unwrap_or(f64::INFINITY), 16.0, "s"))
-            .collect()
+            .collect();
+        checks.push(Check::at_most("set off another way", faults, 0.0, ""));
+        checks
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::harness::touches::{Link, Touches};
     use crate::joints::gears::effort;
+    use molla_solvers::coupling::add_wrench;
 
     #[test]
     #[ignore = "probe"]
@@ -374,23 +411,267 @@ mod tests {
         }
     }
 
-    fn run(case: Case, seconds: f64) -> Rig {
-        let mut rig = Rig::new(case).unwrap();
-        for _ in 0..(seconds / STEP) as usize {
+    fn rubbing(worm: f64, bevels: f64) -> Case {
+        let rub = Rub {
+            worm,
+            bevels,
+            ..Rub::USUAL
+        };
+        Case { rub, ..Case::WHOLE }
+    }
+
+    /// Lets a constant torque drive the shaft until the pendulum is free, or the shaft rests.
+    fn push(case: Case, effort: f64) -> Rig {
+        let mut rig = Rig::new(Case { effort, ..case }).unwrap();
+        let (mut mark, mut since) = (0.0, 0.0);
+        while rig.times.freed.is_none() && rig.time < 12.0 {
             rig.step().unwrap();
-            if rig.times.switched.is_some() {
+            if rig.shaft.angle > mark + 0.01 {
+                (mark, since) = (rig.shaft.angle, rig.time);
+            } else if rig.time > since + 1.0 {
                 break;
             }
         }
         rig
     }
 
-    /// The switch gives way at 1.02 N; here it holds against one and a half times that.
+    #[test]
+    #[ignore = "probe"]
+    fn probe_worm_friction() {
+        for (worm, bevels, wheel, efforts) in [
+            (0.05, 0.0, 1.0, [0.02, 0.03, 0.04]),
+            (0.1, 0.0, 1.0, [0.03, 0.04, 0.05]),
+            (0.15, 0.0, 1.0, [0.045, 0.05, 0.055]),
+            (0.2, 0.0, 1.0, [0.05, 0.06, 0.07]),
+            (0.34, 0.0, 1.0, [0.08, 0.1, 0.12]),
+            (0.15, 0.1, 1.0, [0.05, 0.055, 0.06]),
+            (0.15, 0.2, 1.0, [0.05, 0.055, 0.06]),
+            (0.15, 0.0, 0.1, [0.05, 0.07, 0.09]),
+            (0.34, 0.0, 0.1, [0.1, 0.13, 0.16]),
+        ] {
+            for effort in efforts {
+                let case = Case {
+                    wheel,
+                    ..rubbing(worm, bevels)
+                };
+                let rig = push(case, effort);
+                println!(
+                    "worm {worm} bevels {bevels} wheel {wheel} effort {effort}: freed {:?} shaft {:.2} rad",
+                    rig.times.freed, rig.shaft.angle
+                );
+                if rig.times.freed.is_some() {
+                    break;
+                }
+            }
+        }
+        for worm in [0.05, 0.1] {
+            let case = Case {
+                speed: None,
+                ..rubbing(worm, 0.0)
+            };
+            let rig = run(case, 3.0);
+            println!(
+                "worm {worm} left alone: shaft {:.4} rad pendulum {:.2} deg",
+                rig.shaft.angle,
+                rig.clock.angle().to_degrees()
+            );
+        }
+    }
+
+    fn tell(rig: &Rig) {
+        for (time, what, on, [cam, hook, chain, ball, arm]) in &rig.watch.story {
+            println!(
+                "  {time:7.4} {what} {on}: cam {cam:.4} rad hook {hook:.3} rad chain {:.1} mm ball {ball:.4} m arm {arm:.4} m",
+                1000.0 * chain
+            );
+        }
+        println!("  ball before the switch {:?}", rig.watch.impact);
+        for (name, push) in ["ball down", "ball up", "links down", "links up"]
+            .iter()
+            .zip(rig.watch.pushes)
+        {
+            println!("  largest push, {name}: {push:.3?}");
+        }
+        println!(
+            "  lowest ball {:.4?} m, overhang {:.2?}, block has run {:.0} mm, notes {:?}",
+            rig.watch.lowest,
+            rig.watch.overhang,
+            1000.0 * rig.chain.run(&rig.world),
+            rig.watch.notes
+        );
+    }
+
+    /// The machine seen by the recorder that all stages share.
+    #[test]
+    #[ignore = "probe"]
+    fn probe_touches() {
+        let mut rig = Rig::new(Case::WHOLE).unwrap();
+        let mut seen = Touches::default();
+        let names = [
+            (rig.shaft.body, "water wheel"),
+            (rig.cam.worm, "worm"),
+            (rig.cam.wheel, "cam"),
+            (rig.clock.anchor, "pendulum"),
+            (rig.clock.wheel.body, "escape wheel"),
+            (rig.clock.weight.unwrap(), "clock weight"),
+            (rig.chain.hook, "hook"),
+            (rig.chain.block, "chain"),
+            (rig.chain.ball, "chain ball"),
+            (rig.arm.body, "switch"),
+        ];
+        for (body, name) in names {
+            seen.name(body, name);
+        }
+        for &link in &rig.chain.links {
+            seen.name(link, "chain");
+        }
+        while rig.time < 9.6 {
+            rig.step().unwrap();
+            let edge = rig.cam.turned(&rig.world) > 0.9 * worm_cam::TURN;
+            seen.state("cam at its edge", edge, rig.time);
+            seen.watch(&rig.world, rig.time).unwrap();
+        }
+        let list = [
+            Link::after("water wheel", "worm"),
+            Link::turns("cam at its edge", true),
+            Link::after("cam at its edge", "pendulum"),
+            Link::after("pendulum", "clock weight"),
+            Link::hits("clock weight", "hook"),
+            Link::after("hook", "chain"),
+            Link::after("chain", "chain ball"),
+            Link::hits("chain ball", "switch"),
+        ];
+        println!(
+            "faults {:#?}\nties {:?}",
+            seen.faults(&list),
+            seen.ties(&list)
+        );
+        println!("{}", seen.story());
+    }
+
+    #[test]
+    #[ignore = "probe"]
+    fn probe_story() {
+        let usual = Case {
+            switch: 1.53,
+            ..Case::WHOLE
+        };
+        for (latched, k) in [(false, 1.0), (true, 1.0), (true, 0.8), (true, 1.25)] {
+            let table = k * usual.table;
+            let case = Case {
+                latched,
+                table,
+                ..usual
+            };
+            let rig = run(case, 14.0);
+            println!(
+                "latched {latched}, friction x {k}: {:?}",
+                rig.watch.faults()
+            );
+            tell(&rig);
+        }
+    }
+
+    #[test]
+    #[ignore = "probe"]
+    fn probe_values() {
+        let usual = Case::WHOLE;
+        for k in [0.8, 1.25] {
+            let rub = Rub {
+                cam: k * worm_cam::RUB,
+                ..Rub::USUAL
+            };
+            let (table, weight) = (k * usual.table, k * usual.weight);
+            for (name, case) in [
+                ("arm on cam", Case { rub, ..usual }),
+                ("hook", Case { keeper: k, ..usual }),
+                ("table", Case { table, ..usual }),
+                ("weight", Case { weight, ..usual }),
+            ] {
+                let rig = run(case, 14.0);
+                println!(
+                    "{name} x {k}: {:?} ticks {:.1} swing {:.2} deg faults {:?} at {:.2?}",
+                    rig.times,
+                    rig.clock.ticks(),
+                    rig.swing.to_degrees(),
+                    rig.watch.faults(),
+                    rig.watch.ticks
+                );
+                tell(&rig);
+            }
+        }
+    }
+
+    /// Each stage with its trigger a little off, one way and the other.
+    #[test]
+    #[ignore = "long: six whole runs"]
+    fn a_trigger_a_little_off_still_works() {
+        let usual = Case {
+            latched: true,
+            switch: 1.53,
+            ..Case::WHOLE
+        };
+        let mut wrong = Vec::new();
+        for side in [1.0, -1.0] {
+            let aside = Vec3::new(side, side, 0.0) * 1.0e-3;
+            let speed = Some((1.0 + 0.1 * side) * SPEED);
+            let clock = [aside, Vec3::ZERO];
+            let table = [Vec3::ZERO, aside];
+            for (name, case) in [
+                ("15, speed", Case { speed, ..usual }),
+                (
+                    "16, clock",
+                    Case {
+                        off: clock,
+                        effort: 0.11,
+                        ..usual
+                    },
+                ),
+                (
+                    "17, table",
+                    Case {
+                        off: table,
+                        ..usual
+                    },
+                ),
+            ] {
+                let rig = run(case, 16.0);
+                let faults = rig.watch.faults();
+                println!(
+                    "stage {name} {side:+}: {:?} ticks at {:.2?} swing {:.2} deg {faults:?}",
+                    rig.times,
+                    rig.watch.ticks,
+                    rig.swing.to_degrees()
+                );
+                tell(&rig);
+                if !faults.is_empty() {
+                    wrong.push(name);
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    fn run(case: Case, seconds: f64) -> Rig {
+        let mut rig = Rig::new(case).unwrap();
+        for _ in 0..(seconds / STEP) as usize {
+            rig.step().unwrap();
+            if rig.times.switched.is_some_and(|t| rig.time > t + 2.5) {
+                break;
+            }
+        }
+        rig
+    }
+
+    /// The arm holds against one and a half times the 1.02 N at which the first switch gave way,
+    /// and locks once it is shut. It stands in for the switch with a catch: that the chain leaves
+    /// that one shut is for the joined run to show.
     #[test]
     fn each_stage_sets_off_the_next() {
         let rig = run(
             Case {
                 switch: 1.53,
+                latched: true,
                 ..Case::WHOLE
             },
             14.0,
@@ -399,6 +680,75 @@ mod tests {
         let order = [t.freed, t.landed, t.unhooked, t.switched].map(|t| t.unwrap_or(f64::NAN));
         assert!(order.is_sorted(), "{t:?}");
         assert!(rig.swing >= 1.5 * clockwork::least_swing(), "{}", rig.swing);
+        let faults = rig.watch.faults();
+        assert!(faults.is_empty(), "{faults:?} at {:?}", rig.watch.ticks);
+    }
+
+    /// The arm drops, the machine is put back to before, and the arm drops again, with the clock
+    /// in its place and a little above it.
+    #[test]
+    fn an_arm_that_drops_twice_is_noticed() {
+        for up in [0.0, 1.0e-3] {
+            let case = Case {
+                off: [Vec3::new(up, up, 0.0), Vec3::ZERO],
+                ..Case::WHOLE
+            };
+            let mut rig = Rig::new(case).unwrap();
+            let run_to = |rig: &mut Rig, time: f64| {
+                while rig.time < time {
+                    rig.step().unwrap();
+                }
+            };
+            run_to(&mut rig, 1.8);
+            let bodies = rig.world.save().unwrap();
+            let clock = rig.clock.save().unwrap();
+            run_to(&mut rig, 2.7);
+            let arm = |rig: &Rig| {
+                let faults = rig.watch.faults();
+                faults.into_iter().find(|f| f.starts_with("arm"))
+            };
+            assert_eq!(arm(&rig), None, "{up}");
+            rig.world.restore(&bodies).unwrap();
+            rig.clock.restore(&clock).unwrap();
+            run_to(&mut rig, 3.6);
+            let told = arm(&rig);
+            assert_eq!(told.as_deref(), Some("arm left the cam 2 times"), "{up}");
+        }
+    }
+
+    #[test]
+    fn a_clock_set_too_high_is_noticed() {
+        let case = Case {
+            off: [Vec3::Y * 3.0e-3, Vec3::ZERO],
+            ..Case::WHOLE
+        };
+        let mut rig = Rig::new(case).unwrap();
+        while rig.time < 0.6 {
+            rig.step().unwrap();
+        }
+        let faults = rig.watch.faults().join(", ");
+        assert!(
+            faults.contains("did not lie still in its place"),
+            "{faults}"
+        );
+    }
+
+    #[test]
+    fn a_hook_opened_by_hand_is_noticed() {
+        let case = Case {
+            speed: None,
+            weight: 0.0,
+            ..Case::WHOLE
+        };
+        let mut rig = Rig::new(case).unwrap();
+        let hook = rig.chain.hook;
+        add_wrench(&mut rig.world, hook, Vec3::ZERO, Vec3::NEG_Z).unwrap();
+        while rig.times.unhooked.is_none() && rig.time < 2.0 {
+            rig.step().unwrap();
+        }
+        assert!(rig.times.unhooked.is_some());
+        let faults = rig.watch.faults().join(", ");
+        assert!(faults.contains("without the weight"), "{faults}");
     }
 
     /// Pose and speed of every moving part.
@@ -460,7 +810,7 @@ mod tests {
     fn the_chain_stays_on_the_table_without_the_clocks_weight() {
         let rig = run(
             Case {
-                weighted: false,
+                weight: 0.0,
                 ..Case::WHOLE
             },
             9.0,
@@ -482,6 +832,7 @@ mod tests {
             Transform::from_translation(EDGE),
             BACK,
             friction,
+            1.0,
         )
         .unwrap();
         let half = clockwork::HALF_WEIGHT;

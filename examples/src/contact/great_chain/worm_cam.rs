@@ -4,7 +4,7 @@
 use super::made;
 use crate::harness::prelude::*;
 use crate::harness::rigid::{Part, Solid};
-use crate::joints::gears::{self, Bevel, band, prism, rough_teeth, spokes, teeth};
+use crate::joints::gears::{self, Bevel, band, prism, rough_teeth, spokes};
 use crate::joints::worm_hoist::{CUT, FRICTION, HALF_LENGTH, Hoist, WHEEL, WORM, thread_piece};
 use molla_sim::runtime::ColliderDesc;
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -34,6 +34,23 @@ pub const RIM: f64 = 0.215;
 pub const FRONT: f64 = 0.05;
 const THIN: f64 = 0.006;
 pub const RUB: f64 = 0.1;
+
+/// Friction between the bevel gears, between worm and wheel, and between cam and arm.
+#[derive(Clone, Copy)]
+pub struct Rub {
+    pub bevels: f64,
+    pub worm: f64,
+    pub cam: f64,
+}
+
+impl Rub {
+    pub const USUAL: Self = Self {
+        bevels: 0.0,
+        worm: FRICTION,
+        cam: RUB,
+    };
+}
+
 /// Angle the cam turns until its edge is under the arm, and the angle its rim spans (rad).
 pub const TURN: f64 = 0.15;
 const SPAN: f64 = 150.0 * PI / 180.0;
@@ -96,6 +113,7 @@ fn wheel_parts() -> Vec<Part> {
 
 /// Worm, wheel and cam with the cam's axis at `place`. The body `shaft` turns about Z through
 /// [`crossing`] at `reach`; `spin` is 1 if it turns counter-clockwise and -1 if clockwise.
+#[allow(dead_code)]
 pub fn add(
     world: &mut RigidWorld,
     shaft: BodyHandle,
@@ -103,13 +121,25 @@ pub fn add(
     reach: f64,
     spin: f64,
 ) -> Result<WormCam> {
+    add_rubbing(world, shaft, place, reach, spin, Rub::USUAL)
+}
+
+/// [`add`] with frictions of its own.
+pub fn add_rubbing(
+    world: &mut RigidWorld,
+    shaft: BodyHandle,
+    place: Transform,
+    reach: f64,
+    spin: f64,
+    rub: Rub,
+) -> Result<WormCam> {
     let form = bevel();
     let meet = crossing(reach);
     let first = Transform::new(meet, gears::along(Vec3::Z * spin));
     let on_shaft = world.scene.body_pose(shaft)?.inverse().compose(&place);
     let phase = gears::phase(TEETH, Vec3::Z * spin, Vec3::NEG_X, false);
     let driver = form.prisms(phase, on_shaft.compose(&first));
-    teeth(world, shaft, &driver, BEVELS)?;
+    rough_teeth(world, shaft, &driver, BEVELS, rub.bevels)?;
 
     let middle = Vec3::NEG_Y * DROP;
     let lying = Transform::new(middle, gears::along(Vec3::X));
@@ -121,21 +151,21 @@ pub fn add(
         inertia + Vec3::splat(5.0e-4),
     )?;
     let thread = DRIVE.thread();
-    rough_teeth(world, worm, &thread, MESH, FRICTION)?;
+    rough_teeth(world, worm, &thread, MESH, rub.worm)?;
     let phase = gears::phase(TEETH, Vec3::NEG_X, Vec3::Z * spin, true);
     let second = Transform::new(meet, gears::along(Vec3::NEG_X));
     let driven = form.prisms(phase, lying.inverse().compose(&second));
-    teeth(world, worm, &driven, BEVELS)?;
+    rough_teeth(world, worm, &driven, BEVELS, rub.bevels)?;
 
     let wheel = rigid::body_of(world, place, &wheel_parts())?;
     let cogs = DRIVE.wheel_teeth();
-    rough_teeth(world, wheel, &cogs, MESH, FRICTION)?;
+    rough_teeth(world, wheel, &cogs, MESH, rub.worm)?;
     let cam = cam();
     let mut desc = ColliderDesc::new(ColliderGeometry::ConvexParts(vec![cam.clone()]));
     desc.parent = Some(wheel);
     desc.memberships = CAM;
     desc.filter = CAM;
-    desc.friction = RUB;
+    desc.friction = rub.cam;
     world.scene.insert_collider(desc)?;
 
     for (body, at, axis) in [(worm, middle, Vec3::X), (wheel, Vec3::ZERO, Vec3::NEG_Z)] {
@@ -154,6 +184,14 @@ pub fn add(
 }
 
 impl WormCam {
+    /// Angle the cam has turned (rad).
+    pub fn turned(&self, world: &RigidWorld) -> f64 {
+        let pose = world.scene.body_pose(self.wheel);
+        pose.map_or(f64::NAN, |p| {
+            -2.0 * (self.place.rotation.inverse() * p.rotation).z.asin()
+        })
+    }
+
     pub fn draw(&self, world: &RigidWorld, canvas: &mut Canvas) {
         let at = |body: BodyHandle| world.scene.body_pose(body).unwrap_or(Transform::IDENTITY);
         let (shaft, worm, wheel) = (at(self.shaft), at(self.worm), at(self.wheel));

@@ -3,6 +3,7 @@
 pub mod bench;
 pub mod clockwork;
 pub mod table_chain;
+pub mod watch;
 pub mod worm_cam;
 
 use crate::harness::prelude::*;
