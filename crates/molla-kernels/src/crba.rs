@@ -346,17 +346,18 @@ impl MassMatrixKernel {
                 buffer_entry(11, model.joint_reversed.device_buffer())?,
                 buffer_entry(12, model.joint_motion_flags.device_buffer())?,
                 buffer_entry(13, model.body_flags.device_buffer())?,
-                buffer_entry(14, model.joint_limit_lower.device_buffer())?,
-                buffer_entry(15, model.joint_limit_upper.device_buffer())?,
-                wgpu::BindGroupEntry {
-                    binding: 16,
-                    resource: model
-                        .joint_armature
-                        .device_buffer()
-                        .filter(|_| model.joint_dof_total > 0)
-                        .unwrap_or(&self.dummy_buf)
-                        .as_entire_binding(),
-                },
+                buffer_entry(
+                    14,
+                    Some(model.joint_limit_lower.device_buffer_or(&self.dummy_buf)?),
+                )?,
+                buffer_entry(
+                    15,
+                    Some(model.joint_limit_upper.device_buffer_or(&self.dummy_buf)?),
+                )?,
+                buffer_entry(
+                    16,
+                    Some(model.joint_armature.device_buffer_or(&self.dummy_buf)?),
+                )?,
             ],
         });
 

@@ -478,4 +478,6 @@ fn an_empty_world_draws_the_background_and_a_stale_world_is_refused() {
     model.upload_to_device(device, queue).unwrap();
     let (_, _, shapes) = images(&model, &state, None).unwrap();
     assert!(shapes.contains(&0) && shapes.contains(&u32::MAX));
+    model.shape_color.host_mut().unwrap()[0] = Vec3::X;
+    assert!(images(&model, &state, None).is_err());
 }

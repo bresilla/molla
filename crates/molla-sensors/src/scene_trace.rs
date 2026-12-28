@@ -25,11 +25,7 @@ pub(crate) struct SceneTrace {
 
 /// Sensor masks per shape id. No mask is read in a scene without shapes, so any buffer serves there.
 fn masks(scene: &SensorScene) -> Result<&wgpu::Buffer> {
-    if scene.shape_id_count() == 0 {
-        Ok(&scene.geometry.shapes)
-    } else {
-        scene.masks().device_buffer_current()
-    }
+    scene.masks().device_buffer_or(&scene.geometry.shapes)
 }
 
 impl SceneTrace {
