@@ -492,12 +492,17 @@ impl Field {
                 self.settle.look(&self.soil, self.time, 2.0, edge);
             }
         }
-        if self.looks.is_multiple_of(15) && std::env::var_os("STRETCH").is_some() {
+        if std::env::var_os("STRETCH").is_some() {
             let tool = self.world.scene.body_pose(self.tool.body)?;
             let edge = tool.transform_point(self.tool.foot).x + self.tool.last;
             let x = [self.watched.start, self.watched.end];
-            if (0.0..10.0).contains(&(edge - x[1])) {
-                super::record::record(&self.soil, self.time, edge, x)?;
+            if self.looks.is_multiple_of(15) && (0.0..10.0).contains(&(edge - x[1])) {
+                super::record::record(&self.soil, self.time, edge, x, "")?;
+            }
+            // From before the tool until 0.6 s after it, picture by picture, on a short piece.
+            let short = [x[1] - 0.3, x[1]];
+            if (-0.45..0.65).contains(&(edge - x[1] + 0.15)) {
+                super::record::record(&self.soil, self.time, edge, short, ".early")?;
             }
         }
         let sunk = self.sunk()?;

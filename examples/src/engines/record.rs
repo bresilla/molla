@@ -8,10 +8,12 @@ use std::io::Write;
 /// file begins with one line of text; each picture has time, edge and the ends of the stretch as
 /// f32 and the number of grains as u32, then for each grain eleven words of 4 bytes. The grains reach
 /// 0.1 m beyond both ends, so that a density can be counted up to them.
-pub fn record(soil: &Strip, time: f64, edge: f64, x: [f64; 2]) -> Result<()> {
-    let Some(path) = std::env::var_os("STRETCH").filter(|p| p.len() > 1) else {
+/// `end` is put behind the name of the file.
+pub fn record(soil: &Strip, time: f64, edge: f64, x: [f64; 2], end: &str) -> Result<()> {
+    let Some(mut path) = std::env::var_os("STRETCH").filter(|p| p.len() > 1) else {
         return Ok(());
     };
+    path.push(end);
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -21,8 +23,12 @@ pub fn record(soil: &Strip, time: f64, edge: f64, x: [f64; 2]) -> Result<()> {
         let cell = soil.world().config().cell_size;
         writeln!(
             file,
-            "id u32, start x y z f32 (NaN: not followed), now x y z f32, ln of the volume opened and not closed f32, plastic f32, share of the cohesion left f32, variation u32; cell {cell} m, cohesion {} Pa, tension {} Pa, tear_strain {:?}, tear_pressure {:?} Pa",
-            m.cohesion, m.tensile_strength, m.tear_strain, m.tear_pressure
+            "id u32, start x y z f32 (NaN: not followed), now x y z f32, ln of the volume opened and not closed f32, plastic f32, share of the cohesion left f32, variation u32; cell {cell} m, spacing {} m, cohesion {} Pa, tension {} Pa, tear_strain {:?}, tear_pressure {:?} Pa",
+            soil.world().config().particle_spacing(),
+            m.cohesion,
+            m.tensile_strength,
+            m.tear_strain,
+            m.tear_pressure
         )?;
     }
     let grains = soil.stretch([x[0] - 0.1, x[1] + 0.1])?;
