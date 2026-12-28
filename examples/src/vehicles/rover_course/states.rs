@@ -38,7 +38,8 @@ impl Drive {
         let pilot = &mut self.pilot;
         out.extend([&mut pilot.clock, &mut pilot.lag, &mut pilot.most_lag]);
         out.extend([&mut self.time, &mut self.off_line, &mut self.off_spot]);
-        out.extend([&mut self.gap, &mut self.tipped]);
+        out.extend([&mut self.gap, &mut self.tipped, &mut self.share]);
+        out.extend(&mut self.edge);
         out.extend([&mut self.ledger.contact, &mut self.ledger.hinge]);
         out.extend(&mut self.ledger.slip);
         for tally in &mut self.tallies {

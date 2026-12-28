@@ -418,6 +418,9 @@ impl Scene for Climb {
         canvas.side = Some(0.28);
         canvas.panel(self.panel());
         canvas.text("same weight, same motor, rear wheels driven");
+        canvas.text(format!(
+            "limited slip: clutches preloaded with {PRELOAD:.0} N m"
+        ));
         // The view stays with the open differential, the others climb on into the distance.
         let (world, open) = &self.carts[0];
         let at = open.pose(world).position;

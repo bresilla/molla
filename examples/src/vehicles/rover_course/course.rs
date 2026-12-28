@@ -341,6 +341,11 @@ impl Course {
             for &(centre, half, colour) in &self.decks {
                 canvas.cuboid(Transform::from_translation(centre), half, colour);
             }
+            // Under the bed, so that it throws one shadow with its rocks.
+            let [[x0, x1], [z0, z1]] = BED;
+            let half = Vec3::new(x1 - x0, DECK - 0.01, z1 - z0) * 0.5;
+            let centre = Vec3::new(x0, 0.0, z0) + half;
+            canvas.cuboid(Transform::from_translation(centre), half, outdoor::TILE);
         });
         for rock in &self.rocks {
             let pose = match rock.loose {

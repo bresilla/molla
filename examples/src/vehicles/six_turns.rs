@@ -609,6 +609,12 @@ impl Scene for Race {
         canvas.side = Some(0.3);
         canvas.panel(self.panel());
         canvas.text("same weight, same wheels, same speed: 0.5 m/s");
+        if self.time > SPEC.seconds - 2.0 {
+            let [skid, hinge] = [3, 4].map(|k| self.carts[k].1.work);
+            canvas.text(format!(
+                "the same way: fixed wheels {skid:.0} J, bent in the middle {hinge:.0} J"
+            ));
+        }
         canvas.focus = Some(Vec3::new(1.5, 0.0, 0.45));
     }
 

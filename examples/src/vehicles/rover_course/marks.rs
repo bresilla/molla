@@ -78,6 +78,14 @@ pub const PARTS: [Part; 7] = [
     Part::Plank,
 ];
 
+/// The rover with its rear wheels at the foot of the last step up, by hand.
+pub struct LastStep {
+    /// Friction it needs, and with that its pitch (rad) and the share of the load in front.
+    pub grip: f64,
+    pub pitch: f64,
+    pub share: f64,
+}
+
 /// Friction that the rover needs to lift its rear wheels over the last `step` (m), its front wheels
 /// already on the top. All wheels push with all their grip, slowly.
 ///
@@ -86,10 +94,10 @@ pub const PARTS: [Part; 7] = [
 /// the front wheels and `R = weight - F` on the rear ones, the edge pushes with `N` toward the hub
 /// and `mu N` along the tread: `N (cos a + mu sin a) = R` and `mu F >= N (sin a - mu cos a)`.
 /// The centre of mass lies `ahead` of the middle and `height` above the ground.
-pub fn grip_needed(step: f64, ahead: f64, height: f64, weight: f64, rate: f64) -> f64 {
+pub fn last_step(step: f64, ahead: f64, height: f64, weight: f64, rate: f64) -> LastStep {
     let (radius, base) = (LAYOUT.radius, 2.0 * LAYOUT.reach);
     let (sin, cos) = (1.0 - step / radius).acos().sin_cos();
-    let climbs = |mu: f64| {
+    let stand = |mu: f64| {
         let mut pitch = (step / base).atan();
         let mut front = 0.0;
         for _ in 0..60 {
@@ -105,6 +113,10 @@ pub fn grip_needed(step: f64, ahead: f64, height: f64, weight: f64, rate: f64) -
             let give = drop.min(TRAVEL[0]) + squat.min(TRAVEL[1]);
             pitch = 0.5 * (pitch + (step / base).atan() + give / base);
         }
+        [pitch, front]
+    };
+    let climbs = |mu: f64| {
+        let front = stand(mu)[1];
         mu * front * (cos + mu * sin) >= (weight - front) * (sin - mu * cos)
     };
     let (mut low, mut high) = (0.0, 3.0);
@@ -116,7 +128,12 @@ pub fn grip_needed(step: f64, ahead: f64, height: f64, weight: f64, rate: f64) -
             low = middle
         }
     }
-    high
+    let [pitch, front] = stand(high);
+    LastStep {
+        grip: high,
+        pitch,
+        share: front / weight,
+    }
 }
 
 pub fn speed_check(name: &str, tally: &Tally, wanted: f64) -> Check {
@@ -130,7 +147,7 @@ mod tests {
 
     #[test]
     fn climbing_by_hand() {
-        let grip = |ahead, rate| grip_needed(0.14, ahead, 0.29, 647.0, rate);
+        let grip = |ahead, rate| last_step(0.14, ahead, 0.29, 647.0, rate).grip;
         // Weight in the middle: just enough on stiff wheels at friction 1, too little on springs.
         assert!((grip(0.0, 1e9) - 1.00).abs() < 0.01, "{}", grip(0.0, 1e9));
         assert!(

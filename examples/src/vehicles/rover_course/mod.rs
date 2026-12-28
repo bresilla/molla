@@ -14,7 +14,7 @@ use crate::harness::steering::{Pilot, ease};
 use crate::render::draw::Camera;
 use course::{Course, DECK, RISER};
 use ledger::Ledger;
-use marks::{PARTS, Tally, grip_needed, speed_check};
+use marks::{PARTS, Tally, last_step, speed_check};
 use states::States;
 use way::{Part, SPEED, STAIR_SPEED, Way};
 
@@ -62,6 +62,10 @@ struct Drive {
     gap: f64,
     /// Where the centre of mass was when the see-saw began to tip, past its hinge (m). NaN before.
     tipped: f64,
+    /// Share of the load on the front wheels, smoothed, and with the pitch (rad) at the moment the rear
+    /// wheels lift off the tread before the last edge up. NaN before.
+    share: f64,
+    edge: [f64; 2],
     board_rest: f64,
     states: States,
 }
@@ -119,6 +123,8 @@ impl Drive {
             off_spot: 0.0,
             gap: 0.0,
             tipped: f64::NAN,
+            share: 0.5,
+            edge: [f64::NAN; 2],
             board_rest,
             states: States::from_env()?,
         })
@@ -180,6 +186,27 @@ impl Drive {
                 let off = (pose.position.x - x).hypot(pose.position.z - z);
                 self.off_spot = self.off_spot.max(off);
             }
+            Part::Up if self.edge[0].is_nan() => {
+                let mut loads = [0.0; 2];
+                for pair in self.world.contact_pairs() {
+                    let wheel = (0..4).find(|k| pair.bodies.contains(&Some(self.rover.wheel(*k))));
+                    let up = pair
+                        .points
+                        .iter()
+                        .map(|p| p.force_on_b.y.abs() * p.sample_dt);
+                    if let Some(k) = wheel {
+                        loads[k / 2] += up.sum::<f64>();
+                    }
+                }
+                let share = loads[0] / (loads[0] + loads[1]).max(1e-9);
+                self.share += (share - self.share) * h / 0.05;
+                let hub = self.world.scene.body_pose(self.rover.wheel(2))?.position;
+                let near = way::STEPS_UP + 3.0 * way::TREAD - LAYOUT.radius;
+                let tread = DECK - RISER + LAYOUT.radius;
+                if self.way.corner[1] - hub.z > near && hub.y > tread + 0.005 {
+                    self.edge = [self.lean()[1], self.share];
+                }
+            }
             Part::Plank if self.tipped.is_nan() => {
                 let turned = self.course.board_tilt(&self.world) - self.board_rest;
                 if turned.abs() > 0.01 {
@@ -193,7 +220,7 @@ impl Drive {
     }
 
     /// Yaw, pitch, distance and height of the aim at the times of the plan.
-    fn views(&self) -> [(f64, [f64; 4]); 12] {
+    fn views(&self) -> [(f64, [f64; 4]); 13] {
         let at = |part| self.way.begin(part);
         let front = |degrees: f64| degrees.to_radians();
         [
@@ -205,9 +232,10 @@ impl Drive {
             (at(Part::Spin) + 5.0, [front(146.0), 0.28, 2.3, -0.06]),
             (at(Part::Logs) + 1.2, [front(152.0), 0.12, 1.60, -0.06]),
             (at(Part::Down) - 0.8, [front(150.0), 0.12, 1.60, -0.06]),
-            (at(Part::Down) + 2.0, [front(122.0), 0.16, 3.0, -0.05]),
-            (at(Part::Up) - 0.5, [front(118.0), 0.16, 3.0, -0.05]),
-            (at(Part::Plank) + 1.0, [front(125.0), 0.16, 2.9, -0.05]),
+            (at(Part::Down) + 2.0, [front(120.0), 0.20, 2.3, -0.05]),
+            (at(Part::Up) - 0.5, [front(112.0), 0.20, 1.95, -0.05]),
+            (at(Part::Plank) - 0.4, [front(108.0), 0.20, 1.95, -0.05]),
+            (at(Part::Plank) + 1.8, [front(125.0), 0.16, 2.9, -0.05]),
             (self.way.plan.seconds(), [front(140.0), 0.20, 2.6, -0.02]),
         ]
     }
@@ -312,7 +340,8 @@ impl Scene for Drive {
         let stray = self.ledger.stray(&self.world, &self.moving, &self.rover);
         let pose = self.rover.pose(&self.world);
         let ahead = (centre - pose.position).dot(pose.rotation * Vec3::X);
-        let grip = grip_needed(RISER, ahead, centre.y - DECK, mass * 9.81, WHEEL_RATE);
+        let last = last_step(RISER, ahead, centre.y - DECK, mass * 9.81, WHEEL_RATE);
+        let [pitch, share] = self.edge;
         let past = self.tipped - self.course.tipping_point(mass);
         vec![
             speed_check("logs", logs, SPEED),
@@ -335,7 +364,21 @@ impl Scene for Drive {
             Check::at_most("flat: sliding per way", 100.0 * swing.slip(), 5.0, "%"),
             Check::at_most("rocks: sliding per way", 100.0 * rocks.slip(), 30.0, "%"),
             Check::at_most("logs: sliding per way", 100.0 * logs.slip(), 30.0, "%"),
-            Check::at_most("steps: grip needed, by hand", grip, FRICTION, ""),
+            Check::at_most("steps: grip needed, by hand", last.grip, FRICTION, ""),
+            Check::within(
+                "last step: nose up off the hand value",
+                (pitch - last.pitch).to_degrees(),
+                1.5,
+                "deg",
+            ),
+            Check::within(
+                "last step: front load off the hand value",
+                share - last.share,
+                0.03,
+                "",
+            ),
+            Check::note("last step: nose up", pitch.to_degrees(), "deg"),
+            Check::note("last step: share of the load in front", share, ""),
             Check::at_least("way along the second leg", gone, way::FINISH - 0.1, "m"),
             Check::within("see-saw: tips off the hand value", 1e3 * past, 50.0, "mm"),
             Check::within(
