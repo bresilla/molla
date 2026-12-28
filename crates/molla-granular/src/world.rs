@@ -318,6 +318,8 @@ pub struct GranularWorld {
     pushes: Option<(Vec<f32>, f32)>,
     backup: Option<(ParticleSet, u64)>,
     redone_steps: u32,
+    /// Why no further step is possible.
+    stopped: Option<String>,
 }
 
 impl GranularWorld {
@@ -546,6 +548,7 @@ impl GranularWorld {
             pushes: None,
             backup: None,
             redone_steps: 0,
+            stopped: None,
         };
         world.add_material(material)?;
         Ok(world)
@@ -1122,6 +1125,9 @@ impl GranularWorld {
                 "invalid granular substeps {n} x {substep}"
             )));
         }
+        if let Some(why) = &self.stopped {
+            return Err(Error::Solver(why.clone()));
+        }
         loop {
             if self.blocks_stale {
                 self.measure_blocks()?;
@@ -1141,7 +1147,7 @@ impl GranularWorld {
     /// Host state a step changes, and room on the GPU for the particles it starts from.
     fn checkpoint(&mut self) -> Checkpoint {
         let need = u64::from(self.count);
-        if self.backup.as_ref().is_none_or(|(_, len)| *len < need) {
+        if self.config.redo_steps && self.backup.as_ref().is_none_or(|(_, len)| *len < need) {
             let len = need
                 .next_power_of_two()
                 .min(u64::from(self.config.max_particles));
@@ -1348,6 +1354,19 @@ impl GranularWorld {
         self.peak_blocks = peak;
         let capacity = self.grid.capacity;
         let lost = overflow != 0 || peak > capacity;
+        if lost && !self.config.redo_steps {
+            let why = format!(
+                "granular world stopped at {:.4} s: a step needed {} grid slots and had {capacity}, and with redo_steps off there is no copy of the grains to redo it from; their number is unchanged, their places and speeds are not usable; start with a larger block_capacity, take shorter steps or turn redo_steps on",
+                saved.time,
+                if peak > capacity {
+                    peak.to_string()
+                } else {
+                    "more".into()
+                }
+            );
+            self.stopped = Some(why.clone());
+            return Err(Error::Solver(why));
+        }
         if lost || peak > capacity / 2 {
             self.grow_grid(grown_capacity(peak.max(capacity)))?;
         }

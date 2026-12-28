@@ -166,6 +166,68 @@ fn outgrown_steps_are_redone_on_the_grown_grid() {
     assert!(gap < 1e-4, "redone steps moved the grains by {gap} m");
 }
 
+/// Without the copy of the grains a world runs as with it, and one that outgrows its grid within a
+/// step stops for good with every grain still there.
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn a_world_without_a_copy_runs_the_same_or_stops() {
+    let engine = engine();
+    let make = |redo_steps: bool, capacity: u32| {
+        let mut cfg = GranularConfig::new([-0.5, 0.0, -0.5], [0.5, 0.4, 0.5]);
+        cfg.cell_size = CELL;
+        cfg.block_capacity = capacity;
+        cfg.redo_steps = redo_steps;
+        let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+        let (low, high) = ([-0.45, 0.0, -0.45], [-0.35, 0.05, -0.35]);
+        world
+            .spawn_box(low, high, MaterialId(0), 0, [1.0, 0.0, 0.0])
+            .unwrap();
+        world
+    };
+    let slide = |redo_steps: bool| {
+        let mut world = make(redo_steps, 1);
+        for _ in 0..6 {
+            world.step(FRAME).unwrap();
+        }
+        world
+    };
+    let with = [slide(true), slide(true), slide(true)];
+    let bare = slide(false);
+    let same = with.each_ref().map(by_id);
+    let c = by_id(&bare);
+    // the card adds shares in changing order, so runs with the copy differ as well
+    let scatter = [(0, 1), (0, 2), (1, 2)].map(|(a, b)| largest_gap(&same[a], &same[b]));
+    let scatter = scatter.into_iter().fold(0.0, f32::max);
+    let gap = same.iter().map(|a| largest_gap(a, &c)).fold(0.0, f32::max);
+    let (copied, without) = (with[0].grid_usage(), bare.grid_usage());
+    println!(
+        "{copied:?}; {without:?}; three runs with a copy lie {scatter:.2e} m apart at most, the one without {gap:.2e} m from them"
+    );
+    let count = same[0].len();
+    assert_eq!(count, c.len());
+    assert!(without.particle_bytes < copied.particle_bytes);
+    assert_eq!((copied.redone_steps, without.redone_steps), (0, 0));
+    assert!(gap <= 2.0 * scatter, "{gap} m against {scatter} m");
+
+    // the same slab with a source far away, which needs a grid many times as large at once
+    let mut world = make(false, 1);
+    world.add_emitter(Emitter::new([0.0, 0.3, 0.0], [0.0, -1.0, 0.0], 0.4, 1.0));
+    let mut error = None;
+    for _ in 0..6 {
+        if let Err(e) = world.step(FRAME) {
+            error = Some(e.to_string());
+            break;
+        }
+    }
+    let error = error.expect("the grid was never outgrown");
+    println!("{error}");
+    assert!(error.contains("grid slots"), "{error}");
+    let left = world.particle_count();
+    assert!(left as usize >= count);
+    assert_eq!(world.step(FRAME).unwrap_err().to_string(), error);
+    assert_eq!(world.particle_count(), left);
+}
+
 #[test]
 #[ignore = "needs a GPU adapter"]
 fn a_lone_grain_activates_only_the_blocks_under_its_stencil() {
