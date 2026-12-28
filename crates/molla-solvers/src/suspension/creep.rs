@@ -9,7 +9,8 @@ const STEEPEST: Real = 1.0;
 ///
 /// A rigid tread that rolls without sliding holds any side force up to its friction for ever, and
 /// with it a wishbone wheel that would have to move sideways to spring back. A tyre drifts by
-/// `side force / stiffness` per way rolled instead. A wheel at rest does not drift.
+/// `side force / stiffness` per way rolled instead, against the force of the ground. A wheel at rest
+/// does not drift.
 ///
 /// This is the slope at small slip. Near its friction limit a tyre drifts faster than that.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,7 +59,7 @@ impl Creep {
         }
         let spin = world.scene.body_velocity(corner.wheel)?.angular.dot(axle);
         let speed = spin.abs() * corner.rest.wheel.radius;
-        let wanted = (impulse / dt / self.stiffness).clamp(-STEEPEST, STEEPEST);
+        let wanted = (-impulse / dt / self.stiffness).clamp(-STEEPEST, STEEPEST);
         self.slope += (wanted - self.slope) * (1.0 - (-speed * dt / self.relaxation).exp());
         // The surface runs against the drift of the wheel.
         let pose = world.scene.collider(tread).ok_or_else(missing)?.pose;

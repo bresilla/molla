@@ -44,6 +44,22 @@ by `side force / stiffness` per way rolled, through the surface velocity of its 
 - It is the slope at small slip. Near the friction limit a tyre drifts faster.
 - `slope` is the only state; keep it with a saved world.
 
+A flat, wide, rigid tread also twists against its suspension. With camber its two edges would roll in a
+curve, the axle makes them go straight, and the ground drags one ahead and the other back. The yaw
+moment, up to `friction x load x half the width`, acts through the toe on the spring and holds it away
+from rest on whichever side it came from. The side force shows nothing of it, and `Creep` does not take
+it away. A real tyre gives way there.
+
+As a rule of thumb the wheel feels up to
+
+```text
+force at the wheel = friction x load x width / 2 x toe per travel
+```
+
+For friction 3.0, a load of 3300 N and 0.22 rad of toe per metre of travel this gives 218 N on a tread
+0.20 m wide and 54 N on one 0.05 m wide; the solver gave 208 N and 54 N. Divided by the wheel rate it
+is the travel by which the spring misses its rest. Where that matters, take a narrow or a rounded tread.
+
 `rover_course` uses 12 N/rad per newton of wheel load and a relaxation length of 0.10 m. The first is
 from a bicycle tyre test, not measured for this wheel; the second is assumed.
 
@@ -71,3 +87,5 @@ mass:
 | Energy of spring, damper and stops after a hard drop | 1 % of what they took |
 | Opening of the loop in that drop | 0.05 mm |
 | Way over which a creeping tread lets an extended spring come back, at half and double stiffness and relaxation too | 15 % of the way by hand |
+| Rest of a spring on a thin creeping tread | 3 mm |
+| Rest of a spring on a wide flat tread, held by the yaw moment | 15 % of the hand value |
