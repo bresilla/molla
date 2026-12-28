@@ -83,6 +83,12 @@ values hold and the reading says so.
 The tests put the car into an even wind from both sides and get the measured coefficients back.
 That checks how the table is used, not the table.
 
+## Fluid around bodies
+
+`FluidSpec` puts one of MuJoCo's two fluid models on a body of a `RigidWorld`: the box with the
+inertia of the body, or an ellipsoid with drag, lift and added mass. Both take the wind at the
+centre of the shape. The formulas are those the articulated bodies of Molla already use.
+
 ## Limits
 
 - A single seed is not the average. With 128 waves the variance of one seed over a long time
