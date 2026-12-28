@@ -91,6 +91,8 @@ const ACROSS: f64 = 0.2;
 /// Radiant intensity of the lamp (W/sr), and the share of its light under which the relay closes.
 const LAMP: f64 = 0.5;
 const DARK: f64 = 0.5;
+/// Time without light that the relay needs to pull in (s).
+const PULL_IN: f64 = 0.01;
 
 /// Times at which the steps of the crane happened (s).
 #[derive(Clone, Copy, Debug, Default)]
@@ -122,6 +124,8 @@ pub struct Crane {
     caster: CpuRaycaster,
     /// Light on the sensor over that of the lamp in the clear.
     pub seen: f64,
+    /// How long the sensor has been dark without a break, and the longest such time (s).
+    pub dark: [f64; 2],
     drive: ElectricDrive,
     pub power: DriveState,
     /// Angle of the drum and its rate; it winds the rope up when it turns forwards.
@@ -352,6 +356,7 @@ impl Crane {
             light: LightSensors::host(vec![LightSpec::default()])?,
             caster: CpuRaycaster::default(),
             seen: 1.0,
+            dark: [0.0; 2],
             drive,
             power,
             drum: [0.0; 2],
@@ -408,7 +413,13 @@ impl Crane {
         self.seen = self.look(world)?;
         let [arm, contact] = self.switch;
         let whole = Self::touching(world, arm, contact);
-        self.relay = self.battery_on && whole && (self.relay || self.seen < DARK);
+        self.dark[0] = if self.seen < DARK {
+            self.dark[0] + h
+        } else {
+            0.0
+        };
+        self.dark[1] = self.dark[1].max(self.dark[0]);
+        self.relay = self.battery_on && whole && (self.relay || self.dark[0] >= PULL_IN);
 
         let hook = body_state(world, self.hook)?;
         let arm = -(hook.pose.rotation * hook.local_com);
@@ -830,6 +841,12 @@ impl Scene for Alone {
         let steps = done(sorted) * known as f64;
         vec![
             Check::at_least("steps of the crane in their order", steps, 5.0, ""),
+            Check::at_least(
+                "time in the dark over that needed",
+                self.crane.dark[1] / PULL_IN,
+                1.5,
+                "",
+            ),
             Check::at_least("motor pull over the pull needed", reserve(lift), 1.5, ""),
             Check::at_least(
                 "pull to tip the hook over that needed",
@@ -856,6 +873,7 @@ impl Scene for Alone {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{fan, sail_car};
     use super::*;
 
     fn run(battery_on: bool, car_rolls: bool, seconds: f64) -> Alone {
@@ -921,6 +939,47 @@ mod tests {
             );
             assert!(blow > 0.95 * WEIGHT_MASS * G * FALL && beside < 0.01);
         }
+    }
+
+    /// The fan, started by a falling ball, blows the sail car through the light beam of the crane.
+    #[test]
+    fn the_sail_car_starts_the_crane() {
+        let mut world = RigidWorld::new().unwrap();
+        world.solver.substeps = 4;
+        rigid::ground(&mut world, 0.8).unwrap();
+        let mut fan = fan::add(&mut world, Vec3::ZERO, 0.8).unwrap();
+        let mut car = sail_car::add(&mut world, Vec3::ZERO).unwrap();
+        let start = Vec3::new(0.0, 0.738, 0.55);
+        let ball = rigid::body(&mut world, put(start), 0.3, rigid::ball_inertia(0.3, 0.03));
+        let shape = ColliderGeometry::Ball { radius: 0.03 };
+        rigid::collider(&mut world, ball.unwrap(), shape, 0.4, 0.0).unwrap();
+        let row = sail_car::START.z;
+        let stand = Vec3::new(4.3, STAND.y, row);
+        block(&mut world, None, put(stand - Vec3::Y * PLANK.y), PLANK).unwrap();
+        let [x, y] = sail_car::BEAM;
+        let mut crane = Crane::add(&mut world, stand, Vec3::new(x, y, row), true).unwrap();
+        let mut beside = None;
+        while beside.is_none() && crane.time < 15.0 {
+            fan.load(&mut world, DT).unwrap();
+            car.load(&mut world, &mut fan, DT).unwrap();
+            crane.load(&mut world, DT).unwrap();
+            world.step(DT).unwrap();
+            crane.unload(&mut world, DT).unwrap();
+            car.unload(&mut world).unwrap();
+            fan.unload(&mut world, DT).unwrap();
+            if crane.events.landed.is_some() {
+                let off = world.scene.body_pose(crane.weight).unwrap().position - stand;
+                beside = Some(off.x.hypot(off.z));
+            }
+        }
+        let reserve = crane.dark[1] / PULL_IN;
+        let blow = 0.5 * WEIGHT_MASS * crane.impact.powi(2);
+        println!(
+            "{:?} dark {:.3} s, {reserve:.1} times the need, {beside:?} m, {blow:.1} J, {:?}",
+            crane.events, crane.dark[1], crane.reserve
+        );
+        assert!(reserve > 1.5 && crane.reserve[0] > 1.5 && crane.reserve[1] > 1.5);
+        assert!(blow > 0.95 * WEIGHT_MASS * G * FALL && beside.unwrap() < 0.01);
     }
 
     #[test]
