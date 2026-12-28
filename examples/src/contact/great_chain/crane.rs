@@ -45,8 +45,7 @@ const CHEEK: f64 = 0.028;
 /// The hook, seen from the end of the rope: the bar when it hangs, and the ends of the tail that
 /// meets the stop.
 const SEAT_UNDER: f64 = 0.05;
-/// The seat reaches this far beyond the middle of the bar and behind it.
-const LIP: f64 = 0.006;
+/// The seat reaches this far behind the middle of the bar, and then to the shank.
 const BACK: f64 = 0.012;
 const TAIL: [f64; 2] = [0.005, 0.17];
 const TAIL_THIN: f64 = 0.004;
@@ -86,6 +85,9 @@ pub struct Free {
     /// Slope of the seat, and radius of the counterweight, a steel ball.
     slope: f64,
     balance: f64,
+    /// The seat reaches this far beyond the middle of the bar, and room between bar and shank (m).
+    lip: f64,
+    room: f64,
     /// Room between seat and bar while the weight stands, and between weight and rails (m).
     loose: f64,
     play: f64,
@@ -113,6 +115,8 @@ const FREE: Free = Free {
     sliding: 0.05,
     slope: 0.15,
     balance: 0.018,
+    lip: 0.012,
+    room: 0.004,
     loose: 0.004,
     play: 0.002,
     stop_at: 0.09,
@@ -254,16 +258,21 @@ fn put(at: Vec3) -> Transform {
 /// switch.
 fn hook_parts(free: &Free) -> [(Transform, Vec3); 4] {
     let turn = Quat::from_rotation_z(free.slope);
-    let under = turn * Vec3::new(0.5 * (LIP - BACK), -(BAR_RADIUS + 0.004), 0.0);
+    let behind = BACK + free.room;
+    let under = turn * Vec3::new(0.5 * (free.lip - behind), -(BAR_RADIUS + 0.004), 0.0);
     let half = 0.5 * SEAT_UNDER;
     [
         (
-            put(Vec3::new(-BAR_RADIUS - 0.005, -half - 0.004, 0.0)),
+            put(Vec3::new(
+                -BAR_RADIUS - free.room - 0.005,
+                -half - 0.004,
+                0.0,
+            )),
             Vec3::new(0.005, half + 0.008, THIN),
         ),
         (
             Transform::new(under - Vec3::Y * SEAT_UNDER, turn),
-            Vec3::new(0.5 * (LIP + BACK), 0.004, THIN),
+            Vec3::new(0.5 * (free.lip + behind), 0.004, THIN),
         ),
         (
             put(Vec3::X * (0.5 * (TAIL[0] + TAIL[1]))),
@@ -629,6 +638,46 @@ impl Crane {
         Ok(())
     }
 
+    pub fn name_parts(&self, seen: &mut Touches) {
+        seen.name(self.weight, "block");
+        seen.name(self.hook, "hook");
+        seen.name(self.lever, "switch lever");
+    }
+
+    /// Notes the states of the crane after a step.
+    pub fn watch(&self, world: &RigidWorld, seen: &mut Touches) {
+        let holds = self.holds(world);
+        let tips = Self::touching(world, self.tail, self.stop) && self.events.dropped.is_none();
+        for (name, on) in [
+            ("light beam broken", self.seen < self.free.dark),
+            ("relay", self.relay),
+            ("block on the hook", holds),
+            ("tail at the stop", tips),
+        ] {
+            seen.state(name, on, self.time);
+        }
+    }
+
+    /// What sets off what, each once. The light comes back at a time of its own.
+    pub fn links() -> [Vec<Link>; 2] {
+        let light = vec![
+            Link::turns("light beam broken", true),
+            Link::after("light beam broken", "relay"),
+            Link::turns("light beam broken", false),
+        ];
+        let lift = vec![
+            Link::turns("relay", true),
+            Link::after("relay", "hook"),
+            Link::hits("hook", "block"),
+            Link::turns("block on the hook", true),
+            Link::turns("tail at the stop", true),
+            Link::turns("block on the hook", false),
+            Link::hits("hook", "switch lever"),
+            Link::turns("relay", false),
+        ];
+        [light, lift]
+    }
+
     /// How far the weight is over the place it stood on (m).
     pub fn risen(&self, world: &RigidWorld) -> f64 {
         let pose = world.scene.body_pose(self.weight);
@@ -813,6 +862,7 @@ struct Alone {
     car: BodyHandle,
     /// How far the weight lands beside the place it stood on.
     beside: Option<f64>,
+    seen: Touches,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -826,10 +876,11 @@ fn plate() -> Vec3 {
 impl Alone {
     fn new(battery_on: bool, car_rolls: bool) -> Result<Self> {
         let speed = if car_rolls { CAR_SPEED } else { 0.0 };
-        Self::with(battery_on, speed, FREE)
+        Self::with(battery_on, speed, FREE, [Vec3::ZERO; 2])
     }
 
-    fn with(battery_on: bool, speed: f64, free: Free) -> Result<Self> {
+    /// Scene whose car starts at `speed`; `shift` moves the car's start and the weight on the beam.
+    fn with(battery_on: bool, speed: f64, free: Free, shift: [Vec3; 2]) -> Result<Self> {
         let mut world = RigidWorld::new()?;
         world.solver.substeps = 4;
         rigid::ground(&mut world, 0.5)?;
@@ -840,7 +891,7 @@ impl Alone {
             PLANK,
             FREE.friction,
         )?;
-        let start = EYE.with_x(CAR_FROM);
+        let start = EYE.with_x(CAR_FROM) + shift[0];
         let mass = 0.5;
         let inertia = rigid::box_inertia(mass, CAR);
         let car = rigid::body(&mut world, put(start), mass, inertia)?;
@@ -859,11 +910,18 @@ impl Alone {
         let roll = SpatialVector::new(Vec3::X * speed, Vec3::ZERO);
         world.scene.set_body_velocity(car, roll)?;
         let crane = Crane::with(&mut world, [STAND, EYE], battery_on, free)?;
+        let mut stands = world.scene.body_pose(crane.weight)?;
+        stands.position += shift[1];
+        world.scene.set_body_pose(crane.weight, stands)?;
+        let mut seen = Touches::default();
+        seen.name(car, "car");
+        crane.name_parts(&mut seen);
         Ok(Self {
             world,
             crane,
             car,
             beside: None,
+            seen,
         })
     }
 
@@ -871,11 +929,19 @@ impl Alone {
         self.crane.load(&mut self.world, DT)?;
         self.world.step(DT)?;
         self.crane.unload(&mut self.world, DT)?;
+        self.seen.watch(&self.world, self.crane.time)?;
+        self.crane.watch(&self.world, &mut self.seen);
         if self.crane.events.landed.is_some() && self.beside.is_none() {
             let off = self.world.scene.body_pose(self.crane.weight)?.position - STAND;
             self.beside = Some(off.x.hypot(off.z));
         }
         Ok(())
+    }
+
+    /// Where the run went another way than planned.
+    fn faults(&self) -> Vec<String> {
+        let lists = Crane::links();
+        lists.iter().flat_map(|l| self.seen.faults(l)).collect()
     }
 
     /// Energy with which the weight lands (J).
@@ -968,6 +1034,12 @@ impl Scene for Alone {
         let steps = done(sorted) * known as f64;
         vec![
             Check::at_least("steps of the crane in their order", steps, 5.0, ""),
+            Check::at_most(
+                "steps that went another way",
+                self.faults().len() as f64,
+                0.0,
+                "",
+            ),
             Check::at_least(
                 "time in the dark over that needed",
                 self.crane.dark[1] / self.crane.free.pull_in,
@@ -1092,6 +1164,9 @@ mod tests {
         .unwrap();
         let [x, y] = sail_car::BEAM;
         let mut crane = Crane::add(&mut world, stand, Vec3::new(x, y, row), true).unwrap();
+        let mut seen = Touches::default();
+        crane.name_parts(&mut seen);
+        seen.name(car.car, "sail car");
         let mut beside = None;
         while beside.is_none() && crane.time < 15.0 {
             fan.load(&mut world, DT).unwrap();
@@ -1101,10 +1176,16 @@ mod tests {
             crane.unload(&mut world, DT).unwrap();
             car.unload(&mut world).unwrap();
             fan.unload(&mut world, DT).unwrap();
+            seen.watch(&world, crane.time).unwrap();
+            crane.watch(&world, &mut seen);
             if crane.events.landed.is_some() {
                 let off = world.scene.body_pose(crane.weight).unwrap().position - stand;
                 beside = Some(off.x.hypot(off.z));
             }
+        }
+        for list in Crane::links() {
+            assert_eq!(seen.faults(&list), Vec::<String>::new());
+            println!("ties {:?}", seen.ties(&list));
         }
         let reserve = crane.dark[1] / FREE.pull_in;
         let blow = 0.5 * WEIGHT_MASS * crane.impact.powi(2);
@@ -1145,16 +1226,49 @@ mod tests {
         assert!(whole.crane.restore(&saved[..saved.len() - 1]).is_err());
     }
 
+    /// The car a tenth slower or faster, 11 mm (10 ms) later or sooner, 3 mm up or down and to a side, and the
+    /// weight 1 mm off its place along and across the beam. This scatter is assumed. Then the
+    /// weight as far along the beam as its rails allow.
+    #[test]
+    fn shifted_starts_work_as_well() {
+        let mm = 1.0e-3;
+        for (speed, car, weight) in [
+            (1.0, Vec3::ZERO, Vec3::ZERO),
+            (0.9, Vec3::new(-11.0, 3.0, 3.0), Vec3::new(1.0, 0.0, -1.0)),
+            (1.1, Vec3::new(11.0, -3.0, -3.0), Vec3::new(-1.0, 0.0, 1.0)),
+            (1.0, Vec3::ZERO, Vec3::new(-1.9, 0.0, 0.0)),
+            (1.0, Vec3::ZERO, Vec3::new(1.9, 0.0, 0.0)),
+        ] {
+            let shift = [car * mm, weight * mm];
+            let mut alone = Alone::with(true, speed * CAR_SPEED, FREE, shift).unwrap();
+            while alone.crane.time < 9.0 {
+                alone.advance().unwrap();
+            }
+            println!(
+                "SHIFT {speed}: {:?}\n{:?}",
+                alone.crane.events,
+                alone.faults()
+            );
+            println!("{}", alone.seen.story());
+            for check in alone.checks() {
+                println!("  {} {:.3} ({})", check.name, check.value, check.limit);
+            }
+            assert!(alone.checks().iter().all(Check::pass));
+        }
+    }
+
     /// One free value at a time 0.8 and 1.25 times as large: the crane still does its work.
     #[test]
     #[ignore = "takes minutes; every free value a fifth lower and a quarter higher"]
     fn no_free_value_sits_on_an_edge() {
         type Pick = fn(&mut Free) -> &mut f64;
-        let values: [(&str, Pick); 16] = [
+        let values: [(&str, Pick); 18] = [
             ("friction", |f| &mut f.friction),
             ("sliding", |f| &mut f.sliding),
             ("slope", |f| &mut f.slope),
             ("balance", |f| &mut f.balance),
+            ("lip", |f| &mut f.lip),
+            ("room", |f| &mut f.room),
             ("loose", |f| &mut f.loose),
             ("play", |f| &mut f.play),
             ("stop_at", |f| &mut f.stop_at),
@@ -1178,7 +1292,7 @@ mod tests {
             }
         }
         let work = |&(name, factor, speed, free): &(&str, f64, f64, Free)| {
-            let mut alone = Alone::with(true, speed, free).unwrap();
+            let mut alone = Alone::with(true, speed, free, [Vec3::ZERO; 2]).unwrap();
             while alone.crane.time < 9.0 {
                 alone.advance().unwrap();
             }
@@ -1189,12 +1303,14 @@ mod tests {
             let beside = 1000.0 * alone.beside.unwrap_or(f64::NAN);
             let [lift, tip] = alone.crane.reserve;
             let stopped = e.stopped > e.dropped;
+            println!("FAULTS {name} {factor}: {:?}", alone.faults());
             println!(
                 "TRY {name} {factor}: steps {steps} beside {beside:.1} mm, {:.1} J, stopped {stopped}, dark {:.1} lift {lift:.2} tip {tip:.2}",
                 alone.blow(),
                 alone.crane.dark[1] / free.pull_in
             );
-            let right = steps == 5 && sorted && stopped && beside < 10.0;
+            let right =
+                alone.faults().is_empty() && steps == 5 && sorted && stopped && beside < 10.0;
             right && alone.blow() > 0.95 * WEIGHT_MASS * G * FALL
         };
         let failed: usize = std::thread::scope(|scope| {
@@ -1218,6 +1334,7 @@ mod tests {
             darkest = darkest.min(alone.crane.seen);
         }
         assert!(darkest < FREE.dark && still(&alone));
+        assert!(!alone.faults().is_empty());
     }
 
     #[test]
