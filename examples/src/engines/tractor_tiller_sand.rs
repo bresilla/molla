@@ -27,18 +27,20 @@ pub const SPEC: Spec = Spec {
 /// angle above the ground.
 struct Stand(f64, [f64; 3], f64, f64, f64);
 
-/// The whole tractor, the shaft from above, the tilled strip from the other side, and back.
+/// The whole tractor, the shaft from above, the rotor from the other side, and low beside the heap.
 const STANDS: [Stand; 7] = [
     Stand(2.0, [-1.0, 0.35, 0.0], 10.0, -0.80, 0.38),
     Stand(3.6, [-1.25, 0.35, 0.25], 3.4, -0.50, 0.68),
-    Stand(9.0, [-1.25, 0.35, 0.25], 3.4, -0.50, 0.68),
-    Stand(12.0, [-2.2, 0.2, -0.2], 5.5, -3.83, 0.42),
-    Stand(15.5, [-2.2, 0.2, -0.2], 5.5, -3.83, 0.42),
-    Stand(18.0, [-1.25, 0.35, 0.25], 3.4, -0.50, 0.68),
-    Stand(19.5, [-1.25, 0.35, 0.25], 3.4, -0.50, 0.68),
+    Stand(8.0, [-1.25, 0.35, 0.25], 3.4, -0.50, 0.68),
+    Stand(10.5, [-1.8, 0.25, 0.0], 6.8, -3.30, 0.36),
+    Stand(13.5, [-1.8, 0.25, 0.0], 6.8, -3.30, 0.36),
+    LOW,
+    Stand(19.5, LOW.1, LOW.2, LOW.3, LOW.4),
 ];
+/// Low beside the tilled soil.
+const LOW: Stand = Stand(16.0, [-2.6, 0.1, 0.0], 4.6, -0.30, 0.09);
 /// When the camera shows the whole strip, s.
-const BACK: f64 = 21.5;
+const BACK: f64 = 22.0;
 
 /// The stand of the camera at a time.
 fn stand(time: f64) -> Stand {
@@ -61,7 +63,7 @@ fn view(time: f64, picture: usize, axle: f64) -> Stand {
     let views: Vec<_> = views.split(',').filter(|v| !v.is_empty()).collect();
     match views.get(picture % views.len().max(1)) {
         None => stand(time),
-        Some(&"low") => Stand(time, [-2.6, 0.1, 0.0], 4.6, -0.30, 0.09),
+        Some(&"low") => LOW,
         Some(&"under") => Stand(time, [1.4, 0.1, 0.0], 4.6, 0.15, 0.07),
         Some(&"whole") => Stand(time, [15.0 - axle, 0.0, 0.0], 38.0, -0.35, 0.45),
         Some(moment) => stand(moment.parse().unwrap_or(time)),
