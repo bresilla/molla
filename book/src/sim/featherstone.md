@@ -272,10 +272,11 @@ at the next one.
 
 - It leaves this change out. For a foot turning at 7.8 rad/s on springs its
   contacts push about 2 % harder than on the CPU in one substep of 2 ms.
-- Its friction can be too low at a turning contact, because the solve may stop
-  with 2 mm/s of slip left. In one substep the heel of such a foot gives
-  0.241 N s and counts as sticking, where it should slide at its limit of
-  0.364 N s.
+- Its friction can be too low where two contacts of a body move almost alike: the
+  solve gets stuck, there with 1 mm/s of slip left, and the result is accepted
+  because the stop is 2 mm/s. In one substep the heel of such a
+  foot gives 0.239 N s along the foot and counts as sticking, where it should
+  slide at its limit of 0.364 N s.
 
 ### Pass 5 — refresh body poses
 
