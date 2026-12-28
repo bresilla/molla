@@ -2,6 +2,7 @@
 
 use super::strip;
 use crate::harness::prelude::*;
+use molla_core::{Pack, Unpack};
 use molla_solvers::airflow::AirState;
 
 const PIECES: usize = 12;
@@ -51,6 +52,19 @@ impl Ribbon {
                     self.points[i + 1] -= shift * 0.5;
                 }
             }
+        }
+        Ok(())
+    }
+
+    pub fn save(&self, pack: &mut Pack) {
+        for point in self.points.iter().chain(&self.before) {
+            pack.reals(&point.to_array());
+        }
+    }
+
+    pub fn restore(&mut self, from: &mut Unpack) -> Result<()> {
+        for point in self.points.iter_mut().chain(&mut self.before) {
+            *point = Vec3::from_array(from.reals()?);
         }
         Ok(())
     }
