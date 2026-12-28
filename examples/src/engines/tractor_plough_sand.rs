@@ -132,6 +132,7 @@ fn build() -> Result<Box<dyn Scene>> {
         speed: 1.6,
         topsoil: 0.12,
         pto: 0.0,
+        slip: 0.02,
         watched: 5.0..6.0,
     };
     let field = Field::new(setup, |world, soil, tractor, axle| {

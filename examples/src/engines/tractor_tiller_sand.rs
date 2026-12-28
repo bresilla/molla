@@ -37,12 +37,12 @@ const STANDS: [Stand; 7] = [
     Stand(18.0, [-1.25, 0.35, 0.25], 3.4, -0.50, 0.68),
     Stand(19.5, [-1.25, 0.35, 0.25], 3.4, -0.50, 0.68),
 ];
-/// When the camera is far away again, s.
+/// When the camera shows the whole strip, s.
 const BACK: f64 = 21.5;
 
 /// The stand of the camera at a time.
 fn stand(time: f64) -> Stand {
-    let last = Stand(BACK, STANDS[0].1, STANDS[0].2, STANDS[0].3, STANDS[0].4);
+    let last = Stand(BACK, [-6.0, 0.0, 0.0], 26.0, -0.80, 0.45);
     let next = STANDS.iter().position(|s| time < s.0);
     let i = next.unwrap_or(STANDS.len()).max(1);
     let (a, b) = (&STANDS[i - 1], STANDS.get(i).unwrap_or(&last));
@@ -201,6 +201,7 @@ fn build() -> Result<Box<dyn Scene>> {
         speed: SPEED,
         topsoil: 0.03,
         pto: 0.0,
+        slip: 0.01,
         watched: 5.0..6.0,
     };
     let mut field = Field::new(setup, |world, soil, tractor, axle| {
@@ -338,7 +339,7 @@ impl TractorTillerSand {
                 ],
             },
             Chart {
-                heading: "pull of the tiller, kN",
+                heading: "pull in kN, below 0 the blades push the tractor",
                 range: [-12.0, 12.0],
                 marks: &[-10.0, 0.0, 10.0],
                 lines: vec![line(&self.log, 3, 4.0, palette::AMBER)],
@@ -578,6 +579,10 @@ impl Scene for TractorTillerSand {
     }
 
     fn checks(&self) -> Vec<Check> {
+        if let Some(path) = std::env::var_os("TWIST").filter(|p| p.len() > 1) {
+            let lines = self.twist.iter().map(|[t, m]| format!("{t:.6} {m:.4}\n"));
+            std::fs::write(path, lines.collect::<String>()).ok();
+        }
         let percent = |a: f64, b: f64| 100.0 * (a / b - 1.0).abs();
         let s = self.field.steady;
         let line = &self.field.tractor.vehicle;
@@ -612,6 +617,14 @@ impl Scene for TractorTillerSand {
         checks.extend([
             Check::at_least("work for each volume of soil", work, 86.0, "kJ/m3"),
             Check::at_most("work for each volume of soil", work, 346.0, "kJ/m3"),
+        ]);
+        let nan = [f64::NAN; 2];
+        let [dense, high] = self.field.loosened(3.0, s.depth / s.time).unwrap_or(nan);
+        checks.extend([
+            Check::at_least("density of the tilled soil, 1 undisturbed", dense, 0.65, ""),
+            Check::at_most("density of the tilled soil, 1 undisturbed", dense, 0.90, ""),
+            Check::at_least("height of the tilled soil", 100.0 * high, 1.0, "cm"),
+            Check::at_most("height of the tilled soil", 100.0 * high, 8.0, "cm"),
         ]);
         checks
     }

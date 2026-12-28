@@ -14,6 +14,7 @@ pub mod motor_cut;
 pub mod motor_field;
 pub mod pace;
 pub mod sound;
+mod record;
 mod settle;
 pub mod strip;
 pub mod tractor_hydrogen;

@@ -28,6 +28,8 @@ pub struct Setup {
     pub topsoil: f64,
     /// Engagement of the power take-off, from 0 to 1.
     pub pto: f64,
+    /// Slip after which torn soil has lost its cohesion, m.
+    pub slip: f64,
     /// Stretch of the strip in which the grains are followed, m.
     pub watched: std::ops::Range<f64>,
 }
@@ -37,12 +39,17 @@ pub const SURFACE: f64 = 0.5;
 const LENGTH: f64 = 30.0;
 pub const HALF: f64 = 1.8;
 const CELL: f64 = 0.03;
-/// Longest time between two exchanges of load and motion with the grains, s.
 /// Slip at which a drive is given up.
 const SLIPPING: f64 = 0.30;
-const EXCHANGE: f64 = 1.0 / 480.0;
+/// Longest time between two exchanges of load and motion with the grains, s.
+fn exchange() -> f64 {
+    let rate = std::env::var("EXCHANGE").ok();
+    1.0 / rate.and_then(|v| v.parse().ok()).unwrap_or(480.0)
+}
 /// Exchanges between two looks at what wakes and rests: no grain may fly over a whole tile within them.
-const LOOK: usize = 8;
+fn look() -> usize {
+    (1.0 / 60.0 / exchange()).round() as usize
+}
 /// Where the rear axle starts, m.
 const START: f64 = 1.2;
 pub const LUGS: usize = 18;
@@ -62,14 +69,14 @@ pub fn length() -> f64 {
     (asked / tile).round() * tile
 }
 
-pub fn soil() -> GranularMaterial {
+pub fn soil(slip: f64) -> GranularMaterial {
     let cohesion = 12e3;
     GranularMaterial {
         density: 1700.0,
         youngs: 15e6,
         cohesion,
         tensile_strength: 0.3 * cohesion,
-        tear_strain: Some(0.02 / CELL as f32),
+        tear_strain: Some((slip / CELL) as f32),
         tear_pressure: Some(0.5 * 96.8e3),
         yield_surface: YieldSurface::MohrCoulomb,
         ..GranularMaterial::dry_sand()
@@ -200,11 +207,26 @@ fn tyre(radius: f64, half: f64) -> SdfGrid {
 impl Field {
     /// Bed, tractor and the tool that `attach` puts in for a rear axle above the given point.
     pub fn new(
-        setup: Setup,
+        mut setup: Setup,
         attach: impl FnOnce(&mut RigidWorld, &mut Strip, &Machine, Vec3) -> Result<Implement>,
     ) -> Result<Self> {
         let size = [length(), SURFACE, HALF];
-        let mut soil = Strip::new(soil(), CELL, size, setup.topsoil, setup.watched.clone())?;
+        if let Some(x) = std::env::var("WATCHED")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+        {
+            setup.watched = x..x + 1.0;
+        }
+        if let Some(slip) = std::env::var("SLIP").ok().and_then(|v| v.parse().ok()) {
+            setup.slip = slip;
+        }
+        let mut soil = Strip::new(
+            soil(setup.slip),
+            CELL,
+            size,
+            setup.topsoil,
+            setup.watched.clone(),
+        )?;
         let level = SURFACE;
 
         let mut world = RigidWorld::new()?;
@@ -369,7 +391,7 @@ impl Field {
         wanted: impl Fn(f64) -> f64,
         mut power: impl FnMut(&mut Vehicle, &molla_sim::State, f64, &mut [SpatialVector]),
     ) -> Result<()> {
-        let steps = (dt / EXCHANGE).ceil().max(1.0);
+        let steps = (dt / exchange()).ceil().max(1.0);
         let h = dt / steps;
         self.loads = [Vec3::ZERO; 5];
         let full = -wanted(f64::MAX);
@@ -378,7 +400,7 @@ impl Field {
         let before_it = self.idle.elapsed();
         let mut woke = std::time::Duration::ZERO;
         for i in 0..steps as usize {
-            if i.is_multiple_of(LOOK) {
+            if i.is_multiple_of(look()) {
                 let from = clock.elapsed();
                 self.soil.ground.wake()?;
                 woke += clock.elapsed() - from;
@@ -432,7 +454,7 @@ impl Field {
             let gears = train(&self.tractor)?.driveline.gearbox.final_drive;
             self.turned += h * self.tractor.vehicle.readout()[2].spin * gears;
             self.time += h;
-            if (i + 1).is_multiple_of(LOOK) || i + 1 == steps as usize {
+            if (i + 1).is_multiple_of(look()) || i + 1 == steps as usize {
                 self.soil.ground.rest()?;
             }
         }
@@ -470,6 +492,14 @@ impl Field {
                 self.settle.look(&self.soil, self.time, 2.0, edge);
             }
         }
+        if self.looks.is_multiple_of(15) && std::env::var_os("STRETCH").is_some() {
+            let tool = self.world.scene.body_pose(self.tool.body)?;
+            let edge = tool.transform_point(self.tool.foot).x + self.tool.last;
+            let x = [self.watched.start, self.watched.end];
+            if (0.0..10.0).contains(&(edge - x[1])) {
+                super::record::record(&self.soil, self.time, edge, x)?;
+            }
+        }
         let sunk = self.sunk()?;
         if self.time > 0.5 {
             for (sum, x) in self.rut.iter_mut().zip([sunk[2], sunk[3], 1.0]) {
@@ -491,7 +521,7 @@ impl Field {
             self.usual = awake;
         }
         let tile = length() / self.soil.count() as f64;
-        let flown = self.soil.fastest[1] * LOOK as f64 * EXCHANGE;
+        let flown = self.soil.fastest[1] * look() as f64 * exchange();
         let why = if flown > 0.9 * tile {
             format!("a grain flew {flown:.2} m between two looks, a tile is {tile:.2} m")
         } else if counts.missed + counts.refused > 0 {
@@ -537,7 +567,7 @@ impl Field {
             self.soil.grains.len(),
             self.soil.fastest[0],
             self.soil.fastest[1],
-            self.soil.fastest[1] * LOOK as f64 * EXCHANGE,
+            self.soil.fastest[1] * look() as f64 * exchange(),
             loads.collect::<Vec<_>>().join(" "),
             ground.living().counts()
         );
@@ -753,6 +783,32 @@ impl Field {
             );
         }
         Ok(())
+    }
+
+    /// Density of the soil loosened down to `deep`, 1 being undisturbed, and height of its surface
+    /// above the undisturbed soil in m, over the metre that the last edge passed `ago` seconds ago.
+    pub fn loosened(&self, ago: f64, deep: f64) -> Result<[f64; 2]> {
+        let tool = self.world.scene.body_pose(self.tool.body)?;
+        let edge = tool.transform_point(self.tool.foot).x + self.tool.last;
+        let middle = edge - ago * self.speed();
+        let grains = self.soil.stretch([middle - 0.5, middle + 0.5])?;
+        let places = || grains.iter().map(|g| g.position.as_dvec3());
+        let inside = |p: &Vec3| p.z.abs() < 0.7 && p.y > self.level - deep;
+        let mut tops = std::collections::HashMap::new();
+        for p in places().filter(inside) {
+            let top = tops
+                .entry([p.x, p.z].map(|v| (v / CELL).floor() as i32))
+                .or_insert(f64::MIN);
+            *top = top.max(p.y);
+        }
+        let mut tops: Vec<f64> = tops.into_values().collect();
+        tops.sort_by(f64::total_cmp);
+        let Some(&top) = tops.get(tops.len() / 2) else {
+            return Ok([f64::NAN; 2]);
+        };
+        let lying = places().filter(|p| inside(p) && p.y < top).count() as f64;
+        let room = 1.4 * (top - self.level + deep);
+        Ok([lying * (0.5 * CELL).powi(3) / room, top - self.level])
     }
 
     /// What the tool did to the followed stretch.

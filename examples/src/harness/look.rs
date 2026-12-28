@@ -578,7 +578,7 @@ const ACRONYMS: [(&str, &str); 20] = [
 /// Titles in plain words of scenes whose names do not say what is shown.
 const TITLES: &[(&str, &str)] = &[
     ("tractor_plough_sand", "Ploughing real soil"),
-    ("tractor_tiller_sand", "Tilling real soil"),
+    ("tractor_tiller_sand", "Tilling soil"),
     ("ag_spray", "Orchard spraying"),
     ("arm_fleet", "Ten thousand robot arms"),
     ("arm_ik", "Arm tracing a figure eight"),
