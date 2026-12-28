@@ -225,6 +225,10 @@ Known limits:
 - A tile can rest while single grains in it still creep more slowly than
   `still` cells in `rest_time`: 10 mm/s with 25 mm cells and the defaults.
 
+`GranularConfig::with_grain_spacing` lays the grains at a distance of its own, for a number of them in a cell that is
+no cube: 1.04 cm in cells of 1.5 cm gives 2.97. Each grain stands for the cube of the distance, so the density stays
+that of the material. A tile must be a whole number of cells and of grains; anything else is refused.
+
 ## Coupling with `RigidWorld`
 
 `molla::solvers::granular_coupling` (feature `gpu`) links rigid bodies to the
