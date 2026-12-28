@@ -42,7 +42,7 @@ const BACK: f64 = 21.5;
 
 /// The stand of the camera at a time.
 fn stand(time: f64) -> Stand {
-    let last = Stand(BACK, [-6.0, 0.0, 0.0], 26.0, -0.80, 0.45);
+    let last = Stand(BACK, [-12.0, 0.0, 0.0], 38.0, -0.35, 0.45);
     let next = STANDS.iter().position(|s| time < s.0);
     let i = next.unwrap_or(STANDS.len()).max(1);
     let (a, b) = (&STANDS[i - 1], STANDS.get(i).unwrap_or(&last));
@@ -54,14 +54,16 @@ fn stand(time: f64) -> Stand {
 }
 
 /// The stand for a picture. `VIEWS` takes the pictures in turn from the places it lists: moments
-/// of the camera's path in s, `low` beside the tilled soil, `under` below the tractor.
-fn view(time: f64, picture: usize) -> Stand {
+/// of the camera's path in s, `low` beside the tilled soil, `under` below the tractor, `whole` as at
+/// the end of the film, with the tractor where it is.
+fn view(time: f64, picture: usize, axle: f64) -> Stand {
     let views = std::env::var("VIEWS").unwrap_or_default();
     let views: Vec<_> = views.split(',').filter(|v| !v.is_empty()).collect();
     match views.get(picture % views.len().max(1)) {
         None => stand(time),
-        Some(&"low") => Stand(time, [-3.2, 0.1, 0.0], 4.2, -0.30, 0.09),
+        Some(&"low") => Stand(time, [-2.6, 0.1, 0.0], 4.6, -0.30, 0.09),
         Some(&"under") => Stand(time, [1.4, 0.1, 0.0], 4.6, 0.15, 0.07),
+        Some(&"whole") => Stand(time, [15.0 - axle, 0.0, 0.0], 38.0, -0.35, 0.45),
         Some(moment) => stand(moment.parse().unwrap_or(time)),
     }
 }
@@ -564,7 +566,7 @@ impl Scene for TractorTillerSand {
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::VEHICLE);
         let Stand(_, [ahead, up, side], distance, yaw, pitch) =
-            view(self.field.time, self.field.looks);
+            view(self.field.time, self.field.looks, self.field.axle());
         let aim = Vec3::new(self.field.axle() + ahead, self.field.level + up, side);
         canvas.focus = Some(aim);
         canvas.locked = true;

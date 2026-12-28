@@ -42,7 +42,7 @@ const USAGE: &str = "usage: molla-examples list [--topic T] [--names]\n       \
      molla-examples still NAME --image PATH [--at S] [--budget S] [--zoom-out K]\n       \
      molla-examples run NAME [ARGS...]\n\n\
      VIEWS=low,13,under takes the pictures of tractor_tiller_sand in turn from these places: moments of its\n\
-     camera path in s, low beside the tilled soil, under below the tractor.";
+     camera path in s, low beside the tilled soil, under below the tractor, whole for the strip from end to end.";
 
 /// Command-line options after the command word.
 struct Options {
