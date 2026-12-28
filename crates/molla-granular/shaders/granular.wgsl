@@ -77,6 +77,16 @@ struct SdfHead {
 @group(0) @binding(3) var<storage, read> sdf_heads: array<SdfHead>;
 @group(0) @binding(4) var<storage, read> sdf_values: array<f32>;
 @group(0) @binding(5) var<storage, read_write> bodies: array<Body>;
+// ground at rest: node x and z of its first column, columns along x and z,
+// columns along a tile, tiles along x and z, how far a grain may move from its
+// place, seconds since the last look per cell, the same in 63rds of a swing; then
+// the solid height
+// of every column, then a mark per tile: 1 grains, 2 leaving, 0 at rest
+@group(0) @binding(6) var<storage, read> ground: array<u32>;
+// per tile: grains, 1 when a grain has left its place, the same by side -x, +x,
+// -z, +z;
+// then grains outside the tiles, leaving grains and frozen grains
+@group(0) @binding(7) var<storage, read_write> tiles: array<atomic<u32>>;
 
 @group(1) @binding(0) var<storage, read_write> px: array<vec4<f32>>;
 @group(1) @binding(1) var<storage, read_write> pv: array<vec4<f32>>;
@@ -101,7 +111,9 @@ struct SdfHead {
 @group(3) @binding(1) var<storage, read_write> ids: array<u32>;
 @group(3) @binding(2) var<storage, read_write> qx: array<vec4<f32>>;
 @group(3) @binding(3) var<storage, read_write> qv: array<vec4<f32>>;
-@group(3) @binding(4) var<storage, read_write> qc: array<mat3x3<f32>>;
+// the affine matrix copied whole, with the free word behind every column
+@group(1) @binding(2) var<storage, read_write> pc_words: array<vec4<f32>>;
+@group(3) @binding(4) var<storage, read_write> qc: array<vec4<f32>>;
 @group(3) @binding(5) var<storage, read_write> qf: array<mat3x3<f32>>;
 @group(3) @binding(6) var<storage, read_write> qs: array<vec4<f32>>;
 @group(3) @binding(7) var<storage, read_write> qid: array<u32>;
@@ -404,6 +416,123 @@ fn p2g(
     }
 }
 
+// ---- ground at rest --------------------------------------------------------
+
+const GROUND_HEAD: u32 = 10u;
+const TILE_WORDS: u32 = 6u;
+// first wrench word behind the 64 colliders
+const HELD_WRENCH: u32 = 512u;
+const LEAVING: u32 = 2u;
+
+fn ground_word(i: u32) -> i32 {
+    return bitcast<i32>(ground[i]);
+}
+
+fn ground_top(c: vec2<i32>) -> f32 {
+    let size = vec2<i32>(ground_word(2u), ground_word(3u));
+    if any(c < vec2<i32>(0)) || any(c >= size) { return -1e30; }
+    return bitcast<f32>(ground[GROUND_HEAD + u32(c.y * size.x + c.x)]);
+}
+
+// whether the node over grid column `node` at height `y` lies on or in one of
+// the four solid columns around it
+fn ground_holds(node: vec2<i32>, y: f32) -> bool {
+    if ground[2] == 0u { return false; }
+    let c = node - vec2<i32>(ground_word(0u), ground_word(1u));
+    let top = max(
+        max(ground_top(c), ground_top(c - vec2<i32>(1, 0))),
+        max(ground_top(c - vec2<i32>(0, 1)), ground_top(c - vec2<i32>(1, 1))),
+    );
+    return y <= top + 1e-4 * P.dx;
+}
+
+// a frozen grain weighs and presses on the grid but does not move; its plastic
+// strain is stored negative
+fn is_frozen(p: u32) -> bool {
+    return ps[2u * p].w < 0.0;
+}
+
+// place of a grain in cells from the corner of the first tile
+fn ground_place(p: u32) -> vec2<f32> {
+    let x = (px[p].xyz - P.origin) * P.inv_dx;
+    return x.xz - vec2<f32>(f32(ground_word(0u)), f32(ground_word(1u)));
+}
+
+fn tile_count() -> vec2<i32> {
+    return vec2<i32>(ground_word(5u), ground_word(6u));
+}
+
+fn tile_mark(t: vec2<i32>) -> u32 {
+    let n = tile_count();
+    if any(t < vec2<i32>(0)) || any(t >= n) { return 0u; }
+    return ground[GROUND_HEAD + ground[2] * ground[3] + u32(t.y * n.x + t.x)];
+}
+
+// tile a grain at `place` belongs to: the one it lies in, or one made of grains
+// when it is no more than half a cell past that tile's side
+fn owner_tile(place: vec2<f32>) -> vec2<i32> {
+    let n = f32(ground[4]);
+    let home = vec2<i32>(floor(place / n));
+    if tile_mark(home) != 0u { return home; }
+    var steps = array<vec2<f32>, 8>(
+        vec2<f32>(-0.5, 0.0), vec2<f32>(0.5, 0.0), vec2<f32>(0.0, -0.5), vec2<f32>(0.0, 0.5),
+        vec2<f32>(-0.5, -0.5), vec2<f32>(0.5, -0.5), vec2<f32>(-0.5, 0.5), vec2<f32>(0.5, 0.5),
+    );
+    for (var i = 0; i < 8; i++) {
+        let t = vec2<i32>(floor((place + steps[i]) / n));
+        if tile_mark(t) != 0u { return t; }
+    }
+    return home;
+}
+
+// where a grain lies within its cell, 8 bits an axis, and for how long it has been
+// away from there, 6 bits, as the bits of a finite number; kept in the free word
+// behind the third column of its affine matrix
+fn place_mark(place: vec3<u32>, away: u32) -> f32 {
+    let v = place.x | (place.y << 8u) | (place.z << 16u) | (away << 24u);
+    return bitcast<f32>((v & 0x1fffffffu) | 0x20000000u | ((v >> 29u) << 31u));
+}
+
+@compute @workgroup_size(WG)
+fn tile_activity(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+    let p = thread_index(gid, nwg);
+    if p >= P.count || is_frozen(p) { return; }
+    let n = tile_count();
+    let place = ground_place(p);
+    let t = owner_tile(place);
+    if any(t < vec2<i32>(0)) || any(t >= n) {
+        atomicAdd(&tiles[TILE_WORDS * u32(n.x * n.y)], 1u);
+        return;
+    }
+    let o = TILE_WORDS * u32(t.y * n.x + t.x);
+    let side = f32(ground[4]);
+    let local = place - vec2<f32>(t) * side;
+    let within = fract((px[p].xyz - P.origin) * P.inv_dx);
+    let word = bitcast<u32>(pc_words[3u * p + 2u].w);
+    let marked = (word & 0x20000000u) != 0u;
+    let v = (word & 0x1fffffffu) | ((word >> 31u) << 29u);
+    let mark = vec3<u32>(v, v >> 8u, v >> 16u) & vec3<u32>(255u);
+    let d = within - (vec3<f32>(mark) + 0.5) / 256.0;
+    let way = length(d - round(d));
+    // away for longer than a swing, or so fast that it may have crossed half a cell
+    let away = select(0u, (v >> 24u) + ground[9], way > bitcast<f32>(ground[7]));
+    let fast = max(way, length(pv[p].xyz) * bitcast<f32>(ground[8])) > 0.4;
+    let gone = !marked || fast || away >= 63u;
+    if gone {
+        pc_words[3u * p + 2u].w = place_mark(vec3<u32>(within * 256.0) & vec3<u32>(255u), 0u);
+    } else {
+        pc_words[3u * p + 2u].w = place_mark(mark, away);
+    }
+    atomicAdd(&tiles[o], 1u);
+    if !gone { return; }
+    atomicMax(&tiles[o + 1u], 1u);
+    if !marked { return; }
+    if local.x < 2.0 { atomicMax(&tiles[o + 2u], 1u); }
+    if local.x > side - 2.0 { atomicMax(&tiles[o + 3u], 1u); }
+    if local.y < 2.0 { atomicMax(&tiles[o + 4u], 1u); }
+    if local.y > side - 2.0 { atomicMax(&tiles[o + 5u], 1u); }
+}
+
 // ---- grid update -----------------------------------------------------------
 
 fn friction_project(v: vec3<f32>, n: vec3<f32>, mu: f32) -> vec3<f32> {
@@ -608,6 +737,13 @@ fn grid_update(
         wrench_add(o + 4u, torque.x);
         wrench_add(o + 5u, torque.y);
         wrench_add(o + 6u, torque.z);
+    }
+    if ground_holds(vec2<i32>(c.xz), x.y) {
+        let impulse = mass * v;
+        wrench_add(HELD_WRENCH, impulse.x);
+        wrench_add(HELD_WRENCH + 1u, impulse.y);
+        wrench_add(HELD_WRENCH + 2u, impulse.z);
+        v = vec3<f32>(0.0);
     }
     gv[idx] = vec4<f32>(v, mass);
 }
@@ -871,7 +1007,7 @@ fn project(strain: vec3<f32>, vc: f32, mu: f32, lambda: f32, cone: Cone) -> Proj
 @compute @workgroup_size(WG)
 fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
     let p = thread_index(gid, nwg);
-    if p >= P.count { return; }
+    if p >= P.count || is_frozen(p) { return; }
     let xw = px[p];
     let xp = (xw.xyz - P.origin) * P.inv_dx;
     let base = floor(xp - 0.5);
@@ -926,13 +1062,51 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
 
     px[p] = vec4<f32>(x, xw.w);
     pv[p] = vec4<f32>(vel, pr.vc);
-    pc[p] = cmat;
+    for (var c = 0u; c < 3u; c++) {
+        pc_words[3u * p + c] = vec4<f32>(cmat[c], pc_words[3u * p + c].w);
+    }
     pf[p] = f_new;
     ps[2u * p] = vec4<f32>(tau[0][0], tau[1][1], tau[2][2], s0.w + pr.plastic);
     ps[2u * p + 1u] = vec4<f32>(tau[1][0], tau[2][0], tau[2][1], material);
 }
 
 // ---- reordering by grid block ---------------------------------------------
+
+fn cell_key(p: u32) -> u32 {
+    let cf = clamp(floor((px[p].xyz - P.origin) * P.inv_dx), vec3<f32>(0.0), vec3<f32>(P.dims - 1u));
+    let c = vec3<u32>(cf);
+    let blocks = (P.dims + 3u) / 4u;
+    let blk = c / 4u;
+    let local = c % 4u;
+    return ((blk.z * blocks.y + blk.y) * blocks.x + blk.x) * 64u + local.x + 4u * local.y + 16u * local.z;
+}
+
+// sort keys that move the grains of leaving tiles, tile by tile, and then the
+// frozen grains behind all others; counts the grains of every leaving tile
+@compute @workgroup_size(WG)
+fn leaving_keys(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+    let p = thread_index(gid, nwg);
+    if p >= P.sort_len { return; }
+    ids[p] = p;
+    keys[p] = 0xffffffffu;
+    if p >= P.count { return; }
+    let n = tile_count();
+    let totals = TILE_WORDS * u32(n.x * n.y);
+    if is_frozen(p) {
+        keys[p] = 0xfffffffeu;
+        atomicAdd(&tiles[totals + 2u], 1u);
+        return;
+    }
+    let t = owner_tile(ground_place(p));
+    if tile_mark(t) == LEAVING {
+        let i = u32(t.y * n.x + t.x);
+        keys[p] = 0x80000000u + i;
+        atomicAdd(&tiles[TILE_WORDS * i], 1u);
+        atomicAdd(&tiles[totals + 1u], 1u);
+    } else {
+        keys[p] = cell_key(p) >> 1u;
+    }
+}
 
 @compute @workgroup_size(WG)
 fn sort_keys(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
@@ -943,12 +1117,7 @@ fn sort_keys(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgro
         keys[p] = 0xffffffffu;
         return;
     }
-    let cf = clamp(floor((px[p].xyz - P.origin) * P.inv_dx), vec3<f32>(0.0), vec3<f32>(P.dims - 1u));
-    let c = vec3<u32>(cf);
-    let blocks = (P.dims + 3u) / 4u;
-    let blk = c / 4u;
-    let local = c % 4u;
-    keys[p] = ((blk.z * blocks.y + blk.y) * blocks.x + blk.x) * 64u + local.x + 4u * local.y + 16u * local.z;
+    keys[p] = cell_key(p);
 }
 
 @compute @workgroup_size(WG)
@@ -958,7 +1127,7 @@ fn permute(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroup
     let s = ids[i];
     qx[i] = px[s];
     qv[i] = pv[s];
-    qc[i] = pc[s];
+    for (var c = 0u; c < 3u; c++) { qc[3u * i + c] = pc_words[3u * s + c]; }
     qf[i] = pf[s];
     qs[2u * i] = ps[2u * s];
     qs[2u * i + 1u] = ps[2u * s + 1u];

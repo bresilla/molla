@@ -16,6 +16,11 @@ pub(super) struct MaterialLinearization {
     pub(super) action: wgpu::Buffer,
 }
 
+/// Residual and tangent vectors, after the material groups.
+pub(super) fn vector_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+    mixed_entries(4, &[1, 2, 3])
+}
+
 impl MaterialLinearization {
     pub(super) fn new(
         device: &wgpu::Device,
@@ -24,32 +29,17 @@ impl MaterialLinearization {
         tets: u32,
     ) -> Result<Self> {
         let cache_bytes = u64::from(tets.max(1)) * 432;
-        if device.limits().max_bind_groups < 7
-            || device.limits().max_storage_buffers_per_shader_stage < 47
-            || cache_bytes > device.limits().max_storage_buffer_binding_size
+        VbdClothKernel::linearization_need().check(&device.limits(), "material linearization")?;
+        if cache_bytes > device.limits().max_storage_buffer_binding_size
             || cache_bytes > device.limits().max_buffer_size
         {
             return Err(Error::Build(
-                "material linearization requires 7 groups, 47 storage buffers and tangent capacity"
-                    .into(),
+                "material linearization tangents exceed the device buffer limits".into(),
             ));
         }
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("material linearization vectors"),
-            entries: &(0..4)
-                .map(|binding| wgpu::BindGroupLayoutEntry {
-                    binding,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage {
-                            read_only: binding == 0,
-                        },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                })
-                .collect::<Vec<_>>(),
+            entries: &vector_entries(),
         });
         let mut layouts: Vec<_> = material.into_iter().map(Some).collect();
         layouts.push(Some(&layout));

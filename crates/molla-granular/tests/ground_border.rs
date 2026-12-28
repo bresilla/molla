@@ -129,8 +129,8 @@ fn given(top: f32, tiles: Range<usize>, seed: u32) -> Vec<Grain> {
 }
 
 impl Bed {
-    /// Settled bed with the plate standing on it.
-    fn new(seed: u32) -> Self {
+    /// Fresh bed without anything on it.
+    fn laid(seed: u32) -> Self {
         let mut cfg = GranularConfig::new([0.0; 3], [LENGTH, DEPTH + 0.06, WIDTH])
             .with_mirror(2, 0)
             .with_mirror(2, 1);
@@ -139,15 +139,20 @@ impl Bed {
         let mut sim = CpuGranular::new(cfg, sand());
         let grains = given(DEPTH, 0..TILES, seed);
         sim.particles = grains.iter().map(|g| sim.grain_particle(g)).collect();
-        let half_extents = [HALF_PLATE, 0.02, WIDTH];
-        let at = [0.5 * LENGTH, DEPTH + 0.02, 0.5 * WIDTH];
-        sim.colliders = vec![Collider::new(ColliderShape::Box { half_extents }, at)];
-        let mut bed = Self {
+        Self {
             sim,
             mass: PRESSURE * 2.0 * HALF_PLATE * WIDTH / 9.81,
             push: 0.0,
             rest: vec![None; TILES],
-        };
+        }
+    }
+
+    /// Settled bed with the plate standing on it.
+    fn new(seed: u32) -> Self {
+        let mut bed = Self::laid(seed);
+        let half_extents = [HALF_PLATE, 0.02, WIDTH];
+        let at = [0.5 * LENGTH, DEPTH + 0.02, 0.5 * WIDTH];
+        bed.sim.colliders = vec![Collider::new(ColliderShape::Box { half_extents }, at)];
         for _ in 0..SETTLE {
             bed.step();
         }
@@ -507,6 +512,120 @@ fn plate_does_not_feel_tiles_rest_and_wake() {
         sinks[2]
     );
     assert!(!holds(4), "a border inside the reach of the load passes");
+}
+
+/// Wheel that settles on the bed and then rolls to within three cells of the
+/// far border.
+const ROLL_RADIUS: f32 = 0.06;
+const ROLL_SPEED: f32 = 0.2;
+const ROLL_STEPS: u32 = 5250;
+
+struct Rolled {
+    height: Vec<f32>,
+    /// Place of the grains two cells inside the border before and after.
+    beside: Vec<(Vec3, Vec3)>,
+}
+
+impl Bed {
+    fn with_wheel(seed: u32) -> Self {
+        let mut bed = Self::laid(seed);
+        let turn = glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let shape = ColliderShape::Cylinder {
+            radius: ROLL_RADIUS,
+            half_height: WIDTH,
+        };
+        let at = [0.5 * LENGTH, DEPTH + ROLL_RADIUS, 0.5 * WIDTH];
+        bed.sim.colliders = vec![Collider::new(shape, at).with_rotation(turn.to_array())];
+        for _ in 0..SETTLE {
+            bed.step();
+        }
+        bed
+    }
+
+    fn roll(mut self, how: Wake) -> Rolled {
+        if how != Wake::Never {
+            self.put_to_rest(FAR, how);
+        }
+        let border = FAR.end as f32 * TILE;
+        let near = |p: &CpuParticle| p.x.x < border && p.x.x >= border - 2.0 * CELL;
+        let all = self.sim.particles.iter().enumerate();
+        let start: Vec<(usize, Vec3)> = all
+            .filter(|(_, p)| near(p))
+            .map(|(i, p)| (i, p.x))
+            .collect();
+        let wheel = &mut self.sim.colliders[0];
+        wheel.linear_velocity[0] = ROLL_SPEED;
+        wheel.angular_velocity[2] = -ROLL_SPEED / ROLL_RADIUS;
+        let mut height = Vec::new();
+        for _ in 0..ROLL_STEPS {
+            self.step();
+            self.sim.colliders[0].position[0] += ROLL_SPEED * DT;
+            height.push(self.sim.colliders[0].position[1]);
+        }
+        let beside = start.iter().map(|(i, x)| (*x, self.sim.particles[*i].x));
+        Rolled {
+            height,
+            beside: beside.collect(),
+        }
+    }
+}
+
+/// Largest height difference of the wheel, and the mean distance between the
+/// ends of the same grains beside the border, in cells.
+fn rolled_apart(a: &Rolled, b: &Rolled) -> [f32; 2] {
+    let height = a.height.iter().zip(&b.height).map(|(p, q)| (p - q).abs());
+    let ends = a
+        .beside
+        .iter()
+        .zip(&b.beside)
+        .map(|(p, q)| p.1.distance(q.1));
+    [
+        height.fold(0.0, f32::max) / CELL,
+        ends.sum::<f32>() / a.beside.len() as f32 / CELL,
+    ]
+}
+
+/// Every bed is compared with itself kept as grains. The edge grains earn their
+/// place if the wheel is off by more than 0.05 cells without them, or by more
+/// than twice as much as with them.
+#[test]
+#[ignore = "minutes on the CPU"]
+fn edge_grains_help_a_wheel_beside_the_border() {
+    let beds: Vec<Bed> = std::thread::scope(|s| {
+        let all: Vec<_> = (1..=5)
+            .map(|seed| s.spawn(move || Bed::with_wheel(seed)))
+            .collect();
+        all.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let runs: Vec<Rolled> = std::thread::scope(|s| {
+        let ways = [Wake::Never, Wake::Stored, Wake::Bare];
+        let each = beds.iter().flat_map(|b| ways.map(|how| (b.clone(), how)));
+        let all: Vec<_> = each.map(|(b, how)| s.spawn(move || b.roll(how))).collect();
+        all.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    println!("bed | with edge grains: wheel, grains beside the border, cells | without");
+    let mut pairs = [Vec::new(), Vec::new()];
+    for (seed, r) in runs.chunks_exact(3).enumerate() {
+        let d = [rolled_apart(&r[0], &r[1]), rolled_apart(&r[0], &r[2])];
+        println!(
+            "{} | {:.4}, {:.4} | {:.4}, {:.4}",
+            seed + 1,
+            d[0][0],
+            d[0][1],
+            d[1][0],
+            d[1][1]
+        );
+        for (p, d) in pairs.iter_mut().zip(d) {
+            p.push(d[0]);
+        }
+    }
+    let [with, without] = pairs.map(|p| {
+        let mean = p.iter().sum::<f32>() / p.len() as f32;
+        let spread = p.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / (p.len() - 1) as f32;
+        (mean, spread.sqrt())
+    });
+    println!("wheel, mean and scatter: {with:.4?} with edge grains, {without:.4?} without");
+    assert!(without.0 > 0.05 || without.0 > 2.0 * with.0);
 }
 
 #[test]

@@ -759,53 +759,15 @@ impl FeatherstoneProgram {
                 ),
             });
             trace("wide modules ready");
-            let layout_model = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("molla::featherstone model"),
-                entries: &storage_entries(18, true),
-            });
-            let layout_state = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("molla::featherstone state"),
-                entries: &state_entries(),
-            });
-            let layout_control =
-                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                    label: Some("molla::featherstone control"),
-                    entries: &storage_entries(10, true),
-                });
-            let layout_arts = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("molla::featherstone arts wide"),
-                entries: &[
-                    storage_entries(1, true)[0],
-                    storage_entries(2, false)[1],
-                    storage_entries(3, true)[2],
-                    storage_entries(4, false)[3],
-                    storage_entries(5, false)[4],
-                    storage_entries(6, false)[5],
-                    storage_entries(7, false)[6],
-                    storage_entries(8, false)[7],
-                    storage_entries(9, false)[8],
-                    storage_entries(10, false)[9],
-                ],
-            });
-            let layout_uniforms =
-                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                    label: Some("molla::featherstone uniforms"),
-                    entries: &[wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    }],
-                });
-            let layout_cable_muscle =
-                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                    label: Some("molla::featherstone cable+muscle"),
-                    entries: &storage_entries(6, true),
-                });
+            let [
+                layout_model,
+                layout_state,
+                layout_control,
+                layout_arts,
+                layout_uniforms,
+                layout_cable_muscle,
+            ] = group_layouts(device);
+
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("molla::featherstone wide layout"),
                 bind_group_layouts: &[
@@ -1005,53 +967,14 @@ impl FeatherstoneProgram {
         let dynamics_module: Option<wgpu::ShaderModule> = None;
 
         trace("modules ready");
-        let layout_model = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("molla::featherstone model"),
-            entries: &storage_entries(18, true),
-        });
-        let layout_state = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("molla::featherstone state"),
-            entries: &state_entries(),
-        });
-        let layout_control = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("molla::featherstone control"),
-            entries: &storage_entries(10, true),
-        });
-        let layout_arts = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("molla::featherstone arts"),
-            entries: &[
-                storage_entries(1, true)[0],
-                storage_entries(2, false)[1],
-                storage_entries(3, true)[2],
-                storage_entries(4, false)[3],
-                storage_entries(5, false)[4],
-                storage_entries(6, false)[5],
-                storage_entries(7, false)[6],
-                storage_entries(8, false)[7],
-                storage_entries(9, false)[8],
-                storage_entries(10, false)[9],
-            ],
-        });
-        let layout_uniforms = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("molla::featherstone uniforms"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-        // Bind group 5 — 4 cable per-joint buffers + 1 per-DOF muscle
-        // torque accumulator. All read-only.
-        let layout_cable_muscle =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("molla::featherstone cable+muscle"),
-                entries: &storage_entries(6, true),
-            });
+        let [
+            layout_model,
+            layout_state,
+            layout_control,
+            layout_arts,
+            layout_uniforms,
+            layout_cable_muscle,
+        ] = group_layouts(device);
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("molla::featherstone layout"),
@@ -1703,6 +1626,11 @@ fn kernel_configuration(model: &Model) -> Result<(Vec<u32>, usize)> {
 }
 
 impl FeatherstoneKernel {
+    /// Bind group limits of the step pipelines.
+    pub fn layout_need() -> crate::LayoutNeed {
+        crate::LayoutNeed::of(layout_groups().iter().map(Vec::as_slice))
+    }
+
     /// Retained unrestricted-drift pipeline identity, not the last dispatched phase.
     pub fn unrestricted_drift_backend(&self) -> &'static str {
         self.drift_backend.label()
@@ -2969,6 +2897,50 @@ fn storage_entries(count: u32, read_only: bool) -> Vec<wgpu::BindGroupLayoutEntr
             count: None,
         })
         .collect()
+}
+
+/// Bind group entries of the step pipelines: model, state, control, articulations, uniforms,
+/// and four cable per-joint buffers with the muscle torque and load accumulators.
+fn layout_groups() -> [Vec<wgpu::BindGroupLayoutEntry>; 6] {
+    let mut articulations = storage_entries(10, false);
+    for read in [0, 2] {
+        articulations[read] = storage_entries(read as u32 + 1, true)[read];
+    }
+    [
+        storage_entries(18, true),
+        state_entries(),
+        storage_entries(10, true),
+        articulations,
+        vec![wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+        storage_entries(6, true),
+    ]
+}
+
+fn group_layouts(device: &wgpu::Device) -> [wgpu::BindGroupLayout; 6] {
+    let labels = [
+        "model",
+        "state",
+        "control",
+        "arts",
+        "uniforms",
+        "cable+muscle",
+    ];
+    let groups = layout_groups();
+    std::array::from_fn(|i| {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(&format!("molla::featherstone {}", labels[i])),
+            entries: &groups[i],
+        })
+    })
 }
 
 fn state_entries() -> Vec<wgpu::BindGroupLayoutEntry> {

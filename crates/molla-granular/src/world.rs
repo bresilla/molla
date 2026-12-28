@@ -1,5 +1,7 @@
 //! GPU granular world: buffers, pipelines and stepping.
 
+mod ground;
+
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
@@ -8,6 +10,7 @@ use molla_compute::Engine;
 use molla_compute_primitives::{RadixSortDispatch, RadixSortKernel};
 use molla_core::{Error, Result};
 
+use self::ground::CardGround;
 use crate::body::{Body, BodyId, GpuBody};
 use crate::collider::{Collider, ColliderShape, GpuCollider, HOLDING_CELLS, ThinCollider, Wrench};
 use crate::config::GranularConfig;
@@ -143,11 +146,12 @@ fn storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
     )
 }
 
-/// Bind group 0: params at a dynamic offset, materials, colliders, SDF grids and bodies.
+/// Bind group 0: params at a dynamic offset, materials, colliders, SDF grids,
+/// bodies, the ground at rest and the tile counters.
 fn params_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    buffers: [&wgpu::Buffer; 6],
+    buffers: [&wgpu::Buffer; 8],
 ) -> wgpu::BindGroup {
     let mut entries = vec![wgpu::BindGroupEntry {
         binding: 0,
@@ -246,6 +250,8 @@ struct Pipelines {
     body: wgpu::ComputePipeline,
     keys: wgpu::ComputePipeline,
     permute: wgpu::ComputePipeline,
+    activity: wgpu::ComputePipeline,
+    leaving: wgpu::ComputePipeline,
 }
 
 /// Particle reordering by grid block through the shared radix sort.
@@ -281,6 +287,7 @@ pub struct GranularWorld {
     thin_warned: Vec<ThinCollider>,
     sdf_heads: wgpu::Buffer,
     sdf_values: wgpu::Buffer,
+    ground: CardGround,
     bg_particles: [wgpu::BindGroup; 2],
     bg_grid: wgpu::BindGroup,
     bg_sort: [wgpu::BindGroup; 2],
@@ -358,6 +365,8 @@ impl GranularWorld {
                 layout_entry(3, true),
                 layout_entry(4, true),
                 layout_entry(5, false),
+                layout_entry(6, true),
+                layout_entry(7, false),
             ],
         });
         let layout_particles = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -403,6 +412,8 @@ impl GranularWorld {
             body: pipeline("body_update"),
             keys: pipeline("sort_keys"),
             permute: pipeline("permute"),
+            activity: pipeline("tile_activity"),
+            leaving: pipeline("leaving_keys"),
         };
 
         let params = molla_core::gpu_create_buffer!(
@@ -429,7 +440,11 @@ impl GranularWorld {
             ParticleSet::new(&device, capacity),
         ];
         let grid = BlockGrid::new(&device, config.block_capacity);
-        let wrench = storage(&device, "granular wrench", (MAX_COLLIDERS * 32) as u64);
+        let wrench = storage(
+            &device,
+            "granular wrench",
+            ((MAX_COLLIDERS + 1) * 32) as u64,
+        );
         let sort_keys = storage(&device, "granular sort keys", capacity * 4);
         let sort_ids = storage(&device, "granular sort ids", capacity * 4);
 
@@ -440,6 +455,7 @@ impl GranularWorld {
         );
         let sdf_heads = storage(&device, "granular sdf heads", 32);
         let sdf_values = storage(&device, "granular sdf values", 16);
+        let ground = CardGround::new(&device);
         let bg_params = params_bind_group(
             &device,
             &layout_params,
@@ -450,6 +466,8 @@ impl GranularWorld {
                 &sdf_heads,
                 &sdf_values,
                 &body_buf,
+                &ground.words,
+                &ground.tiles,
             ],
         );
         let bg_particles =
@@ -491,6 +509,7 @@ impl GranularWorld {
             thin_warned: Vec::new(),
             sdf_heads,
             sdf_values,
+            ground,
             bg_particles,
             bg_grid,
             bg_sort,
@@ -534,6 +553,7 @@ impl GranularWorld {
         &self.queue
     }
 
+    /// Particles held, the frozen grains at the edge of ground at rest included.
     pub fn particle_count(&self) -> u32 {
         self.count
     }
@@ -845,6 +865,11 @@ impl GranularWorld {
             0,
             bytemuck::cast_slice(&values)
         );
+        self.rebind_params();
+        Ok(SdfId(self.sdfs.len() as u32 - 1))
+    }
+
+    fn rebind_params(&mut self) {
         self.bg_params = params_bind_group(
             &self.device,
             &self.layout_params,
@@ -855,9 +880,10 @@ impl GranularWorld {
                 &self.sdf_heads,
                 &self.sdf_values,
                 &self.body_buf,
+                &self.ground.words,
+                &self.ground.tiles,
             ],
         );
-        Ok(SdfId(self.sdfs.len() as u32 - 1))
     }
 
     pub fn sdfs(&self) -> &[SdfGrid] {
@@ -1473,6 +1499,19 @@ impl GranularWorld {
         sort_len: u32,
         stamps: Option<&mut Stamps>,
     ) -> Result<()> {
+        let keys = self.pipelines.keys.clone();
+        self.encode_sort_by(encoder, offset, sort_len, stamps, &keys)
+    }
+
+    /// Reorders the particles by the keys that the pipeline `keys` gives them.
+    fn encode_sort_by(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        offset: u32,
+        sort_len: u32,
+        stamps: Option<&mut Stamps>,
+        keys: &wgpu::ComputePipeline,
+    ) -> Result<()> {
         if self.sorter.prepared.as_ref().map(|(len, _)| *len) != Some(sort_len) {
             let dispatch = self.sorter.kernel.prepare_parallel(
                 &self.sorter.keys,
@@ -1492,7 +1531,7 @@ impl GranularWorld {
                 span.map(|(q, b, _)| (q, b, u32::MAX)),
             );
             self.bind(&mut pass, offset);
-            pass.set_pipeline(&self.pipelines.keys);
+            pass.set_pipeline(keys);
             dispatch(&mut pass, sort_len);
         }
         if let Some((_, sort)) = &self.sorter.prepared {
@@ -1562,6 +1601,10 @@ impl GranularWorld {
     }
 
     fn read_buffer(&self, buffer: &wgpu::Buffer, bytes: u64) -> Result<Vec<u8>> {
+        self.read_range(buffer, 0, bytes)
+    }
+
+    fn read_range(&self, buffer: &wgpu::Buffer, from: u64, bytes: u64) -> Result<Vec<u8>> {
         if bytes == 0 {
             return Ok(Vec::new());
         }
@@ -1579,7 +1622,7 @@ impl GranularWorld {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("granular readback"),
             });
-        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, bytes);
+        encoder.copy_buffer_to_buffer(buffer, from, &staging, 0, bytes);
         self.queue.submit(Some(encoder.finish()));
         let slice = staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1595,7 +1638,8 @@ impl GranularWorld {
         Ok(data)
     }
 
-    /// Blocking readback of every particle.
+    /// Blocking readback of every particle that moves; the frozen grains at the
+    /// edge of ground at rest are left out.
     pub fn read_particles(&self) -> Result<Vec<Particle>> {
         if self.count == 0 {
             return Ok(Vec::new());
@@ -1611,6 +1655,7 @@ impl GranularWorld {
         let v: &[[f32; 4]] = bytemuck::cast_slice(&v);
         let s: &[[f32; 8]] = bytemuck::cast_slice(&s);
         Ok((0..self.count as usize)
+            .filter(|&i| s[i][3] >= 0.0)
             .map(|i| Particle {
                 position: [x[i][0], x[i][1], x[i][2]],
                 velocity: [v[i][0], v[i][1], v[i][2]],

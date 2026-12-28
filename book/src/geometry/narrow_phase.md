@@ -171,6 +171,12 @@ random box and hull pairs in both shape orders, and
 `face_separated_box_pairs_reach_their_exact_depth_on_device` checks it on
 the GPU.
 
+Corners that stick out of the prism by less than a rounding tolerance are kept.
+A point where an edge crosses the prism's side always lies between the edge's two
+corners. Computed without that bound, an edge with one corner just inside the
+tolerance and one just outside gave a point up to 36 m away from two 40 cm cubes,
+and real corners were dropped in its place.
+
 When an edge pair is the separating axis, the clipped face points are
 not the deepest: the deepest point is where the two edges cross, which
 is the GJK/EPA witness. Clipping counts as exact only when the reference

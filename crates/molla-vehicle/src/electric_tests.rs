@@ -1,7 +1,7 @@
 //! Driveline turned by an electric motor with its battery, in both directions.
 
 use super::*;
-use molla_electric::{Battery, Cell, ElectricDrive, Inverter, Motor};
+use molla_electric::{Battery, Cell, ElectricDrive, Inverter, Line, Machine, Motor};
 
 fn car() -> Driveline {
     let battery = Battery::new(Cell::energy_21700(), 160, 1);
@@ -132,4 +132,58 @@ fn a_motor_starts_from_rest_and_runs_backwards() {
     }
     assert!(lowest < -30.0, "{lowest}");
     assert!((state.engine_speed / (8.0 * speed) - 1.0).abs() < 0.05 && speed > 1.0);
+}
+
+/// A source of 10 kW, a battery and the motor of a driveline on one line.
+#[test]
+fn a_motor_on_a_shared_line_draws_what_the_line_books() {
+    let shared = Line::new(Battery::new(Cell::energy_21700(), 160, 14)).unwrap();
+    let mut grid = shared.resting(0.6, 298.15);
+    let motor = Machine::new(Inverter::traction_60kw(), Motor::traction_60kw()).unwrap();
+    let vehicle = Driveline {
+        engine: motor.into(),
+        ..car()
+    };
+    vehicle.validate(2).unwrap();
+    let mut state = DrivelineState::idling(&vehicle.engine, Gear::Forward(1), false);
+    let (dt, source) = (1.0 / 240.0, 1e4);
+    let (mut speed, mut drawn) = (0.0, 0.0);
+    let mut backwards: Real = 0.0;
+    let mut booked = [0.0; 2];
+    for k in 0..960 {
+        let supply = shared.supply(&grid, -source, dt);
+        state.engine.machine_mut().unwrap().supply = supply;
+        let pedal = if k < 480 { 0.4 } else { -0.4 };
+        let wheel = WheelShaft {
+            speed,
+            inertia: 6.0,
+            load: 0.0,
+        };
+        let mut torques = [0.0; 2];
+        vehicle.step(&mut state, pedal, &[wheel; 2], None, dt, &mut torques);
+        speed += dt * torques[0] / wheel.inertia;
+        let tally = state.engine.machine().unwrap().machine.tally;
+        let power = (tally.supplied - drawn) / dt;
+        drawn = tally.supplied;
+        backwards = backwards.min(power);
+        let step = shared.step(&mut grid, &[source], &[power], dt);
+        let gap = step.sources + step.battery.power + step.missing - step.refused - power;
+        assert!(gap.abs() < 1e-6, "{gap}");
+        booked[0] += dt * step.missing;
+        booked[1] += dt * step.refused;
+    }
+    let work = state.engine.machine().unwrap().machine.tally;
+    println!("drawn {drawn:.1} J, strongest braking {backwards:.0} W, {work:?}, {booked:?}");
+    assert!(backwards < -5e3, "{backwards}");
+    assert!((grid.tally.loads - drawn).abs() < 1e-6 * drawn.abs());
+    // What the motor drew went to the shaft, into its field or is one of its losses.
+    let end = state.engine.machine().unwrap().machine.flux;
+    let motor = &vehicle.engine.machine().unwrap().motor;
+    let field = motor.field_energy(end) - motor.field_energy([motor.flux.magnets, 0.0]);
+    let spent = work.driven - work.regained + work.inverter + work.copper + work.iron + work.drag;
+    assert!(
+        (spent + field - drawn).abs() < 1e-6 * drawn,
+        "{spent} {field} {drawn}"
+    );
+    assert!(booked[0] < 1.0 && booked[1] < 1.0, "{booked:?}");
 }

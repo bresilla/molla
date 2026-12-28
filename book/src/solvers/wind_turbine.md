@@ -47,6 +47,10 @@ same test (NREL/TP-500-29494). There they lie between about 520 and 1640 N m.
 At 7 m/s the thrust is 1131 N, measured 1149 N. The author roughly remembered the torques at 7 and
 10 m/s from the literature, near 800 and 1340 N m, so these two were not fully blind.
 
+The wind tunnel shows that the model as a whole is good, not that every part of it is right. With tip
+loss, drag or swirl left out it still stays within the limits at 7 and 10 m/s. Those mistakes are caught
+by a second program with the same equations.
+
 **Do not use it in deep stall.** At 15 m/s most of the blade of this rotor is stalled. A turning
 blade then keeps far more lift than the table of a still profile says. Keep `loads.stalled` small, for
 example by turning the blades as the wind grows.
