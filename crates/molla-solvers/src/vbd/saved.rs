@@ -47,13 +47,15 @@ impl VbdSolver {
     }
 
     /// Points, bodies and their speeds in `state`, with the forces and tensions this solver starts
-    /// its next step from, for [`Self::restore`]. Without self-contact the steps after a restore
-    /// are those of the saved scene bit for bit; with it the pairs may come in another order.
+    /// its next step from and the time of its wind, for [`Self::restore`]. Without self-contact the
+    /// steps after a restore are those of the saved scene bit for bit; with it the pairs may come in
+    /// another order.
     pub fn save(&self, model: &Model, state: &State) -> Result<Vec<u8>> {
         self.check_savable(model)?;
         let mut pack = Pack::new();
         pack.whole(model.particle_count as u64);
         pack.whole(model.body_count as u64);
+        pack.reals(&[self.air.time]);
         for &v in state
             .particle_q
             .host()?
@@ -111,6 +113,7 @@ impl VbdSolver {
                 return Err(invalid("belongs to another scene"));
             }
         }
+        let [air_time] = unpack.reals()?;
         let mut state = model.state()?;
         for q in state.particle_q.host_mut()? {
             *q = vec(&mut unpack)?;
@@ -163,6 +166,7 @@ impl VbdSolver {
         if !(caps[0].is_empty() || self.stretch_cap.set_duals(caps)) {
             return Err(invalid("stretch caps of another scene"));
         }
+        self.air.time = air_time;
         self.seed_accel = accel;
         self.friction_loads = loads;
         self.vt_loads = pairs;

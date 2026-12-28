@@ -29,6 +29,9 @@ In a `RigidWorld`, `devices.aero.set_wind(wind)` gives it to every body with dra
 propeller. Drag takes it at its centre of pressure and each rotor at its own place, at the start
 of the step. A wind that is the same everywhere gives the same bits as before.
 
+Cloth takes it with `set_wind` of its solver, on the processor and on the card: each triangle at its
+middle at the start of the step, on the card as the mean of its three corners.
+
 ## What the field is made of
 
 - **Mean wind.** `ln(1 + z / z0)` over the ground, equal to `mean` at `reference_height`.
@@ -95,7 +98,6 @@ That checks how the table is used, not the table.
   standard.
 - The field does not know about obstacles: there is no lee behind a wall or a car.
 - Nothing in the scene acts back on the field.
-- Cloth does not take the field yet; it feels one wind that is the same everywhere.
 - A rocket takes the field as its wind near the ground. Its jet stream and its own turbulence are
   added to it, so turbulence belongs in one of the two only.
 

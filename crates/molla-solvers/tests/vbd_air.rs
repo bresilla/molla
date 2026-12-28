@@ -111,7 +111,7 @@ fn sheet_falling_flat_reaches_its_terminal_speed() {
     let (density, air) = (0.1, Air::new(Vec3::ZERO));
     let (model, _) = sheet(density, Vec3::new(0.0, 1.0, 0.0), Vec3::X, false);
     let mut speed = 0.0;
-    run(&model, air, 1.5, |_, s| {
+    run(&model, air.clone(), 1.5, |_, s| {
         let qd = s.particle_qd.host().unwrap();
         speed = -qd.iter().map(|v| v.y).sum::<Real>() / qd.len() as Real;
     });
@@ -145,7 +145,7 @@ fn sheet_edge_on_to_the_wind_gains_speed_by_skin_friction() {
     .unwrap();
     let model = b.build().unwrap();
     let (seconds, mut speed) = (2.0, 0.0);
-    run(&model, air, seconds, |_, s| {
+    run(&model, air.clone(), seconds, |_, s| {
         let qd = s.particle_qd.host().unwrap();
         speed = qd.iter().map(|v| v.z).sum::<Real>() / qd.len() as Real;
     });
