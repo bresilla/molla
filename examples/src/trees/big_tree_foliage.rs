@@ -218,13 +218,15 @@ impl Twig {
                     angular_velocity: spin,
                 };
                 let at = blade.body.position;
+                let wind = blade.air + eddy(at, now) * blade.air.length();
                 let config = Config {
                     dt,
                     wind: if blade.body.attached {
-                        let wind = blade.air + eddy(at, now) * blade.air.length();
-                        wind * folded(wind.length())
+                        // A leaf on its twig folds in the air that it feels, also when it moves.
+                        let felt = wind - blade.body.velocity;
+                        blade.body.velocity + felt * folded(felt.length())
                     } else {
-                        blade.air + eddy(at, now) * blade.air.length()
+                        wind
                     },
                     ..Config::default()
                 };
@@ -439,12 +441,12 @@ impl Foliage {
 mod tests {
     use super::*;
 
-    fn twig(first: usize) -> (Twig, RigidCellMotion) {
+    fn held(first: usize, grip: f64) -> (Twig, RigidCellMotion) {
         let shoot = Shoot {
             cell: 0,
             ends: [Vec3::ZERO, Vec3::new(0.3, 0.2, 0.0)],
         };
-        let mut twig = Twig::new(&shoot, first, &mut || 200.0);
+        let mut twig = Twig::new(&shoot, first, &mut || grip);
         let cell = RigidCellMotion {
             pose: Transform::new(Vec3::Y * 5.0, Quat::IDENTITY),
             linear_velocity: Vec3::ZERO,
@@ -452,6 +454,46 @@ mod tests {
         };
         twig.rest(&cell);
         (twig, cell)
+    }
+
+    fn twig(first: usize) -> (Twig, RigidCellMotion) {
+        held(first, 200.0)
+    }
+
+    /// Share of the leaves that hold when the air streams past them at up to `speed`: as wind, or
+    /// because the twig moves through still air.
+    fn holding(grip: f64, speed: f64, moves: bool) -> f64 {
+        let (mut all, mut on) = (0, 0);
+        for first in (0..400).step_by(8) {
+            let (mut twig, mut cell) = held(first, grip);
+            for k in 0..500 {
+                let now = Vec3::X * (speed * (f64::from(k) / 375.0).min(1.0));
+                let before = cell;
+                if moves {
+                    cell.linear_velocity = -now;
+                    cell.pose.position -= now * 0.008;
+                } else {
+                    twig.air = now;
+                    twig.blades.iter_mut().for_each(|b| b.air = now);
+                }
+                let time = 0.008 * f64::from(k);
+                twig.step([&before, &cell], 0.008, time).unwrap();
+            }
+            all += twig.blades.len();
+            on += twig.blades.iter().filter(|b| b.body.attached).count();
+        }
+        on as f64 / all as f64
+    }
+
+    #[test]
+    fn leaves_come_off_at_the_same_speed_of_wind_and_of_twig() {
+        for grip in [40.0, 80.0] {
+            for moves in [false, true] {
+                let shares = [0.6, 1.6].map(|share| holding(grip, share * grip, moves));
+                eprintln!("grip {grip} m/s, twig moves {moves}: {shares:.2?} hold");
+                assert!(shares[0] > 0.95 && shares[1] < 0.05, "{shares:?}");
+            }
+        }
     }
 
     #[test]

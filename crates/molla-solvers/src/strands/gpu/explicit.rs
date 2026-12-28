@@ -21,6 +21,8 @@ pub struct ExplicitState {
     pub damage: Vec<Real>,
     /// Most neighbours without a bond any cell has had; more than 24 are not all kept.
     pub fullest: u32,
+    /// Greatest speed any cell has had in any step (m/s).
+    pub fastest: Real,
 }
 
 /// Explicit stepping on the GPU; the state stays there until [`Self::read`].
@@ -299,6 +301,7 @@ impl GpuExplicitStrands {
                 self.mask,
                 NEIGHBORS as u32,
             ],
+            more: [c.rebound.map_or(0.0, |v| 1.0 / v) as f32, 0.0, 0.0, 0.0],
         };
         molla_core::gpu_write_buffer!(queue, &self.params, 0, bytemuck::bytes_of(&params));
         let mut encoder = self
@@ -407,6 +410,7 @@ impl GpuExplicitStrands {
             motions,
             damage,
             fullest: status[1],
+            fastest: f32::from_bits(status[2]).into(),
         })
     }
 }

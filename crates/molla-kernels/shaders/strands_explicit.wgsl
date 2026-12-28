@@ -5,6 +5,7 @@ struct Params {
     relax: vec4<f32>,    // branch ratio, decay per step, bond damping time, contacts on
     contact: vec4<f32>,  // stiffness and damping per effective mass, grid spacing, search horizon
     counts: vec4<u32>,   // cells, links, hash mask, neighbours per cell
+    more: vec4<f32>,     // one over the fastest rebound of a contact, or zero
 }
 struct Cell {
     inverse0: vec4<f32>, // w: inverse mass
@@ -44,7 +45,7 @@ struct LinkLoad { force: vec4<f32>, torque0: vec4<f32>, torque1: vec4<f32> } // 
 @group(0) @binding(8) var<storage, read_write> link_loads: array<LinkLoad>;
 @group(0) @binding(9) var<storage, read_write> grid: array<atomic<u32>>; // heads, then chain
 @group(0) @binding(10) var<storage, read_write> pairs: array<u32>; // count + 256 * crowd, then cells
-@group(0) @binding(11) var<storage, read_write> status: array<atomic<u32>>; // faults, fullest list
+@group(0) @binding(11) var<storage, read_write> status: array<atomic<u32>>; // faults, fullest list, bits of the top speed
 
 const END: u32 = 0xffffffffu;
 
@@ -66,6 +67,8 @@ fn logarithm(input: vec4<f32>) -> vec3<f32> {
 fn finite3(v: vec3<f32>) -> bool {
     return all((bitcast<vec3<u32>>(v) & vec3<u32>(0x7f800000u)) != vec3<u32>(0x7f800000u));
 }
+// Share of its push that a contact keeps while its sides part at the speed `opening`.
+fn kept(opening: f32) -> f32 { return clamp(1.0 - max(opening, 0.0) * params.more.x, 0.0, 1.0); }
 fn inverse_mass(i: u32) -> f32 { return cells[i].inverse0.w; }
 fn half_axis(i: u32) -> vec3<f32> {
     return rot(states[i].rotation, vec3<f32>(0.0, 0.0, cells[i].inverse2.w));
@@ -114,7 +117,7 @@ fn touch(a: u32, b: u32, reach: f32, slip: vec3<f32>, spring: bool) -> Touch {
     let spread = weight * max(0.5 * f32(max(crowd(a), crowd(b))), 1.0);
     let stiffness = params.contact.x / spread; let damping = params.contact.y / spread;
     let normal = dot(slide, n);
-    let push = max(stiffness * (reach - distance) - damping * normal, 0.0);
+    let push = max(stiffness * (reach - distance) - damping * normal, 0.0) * kept(normal);
     let across = slide - n * normal; let limit = params.ground.z * push;
     var drag = across * damping;
     if spring {
@@ -241,7 +244,7 @@ fn integrate(@builtin(global_invocation_id) id: vec3<u32>) {
             if depth > 0.0 {
                 let arm = ball - vec3<f32>(0.0, radius - 0.5 * depth, 0.0);
                 let velocity = states[i].velocity.xyz + cross(states[i].omega.xyz, arm);
-                let push = max(stiffness * depth - damping * velocity.y, 0.0);
+                let push = max(stiffness * depth - damping * velocity.y, 0.0) * kept(velocity.y);
                 moved = select(s.slip.xy, s.slip.zw, side == 1u) + velocity.xz * dt;
                 var drag = moved * stiffness + velocity.xz * damping;
                 let limit = params.ground.z * push; let size = length(drag);
@@ -267,6 +270,9 @@ fn integrate(@builtin(global_invocation_id) id: vec3<u32>) {
     s.rotation = rotation.high; s.rotation_low = rotation.low;
     s.omega = vec4<f32>(spin(i, s.rotation, s.momentum.xyz), 0.0);
     if !finite3(s.center.xyz) || !finite3(s.omega.xyz) { atomicOr(&status[0], 1u); }
+    // Bits of positive floats sort like the floats.
+    let speed = bitcast<u32>(length(s.velocity.xyz));
+    if speed > atomicLoad(&status[2]) { atomicMax(&status[2], speed); }
     next[i] = s;
 }
 

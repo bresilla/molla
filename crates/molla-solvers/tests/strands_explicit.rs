@@ -1,3 +1,4 @@
+use molla_geometry::convex_cut::RigidCellMotion;
 use molla_math::Vec3;
 use molla_solvers::strands::{
     CellLoad, ExplicitConfig, ExplicitStrands, Grain, Relaxation, StrandModel, StrandPoint, Weave,
@@ -674,8 +675,8 @@ fn dropped_bundle_comes_to_rest_on_the_ground() {
     assert!(solver.damage().iter().all(|&d| d == 0.0));
 }
 
-#[test]
-fn stick_dropped_across_another_stays_on_top_of_it() {
+/// Two sticks laid across each other, `gap` apart, and the radius of their inner circle.
+fn crossed(gap: f64) -> (Weave, f64) {
     let radius = 0.03;
     let inner = radius * 0.75_f64.sqrt();
     let stick = |middle: Vec3, half: Vec3| {
@@ -692,7 +693,7 @@ fn stick_dropped_across_another_stays_on_top_of_it() {
     let weave = WeaveDesc {
         paths: vec![
             stick(Vec3::Y * inner, Vec3::X * 0.3),
-            stick(Vec3::Y * (3.0 * inner + 0.05), Vec3::Z * 0.3),
+            stick(Vec3::Y * (3.0 * inner + gap), Vec3::Z * 0.3),
         ],
         cell_length: 0.6,
         grain: beech(),
@@ -701,22 +702,139 @@ fn stick_dropped_across_another_stays_on_top_of_it() {
     }
     .build()
     .unwrap();
-    let mut solver = ExplicitStrands::new(&weave.model, ExplicitConfig::default()).unwrap();
-    while solver.time() < 0.6 {
-        solver.advance(100).unwrap();
+    (weave, inner)
+}
+
+/// The upper of two crossed sticks is pressed down until the contacts give by millimetres, for
+/// `advance(loads)`, and then let go.
+fn press_and_let_go(weave: &Weave, step: f64, mut advance: impl FnMut(&[CellLoad])) {
+    let mut loads = vec![CellLoad::default(); weave.model.fibers().len()];
+    let upper: Vec<usize> = weave.strands[1].iter().map(|&i| i as usize).collect();
+    let mass: f64 = upper
+        .iter()
+        .map(|&i| weave.model.fibers()[i].mass.mass)
+        .sum();
+    for &i in &upper {
+        // Contact stiffness of two equal cells times 3 mm.
+        let push = 0.03 * mass / (2.0 * step * step) * 0.003;
+        loads[i].force = -Vec3::Y * (push / upper.len() as f64);
     }
-    let upper = mean_height(
-        &solver,
-        &weave.strands[1]
+    advance(&loads);
+    advance(&vec![CellLoad::default(); loads.len()]);
+}
+
+/// Energy of motion and height of all cells (J).
+fn motion_and_height(model: &StrandModel, motions: &[RigidCellMotion]) -> f64 {
+    let cells = model.fibers().iter().zip(motions);
+    let each = cells.map(|(f, m)| {
+        let turn = m.pose.rotation.conjugate() * m.angular_velocity;
+        let spin = 0.5 * turn.dot(f.mass.inertia * turn);
+        let slide = 0.5 * f.mass.mass * m.linear_velocity.length_squared();
+        slide + spin + f.mass.mass * 9.81 * m.pose.position.y
+    });
+    each.sum()
+}
+
+#[test]
+fn squeezed_sticks_give_back_less_with_a_rebound_and_never_more_than_was_put_in() {
+    let (weave, _) = crossed(0.001);
+    let mut found = Vec::new();
+    for rebound in [None, Some(4.0)] {
+        let config = ExplicitConfig {
+            rebound,
+            ..Default::default()
+        };
+        let mut solver = ExplicitStrands::new(&weave.model, config).unwrap();
+        let step = solver.step_size();
+        let start = motion_and_height(&weave.model, &solver.motions());
+        let (mut work, mut most) = (0.0, f64::NEG_INFINITY);
+        press_and_let_go(&weave, step, |loads| {
+            solver.set_loads(loads).unwrap();
+            for _ in 0..400 {
+                let before = solver.motions();
+                solver.advance(1).unwrap();
+                for ((a, b), load) in before.iter().zip(solver.motions()).zip(loads) {
+                    work += load.force.dot(b.pose.position - a.pose.position);
+                }
+                let gained = motion_and_height(&weave.model, &solver.motions()) - start;
+                most = most.max(gained - work);
+            }
+        });
+        let gained = motion_and_height(&weave.model, &solver.motions()) - start;
+        let leap = solver
+            .motions()
             .iter()
-            .map(|&i| i as usize)
-            .collect::<Vec<_>>(),
-    );
-    eprintln!(
-        "upper stick at {upper:.4} m, stacked height {:.4} m",
-        3.0 * inner
-    );
-    assert!((upper - 3.0 * inner).abs() < 0.002);
+            .map(|m| m.linear_velocity.y)
+            .fold(0.0, f64::max);
+        eprintln!(
+            "rebound {rebound:?}: {work:.2} J put in, {gained:.2} J given back, at most {most:.2e} J more than put in; up at {leap:.2} m/s, fastest {:.2} m/s",
+            solver.fastest()
+        );
+        assert!(most < 1e-3 * work, "{most} J from nothing");
+        assert!(solver.fastest() >= leap);
+        found.push((leap, gained / work));
+    }
+    // The lower stick may leave the ground at the rebound, and the upper one leave it as fast.
+    let [free, held] = [found[0], found[1]];
+    assert!(held.0 <= 8.0 && held.0 > 0.0, "{found:?}");
+    assert!(free.0 > 2.0 * held.0, "{found:?}");
+    assert!(free.1 > 4.0 * held.1, "{found:?}");
+    for rebound in [Some(0.0), Some(f64::NAN)] {
+        let config = ExplicitConfig {
+            rebound,
+            ..Default::default()
+        };
+        assert!(ExplicitStrands::new(&weave.model, config).is_err());
+    }
+}
+
+#[test]
+fn resting_sticks_gain_nothing_from_a_rebound() {
+    let (weave, _) = crossed(0.0);
+    let config = ExplicitConfig {
+        rebound: Some(4.0),
+        ..Default::default()
+    };
+    let mut solver = ExplicitStrands::new(&weave.model, config).unwrap();
+    let start = motion_and_height(&weave.model, &solver.motions());
+    let mut most = f64::NEG_INFINITY;
+    while solver.time() < 0.5 {
+        solver.advance(20).unwrap();
+        most = most.max(motion_and_height(&weave.model, &solver.motions()) - start);
+    }
+    let speeds = solver.motions();
+    let last = speeds.iter().map(|m| m.linear_velocity.length());
+    let last = last.fold(0.0, f64::max);
+    eprintln!("at rest: at most {most:.2e} J gained, {last:.2e} m/s at the end");
+    assert!(most < 1e-6, "{most}");
+    assert!(last < 1e-3, "{last}");
+}
+
+#[test]
+fn stick_dropped_across_another_stays_on_top_of_it() {
+    let (weave, inner) = crossed(0.05);
+    let config = ExplicitConfig {
+        rebound: Some(4.0),
+        ..Default::default()
+    };
+    for config in [ExplicitConfig::default(), config] {
+        let mut solver = ExplicitStrands::new(&weave.model, config).unwrap();
+        while solver.time() < 0.6 {
+            solver.advance(100).unwrap();
+        }
+        let upper = mean_height(
+            &solver,
+            &weave.strands[1]
+                .iter()
+                .map(|&i| i as usize)
+                .collect::<Vec<_>>(),
+        );
+        eprintln!(
+            "upper stick at {upper:.4} m, stacked height {:.4} m",
+            3.0 * inner
+        );
+        assert!((upper - 3.0 * inner).abs() < 0.002);
+    }
 }
 
 #[cfg(feature = "gpu")]
@@ -817,6 +935,36 @@ mod gpu {
         assert!(first.save(&engine).unwrap() == second.save(&engine).unwrap());
         assert!(first.save(&engine).unwrap() != saved);
         assert!(second.restore(&engine, &saved[1..]).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn gpu_contacts_spring_back_like_those_of_the_cpu() {
+        let engine = Engine::new_gpu().unwrap();
+        let (weave, _) = crossed(0.001);
+        for rebound in [None, Some(4.0)] {
+            let config = ExplicitConfig {
+                rebound,
+                ..Default::default()
+            };
+            let mut cpu = ExplicitStrands::new(&weave.model, config).unwrap();
+            let mut gpu = GpuExplicitStrands::new(&engine, &weave.model, config).unwrap();
+            let step = cpu.step_size();
+            press_and_let_go(&weave, step, |loads| {
+                cpu.set_loads(loads).unwrap();
+                gpu.set_loads(&engine, loads).unwrap();
+                cpu.advance(400).unwrap();
+                gpu.advance(&engine, 400).unwrap();
+            });
+            let there = gpu.read(&engine).unwrap();
+            assert!((there.fastest - cpu.fastest()).abs() < 0.02 * cpu.fastest());
+            let there = there.motions;
+            for (a, b) in cpu.motions().iter().zip(&there) {
+                let [a, b] = [a, b].map(|m| m.linear_velocity);
+                eprintln!("rebound {rebound:?}: {a:.3} and {b:.3} m/s");
+                assert!(a.distance(b) < 0.02 * a.length() + 1e-3);
+            }
+        }
     }
 
     /// Step cost of straight bundles of growing size: `cargo test ... measure -- --ignored`.

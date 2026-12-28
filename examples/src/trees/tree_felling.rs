@@ -1,4 +1,4 @@
-use super::big_tree_model::{BEECH, FellingCut, TreeShape};
+use super::big_tree_model::{BEECH, FellingCut, TreeShape, rebound};
 use super::big_tree_saves::{Next, Saved, Saves};
 use super::big_tree_sim::{G, TreeSim};
 use crate::harness::follow::Film;
@@ -124,6 +124,7 @@ struct Felling {
 
 fn build() -> Result<Box<dyn Scene>> {
     let config = ExplicitConfig {
+        rebound: Some(rebound()),
         gravity: Vec3::new(0.0, -G, 0.0),
         relaxation: Relaxation {
             ratio: 0.12,
@@ -395,7 +396,7 @@ impl Scene for Felling {
         let wind = if self.free.is_none() { WIND } else { 0.0 };
         self.sim
             .step(dt, &|_, _| Vec3::X * wind, &|i, _| pushes[i])?;
-        self.fastest = self.fastest.max(self.sim.speeds()[0]);
+        self.fastest = self.fastest.max(self.sim.state.fastest);
         self.swing = self.swing();
         let share = self.hinge_torn() as f64 / self.hinge.len() as f64;
         let sawn = self.sim.time > SAW[1][1];

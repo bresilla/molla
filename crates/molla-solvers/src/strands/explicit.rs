@@ -89,6 +89,10 @@ pub struct ExplicitConfig {
     pub relaxation: Relaxation,
     /// Contact between cells that no bond joins.
     pub contacts: bool,
+    /// Greatest speed (m/s) at which a contact pushes its two sides apart. A material that is crushed
+    /// springs back at about its crushing strength over the root of stiffness times density. `None`
+    /// gives back all that the contact has stored.
+    pub rebound: Option<Real>,
     /// Time step as a fraction of the stability limit.
     pub safety: Real,
 }
@@ -105,6 +109,7 @@ impl Default for ExplicitConfig {
                 time: 0.05,
             },
             contacts: true,
+            rebound: None,
             safety: 0.8,
         }
     }
@@ -117,6 +122,7 @@ impl ExplicitConfig {
             || self.ground_height.is_some_and(|h| !h.is_finite())
             || bad(self.friction)
             || bad(self.rolling)
+            || self.rebound.is_some_and(|v| !v.is_finite() || v <= 0.0)
             || bad(self.relaxation.ratio)
             || bad(self.relaxation.time)
             || self.relaxation.time == 0.0
@@ -125,6 +131,12 @@ impl ExplicitConfig {
             return Err(invalid("invalid explicit step parameters"));
         }
         Ok(())
+    }
+
+    /// Share of its push that a contact keeps while its sides part at the speed `opening`.
+    fn kept(self, opening: Real) -> Real {
+        self.rebound
+            .map_or(1.0, |most| (1.0 - opening.max(0.0) / most).max(0.0))
     }
 }
 
@@ -522,6 +534,7 @@ pub struct ExplicitStrands {
     /// Strain of the wood along every cell.
     stretch: Vec<Real>,
     time: Real,
+    fastest: Real,
 }
 
 impl ExplicitStrands {
@@ -536,6 +549,7 @@ impl ExplicitStrands {
             lattice,
             config,
             time: 0.0,
+            fastest: 0.0,
         })
     }
 
@@ -546,6 +560,11 @@ impl ExplicitStrands {
 
     pub fn time(&self) -> Real {
         self.time
+    }
+
+    /// Greatest speed any cell has had in any step (m/s).
+    pub fn fastest(&self) -> Real {
+        self.fastest
     }
 
     pub fn set_loads(&mut self, loads: &[CellLoad]) -> Result<()> {
@@ -688,7 +707,8 @@ impl ExplicitStrands {
         let stiffness = CONTACT_STIFFNESS / (spread * dt * dt);
         let damping = CONTACT_DAMPING / (spread * dt);
         let normal = slide.dot(n);
-        let push = (stiffness * (touch - distance) - damping * normal).max(0.0);
+        let push =
+            (stiffness * (touch - distance) - damping * normal).max(0.0) * self.config.kept(normal);
         let across = slide - n * normal;
         let mut drag = across * damping;
         if let Some(slip) = slip {
@@ -824,6 +844,8 @@ impl ExplicitStrands {
             .map(|i| self.integrate(i, &loads, &pairs[i]))
             .collect();
         self.states = next;
+        let speeds = self.states.iter().map(|s| s.velocity.length());
+        self.fastest = speeds.fold(self.fastest, Real::max);
     }
 
     fn integrate(&self, i: usize, links: &[[Vec3; 3]], pairs: &[usize]) -> CellState {
@@ -876,7 +898,8 @@ impl ExplicitStrands {
                 }
                 let arm = ball - Vec3::Y * (cell.radius - 0.5 * depth);
                 let velocity = self.states[i].velocity + self.states[i].omega.cross(arm);
-                let push = (stiffness * depth - damping * velocity.y).max(0.0);
+                let push = (stiffness * depth - damping * velocity.y).max(0.0)
+                    * self.config.kept(velocity.y);
                 let across = Vec3::new(velocity.x, 0.0, velocity.z);
                 let mut moved = Vec3::new(slip[0], 0.0, slip[1]) + across * dt;
                 let mut drag = moved * stiffness + across * damping;

@@ -1,5 +1,5 @@
 use super::big_tree_beam::BeamTree;
-use super::big_tree_model::{BEECH, TreeShape};
+use super::big_tree_model::{BEECH, TreeShape, rebound};
 use super::big_tree_saves::{Next, Saved, Saves};
 use super::big_tree_sim::{G, TreeSim};
 use crate::harness::follow::Film;
@@ -276,6 +276,7 @@ impl Fit {
 
 pub fn config() -> ExplicitConfig {
     ExplicitConfig {
+        rebound: Some(rebound()),
         gravity: Vec3::new(0.0, -G, 0.0),
         relaxation: Relaxation {
             ratio: 0.12,
