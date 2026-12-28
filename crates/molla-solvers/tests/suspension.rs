@@ -9,7 +9,8 @@ use molla_sim::{BodyParams, JointType, MassProperties};
 use molla_solvers::devices::SpringSpec;
 use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::suspension::{
-    Arm, Coil, Corner, DoubleWishbone, Linkage, Rack, RackSpec, Steer, WheelBody, WheelRates,
+    Arm, BumpRubber, Coil, Corner, DoubleWishbone, Linkage, Rack, RackSpec, Steer, WheelBody,
+    WheelRates,
 };
 
 const STEP: Real = 1.0 / 960.0;
@@ -596,6 +597,88 @@ fn a_damper_far_above_the_step_limit_stays_calm() {
     assert!((r.limited - 1.0).abs() < 1e-9, "the limit is reported");
     // Free mass over damping.
     assert!((r.full_damping_substep / (0.1 / 1e7) - 1.0).abs() < 1e-6);
+}
+
+/// Relative squeeze and force (N) of bumper E1 in US 10,737,543 B2, 29.4 mm high.
+const RUBBER: [[Real; 2]; 3] = [[0.5, 603.0], [0.6, 1117.0], [0.769, 1e4]];
+
+fn rubber(height: Real) -> BumpRubber {
+    BumpRubber::through(height, [RUBBER[0], RUBBER[2]]).unwrap()
+}
+
+#[test]
+fn a_bump_rubber_follows_its_measured_curve() {
+    let height = 0.0294;
+    let rubber = rubber(height);
+    for ([s, force], limit) in RUBBER.into_iter().zip([1e-9, 0.03, 1e-9]) {
+        let off = rubber.force(s * height) / force - 1.0;
+        println!("squeeze {s}: {:.2} % off", 100.0 * off);
+        assert!(off.abs() <= limit, "{off} at {s}");
+    }
+    assert_eq!(rubber.force(-0.01), 0.0);
+    // The energy is the area under the curve, also past the full squeeze.
+    let end = 0.85 * height;
+    let n = 20_000;
+    let h = end / n as Real;
+    let area: Real = (0..n)
+        .map(|i| rubber.force((i as Real + 0.5) * h) * h)
+        .sum();
+    assert!((rubber.energy(end) / area - 1.0).abs() < 1e-5);
+}
+
+/// A free mass runs into a rubber without any damping: the squeeze follows from
+/// its energy, and it leaves as fast as it came.
+#[test]
+fn a_bump_rubber_stops_a_mass_by_its_energy() {
+    let (mass, speed) = (50.0, 0.9);
+    let bounce = |height: Real| {
+        let mut world = RigidWorld::new().unwrap();
+        world.scene.set_gravity(Vec3::ZERO).unwrap();
+        let block = body(&mut world, BodyKind::Dynamic, Vec3::Y, mass);
+        let push = SpatialVector::new(Vec3::Y * -speed, Vec3::ZERO);
+        world.scene.set_body_velocity(block, push).unwrap();
+        let coil = Coil {
+            rate: 0.0,
+            free_length: 0.0,
+            bump: 0.0,
+            rebound: 0.0,
+            lengths: [0.9, Real::INFINITY],
+            stop_rate: 1e6,
+            stop_damping: 0.0,
+        };
+        let spec = SpringSpec {
+            bodies: [None, Some(block)],
+            points: [Vec3::ZERO; 2],
+            coil,
+        };
+        let spring = world.devices.springs.insert(&world.scene, spec).unwrap();
+        let springs = &mut world.devices.springs;
+        springs.set_rubber(spring, Some(rubber(height))).unwrap();
+        let mut squeeze: Real = 0.0;
+        for _ in 0..240 {
+            world.step(1.0 / 960.0).unwrap();
+            let length = world.scene.body_pose(block).unwrap().position.y;
+            squeeze = squeeze.max(world.devices.springs.rubber(spring, length).unwrap().1);
+        }
+        (squeeze, world.scene.body_velocity(block).unwrap().linear.y)
+    };
+    let shape = rubber(0.0294);
+    let wanted = 0.5 * mass * speed * speed;
+    let (mut low, mut high) = (0.0, 0.0294);
+    for _ in 0..60 {
+        let middle = 0.5 * (low + high);
+        if shape.energy(middle) < wanted {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let (squeeze, back) = bounce(0.0294);
+    println!("squeeze {squeeze} m, by hand {low} m; back at {back} m/s");
+    assert!((squeeze / low - 1.0).abs() <= 0.01);
+    assert!((back / speed - 1.0).abs() <= 0.01);
+    // A rubber 5 % higher must miss the same limit.
+    assert!((bounce(1.05 * 0.0294).0 / low - 1.0).abs() > 0.01);
 }
 
 /// Prints the closing gap over the step size; `--ignored --nocapture`.

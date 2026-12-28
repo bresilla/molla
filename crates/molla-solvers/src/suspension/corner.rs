@@ -62,9 +62,11 @@ pub struct CornerReading {
     pub spring_force: Real,
     pub damper_force: Real,
     pub stop_force: Real,
+    pub rubber_force: Real,
     /// Energy in the spring and its stops (J).
     pub spring_energy: Real,
     pub stop_energy: Real,
+    pub rubber_energy: Real,
     /// Energy lost since the start (J).
     pub damper_loss: Real,
     pub stop_loss: Real,
@@ -87,7 +89,19 @@ pub struct CornerPoints {
     pub kingpin: [Vec3; 2],
     /// Ends of the spring on the body and on the arm.
     pub spring: [Vec3; 2],
+    pub rubber: Option<RubberPoints>,
     pub hub: Vec3,
+}
+
+/// A bump rubber on the damper rod, in world points.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RubberPoints {
+    /// Fixed and free end of the rubber.
+    pub ends: [Vec3; 2],
+    /// End of the damper's body, which presses on the free end.
+    pub tube: Vec3,
+    /// Relative squeeze.
+    pub squeeze: Real,
 }
 
 impl Arm {
@@ -138,6 +152,12 @@ impl Corner {
         &self.parts
     }
 
+    /// Puts a bump rubber on the damper rod, fully squeezed at the end of the
+    /// upward travel.
+    pub fn set_rubber(&self, world: &mut RigidWorld, rubber: Option<BumpRubber>) -> Result<()> {
+        world.devices.springs.set_rubber(self.spring, rubber)
+    }
+
     pub fn reading(&self, world: &RigidWorld) -> Result<CornerReading> {
         let scene = &world.scene;
         let chassis = scene.body_pose(self.chassis)?.inverse();
@@ -155,6 +175,9 @@ impl Corner {
         let [upper, lower] = springs.ends(scene, self.spring)?;
         let length = upper.distance(lower);
         let [spring_energy, stop_energy] = spec.coil.energies(length);
+        let rubber_energy = springs
+            .rubber(self.spring, length)
+            .map_or(0.0, |(rubber, squeeze)| rubber.energy(squeeze));
         let mut gap: Real = 0.0;
         for &joint in &self.rest.closures {
             let [a, b] = anchors(scene, joint)?;
@@ -181,8 +204,10 @@ impl Corner {
             spring_force: spring.spring_force,
             damper_force: spring.damper_force,
             stop_force: spring.stop_force,
+            rubber_force: spring.rubber_force,
             spring_energy,
             stop_energy,
+            rubber_energy,
             damper_loss: spring.damper_loss,
             stop_loss: spring.stop_loss,
             gap,
@@ -203,11 +228,27 @@ impl Corner {
             rods.push(anchors(scene, joint)?);
         }
         let carrier = scene.body_pose(self.carrier)?;
+        let spring = world.devices.springs.ends(scene, self.spring)?;
+        let [top, foot] = spring;
+        let down = (foot - top).normalize_or_zero();
+        let held = world
+            .devices
+            .springs
+            .rubber(self.spring, top.distance(foot));
+        let rubber = held.map(|(rubber, squeeze)| {
+            let tube = rubber.height - squeeze;
+            RubberPoints {
+                ends: [top, top + down * tube.min(rubber.height)],
+                tube: top + down * tube,
+                squeeze: squeeze.max(0.0) / rubber.height,
+            }
+        });
         Ok(CornerPoints {
             arms,
             rods,
             kingpin: self.rest.kingpin.map(|p| carrier.transform_point(p)),
-            spring: world.devices.springs.ends(scene, self.spring)?,
+            spring,
+            rubber,
             hub: scene.body_pose(self.wheel)?.position,
         })
     }

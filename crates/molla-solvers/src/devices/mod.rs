@@ -75,7 +75,7 @@ pub use spacecraft::{
     SpacecraftCommand, SpacecraftControllers, SpacecraftId, SpacecraftLimits, SpacecraftReading,
     SpacecraftSpec,
 };
-pub use springs::{Coil, SpringId, SpringReading, SpringSpec, Springs};
+pub use springs::{BumpRubber, Coil, SpringId, SpringReading, SpringSpec, Springs};
 pub use thrusters::{ThrusterId, ThrusterModulation, ThrusterReading, ThrusterSpec, Thrusters};
 
 use std::collections::BTreeMap;

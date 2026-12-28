@@ -110,6 +110,74 @@ impl Coil {
     }
 }
 
+/// A bump rubber on the damper rod. It takes up the last part of the travel with
+/// `F = k s / (1 - s / m)`, where `s` is its squeeze over its free height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BumpRubber {
+    /// Free height (m).
+    pub height: Real,
+    /// Force per relative squeeze while soft (N), `k` above.
+    pub soft: Real,
+    /// Relative squeeze the force grows toward without end, `m` above.
+    pub limit: Real,
+    /// Relative squeeze at which it counts as fully squeezed. The coil's shortest
+    /// length lies there; past it the force goes on along its tangent.
+    pub full: Real,
+}
+
+impl BumpRubber {
+    /// Rubber through two measured points of relative squeeze and force (N), the
+    /// second one fully squeezed.
+    pub fn through(height: Real, [a, b]: [[Real; 2]; 2]) -> Result<Self> {
+        // F (1 - s / m) = k s at both points.
+        let (p, q) = (a[1] / a[0], b[1] / b[0]);
+        let limit = (b[1] - a[1]) / (q - p);
+        let rubber = Self {
+            height,
+            soft: p * (1.0 - a[0] / limit),
+            limit,
+            full: b[0],
+        };
+        rubber.validate()?;
+        Ok(rubber)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let ordered = 0.0 < self.full && self.full < self.limit && self.limit <= 1.0;
+        let sized = self.height > 0.0 && self.height.is_finite();
+        if ordered && sized && self.soft > 0.0 && self.soft.is_finite() {
+            return Ok(());
+        }
+        Err(Error::Build(
+            "a bump rubber needs a height, a force and 0 < full < limit <= 1".into(),
+        ))
+    }
+
+    /// Travel from the first touch until it is fully squeezed (m).
+    pub fn travel(&self) -> Real {
+        self.full * self.height
+    }
+
+    /// Force (N) at `squeeze` (m).
+    pub fn force(&self, squeeze: Real) -> Real {
+        let s = (squeeze / self.height).max(0.0);
+        let t = s.min(self.full);
+        let open = 1.0 - t / self.limit;
+        self.soft * (t / open + (s - t) / (open * open))
+    }
+
+    /// Energy (J) taken up at `squeeze` (m).
+    pub fn energy(&self, squeeze: Real) -> Real {
+        let s = (squeeze / self.height).max(0.0);
+        let t = s.min(self.full);
+        let m = self.limit;
+        let open = 1.0 - t / m;
+        let over = s - t;
+        let curve = -m * t - m * m * open.ln();
+        self.height * self.soft * (curve + over * t / open + 0.5 * over * over / (open * open))
+    }
+}
+
 /// A coil between `points[0]` on `bodies[0]` and `points[1]` on `bodies[1]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpringSpec {
@@ -130,6 +198,7 @@ pub struct SpringReading {
     pub spring_force: Real,
     pub damper_force: Real,
     pub stop_force: Real,
+    pub rubber_force: Real,
     /// Energy lost in the damper and in the stops (J).
     pub damper_loss: Real,
     pub stop_loss: Real,
@@ -141,14 +210,24 @@ pub struct SpringReading {
 
 impl SpringReading {
     pub fn force(&self) -> Real {
-        self.spring_force + self.damper_force + self.stop_force
+        self.spring_force + self.damper_force + self.stop_force + self.rubber_force
     }
 }
 
 #[derive(Clone)]
 struct Spring {
     spec: SpringSpec,
+    rubber: Option<BumpRubber>,
     reading: SpringReading,
+}
+
+impl Spring {
+    /// Squeeze of the rubber (m) at `length`; negative while it is free.
+    fn squeeze(&self, length: Real) -> Option<(BumpRubber, Real)> {
+        let rubber = self.rubber?;
+        let touch = self.spec.coil.lengths[0] + rubber.travel();
+        Some((rubber, touch - length))
+    }
 }
 
 /// One end of a spring in a substep.
@@ -193,7 +272,15 @@ impl Springs {
         self.next += 1;
         let id = SpringId(self.next);
         let reading = SpringReading::default();
-        self.springs.insert(id, Spring { spec, reading });
+        let rubber = None;
+        self.springs.insert(
+            id,
+            Spring {
+                spec,
+                rubber,
+                reading,
+            },
+        );
         Ok(id)
     }
 
@@ -214,6 +301,25 @@ impl Springs {
             .ok_or_else(|| Error::Build("no such spring".into()))?;
         spring.spec.coil = coil;
         Ok(())
+    }
+
+    /// Puts a bump rubber on the rod or takes it off. It is fully squeezed at the
+    /// coil's shortest length.
+    pub fn set_rubber(&mut self, id: SpringId, rubber: Option<BumpRubber>) -> Result<()> {
+        if let Some(rubber) = &rubber {
+            rubber.validate()?;
+        }
+        let spring = self
+            .springs
+            .get_mut(&id)
+            .ok_or_else(|| Error::Build("no such spring".into()))?;
+        spring.rubber = rubber;
+        Ok(())
+    }
+
+    /// The rubber of a spring and its squeeze (m) at `length`, negative while it is free.
+    pub fn rubber(&self, id: SpringId, length: Real) -> Option<(BumpRubber, Real)> {
+        self.springs.get(&id)?.squeeze(length)
     }
 
     pub fn reading(&self, id: SpringId) -> Option<SpringReading> {
@@ -253,7 +359,8 @@ impl Springs {
         sub_dt: Real,
         weight: Real,
     ) -> Result<()> {
-        for Spring { spec, reading } in self.springs.values_mut() {
+        for entry in self.springs.values_mut() {
+            let spec = &entry.spec;
             let Some(ends) = ends(scene, response, spec)? else {
                 continue;
             };
@@ -278,13 +385,17 @@ impl Springs {
                 Real::INFINITY
             };
             let damping = spec.coil.damping(length);
+            let [spring, damper, stop] = spec.coil.limited(length, speed, limit);
+            let rubber = entry
+                .squeeze(length)
+                .map_or(0.0, |(rubber, squeeze)| rubber.force(squeeze));
+            let force = spring + damper + stop + rubber;
+            let reading = &mut entry.reading;
             if damping > limit {
                 reading.limited += weight;
             }
             reading.full_damping_substep =
                 reading.full_damping_substep.min(limit * sub_dt / damping);
-            let [spring, damper, stop] = spec.coil.limited(length, speed, limit);
-            let force = spring + damper + stop;
             for (body, wrench) in unit {
                 wrenches[body].linear += wrench.linear * force;
                 wrenches[body].angular += wrench.angular * force;
@@ -294,6 +405,7 @@ impl Springs {
             reading.spring_force += spring * weight;
             reading.damper_force += damper * weight;
             reading.stop_force += stop * weight;
+            reading.rubber_force += rubber * weight;
             reading.damper_loss -= damper * speed * sub_dt;
             reading.stop_loss -= (stop - spec.coil.stop_force(length)) * speed * sub_dt;
         }
