@@ -126,7 +126,15 @@ Either path then triggers a "reject if origin lies on a face"
 check; on rejection the routine retries with a different vertex
 ordering or returns `None`.
 
-The iteration cap (`MAX_ITERS = 64`) prevents infinite expansion
+A polytope that degenerates later proves no direction, so `epa_maps` returns
+`None`. On the processor the contact search then starts from the best face found
+so far, the one along whose normal the shapes overlap least (`epa_search`).
+Round shapes get there often: of 2400 checks of plates, shells and boxes on the
+rim of a drum, 558 were reported too deep, by up to 1.45 mm, when the search
+started from the line between the centres instead
+(`thin_shapes_on_a_rim_take_the_shortest_way_out`).
+
+The iteration cap (`MAX_ITERS = 128`) prevents infinite expansion
 on numerically pathological inputs — EPA emits the current best
 face if it can't converge. This is rare; `MprCpu` / `MprGpu`
 backends in the [narrow phase](./narrow_phase.md) are the

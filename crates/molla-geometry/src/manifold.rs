@@ -12,7 +12,7 @@ use molla_math::{Real, Transform, Vec3};
 use molla_sim::ShapeGeometry;
 
 use crate::contact_reduction::spread_indices;
-use crate::epa::epa_maps;
+use crate::epa::{EpaSearch, epa_search};
 use crate::gjk::{GjkResult, bary_triangle, gjk_maps};
 use crate::hull::convex_hull;
 use crate::support::{Placed, Shifted, SupportMap, support_extent};
@@ -465,8 +465,8 @@ pub fn closest_contact(a: &Convex, b: &Convex, max_dist: Real) -> Option<Contact
             ((d.point_b - d.point_a) / d.distance, d.point_a)
         }
         GjkResult::Disjoint(d) => (b.core.centre() - a.core.centre(), d.point_a),
-        GjkResult::Overlap(simplex) => match epa_maps(&a.core, &b.core, &simplex) {
-            Some(c) => (c.normal, c.point_a),
+        GjkResult::Overlap(simplex) => match epa_search(&a.core, &b.core, &simplex) {
+            Some(EpaSearch::Finished(c) | EpaSearch::Degenerate(c)) => (c.normal, c.point_a),
             None => (b.core.centre() - a.core.centre(), a.core.centre()),
         },
     };
@@ -1564,7 +1564,9 @@ pub fn mesh_active_edges(vertices: &[Vec3], indices: &[[u32; 3]]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::epa::epa_maps;
     use molla_math::Quat;
+    use std::f64::consts::PI;
 
     fn convex(geom: ShapeGeometry, xf: Transform) -> Convex<'static> {
         Convex::new(geom, xf, &[], None)
@@ -2748,6 +2750,117 @@ mod tests {
             assert!((c.separation + 0.01).abs() < 1e-9, "{c:?}");
         }
         assert!((out[0].midpoint().x - out[1].midpoint().x).abs() > 1.1);
+    }
+
+    /// Unit directions spread evenly over the sphere, then around the z axis.
+    fn scan_directions() -> Vec<Vec3> {
+        let turn = PI * (3.0 - (5.0 as Real).sqrt());
+        let over = (0..4000).map(|i| {
+            let z = 1.0 - (2 * i + 1) as Real / 4000.0;
+            let (sin, cos) = (turn * i as Real).sin_cos();
+            Vec3::new(cos, sin, 0.0) * (1.0 - z * z).sqrt() + Vec3::Z * z
+        });
+        let around = (0..4000).map(|i| {
+            let (sin, cos) = (2.0 * PI * i as Real / 4000.0).sin_cos();
+            Vec3::new(cos, sin, 0.0)
+        });
+        over.chain(around).chain([Vec3::Z, -Vec3::Z]).collect()
+    }
+
+    /// Thin plates, arched shells and boxes caught on the rim of a drum, and the plates and
+    /// shells on the edge of a blade, 0.01 to 2 mm deep: no scanned direction frees a pair
+    /// over a shorter way than the reported one, in either order.
+    #[test]
+    fn thin_shapes_on_a_rim_take_the_shortest_way_out() {
+        let mut rng = Lcg(3);
+        let directions = scan_directions();
+        let (radius, half_height) = (0.09, 0.0409);
+        let drum = convex(
+            ShapeGeometry::Cylinder {
+                half_height,
+                radius,
+            },
+            Transform::new(Vec3::ZERO, Quat::from_rotation_x(0.5 * PI)),
+        );
+        let blade_half = Vec3::new(0.029, 0.0015, 0.0409);
+        let blade = convex(
+            ShapeGeometry::Box {
+                half_extents: blade_half,
+            },
+            Transform::IDENTITY,
+        );
+        let arch: Vec<_> = (0..=8)
+            .flat_map(|k| {
+                let x = 0.0276 * (k as Real / 4.0 - 1.0);
+                let sag = 0.003 * (1.0 - (x / 0.0276).powi(2));
+                [-1.0, 1.0].map(|side| [0.0, 0.001].map(|z| Vec3::new(x, side * 0.012, sag + z)))
+            })
+            .flatten()
+            .collect();
+        let arch_faces = Polytope::new(&arch);
+        let arch = [arch];
+        let names = [
+            "plate, drum",
+            "shell, drum",
+            "box, drum",
+            "plate, blade",
+            "shell, blade",
+        ];
+        let mut found = names.map(|_| (0, 0, 0.0 as Real));
+        for slot in 0..2000 {
+            let kind = slot % 5;
+            let flat = rng.next() < 0.5;
+            let turn = Quat::from_rotation_z(2.0 * PI * rng.next());
+            let turn = if flat { turn } else { rng.rotation() };
+            let half = if kind == 2 {
+                Vec3::new(rng.next(), rng.next(), rng.next()) * 0.03 + Vec3::splat(0.0005)
+            } else {
+                Vec3::new(0.0276, 0.01215, 0.0005)
+            };
+            let placed = |at: Vec3| {
+                let pose = Transform::new(at, turn);
+                if kind % 3 == 1 {
+                    let hull = ShapeGeometry::ConvexHull { hull_id: 0 };
+                    Convex::new(hull, pose, &arch, Some(&arch_faces))
+                } else {
+                    convex(ShapeGeometry::Box { half_extents: half }, pose)
+                }
+            };
+            let around = 2.0 * PI * rng.next();
+            let (sin, cos) = (0.5 * PI * rng.next()).sin_cos();
+            let (base, side, rim) = if kind < 3 {
+                let side = Vec3::new(around.cos(), around.sin(), 0.0);
+                (&drum, side, side * radius + Vec3::Z * half_height)
+            } else {
+                let y = blade_half.y * (2.0 * rng.next() - 1.0);
+                (&blade, Vec3::X, Vec3::new(blade_half.x, y, half_height))
+            };
+            let out = side * cos + Vec3::Z * sin;
+            let depth = 1e-5 * 200_f64.powf(rng.next());
+            let nearest = placed(Vec3::ZERO).core.support(-out);
+            let other = placed(rim - nearest - out * depth);
+            for (a, b) in [(base, &other), (&other, base)] {
+                let Some(contact) = closest_contact(a, b, 0.0) else {
+                    continue;
+                };
+                let shortest = (directions.iter())
+                    .map(|&d| -separation_along(a, b, d))
+                    .fold(Real::INFINITY, Real::min);
+                let excess = -contact.separation - shortest;
+                let (pairs, wrong, most) = &mut found[kind];
+                *pairs += 1;
+                *wrong += usize::from(excess > 1e-9);
+                *most = most.max(excess);
+            }
+        }
+        for (name, (pairs, wrong, most)) in names.iter().zip(found) {
+            println!("{name}: {wrong} of {pairs} too deep, by up to {most:.2e} m");
+        }
+        assert!(
+            found
+                .iter()
+                .all(|&(pairs, wrong, _)| pairs > 300 && wrong == 0)
+        );
     }
 
     #[test]
