@@ -401,14 +401,10 @@ impl Scene for Storm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use molla_sensors::SceneRebuildPolicy;
+    use molla_sensors::{SceneRebuildPolicy, SceneTree};
 
-    /// Tests per ray over the film for several ways to keep the hierarchy, two queries a frame as
-    /// in the scene. Prints a table.
-    #[test]
-    #[ignore = "requires GPU; prints measurements"]
-    fn tests_per_ray_over_time() {
-        let orbiters = orbiters();
+    /// The planet, the ground and all orbiters as one model.
+    fn storm(orbiters: &[Orbiter]) -> molla_sim::Model {
         let mut b = ModelBuilder::new();
         for (pose, shape) in [
             (
@@ -419,16 +415,105 @@ mod tests {
         ] {
             add(&mut b, BodyId::NONE, pose, shape).unwrap();
         }
-        for o in &orbiters {
+        for o in orbiters {
             let body = b.add_body(BodyParams::new().with_pose(o.pose(0.0)));
             add(&mut b, body, Transform::IDENTITY, o.shape).unwrap();
         }
-        let model = b.build().unwrap();
+        b.build().unwrap()
+    }
+
+    /// Time per picture over the film, two queries a frame as in the scene, through the tree in
+    /// halves and the one cut at gaps. Fixed before the first run: the new tree takes at most 1.05
+    /// of the time, and every hit is the same bit for bit.
+    #[test]
+    #[ignore = "requires GPU; measures times"]
+    fn time_per_picture_with_a_tree_cut_at_gaps() {
+        let orbiters = orbiters();
+        let model = storm(&orbiters);
+        let engine = Engine::new_gpu().unwrap();
+        let device = engine.device().unwrap();
+        let wait = || {
+            let poll = gpu_api::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(60)),
+            };
+            device.poll(poll).unwrap();
+        };
+        let mut state = model.state().unwrap();
+        let scene = SensorScene::from_model(&engine, &model, Default::default()).unwrap();
+        let mut casters = [SceneTree::Halves, SceneTree::Gaps].map(|tree| {
+            let mut caster = Raycaster::new(&engine, RAYS as u32).unwrap();
+            let policy = SceneRebuildPolicy {
+                tree,
+                ..Default::default()
+            };
+            caster.set_scene_rebuild_policy(policy).unwrap();
+            caster
+        });
+        let mut times = [Vec::new(), Vec::new()];
+        for frame in 0..=360 {
+            let time = f64::from(frame) / 30.0;
+            let bodies = state.body_q.host_mut().unwrap();
+            for (body, o) in bodies.iter_mut().zip(&orbiters) {
+                *body = o.pose(time);
+            }
+            state
+                .upload_to_device(device, engine.queue().unwrap())
+                .unwrap();
+            wait();
+            let (origins, directions) = rays(time);
+            for turn in 0..2 {
+                let k = (turn + frame as usize) % 2;
+                let clock = std::time::Instant::now();
+                for _ in 0..2 {
+                    casters[k]
+                        .dispatch_scene(&engine, &scene, &state, &origins, &directions, RANGE)
+                        .unwrap();
+                }
+                wait();
+                // The first frame also builds the pipelines.
+                if frame > 0 {
+                    times[k].push(clock.elapsed().as_secs_f64());
+                }
+            }
+            if frame % 60 != 0 {
+                continue;
+            }
+            let [today, new] = casters.each_mut().map(|c| {
+                c.cast_scene(&engine, &scene, &state, &origins, &directions, RANGE)
+                    .unwrap()
+            });
+            for (ray, (a, b)) in today.iter().zip(&new).enumerate() {
+                let bits = |h: &molla_sensors::RayHit| {
+                    let (p, n) = (h.point, h.normal);
+                    [h.t, p.x, p.y, p.z, n.x, n.y, n.z].map(f64::to_bits)
+                };
+                assert_eq!(a.shape_id, b.shape_id, "frame {frame}, ray {ray}");
+                assert_eq!(bits(a), bits(b), "frame {frame}, ray {ray}");
+            }
+        }
+        let mean = |t: &[f64]| 1e3 * t.iter().sum::<f64>() / t.len() as f64;
+        let (today, new) = (mean(&times[0]), mean(&times[1]));
+        println!("raycast_storm: {today:.3} ms per picture in halves, {new:.3} cut at gaps");
+        assert!(new <= 1.05 * today, "{:.2} of the time", new / today);
+    }
+
+    /// Tests per ray over the film for several ways to keep the hierarchy, two queries a frame as
+    /// in the scene. Prints a table.
+    #[test]
+    #[ignore = "requires GPU; prints measurements"]
+    fn tests_per_ray_over_time() {
+        let orbiters = orbiters();
+        let model = storm(&orbiters);
         let engine = Engine::new_gpu().unwrap();
         let every = |interval, quality_ratio_percent| SceneRebuildPolicy {
             interval,
             quality_ratio_percent,
             ..Default::default()
+        };
+        let gaps = |interval| SceneRebuildPolicy {
+            tree: SceneTree::Gaps,
+            ..every(interval, None)
         };
         println!("boxes per ray at 0, 0.5, 1, 1.5, 2, 6, 12 s | mean, most | shapes per ray, mean");
         for (name, policy) in [
@@ -441,6 +526,8 @@ mod tests {
             ("cost + 50 %", every(1, Some(150))),
             ("cost + 25 %", every(1, Some(125))),
             ("cost + 10 %", every(1, Some(110))),
+            ("gaps, every 64", gaps(64)),
+            ("gaps, every query", gaps(1)),
         ] {
             let mut state = model.state().unwrap();
             let scene = SensorScene::from_model(&engine, &model, Default::default()).unwrap();
