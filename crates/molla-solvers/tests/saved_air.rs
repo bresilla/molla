@@ -40,13 +40,20 @@ fn restored_air_goes_on_bit_for_bit() {
         let (mut state, mut forces) = air([16, 12, 12]);
         run(&mut state, &mut forces, 0..at);
         let saved = (state.save(), forces.save());
+        let kept = format!("{state:?} {forces:?}");
         run(&mut state, &mut forces, at..80);
         let (mut again, mut its) = air([16, 12, 12]);
         again.restore(&saved.0).unwrap();
         its.restore(&saved.1).unwrap();
         assert_eq!((again.save(), its.save()), saved);
+        // All of the states themselves: a value that neither side of the saving knows is missed otherwise.
+        assert!(format!("{again:?} {its:?}") == kept, "saved at {at}");
         run(&mut again, &mut its, at..80);
         assert_eq!(again.save(), state.save(), "saved at {at}");
+        assert!(
+            format!("{again:?} {its:?}") == format!("{state:?} {forces:?}"),
+            "saved at {at}"
+        );
         let place = Vec3::new(0.9, 0.55, 0.62);
         let speeds = [&again, &state].map(|air| air.velocity_at(place).unwrap());
         assert!(speeds[0].length() > 0.1);
