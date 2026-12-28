@@ -7,14 +7,14 @@ mod states;
 mod way;
 
 use super::rover::layout::LAYOUT;
-use super::rover::machine::{Mount, Rover, TRAVEL, yaw};
+use super::rover::machine::{Mount, Rover, TRAVEL, WHEEL_RATE, yaw};
 use super::rover::panel;
 use crate::harness::prelude::*;
 use crate::harness::steering::{Pilot, ease};
 use crate::render::draw::Camera;
 use course::{Course, DECK, RISER};
 use ledger::Ledger;
-use marks::{PARTS, Tally, highest_step, rear_load, speed_check};
+use marks::{PARTS, Tally, grip_needed, speed_check};
 use states::States;
 use way::{Part, SPEED, STAIR_SPEED, Way};
 
@@ -36,8 +36,8 @@ const FRICTION: f64 = 1.0;
 /// World steps per second, and the solver's own steps in each.
 const RATE: f64 = 240.0;
 const INNER: usize = 8;
-/// Nose-up tilt of the rover on the steps with its front wheels two steps above the rear ones.
-const STAIR_PITCH: f64 = 18.0 * std::f64::consts::PI / 180.0;
+/// Time by which the wheels turn behind the command (s): damping over stiffness of their motors.
+const STEER_LAG: f64 = 0.04;
 
 struct Drive {
     world: RigidWorld,
@@ -106,6 +106,7 @@ impl Drive {
             way,
             pilot: Pilot {
                 clock,
+                lead: STEER_LAG,
                 ..Default::default()
             },
             time: 0.0,
@@ -309,7 +310,9 @@ impl Scene for Drive {
         let gone = self.way.corner[1] - end.z;
         let (mass, centre) = self.rover.centre(&self.world).unwrap_or((f64::NAN, end));
         let stray = self.ledger.stray(&self.world, &self.moving, &self.rover);
-        let rear = rear_load(centre.y - DECK, STAIR_PITCH);
+        let pose = self.rover.pose(&self.world);
+        let ahead = (centre - pose.position).dot(pose.rotation * Vec3::X);
+        let grip = grip_needed(RISER, ahead, centre.y - DECK, mass * 9.81, WHEEL_RATE);
         let past = self.tipped - self.course.tipping_point(mass);
         vec![
             speed_check("logs", logs, SPEED),
@@ -332,12 +335,7 @@ impl Scene for Drive {
             Check::at_most("flat: sliding per way", 100.0 * swing.slip(), 5.0, "%"),
             Check::at_most("rocks: sliding per way", 100.0 * rocks.slip(), 30.0, "%"),
             Check::at_most("logs: sliding per way", 100.0 * logs.slip(), 30.0, "%"),
-            Check::at_least(
-                "highest step by hand / step",
-                highest_step(rear, FRICTION) / RISER,
-                1.0,
-                "",
-            ),
+            Check::at_most("steps: grip needed, by hand", grip, FRICTION, ""),
             Check::at_least("way along the second leg", gone, way::FINISH - 0.1, "m"),
             Check::within("see-saw: tips off the hand value", 1e3 * past, 50.0, "mm"),
             Check::within(

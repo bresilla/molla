@@ -5,9 +5,10 @@ use super::layout::LAYOUT;
 use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use crate::harness::steering::{Castor, Twist, wrap};
-use molla_sim::JointTargetMode;
+use molla_math::Mat3;
 use molla_sim::joint_control::{JointAxis, JointMotor};
-use molla_sim::runtime::ColliderDesc;
+use molla_sim::runtime::{BodyDesc, ColliderDesc};
+use molla_sim::{BodyParams, JointTargetMode, MassProperties};
 use molla_solvers::suspension::{self, Arm, Coil, DoubleWishbone, Steer, WheelBody, WheelRates};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
@@ -19,8 +20,10 @@ pub const RIDE: f64 = 0.30;
 /// Travel of a wheel down and up from rest before its stops touch (m).
 pub const TRAVEL: [f64; 2] = [0.06, 0.08];
 const BODY_MASS: f64 = 44.0;
+/// Centre of mass of the body ahead of its middle, by the battery in the front half (m).
+const FORWARD: f64 = 0.10;
 /// Force per travel at the wheel (N/m), and the share of critical damping.
-const WHEEL_RATE: f64 = 1700.0;
+pub const WHEEL_RATE: f64 = 1700.0;
 const DAMPING: f64 = 0.35;
 const UPRIGHT_MASS: f64 = 1.0;
 const ARM_MASS: f64 = 0.25;
@@ -75,6 +78,9 @@ fn wishbone(front: bool, friction: f64) -> Result<DoubleWishbone> {
     let [x, side] = castor.pivot;
     // The toe link runs on the inner side of the arms, away from the wheel at a right angle.
     let inside = if front { -0.052 } else { 0.052 };
+    // Body mass that this wheel carries.
+    let share = 0.5 + FORWARD / (2.0 * x);
+    let carried = 0.5 * share * BODY_MASS;
     let at = |along: f64, height: f64, z: f64| Vec3::new(x + along, height - RIDE, z);
     let arm = |pivot: Vec3, joint: Vec3, span: f64| Arm {
         pivot,
@@ -107,9 +113,9 @@ fn wishbone(front: bool, friction: f64) -> Result<DoubleWishbone> {
         },
     }
     .with_wheel_rates(WheelRates {
-        load: BODY_MASS * 9.81 / 4.0,
+        load: carried * 9.81,
         rate: WHEEL_RATE,
-        damping: 2.0 * DAMPING * (WHEEL_RATE * BODY_MASS / 4.0).sqrt(),
+        damping: 2.0 * DAMPING * (WHEEL_RATE * carried).sqrt(),
         travel: TRAVEL,
     })
     .map_err(Into::into)
@@ -290,7 +296,15 @@ impl Rover {
     ) -> Result<Self> {
         let place = at.compose(&Transform::from_translation(Vec3::Y * RIDE));
         let inertia = rigid::box_inertia(BODY_MASS, Vec3::new(0.44, 0.09, 0.17));
-        let body = rigid::body(world, place, BODY_MASS, inertia)?;
+        let body = world.scene.insert_body(BodyDesc {
+            params: BodyParams::new().with_pose(place),
+            additional_mass: Some(MassProperties {
+                mass: BODY_MASS,
+                local_com: Vec3::X * FORWARD,
+                inertia: Mat3::from_diagonal(inertia),
+            }),
+            ..Default::default()
+        })?;
         let belly = ColliderGeometry::Cuboid {
             half_extents: BELLY,
         };
@@ -541,26 +555,19 @@ fn draw_frame(canvas: &mut Canvas, frame: Transform) {
             tube(at(x, DEEP, -WAIST), at(x, DEEP, WAIST));
         }
     }
-    let cell = Vec3::new(0.105, 0.048, 0.115);
+    let battery = Vec3::new(0.145, 0.05, 0.12);
     outdoor::block(
         canvas,
         frame,
-        Vec3::new(-0.265, -0.018, 0.0),
-        cell,
-        palette::AMBER,
-    );
-    outdoor::block(
-        canvas,
-        frame,
-        Vec3::new(0.265, -0.018, 0.0),
-        cell,
+        Vec3::new(0.225, -0.018, 0.0),
+        battery,
         palette::AMBER,
     );
     let brain = Vec3::new(0.09, 0.03, 0.10);
     outdoor::block(
         canvas,
         frame,
-        Vec3::new(0.0, -0.03, 0.0),
+        Vec3::new(-0.25, -0.03, 0.0),
         brain,
         palette::IVORY,
     );

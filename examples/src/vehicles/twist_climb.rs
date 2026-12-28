@@ -20,7 +20,7 @@ pub const SPEC: Spec = Spec {
     about: "Three vehicles climb a twisted slope with rear drive. Only their differentials differ.",
     look_for: "the ground lifts one front and the opposite rear wheel, so one driven wheel hardly touches. The open differential gives both wheels the little force that this one can hold: it spins and the vehicle stays behind.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 3.0, VIEW, 0.13)),
-    seconds: 18.0,
+    seconds: 22.0,
     limits: Limits {
         budget: 900.0,
         ..Limits::DEFAULT
@@ -52,12 +52,14 @@ const RIDE: f64 = 0.17;
 const BODY_MASS: f64 = 24.0;
 const WHEEL_MASS: f64 = 1.2;
 /// Drive torque on both rear wheels per error of the speed ahead (N m s/m) and its limit (N m).
-const PULL: f64 = 90.0;
+const PULL: f64 = 180.0;
 const TORQUE: f64 = 26.0;
 /// Torque that a speed difference of the wheels moves across, before the limit (N m s/rad).
 const COUPLING: f64 = 0.8;
 /// Torque ratio of the limited-slip differential.
 const BIAS: f64 = 4.0;
+/// Torque that its clutches move even without load on a wheel (N m).
+const PRELOAD: f64 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -79,7 +81,7 @@ impl Kind {
     fn split(self, total: f64, spin: [f64; 2]) -> [f64; 2] {
         let limit = match self {
             Self::Open => 0.0,
-            Self::Limited => 0.5 * total.abs() * (BIAS - 1.0) / (BIAS + 1.0),
+            Self::Limited => 0.5 * (PRELOAD + total.abs() * (BIAS - 1.0) / (BIAS + 1.0)),
             Self::Locked => f64::INFINITY,
         };
         let moved = (COUPLING * (spin[0] - spin[1])).clamp(-limit, limit);
@@ -245,7 +247,7 @@ impl Cart {
         for (smooth, load) in self.loads.iter_mut().zip(loads) {
             *smooth += (load - *smooth) * h / 0.05;
         }
-        if (WAVES[0] + 0.8..WAVES[1] - 0.6).contains(&pose.position.x) {
+        if (WAVES[0]..WAVES[1] - 0.6).contains(&pose.position.x) {
             self.lightest = self.lightest.min(self.loads[0].min(self.loads[1]));
         }
         Ok(())
@@ -320,7 +322,10 @@ fn by_hand(kind: Kind, light: f64) -> [f64; 2] {
     let heavy = 0.5 * weight / GRADE.hypot(1.0) - light;
     let given = match kind {
         Kind::Open => 2.0 * light,
-        Kind::Limited => light + heavy.min(BIAS * light),
+        Kind::Limited => {
+            let clutch = 0.5 * PRELOAD * (BIAS + 1.0) / (FRICTION * RADIUS);
+            light + heavy.min(BIAS * light + clutch)
+        }
         Kind::Locked => light + heavy,
     };
     [asked, FRICTION * given]
@@ -346,7 +351,11 @@ impl Climb {
                 let axes = Axes {
                     x: (0.0, SPEC.seconds),
                     y: (low, high),
-                    x_ticks: if last { &[0.0, 5.0, 10.0, 15.0] } else { &[] },
+                    x_ticks: if last {
+                        &[0.0, 5.0, 10.0, 15.0, 20.0]
+                    } else {
+                        &[]
+                    },
                     y_ticks: &ticks,
                 };
                 let map = sheet.axes(area, &axes);
@@ -475,7 +484,8 @@ mod tests {
     fn differentials_move_torque_to_the_slower_wheel_within_their_limits() {
         assert_eq!(Kind::Open.split(10.0, [9.0, 1.0]), [5.0, 5.0]);
         let [fast, slow] = Kind::Limited.split(10.0, [9.0, 1.0]);
-        assert!((slow / fast - BIAS).abs() < 1e-12 && (slow + fast - 10.0).abs() < 1e-12);
+        let most = BIAS * fast + 0.5 * PRELOAD * (BIAS + 1.0);
+        assert!((slow - most).abs() < 1e-12 && (slow + fast - 10.0).abs() < 1e-12);
         let [fast, slow] = Kind::Locked.split(10.0, [9.0, 1.0]);
         assert!(fast < 0.0 && slow > 10.0);
     }

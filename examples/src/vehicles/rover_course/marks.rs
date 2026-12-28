@@ -78,38 +78,45 @@ pub const PARTS: [Part; 7] = [
     Part::Plank,
 ];
 
-/// Highest step (m) an axle climbs that carries the share `load` of the weight, at friction
-/// `mu`, while the other axle pushes on level ground with all its friction.
+/// Friction that the rover needs to lift its rear wheels over the last `step` (m), its front wheels
+/// already on the top. All wheels push with all their grip, slowly.
 ///
-/// The edge of the step meets the tread at `angle` from the lowest point. The edge pushes with
-/// `N` toward the hub and `mu N` along the tread; its level part must hold the push `mu R` of
-/// the other axle, its upright part carries the load:
-/// `N (sin a - mu cos a) = mu R`, `N (cos a + mu sin a) = load W`, `R = (1 - load) W`.
-pub fn highest_step(load: f64, mu: f64) -> f64 {
-    let can = |angle: f64| {
-        let (sin, cos) = angle.sin_cos();
-        let back = sin - mu * cos;
-        back <= 0.0 || mu * (1.0 - load) * (cos + mu * sin) >= load * back
+/// The rear wheels touch the edge `r sin a` ahead of their hubs, which takes load off the front
+/// wheels, and so do the nose-up pitch and the springs that give way (`rate` per wheel). With `F` on
+/// the front wheels and `R = weight - F` on the rear ones, the edge pushes with `N` toward the hub
+/// and `mu N` along the tread: `N (cos a + mu sin a) = R` and `mu F >= N (sin a - mu cos a)`.
+/// The centre of mass lies `ahead` of the middle and `height` above the ground.
+pub fn grip_needed(step: f64, ahead: f64, height: f64, weight: f64, rate: f64) -> f64 {
+    let (radius, base) = (LAYOUT.radius, 2.0 * LAYOUT.reach);
+    let (sin, cos) = (1.0 - step / radius).acos().sin_cos();
+    let climbs = |mu: f64| {
+        let mut pitch = (step / base).atan();
+        let mut front = 0.0;
+        for _ in 0..60 {
+            let (up, along) = pitch.sin_cos();
+            let reach = base * along - radius * sin;
+            let back = (0.5 * base + ahead) * along - (height - radius) * up - radius * sin;
+            front = weight * back / reach;
+            let (rear, push) = (weight - front, mu * front);
+            // Loads along the springs, against those at rest, on the two springs of each axle.
+            let rest = weight * (0.5 + ahead / base);
+            let drop = (rest - front * along + push * up) / (2.0 * rate);
+            let squat = (rear * along + push * up - weight + rest) / (2.0 * rate);
+            let give = drop.min(TRAVEL[0]) + squat.min(TRAVEL[1]);
+            pitch = 0.5 * (pitch + (step / base).atan() + give / base);
+        }
+        mu * front * (cos + mu * sin) >= (weight - front) * (sin - mu * cos)
     };
-    let (mut low, mut high) = (0.0, std::f64::consts::FRAC_PI_2);
-    if can(high) {
-        return LAYOUT.radius;
-    }
-    for _ in 0..60 {
+    let (mut low, mut high) = (0.0, 3.0);
+    for _ in 0..50 {
         let middle = 0.5 * (low + high);
-        if can(middle) {
-            low = middle
-        } else {
+        if climbs(middle) {
             high = middle
+        } else {
+            low = middle
         }
     }
-    LAYOUT.radius * (1.0 - low.cos())
-}
-
-/// Share of the weight on the rear axle when the rover, its centre of mass `height` above the
-/// ground, stands nose up at `pitch`.
-pub fn rear_load(height: f64, pitch: f64) -> f64 {
-    0.5 + height * pitch.tan() / (2.0 * LAYOUT.reach)
+    high
 }
 
 pub fn speed_check(name: &str, tally: &Tally, wanted: f64) -> Check {
@@ -123,16 +130,15 @@ mod tests {
 
     #[test]
     fn climbing_by_hand() {
-        // At friction 1 and half the load an axle climbs a step as high as its radius.
-        assert!((highest_step(0.5, 1.0) - LAYOUT.radius).abs() < 1e-9);
-        let rear = rear_load(0.29, 18.0_f64.to_radians());
-        assert!((rear - 0.605).abs() < 2e-3, "{rear}");
-        let step = highest_step(rear, 1.0);
-        assert!((step - 0.159).abs() < 2e-3, "{step}");
+        let grip = |ahead, rate| grip_needed(0.14, ahead, 0.29, 647.0, rate);
+        // Weight in the middle: just enough on stiff wheels at friction 1, too little on springs.
+        assert!((grip(0.0, 1e9) - 1.00).abs() < 0.01, "{}", grip(0.0, 1e9));
         assert!(
-            highest_step(rear, 0.7) < 0.14,
+            (grip(0.0, 1700.0) - 1.04).abs() < 0.01,
             "{}",
-            highest_step(rear, 0.7)
+            grip(0.0, 1700.0)
         );
+        // Battery ahead: grip to spare at friction 1, still too little at 0.7.
+        assert!((0.8..0.9).contains(&grip(0.067, 1700.0)));
     }
 }

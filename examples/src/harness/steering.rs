@@ -156,16 +156,27 @@ impl Plan {
 }
 
 /// Follows a plan by its own clock, which waits when the vehicle falls behind.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Pilot {
+    /// The steering looks this far ahead: the lag of the steering motors (s).
+    pub lead: f64,
     pub clock: f64,
     /// Distance from the planned place (m), now and at most.
     pub lag: f64,
     pub most_lag: f64,
 }
 
-/// The steering looks this far ahead, about the lag of the steering motors (s).
-const LEAD: f64 = 0.12;
+impl Default for Pilot {
+    fn default() -> Self {
+        Self {
+            lead: 0.12,
+            clock: 0.0,
+            lag: 0.0,
+            most_lag: 0.0,
+        }
+    }
+}
+
 /// Correction of the place and of the heading (1/s), and the largest correction (m/s).
 const HOLD: [f64; 2] = [1.5, 2.0];
 const LARGEST_PULL: f64 = 0.2;
@@ -197,7 +208,7 @@ impl Pilot {
                 turn: speed[2] + turn,
             }
         };
-        let next = plan.at(self.clock + LEAD);
+        let next = plan.at(self.clock + self.lead);
         [
             motion(next.steer, yaw + next.yaw - now.yaw),
             motion(now.speed, yaw),
