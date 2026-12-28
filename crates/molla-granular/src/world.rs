@@ -1630,6 +1630,19 @@ impl GranularWorld {
             .collect())
     }
 
+    /// Blocking readback of every particle's Kirchhoff stress, Pa, as `[xx, yy, zz, xy, xz, yz]`
+    /// in the order of [`GranularWorld::read_positions`]; compression is negative.
+    pub fn read_stresses(&self) -> Result<Vec<[f32; 6]>> {
+        if self.count == 0 {
+            return Ok(Vec::new());
+        }
+        let s = self.read_buffer(&self.sets[self.current].s, u64::from(self.count) * 32)?;
+        Ok(bytemuck::cast_slice::<u8, [f32; 8]>(&s)
+            .iter()
+            .map(|s| [s[0], s[1], s[2], s[4], s[5], s[6]])
+            .collect())
+    }
+
     /// Average force and torque on each collider over the last step.
     pub fn read_wrenches(&self) -> Result<Vec<Wrench>> {
         if self.colliders.is_empty() {
