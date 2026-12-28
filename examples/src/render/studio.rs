@@ -127,7 +127,7 @@ struct Materials {
 struct Slot {
     uniform: wgpu::Buffer,
     mesh: MeshUpload,
-    grains: MeshUpload,
+    grains: Vec<MeshUpload>,
     shadow: wgpu::TextureView,
     bindings: wgpu::BindGroup,
     leaf_bindings: wgpu::BindGroup,
@@ -408,7 +408,7 @@ impl Slot {
             shadow_bindings: camera(shadow_pipeline),
             leaf_shadow_bindings: camera(leaf_shadow_pipeline),
             mesh: MeshUpload::new(device, 4 * 1024 * 1024),
-            grains: MeshUpload::new(device, 64 * 1024),
+            grains: vec![MeshUpload::new(device, 64 * 1024)],
             uniform,
             shadow,
             bindings,
@@ -994,9 +994,11 @@ fn paint_stage(
 impl Frame {
     fn batch<'a>(&self, slot: &'a Slot) -> grains::Batch<'a> {
         grains::Batch {
-            buffer: &slot.grains.vertices,
+            pieces: (slot.grains.iter())
+                .zip(self.grains.chunks(grains::PIECE))
+                .map(|(upload, grains)| (&upload.vertices, grains.len() as u32))
+                .collect(),
             vertices: grains::vertex_count(&self.grains),
-            count: self.grains.len() as u32,
         }
     }
 }
@@ -1014,8 +1016,12 @@ impl egui_wgpu::CallbackTrait for Frame {
         let slot = &mut renderer.slots[self.slot];
         let bytes = bytemuck::cast_slice(&self.vertices);
         slot.mesh.upload(device, queue, bytes);
-        slot.grains
-            .upload(device, queue, bytemuck::cast_slice(&self.grains));
+        for (i, piece) in self.grains.chunks(grains::PIECE).enumerate() {
+            if i == slot.grains.len() {
+                slot.grains.push(MeshUpload::new(device, 64 * 1024));
+            }
+            slot.grains[i].upload(device, queue, bytemuck::cast_slice(piece));
+        }
         let leaf_bytes: &[u8] = bytemuck::cast_slice(&self.leaves);
         if leaf_bytes.len() as u64 > renderer.leaf_capacity {
             renderer.leaf_capacity = (leaf_bytes.len() as u64).next_power_of_two();

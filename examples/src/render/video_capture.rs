@@ -86,15 +86,20 @@ impl Movie {
             .arg("-metadata")
             .arg(format!("title={title}"))
             .arg(&temporary);
-        // Finished pieces beside the film, so that a run cut short leaves something to see.
+        // Pieces of equal length beside the film. A run cut short leaves all but its last second.
         if let Ok(length) = std::env::var("MOLLA_PIECES") {
             command
                 .args(["-an", "-c:v", "libx264", "-preset", "medium", "-crf", "17"])
                 .args(["-pix_fmt", "yuv420p", "-threads", "4", "-vf"])
                 .arg("scale=out_color_matrix=bt709:out_range=tv")
                 .arg("-force_key_frames")
-                .arg(format!("expr:gte(t,n_forced*{length})"))
-                .args(["-f", "segment", "-reset_timestamps", "1", "-segment_time"])
+                .arg("expr:gte(t,n_forced)")
+                .args([
+                    "-segment_format_options",
+                    "movflags=+frag_keyframe+empty_moov:flush_packets=1",
+                ])
+                .args(["-f", "segment", "-reset_timestamps", "1"])
+                .args(["-segment_time_delta", "0.05", "-segment_time"])
                 .arg(&length)
                 .arg(destination.with_extension("%02d.mp4"));
         }

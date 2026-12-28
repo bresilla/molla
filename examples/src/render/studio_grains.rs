@@ -21,20 +21,23 @@ pub fn vertex_count(grains: &[Grain]) -> u32 {
     3 * grains.iter().map(|g| g.sides % WET).max().unwrap_or(0)
 }
 
-/// Grains of one frame on the GPU.
-#[derive(Clone, Copy)]
+/// Grains in one buffer at most, which keeps each buffer below the 256 MiB every card allows. Tests draw
+/// in small pieces, so that their pictures are put together from several.
+pub const PIECE: usize = if cfg!(test) { 1000 } else { 1 << 22 };
+
+/// Grains of one frame on the GPU, in buffers of up to [`PIECE`] grains.
+#[derive(Clone)]
 pub struct Batch<'a> {
-    pub buffer: &'a wgpu::Buffer,
+    pub pieces: Vec<(&'a wgpu::Buffer, u32)>,
     pub vertices: u32,
-    pub count: u32,
 }
 
 impl Batch<'_> {
     /// Draw them with the grain pipeline and the bindings set on `pass`.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.count > 0 {
-            pass.set_vertex_buffer(0, self.buffer.slice(..));
-            pass.draw(0..self.vertices, 0..self.count);
+        for (buffer, count) in &self.pieces {
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..self.vertices, 0..*count);
         }
     }
 }
