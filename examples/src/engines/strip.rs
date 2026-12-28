@@ -100,6 +100,8 @@ impl Strip {
         };
         let side = given.side();
         let mut living = LivingConfig::new(given, cell as f32);
+        let margin = std::env::var("MARGIN").ok().and_then(|v| v.parse().ok());
+        living.wake_margin = margin.unwrap_or(0.6);
         let beyond = std::env::var("REST_BEYOND").ok();
         living.rest_beyond = beyond.and_then(|v| v.parse().ok());
         let engine = crate::harness::gpu::cached(molla_granular::engine()?)?;
