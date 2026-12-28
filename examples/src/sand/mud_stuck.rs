@@ -12,7 +12,7 @@ pub const SPEC: Spec = Spec {
     name: "mud_stuck",
     about: "Two equal cars drive into wet clay. The empty one gets through, the loaded one digs in.",
     look_for: "the loaded car sinks onto its belly and stands still while its rear wheels keep turning. At full gas they throw some mud, then turn in the hollow they have cut.",
-    view: View::Fixed(camera([1.1, 0.5, 2.9], 6.2, 0.35, 0.33)),
+    view: View::Fixed(camera([0.9, 0.5, 2.7], 6.2, -0.65, 0.4)),
     seconds: 11.0,
     limits: Limits {
         budget: 2400.0,
@@ -332,9 +332,9 @@ impl Mud {
         let p = self.ride.cars[0].pose(&self.ride.world).position;
         match self.stuck.at {
             Some((since, ..)) if self.ride.time > since => {
-                (1, camera([p.x - 0.9, BED + 0.2, p.z], 3.6, -1.38, 0.3))
+                (1, camera([p.x - 0.9, BED + 0.1, p.z], 3.3, -1.38, 0.8))
             }
-            _ => (0, camera([p.x.max(0.6) + 0.5, 0.5, 2.9], 6.2, 0.35, 0.33)),
+            _ => (0, camera([p.x.max(0.6) + 0.3, 0.5, 2.7], 6.2, -0.65, 0.4)),
         }
     }
 }
