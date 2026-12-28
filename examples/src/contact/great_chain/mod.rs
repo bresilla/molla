@@ -53,6 +53,18 @@ impl Loads {
     }
 }
 
+/// A free value of a stage. Tests make one of them at a time larger or smaller.
+#[cfg(not(test))]
+pub fn tried(_name: &'static str, value: f64) -> f64 {
+    value
+}
+
+#[cfg(test)]
+pub use varied::{tried, vary};
+
+#[cfg(test)]
+mod varied;
+
 /// Triangles of a strip whose points alternate between its two edges, all turned the same way.
 pub fn strip(points: usize) -> Vec<[usize; 3]> {
     (0..points - 2)

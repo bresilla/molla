@@ -2,11 +2,11 @@
 //! grid.
 
 use super::ribbon::Ribbon;
-use super::{Loads, strip};
+use super::{Loads, strip, tried};
 use crate::harness::prelude::*;
 use molla_core::{Pack, Unpack};
 use molla_electric::{
-    Battery, Cell, DriveState, ElectricDrive, FluxMap, Inverter, Iron, Motor, MotorHeat,
+    Battery, Cell, DriveState, ElectricDrive, FluxMap, Inverter, Iron, Motor, MotorHeat, Table,
 };
 use molla_sim::joint_control::JointAxis;
 use molla_sim::runtime::{ColliderDesc, ColliderHandle};
@@ -50,19 +50,19 @@ fn motor() -> Motor {
     Motor {
         pairs: 7,
         flux: FluxMap {
-            magnets: 0.006,
+            magnets: tried("motor magnets", 0.006),
             inductance: [2.0e-4, 2.0e-4],
             scale: 0.02,
             saturation: 0.0,
             cross: 0.0,
         },
-        resistance: 0.3,
+        resistance: tried("motor winding", 0.3),
         reference: 293.15,
         iron: Iron {
             hysteresis: 1.0,
             eddy: 0.005,
         },
-        drag: 0.003,
+        drag: tried("motor bearings", 0.003),
         inertia: 2.0e-5,
         heat: MotorHeat {
             capacity: [30.0, 90.0],
@@ -140,17 +140,29 @@ pub fn add(world: &mut RigidWorld, at: Vec3, charge: f64) -> Result<Fan> {
     let mut side = |body, half_extents| {
         let mut desc = ColliderDesc::new(ColliderGeometry::Cuboid { half_extents });
         desc.parent = Some(body);
-        desc.friction = 0.4;
+        desc.friction = tried("switch friction", 0.4);
         world.scene.insert_collider(desc)
     };
     let sides = [side(arm, ARM)?, side(post, CONTACT)?];
 
     let motor = motor();
-    let turning = INERTIA + motor.inertia;
+    let turning = tried("fan inertia", INERTIA) + motor.inertia;
     let pose = Transform::from_translation(at + FAN);
     let rotor = rigid::body(world, pose, 0.1, Vec3::splat(turning))?;
     rigid::joint(world, None, rotor, JointType::Revolute, at + FAN, Vec3::X)?;
-    let battery = Battery::new(Cell::energy_21700(), 4, 1);
+    let mut cell = Cell::energy_21700();
+    let high = tried("battery voltage", 1.0);
+    if high != 1.0 {
+        cell.voltage = Table::new(
+            cell.voltage
+                .points()
+                .iter()
+                .map(|p| [p[0], high * p[1]])
+                .collect(),
+        )?;
+        cell.window = cell.window.map(|v| high * v);
+    }
+    let battery = Battery::new(cell, 4, 1);
     let drive = ElectricDrive::new(battery, inverter(), motor)?;
     let air = air(at)?;
     Ok(Fan {
@@ -187,7 +199,8 @@ impl Fan {
     pub fn load(&mut self, world: &mut RigidWorld, h: f64) -> Result<()> {
         self.closed = self.touches(world);
         let arm = body_state(world, self.arm)?;
-        let [along, behind, free, stiffness] = SPRING;
+        let [along, behind, free, own] = SPRING;
+        let stiffness = tried("switch spring", own);
         let pin = arm.pose.transform_point(Vec3::X * (ARM.x - along));
         let line = self.at + HINGE + Vec3::X * behind - pin;
         let pull = line.normalize() * (stiffness * (line.length() - free));
@@ -196,11 +209,13 @@ impl Fan {
 
         let speed = body_state(world, self.rotor)?.angular_velocity.x;
         let driven = if self.closed {
-            self.drive.advance(&mut self.power, PEDAL, speed, h).torque
+            let pedal = tried("motor torque", PEDAL);
+            self.drive.advance(&mut self.power, pedal, speed, h).torque
         } else {
             0.0
         };
-        let [thrust, drag] = self.law.loads(speed, 0.0);
+        let loads = self.law.loads(speed, 0.0);
+        let (thrust, drag) = (tried("thrust", loads[0]), tried("blade drag", loads[1]));
         self.thrust = thrust;
         self.loads
             .put(world, self.rotor, Vec3::ZERO, Vec3::X * (driven - drag))?;
