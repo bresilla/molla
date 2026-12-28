@@ -1674,6 +1674,7 @@ name = "molla-combustion"
 version = "0.0.1"
 dependencies = [
  "libc",
+ "molla-core",
  "molla-math",
 ]
 

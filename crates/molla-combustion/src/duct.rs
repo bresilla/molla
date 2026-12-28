@@ -7,6 +7,7 @@
 use crate::engine::Volume;
 use crate::flow::orifice;
 use crate::gas::{Contents, Gas, Thermo};
+use molla_core::{Pack, Result, Unpack};
 use molla_math::Real;
 use std::f64::consts::PI;
 
@@ -114,6 +115,38 @@ pub struct Duct {
     pub area: Real,
     pub length: Real,
     cells: Vec<Cell>,
+}
+
+impl Duct {
+    pub(crate) fn pack(&self, pack: &mut Pack) {
+        pack.reals(&[self.area, self.length]);
+        pack.whole(self.cells.len() as u64);
+        for cell in &self.cells {
+            pack.reals(&cell.held.numbers());
+            pack.reals(&[cell.momentum]);
+            pack.reals(&cell.thermo.numbers());
+        }
+    }
+
+    pub(crate) fn unpack(from: &mut Unpack) -> Result<Self> {
+        let [area, length] = from.reals()?;
+        let mut cells = Vec::new();
+        for _ in 0..from.count()? {
+            let held = Contents::of_numbers(from.reals()?);
+            let [momentum] = from.reals()?;
+            let thermo = Thermo::of_numbers(from.reals()?);
+            cells.push(Cell {
+                held,
+                momentum,
+                thermo,
+            });
+        }
+        Ok(Self {
+            area,
+            length,
+            cells,
+        })
+    }
 }
 
 fn limited(a: Real, b: Real) -> Real {

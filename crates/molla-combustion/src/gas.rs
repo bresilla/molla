@@ -196,7 +196,32 @@ pub struct Contents {
     pub energy: Real,
 }
 
+impl Thermo {
+    pub(crate) fn numbers(&self) -> [Real; 4] {
+        [self.temperature, self.pressure, self.r, self.gamma]
+    }
+
+    pub(crate) fn of_numbers([temperature, pressure, r, gamma]: [Real; 4]) -> Self {
+        Self {
+            temperature,
+            pressure,
+            r,
+            gamma,
+        }
+    }
+}
+
 impl Contents {
+    pub(crate) fn numbers(&self) -> [Real; 4] {
+        let [air, fuel, burnt] = self.mass;
+        [air, fuel, burnt, self.energy]
+    }
+
+    pub(crate) fn of_numbers([air, fuel, burnt, energy]: [Real; 4]) -> Self {
+        let mass = [air, fuel, burnt];
+        Self { mass, energy }
+    }
+
     /// Species of mass fractions `share` filling `volume` at `pressure` and `t`.
     pub fn fill(gas: &Gas, share: [Real; 3], pressure: Real, volume: Real, t: Real) -> Self {
         let one = Self {

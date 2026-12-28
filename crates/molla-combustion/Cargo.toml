@@ -11,6 +11,7 @@ description = "Gas exchange, combustion and crank mechanism of piston engines fo
 workspace = true
 
 [dependencies]
+molla-core = { path = "../molla-core" }
 molla-math = { path = "../molla-math" }
 
 [dev-dependencies]

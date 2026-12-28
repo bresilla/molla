@@ -142,6 +142,16 @@ impl DieselBurn {
     pub const DURATION: Real = 125.0 * PI / 180.0;
     const SPIKE: Real = 5000.0;
 
+    pub(crate) fn numbers(&self) -> [Real; 4] {
+        let [a, b, c] = self.k;
+        [self.premixed, a, b, c]
+    }
+
+    pub(crate) fn of_numbers([premixed, a, b, c]: [Real; 4]) -> Self {
+        let k = [a, b, c];
+        Self { premixed, k }
+    }
+
     /// Shape for a fuel to air ratio over the stoichiometric one, an ignition
     /// delay in s and a crank speed in rad/s.
     pub fn new(richness: Real, delay: Real, speed: Real) -> Self {
