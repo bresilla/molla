@@ -4,6 +4,7 @@
 use crate::harness::prelude::*;
 use crate::harness::rigid::{Part, Solid};
 use crate::render::draw::Camera;
+use molla_core::{Pack, Unpack};
 use molla_electric::{
     Battery, Cell, DriveState, ElectricDrive, FluxMap, Inverter, Iron, Motor, MotorHeat,
 };
@@ -103,6 +104,19 @@ pub struct Events {
     pub dropped: Option<f64>,
     pub landed: Option<f64>,
     pub stopped: Option<f64>,
+}
+
+impl Events {
+    fn list(&mut self) -> [&mut Option<f64>; 6] {
+        [
+            &mut self.closed,
+            &mut self.lifted,
+            &mut self.tail,
+            &mut self.dropped,
+            &mut self.landed,
+            &mut self.stopped,
+        ]
+    }
 }
 
 pub struct Crane {
@@ -514,6 +528,42 @@ impl Crane {
         if e.closed.is_some() && !relay {
             e.stopped = e.stopped.or(now);
         }
+        Ok(())
+    }
+
+    /// What the crane carries from step to step beside its bodies, for [`Crane::restore`].
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn save(&self) -> Vec<u8> {
+        let mut pack = Pack::new();
+        pack.flag(self.relay);
+        pack.reals(&self.dark);
+        pack.reals(&self.drum);
+        pack.reals(&self.reserve);
+        pack.reals(&[self.seen, self.pull, self.time, self.held, self.impact]);
+        let mut events = self.events;
+        for event in events.list() {
+            pack.flag(event.is_some());
+            pack.reals(&[event.unwrap_or(0.0)]);
+        }
+        pack.bytes(&self.power.save());
+        pack.finish()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn restore(&mut self, saved: &[u8]) -> Result<()> {
+        let mut unpack = Unpack::new(saved);
+        self.relay = unpack.flag()?;
+        self.dark = unpack.reals()?;
+        self.drum = unpack.reals()?;
+        self.reserve = unpack.reals()?;
+        [self.seen, self.pull, self.time, self.held, self.impact] = unpack.reals()?;
+        for event in self.events.list() {
+            let happened = unpack.flag()?;
+            let [at] = unpack.reals()?;
+            *event = happened.then_some(at);
+        }
+        self.power = self.drive.restore(unpack.bytes()?)?;
+        unpack.end()?;
         Ok(())
     }
 
@@ -980,6 +1030,35 @@ mod tests {
         );
         assert!(reserve > 1.5 && crane.reserve[0] > 1.5 && crane.reserve[1] > 1.5);
         assert!(blow > 0.95 * WEIGHT_MASS * G * FALL && beside.unwrap() < 0.01);
+    }
+
+    /// Saved at rest, in the dark, while lifting, as the hook tips and in the fall, and carried on
+    /// in a new scene, the crane goes on as the one that never stopped.
+    #[test]
+    fn a_saved_crane_goes_on_as_the_one_that_never_stopped() {
+        let mut whole = Alone::new(true, true).unwrap();
+        for until in [0.2, 0.475, 2.0, 3.6, 3.9] {
+            while whole.crane.time < until {
+                whole.advance().unwrap();
+            }
+            let dark = whole.crane.dark[0] > 0.0 && !whole.crane.relay;
+            assert_eq!(dark, until == 0.475, "from {until}");
+            let mut again = Alone::new(true, true).unwrap();
+            again.world.restore(&whole.world.save().unwrap()).unwrap();
+            again.crane.restore(&whole.crane.save()).unwrap();
+            for _ in 0..60 {
+                whole.advance().unwrap();
+                again.advance().unwrap();
+                assert!(whole.crane.save() == again.crane.save(), "from {until}");
+                for body in [whole.crane.weight, whole.crane.hook, whole.crane.lever] {
+                    let [a, b] = [&whole, &again].map(|s| s.world.scene.body_pose(body).unwrap());
+                    assert_eq!(a, b, "from {until}");
+                }
+            }
+        }
+        assert!(whole.crane.events.landed.is_none() && whole.crane.events.dropped.is_some());
+        let saved = whole.crane.save();
+        assert!(whole.crane.restore(&saved[..saved.len() - 1]).is_err());
     }
 
     #[test]
