@@ -3,6 +3,7 @@
 mod course;
 mod ledger;
 mod marks;
+mod states;
 mod way;
 
 use super::rover::layout::LAYOUT;
@@ -14,6 +15,7 @@ use crate::render::draw::Camera;
 use course::{Course, DECK, RISER};
 use ledger::Ledger;
 use marks::{PARTS, Tally, highest_step, rear_load, speed_check};
+use states::States;
 use way::{Part, SPEED, STAIR_SPEED, Way};
 
 pub const SPEC: Spec = Spec {
@@ -58,9 +60,10 @@ struct Drive {
     off_spot: f64,
     /// Largest opening of a linkage (m).
     gap: f64,
-    /// Where the centre of mass was when the see-saw began to tip, past its hinge (m).
-    tipped: Option<f64>,
+    /// Where the centre of mass was when the see-saw began to tip, past its hinge (m). NaN before.
+    tipped: f64,
     board_rest: f64,
+    states: States,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -114,8 +117,9 @@ impl Drive {
             off_line: 0.0,
             off_spot: 0.0,
             gap: 0.0,
-            tipped: None,
+            tipped: f64::NAN,
             board_rest,
+            states: States::from_env()?,
         })
     }
 
@@ -175,11 +179,11 @@ impl Drive {
                 let off = (pose.position.x - x).hypot(pose.position.z - z);
                 self.off_spot = self.off_spot.max(off);
             }
-            Part::Plank if self.tipped.is_none() => {
+            Part::Plank if self.tipped.is_nan() => {
                 let turned = self.course.board_tilt(&self.world) - self.board_rest;
                 if turned.abs() > 0.01 {
                     let (_, centre) = self.rover.centre(&self.world)?;
-                    self.tipped = Some(self.course.hinge.z - centre.z);
+                    self.tipped = self.course.hinge.z - centre.z;
                 }
             }
             _ => {}
@@ -254,9 +258,7 @@ impl Scene for Drive {
     fn step(&mut self, dt: f64) -> Result<()> {
         let count = (dt * RATE).round().max(1.0);
         let h = dt / count;
-        for _ in 0..count as usize {
-            self.advance(h)?;
-        }
+        self.picture(count as usize, h)?;
         if self.part() == Part::Swing {
             let hub = self.world.scene.body_pose(self.rover.wheel(0))?.position;
             self.trail.push(hub.with_y(DECK + 0.004));
@@ -308,7 +310,7 @@ impl Scene for Drive {
         let (mass, centre) = self.rover.centre(&self.world).unwrap_or((f64::NAN, end));
         let stray = self.ledger.stray(&self.world, &self.moving, &self.rover);
         let rear = rear_load(centre.y - DECK, STAIR_PITCH);
-        let past = self.tipped.unwrap_or(f64::NAN) - self.course.tipping_point(mass);
+        let past = self.tipped - self.course.tipping_point(mass);
         vec![
             speed_check("logs", logs, SPEED),
             speed_check("steps up", up, STAIR_SPEED),

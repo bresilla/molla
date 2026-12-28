@@ -17,12 +17,9 @@ const BED: [[f64; 2]; 2] = [[0.9, 3.7], [-1.0, 4.9]];
 const BUMPS: f64 = 0.06;
 const CELL: f64 = 0.10;
 const ROCK: Color32 = Color32::from_rgb(134, 142, 154);
-const LOOSE_ROCKS: usize = 3;
+const LOOSE_ROCKS: usize = 7;
 const LOOSE: Color32 = Color32::from_rgb(178, 186, 196);
-const BED_PAINT: [Color32; 2] = [
-    Color32::from_rgb(176, 138, 86),
-    Color32::from_rgb(240, 220, 176),
-];
+const BED_PAINT: [Color32; 2] = [Color32::from_rgb(196, 202, 210), Color32::WHITE];
 const STEP_PAINT: [Color32; 2] = [
     Color32::from_rgb(120, 180, 250),
     Color32::from_rgb(196, 222, 252),
@@ -252,13 +249,15 @@ impl Course {
     /// Rocks sit in the ground; a few middling ones on the way of the rover lie loose on it.
     fn add_rocks(&mut self, world: &mut RigidWorld, friction: f64) -> Result<()> {
         let mut random = Random(11);
+        let wanted = std::env::var("ROVER_LOOSE").ok();
+        let most = wanted.and_then(|n| n.parse().ok()).unwrap_or(LOOSE_ROCKS);
         let mut small = 0;
         for (at, size) in spread(&mut random) {
             let (vertices, faces) = rock(&mut random, size);
             let middling = (0.05..0.1).contains(&size);
             // Distance from the line the rover slides along.
             let aside = (at[0] - 0.7) * SLIDE.sin() - (at[1] - 0.2) * SLIDE.cos();
-            let loose = middling && small < LOOSE_ROCKS && aside.abs() < 0.6;
+            let loose = middling && small < most && aside.abs() < 0.6;
             small += usize::from(loose);
             let low = vertices.iter().map(|v| v.y).fold(0.0, f64::min);
             let high = vertices.iter().map(|v| v.y).fold(0.0, f64::max);

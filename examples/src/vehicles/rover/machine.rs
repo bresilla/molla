@@ -347,6 +347,19 @@ impl Rover {
 
     /// Steers every wheel for the motion `steer` and drives it so that the body moves as `go`,
     /// both in the frame of the body, over the next `h` seconds.
+    /// Every number that a step changes, apart from the world.
+    pub fn numbers(&mut self) -> Vec<&mut f64> {
+        let mut out: Vec<&mut f64> = self.work.iter_mut().collect();
+        for corner in &mut self.corners {
+            out.extend([&mut corner.angle, &mut corner.held]);
+        }
+        for r in &mut self.readings {
+            out.extend([&mut r.travel, &mut r.steer, &mut r.spin, &mut r.steer_power]);
+            out.extend([&mut r.drive_torque, &mut r.stored, &mut r.lost, &mut r.gap]);
+        }
+        out
+    }
+
     pub fn drive(&mut self, world: &mut RigidWorld, steer: Twist, go: Twist, h: f64) -> Result<()> {
         for (corner, last) in self.corners.iter_mut().zip(&mut self.readings) {
             let now = corner.hanger.reading(world, self.body)?;
