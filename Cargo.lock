@@ -1757,7 +1757,9 @@ dependencies = [
 name = "molla-gas"
 version = "0.0.1"
 dependencies = [
+ "glam",
  "molla-core",
+ "molla-granular",
  "molla-math",
  "rayon",
 ]

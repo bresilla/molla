@@ -13,4 +13,6 @@ workspace = true
 [dependencies]
 molla-core = { path = "../molla-core", default-features = false }
 molla-math = { path = "../molla-math" }
+glam = "0.30"
+molla-granular = { path = "../molla-granular", default-features = false }
 rayon = "1.10"
