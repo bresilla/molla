@@ -58,7 +58,9 @@ of the step. A wind that is the same everywhere gives the same bits as before.
   standard.
 - The field does not know about obstacles: there is no lee behind a wall or a car.
 - Nothing in the scene acts back on the field.
-- Rockets and cloth do not take the field yet; they feel one wind that is the same everywhere.
+- Cloth does not take the field yet; it feels one wind that is the same everywhere.
+- A rocket takes the field as its wind near the ground. Its jet stream and its own turbulence are
+  added to it, so turbulence belongs in one of the two only.
 
 ## On the GPU
 
