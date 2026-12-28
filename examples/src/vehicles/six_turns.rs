@@ -53,8 +53,10 @@ const DRIVE_GAINS: [f64; 2] = [3.0, 20.0];
 const STEER_RATE: f64 = 2.5;
 /// Time over which the added-up part of a drive torque fades (s).
 const FADE: f64 = 0.4;
-/// Turning rate below which fixed wheels leave a straight line uncorrected (rad/s).
-const LEAST_SKID: f64 = 0.25;
+/// Wished turning rates at which fixed wheels begin and end a correction on a straight line, and
+/// the least rate of such a correction (rad/s).
+const CORRECT: [f64; 2] = [0.10, 0.02];
+const LEAST_SKID: f64 = 0.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -213,6 +215,8 @@ struct Cart {
     round: [f64; 2],
     /// Angle turned back and forth after the turn (rad).
     wobble: f64,
+    /// Whether fixed wheels are skidding back onto a straight line.
+    correcting: bool,
     /// Work and turned angle over the middle of the turn.
     steady: [f64; 2],
     home: Option<f64>,
@@ -332,6 +336,7 @@ impl Cart {
             legs: [[0.0; 2]; 3],
             round: kind.round(),
             wobble: 0.0,
+            correcting: false,
             steady: [0.0; 2],
             home: None,
         })
@@ -358,10 +363,18 @@ impl Cart {
         let [steer, go] = self.pilot.step(&self.plan, [at.x, at.z], yaw, h);
         let (steer, mut go) = (self.kind.possible(steer), self.kind.possible(go));
         if self.kind == Kind::Skid {
-            // On a straight line the wheels roll alike until a correction is worth a skid.
+            // On a straight line the wheels roll alike until a correction is worth a skid, which is
+            // then a short and proper one.
             let straight = self.plan.at(self.pilot.clock).speed[2].abs() < 0.02;
-            if straight && go.turn.abs() < LEAST_SKID {
-                go.turn = 0.0;
+            let wish = go.turn.abs();
+            self.correcting = wish > CORRECT[usize::from(self.correcting)];
+            if straight {
+                let least = if self.correcting {
+                    wish.max(LEAST_SKID)
+                } else {
+                    0.0
+                };
+                go.turn = least.copysign(go.turn);
             }
             go.turn *= 1.0 + (REACH / SIDE).powi(2);
         }
@@ -664,6 +677,14 @@ impl Scene for Race {
         let measured = skid.steady[0] / skid.steady[1].max(1e-9);
         let rest = self.carts.iter().filter(|c| c.1.kind != Kind::Skid);
         let next = rest.map(|c| c.1.work).fold(0.0, f64::max);
+        let turn = PI * drag_per_angle();
+        out.push(Check::within(
+            "skid: energy of the whole turn off friction x load x way",
+            100.0 * (skid.legs[1][1] / turn - 1.0),
+            20.0,
+            "%",
+        ));
+        out.push(Check::note("skid: friction x load x way", turn, "J"));
         out.push(Check::within(
             "skid: energy per angle off the hand formula",
             100.0 * (measured / drag_per_angle() - 1.0),

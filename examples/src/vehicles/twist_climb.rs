@@ -3,9 +3,11 @@
 
 use super::rover::machine::draw_linkage;
 use super::rover::small::{ARM_MASS, Small, UPRIGHT_MASS, draw_axle};
+use super::signs::plate;
 use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
+use crate::harness::steering::ease;
 use crate::harness::tone;
 use molla_sim::Heightfield;
 use molla_sim::runtime::ColliderDesc;
@@ -17,7 +19,7 @@ pub const SPEC: Spec = Spec {
     name: "twist_climb",
     about: "Three vehicles climb a twisted slope with rear drive. Only their differentials differ.",
     look_for: "the ground lifts one front and the opposite rear wheel, so one driven wheel hardly touches. The open differential gives both wheels the little force that this one can hold: it spins and the vehicle stays behind.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 3.4, -2.35, 0.22)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 3.0, VIEW, 0.13)),
     seconds: 18.0,
     limits: Limits {
         budget: 900.0,
@@ -32,6 +34,8 @@ const INNER: usize = 4;
 const FRICTION: f64 = 0.9;
 const SPEED: f64 = 0.45;
 const LANE: f64 = 1.15;
+/// Direction of the camera: behind and to the right, beside the wheel that loses the ground.
+const VIEW: f64 = -0.80;
 /// Rise of the track per metre, and height of its waves from bottom to top (m).
 const GRADE: f64 = 0.21;
 const WAVE: f64 = 0.12;
@@ -51,7 +55,7 @@ const WHEEL_MASS: f64 = 1.2;
 const PULL: f64 = 90.0;
 const TORQUE: f64 = 26.0;
 /// Torque that a speed difference of the wheels moves across, before the limit (N m s/rad).
-const COUPLING: f64 = 2.0;
+const COUPLING: f64 = 0.8;
 /// Torque ratio of the limited-slip differential.
 const BIAS: f64 = 4.0;
 
@@ -92,6 +96,8 @@ struct Cart {
     /// Ground forces on both driven wheels (N), smoothed.
     loads: [f64; 2],
     lightest: f64,
+    /// Largest difference of the two torques over their mean, while driving.
+    uneven: f64,
     /// Torques on the left and right driven wheel, smoothed (N m).
     torques: [f64; 2],
     /// Rim speeds (m/s) and torques of both driven wheels over the time.
@@ -180,6 +186,7 @@ impl Cart {
             spins: [0.0; 2],
             loads: [0.25 * mass() * 9.81; 2],
             lightest: f64::INFINITY,
+            uneven: 0.0,
             torques: [0.0; 2],
             history: Vec::new(),
         })
@@ -201,8 +208,8 @@ impl Cart {
             wheel.set_steer(world, steer)?;
         }
         let end = SLOPE[1] + 1.4;
-        let wanted = if time > 0.6 && pose.position.x < end {
-            SPEED
+        let wanted = if pose.position.x < end {
+            SPEED * ease((time - 0.6) / 0.8)
         } else {
             0.0
         };
@@ -211,14 +218,14 @@ impl Cart {
         for (k, wheel) in self.wheels[2..].iter().enumerate() {
             self.spins[k] = wheel.reading(world)?.spin;
         }
-        // No wheel is driven past three times the wanted speed.
-        let fastest = 3.0 * SPEED / RADIUS;
-        let total = if self.spins.iter().any(|s| *s > fastest) {
-            0.0
-        } else {
-            total
-        };
+        // The motor gives way from twice to three times the wanted speed of the faster wheel.
+        let spin = self.spins[0].max(self.spins[1]) * RADIUS / SPEED;
+        let total = total * (3.0 - spin).clamp(0.0, 1.0);
         let torques = self.kind.split(total, self.spins);
+        if total.abs() > 0.5 {
+            let uneven = 2.0 * (torques[0] - torques[1]).abs() / total.abs();
+            self.uneven = self.uneven.max(uneven);
+        }
         for (wheel, torque) in self.wheels[2..].iter().zip(torques) {
             wheel.set_drive(world, torque)?;
         }
@@ -271,6 +278,9 @@ impl Cart {
             let rim = if k < 2 { palette::STEEL } else { self.colour };
             outdoor::wheel(canvas, hub, RADIUS, WIDTH, rim);
             outdoor::lugs(canvas, hub, RADIUS, WIDTH, 16);
+            // One spoke shows how the wheel turns.
+            let spoke = hub.compose(&Transform::from_translation(Vec3::X * 0.055));
+            canvas.cuboid(spoke, Vec3::new(0.045, 0.011, 0.56 * WIDTH), palette::IVORY);
         }
         for t in &mut canvas.triangles[first..] {
             t.p = t.p.map(|p| p + shift);
@@ -279,7 +289,7 @@ impl Cart {
 }
 
 fn lane(k: usize) -> Vec3 {
-    Vec3::Z * ((k as f64 - 1.0) * LANE)
+    Vec3::Z * ((1.0 - k as f64) * LANE)
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -392,16 +402,17 @@ impl Scene for Climb {
         canvas.hero(|canvas| {
             for (k, (world, cart)) in self.carts.iter().enumerate() {
                 cart.draw(world, canvas, lane(k));
+                let over = cart.pose(world).position + lane(k) + Vec3::Y * 0.34;
+                plate(canvas, over, VIEW, FLEET[k].1, 0.055);
             }
         });
         canvas.side = Some(0.28);
         canvas.panel(self.panel());
         canvas.text("same weight, same motor, rear wheels driven");
-        let places = self
-            .carts
-            .iter()
-            .map(|(world, cart)| cart.pose(world).position);
-        canvas.focus = Some(places.sum::<Vec3>() / FLEET.len() as f64 - Vec3::Y * 0.05);
+        // The view stays with the open differential, the others climb on into the distance.
+        let (world, open) = &self.carts[0];
+        let at = open.pose(world).position;
+        canvas.focus = Some(at + Vec3::new(0.35, -0.10, LANE - 0.45));
     }
 
     fn rows(&self) -> Option<RowTotals> {
@@ -420,12 +431,16 @@ impl Scene for Climb {
     fn checks(&self) -> Vec<Check> {
         let mut out = Vec::new();
         for ((world, cart), (kind, name, _)) in self.carts.iter().zip(FLEET) {
-            let x = cart.pose(world).position.x;
+            let up = (cart.pose(world).position.y - RIDE) / (GRADE * (SLOPE[1] - SLOPE[0]));
             out.push(if kind == Kind::Open {
-                Check::at_most(format!("{name}: way up"), x, WAVES[1], "m")
+                Check::at_most(format!("{name}: height climbed"), 100.0 * up, 50.0, "%")
             } else {
-                Check::at_least(format!("{name}: way up"), x, SLOPE[1], "m")
+                Check::at_least(format!("{name}: height climbed"), 100.0 * up, 99.0, "%")
             });
+            if kind == Kind::Open {
+                let uneven = 100.0 * cart.uneven;
+                out.push(Check::at_most("open: torques apart", uneven, 2.0, "%"));
+            }
             let [asked, given] = by_hand(kind, cart.lightest);
             out.push(if kind == Kind::Open {
                 Check::at_most(
