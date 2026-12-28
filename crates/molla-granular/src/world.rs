@@ -1141,7 +1141,9 @@ impl GranularWorld {
     /// Host state a step changes, and room on the GPU for the particles it starts from.
     fn checkpoint(&mut self) -> Checkpoint {
         let need = u64::from(self.count);
-        if self.backup.as_ref().is_none_or(|(_, len)| *len < need) {
+        if std::env::var_os("NOCOPY").is_none()
+            && self.backup.as_ref().is_none_or(|(_, len)| *len < need)
+        {
             let len = need
                 .next_power_of_two()
                 .min(u64::from(self.config.max_particles));
@@ -1350,6 +1352,11 @@ impl GranularWorld {
         let lost = overflow != 0 || peak > capacity;
         if lost || peak > capacity / 2 {
             self.grow_grid(grown_capacity(peak.max(capacity)))?;
+        }
+        if lost && self.backup.is_none() {
+            return Err(Error::Gpu(
+                "the granular grid was outgrown without a copy".into(),
+            ));
         }
         if lost {
             self.redone_steps += 1;

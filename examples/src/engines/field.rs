@@ -478,11 +478,12 @@ impl Field {
         {
             let y = self.loads.map(|l| (1e-3 * l.y).round());
             eprintln!(
-                "TIME {:.3}: before {before_it:.1?}, wake {woke:.1?}, steps to {stepped:.1?}, read to {:.1?}; {} tiles, {} grains, loads {y:?}",
+                "TIME {:.3}: before {before_it:.1?}, wake {woke:.1?}, steps to {stepped:.1?}, read to {:.1?}; {} tiles, {} grains, loads {y:?}, {:?}",
                 self.time,
                 clock.elapsed(),
                 self.soil.awake[1],
-                self.soil.grains.len()
+                self.soil.grains.len(),
+                self.soil.ground.world().grid_usage()
             );
         }
         self.idle = std::time::Instant::now();
