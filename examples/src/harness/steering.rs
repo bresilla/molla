@@ -180,7 +180,8 @@ impl Default for Pilot {
 /// Correction of the place and of the heading (1/s), and the largest correction (m/s).
 const HOLD: [f64; 2] = [1.5, 2.0];
 const LARGEST_PULL: f64 = 0.2;
-/// Distance behind the plan at which the clock begins to wait, and at which it nearly stops (m).
+/// Distance behind or beside the plan at which the clock begins to wait, and at which it nearly
+/// stops (m).
 const WAIT: [f64; 2] = [0.08, 0.20];
 
 impl Pilot {
@@ -191,7 +192,15 @@ impl Pilot {
         let off = [now.at[0] - at[0], now.at[1] - at[1]];
         self.lag = off[0].hypot(off[1]);
         self.most_lag = self.most_lag.max(self.lag);
-        let patience = 1.0 - (self.lag - WAIT[0]) / (WAIT[1] - WAIT[0]);
+        // A vehicle ahead of its plan lets the clock run and is caught up with.
+        let speed = now.speed[0].hypot(now.speed[1]);
+        let ahead = -(off[0] * now.speed[0] + off[1] * now.speed[1]) / speed.max(1e-9);
+        let late = if ahead > 0.0 {
+            (self.lag * self.lag - ahead * ahead).max(0.0).sqrt()
+        } else {
+            self.lag
+        };
+        let patience = 1.0 - (late - WAIT[0]) / (WAIT[1] - WAIT[0]);
         self.clock += h * patience.clamp(0.05, 1.0);
         let moving = now.speed.iter().any(|v| v.abs() > 0.02);
         let [mut pull, mut turn] = [0.0; 2];
@@ -226,6 +235,24 @@ mod tests {
             offset: 0.12 * z.signum(),
             reach: 1.65,
         }
+    }
+
+    #[test]
+    fn the_clock_waits_for_a_late_vehicle_and_runs_for_an_early_one() {
+        let mut plan = Plan::new([0.0; 2], 0.0);
+        plan.go(4.0, None, |_, _| [0.5, 0.0, 0.0]);
+        let run = |off: [f64; 2]| {
+            let mut pilot = Pilot {
+                clock: 2.0,
+                ..Default::default()
+            };
+            let at = plan.at(2.0).at;
+            pilot.step(&plan, [at[0] + off[0], at[1] + off[1]], 0.0, 0.01);
+            pilot.clock - 2.0
+        };
+        assert!((run([0.3, 0.0]) - 0.01).abs() < 1e-9);
+        assert!(run([-0.3, 0.0]) < 0.001 && run([0.0, 0.3]) < 0.001);
+        assert!(run([0.3, 0.3]) < 0.001);
     }
 
     #[test]
