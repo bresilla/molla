@@ -69,6 +69,7 @@ impl Particle {
 pub struct Config {
     pub dt: f64,
     pub gravity: Vec3,
+    /// Air velocity at the particle (m/s, world).
     pub wind: Vec3,
     pub ground: f64,
     pub strength_scale: f64,

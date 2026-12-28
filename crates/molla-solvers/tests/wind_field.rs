@@ -272,3 +272,67 @@ fn cloth_on_the_card_feels_the_air_where_it_is() {
         way(&model, a.particle_q.host().unwrap())
     });
 }
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "needs a GPU"]
+fn leaves_sample_the_field_on_the_card_as_the_host_does() {
+    use molla_solvers::attachments::{Anchor, Attachment, Config, GpuAttachments, Particle};
+    const DT: Real = 1.0 / 60.0;
+    let engine = molla_compute::Engine::new_gpu().unwrap();
+    let wind = wind();
+    let leaf = Attachment {
+        mass: 1e-4,
+        stiffness: 1e-4 * (std::f64::consts::TAU * 7.0).powi(2),
+        damping: 5e-4,
+        strength: 1.0,
+        drag: 2e-4,
+        radius: 0.002,
+        petiole: None,
+    };
+    let places: Vec<Vec3> = (0..100)
+        .map(|i| Vec3::new(0.7 * Real::from(i), 1.0 + 0.05 * Real::from(i), 3.0))
+        .collect();
+    let particles: Vec<_> = places.iter().map(|p| Particle::attached(*p)).collect();
+    let anchors: Vec<_> = places
+        .iter()
+        .map(|p| Anchor {
+            position: *p,
+            velocity: Vec3::ZERO,
+            valid: true,
+        })
+        .collect();
+    let config = Config {
+        dt: DT,
+        ..Default::default()
+    };
+    let new = || GpuAttachments::new(&engine, vec![leaf; places.len()], &particles).unwrap();
+    let (mut host, mut device) = (new(), new());
+    for step in 0..60 {
+        let time = Real::from(step) * DT;
+        let air: Vec<_> = host
+            .snapshot(&engine)
+            .unwrap()
+            .iter()
+            .map(|p| wind.at(p.position, time))
+            .collect();
+        host.step_spatial(&engine, &anchors, config, &air).unwrap();
+        device
+            .step_wind(&engine, &anchors, config, (&wind, time), None)
+            .unwrap();
+    }
+    let (host, device) = (
+        host.snapshot(&engine).unwrap(),
+        device.snapshot(&engine).unwrap(),
+    );
+    for (i, (h, d)) in host.iter().zip(&device).enumerate() {
+        let bent = (h.position - places[i]).length();
+        assert!(bent > 1e-4, "leaf {i} does not move");
+        assert!(
+            (h.position - d.position).length() < 1e-3 * bent + 1e-5,
+            "leaf {i}: {} for {}",
+            d.position,
+            h.position
+        );
+    }
+}

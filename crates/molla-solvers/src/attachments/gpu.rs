@@ -1,8 +1,10 @@
 use super::{Anchor, Attachment, BladeFrame, Config, LeafBody, Particle, invalid, validate};
 use crate::airflow::AirCoupling;
+use crate::wind_samples::WindSamples;
 use molla_compute::Engine;
 use molla_core::{Error, Result};
 use molla_math::Vec3;
+use molla_wind::Wind;
 use std::sync::Arc;
 
 #[repr(C)]
@@ -23,6 +25,7 @@ struct State {
 enum Air<'a> {
     Uniform,
     Spatial(&'a [Vec3]),
+    Field(&'a Wind, f64),
     Coupled(Option<f64>),
 }
 
@@ -114,6 +117,7 @@ pub struct GpuAttachments {
     count: usize,
     has_leaf_bodies: bool,
     uploads: wgpu::util::StagingBelt,
+    samples: Option<WindSamples>,
     air: wgpu::BindGroup,
     coupled: bool,
 }
@@ -248,6 +252,7 @@ impl GpuAttachments {
                 count,
                 has_leaf_bodies: false,
                 uploads: wgpu::util::StagingBelt::new(device.clone(), count as u64 * 96 + 256),
+                samples: None,
                 air,
                 coupled: false,
             };
@@ -307,6 +312,22 @@ impl GpuAttachments {
         wind: &[Vec3],
     ) -> Result<()> {
         self.advance(engine, anchors, config, Air::Spatial(wind), None)
+    }
+
+    /// Like `step_spatial`, with the wind of a field at `time` sampled on the device; `frames`
+    /// are the blade frames of `step_spatial_blades`.
+    pub fn step_wind(
+        &mut self,
+        engine: &Engine,
+        anchors: &[Anchor],
+        config: Config,
+        (wind, time): (&Wind, f64),
+        frames: Option<&[BladeFrame]>,
+    ) -> Result<()> {
+        if !wind.is_finite() || !time.is_finite() {
+            return Err(invalid());
+        }
+        self.advance(engine, anchors, config, Air::Field(wind, time), frames)
     }
 
     /// Attached blade frames follow their owner; detached blades retain integrated rotation.
@@ -423,7 +444,11 @@ impl GpuAttachments {
                 config.dt as f32,
                 config.ground as f32,
                 config.strength_scale as f32,
-                if wind.is_some() { 1.0 } else { 0.0 },
+                if matches!(air, Air::Spatial(_) | Air::Field(..)) {
+                    1.0
+                } else {
+                    0.0
+                },
             ],
             [sample, deposit, scale as f32, 0.0],
         ];
@@ -433,6 +458,21 @@ impl GpuAttachments {
             return Err(invalid());
         }
         let queue = engine.queue().unwrap();
+        if let Air::Field(wind, time) = air {
+            let samples = self
+                .samples
+                .get_or_insert_with(|| WindSamples::new(&self.owner));
+            let particles = (&self.buffers[1], 8);
+            let count = self.count as u32;
+            samples.write(
+                &self.owner,
+                queue,
+                (wind, time),
+                particles,
+                count,
+                &self.buffers[4],
+            )?;
+        }
         let mut commands = self.owner.create_command_encoder(&Default::default());
         for (buffer, bytes) in [
             (
