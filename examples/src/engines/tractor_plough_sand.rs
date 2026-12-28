@@ -461,6 +461,7 @@ impl Scene for TractorPloughSand {
         let field = &self.field;
         let s = field.steady;
         let mut deepest = f64::NAN;
+        field.behind().ok();
         if let Ok(w) = field.worked() {
             deepest = w.deep;
             println!(

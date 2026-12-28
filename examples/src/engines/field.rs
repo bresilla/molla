@@ -541,6 +541,28 @@ impl Field {
             loads.collect::<Vec<_>>().join(" "),
             ground.living().counts()
         );
+        let way = self.axle() - START;
+        if way % 2.0 < 0.5 {
+            let end = tool - back;
+            let last = |g: &&molla_granular::Particle| f64::from(g.position[0]) < end + 0.5;
+            let speed =
+                |g: &molla_granular::Particle| Vec3::from(g.velocity.map(f64::from)).length();
+            let mut speeds: Vec<f64> = self.soil.grains.iter().filter(last).map(speed).collect();
+            speeds.sort_by(f64::total_cmp);
+            let at = |share: f64| {
+                let i = (speeds.len().saturating_sub(1) as f64 * share) as usize;
+                1e3 * speeds.get(i).copied().unwrap_or(0.0)
+            };
+            println!(
+                "LINE way {way:.1} m: {} tiles laid to rest while moving; last half metre awake, {back:.1} m behind the tool: 50/90/99/100 % of the grains slower than {:.1} {:.1} {:.1} {:.1} mm/s",
+                ground.living().counts().cut,
+                at(0.5),
+                at(0.9),
+                at(0.99),
+                at(1.0)
+            );
+            self.behind()?;
+        }
         Ok(())
     }
 
@@ -677,6 +699,60 @@ impl Field {
                 dense.collect::<Vec<_>>().join(" ")
             );
         }
+    }
+
+    /// Prints the cross-section some distances behind the last edge and, for the plough, the cohesion left in
+    /// single grains of the turned slope, in the upper 12 cm and from z -0.23 to +0.03 m.
+    pub fn behind(&self) -> Result<()> {
+        let tool = self.world.scene.body_pose(self.tool.body)?;
+        let edge = tool.transform_point(self.tool.foot).x + self.tool.last;
+        let soil = self.soil.world().materials()[0];
+        for back in [2.0, 4.0, 6.0, 8.0, 10.0, 12.0] {
+            let x = [edge - back - 0.5, edge - back + 0.5];
+            if x[0] < 2.0 {
+                break;
+            }
+            let grains = self.soil.stretch(x)?;
+            println!(
+                "SECTION {back:.0} m behind, way {:.1} m",
+                self.axle() - START
+            );
+            self.section(x, &grains, &self.profile(x, &grains));
+            if self.depth() < 0.17 {
+                continue;
+            }
+            let slope = |p: &Vec3| (-0.23..0.03).contains(&p.z);
+            let column = |p: Vec3| [p.x, p.z].map(|v| (v / STRIP).floor() as i32);
+            let mut tops = std::collections::HashMap::new();
+            for p in grains.iter().map(|g| g.position.as_dvec3()).filter(slope) {
+                let top = tops.entry(column(p)).or_insert(f64::MIN);
+                *top = top.max(p.y);
+            }
+            let mut left: Vec<f64> = grains
+                .iter()
+                .filter(|g| {
+                    let p = g.position.as_dvec3();
+                    slope(&p) && tops.get(&column(p)).is_some_and(|top| p.y > top - 0.12)
+                })
+                .map(|g| f64::from(soil.cohesion_left(g.plastic)))
+                .collect();
+            left.sort_by(f64::total_cmp);
+            let n = left.len();
+            if n == 0 {
+                continue;
+            }
+            let at = |share: f64| left[((n - 1) as f64 * share) as usize];
+            println!(
+                "CRUMBS {back:.0} m behind: {n} grains, share of the cohesion left: mean {:.4}, 10/50/90/99 % {:.4} {:.4} {:.4} {:.4}, at 0: {:.3}",
+                left.iter().sum::<f64>() / n as f64,
+                at(0.1),
+                at(0.5),
+                at(0.9),
+                at(0.99),
+                left.iter().filter(|c| **c <= 0.0).count() as f64 / n as f64
+            );
+        }
+        Ok(())
     }
 
     /// What the tool did to the followed stretch.

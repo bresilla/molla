@@ -77,7 +77,10 @@ impl Strip {
         );
         cfg.cell_size = cell as f32;
         cfg.floor_friction = 0.6;
-        cfg.max_particles = 3 << 22;
+        let room = std::env::var("GRAINS")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok());
+        cfg.max_particles = (1e6 * room.unwrap_or(8.4)) as u32;
         let layer = |thickness: f64, tag| GroundLayer {
             thickness: thickness as f32,
             material: MaterialId(0),

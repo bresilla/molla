@@ -54,7 +54,7 @@ impl Settle {
         let Some(path) = std::env::var_os("SETTLE").filter(|p| p.len() > 1) else {
             return Ok(());
         };
-        let reach = (edge - 7.5).max(from)..edge - 0.5;
+        let reach = (edge - 14.5).max(from)..edge - 0.5;
         let near = || {
             let inside = |g: &&molla_granular::Particle| reach.contains(&f64::from(g.position[0]));
             soil.grains.iter().filter(inside)
