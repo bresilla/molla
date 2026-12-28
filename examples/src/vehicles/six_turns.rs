@@ -17,7 +17,7 @@ pub const SPEC: Spec = Spec {
     name: "six_turns",
     about: "Six small vehicles of equal weight drive out and come back, each with its own way of turning.",
     look_for: "the paths on the ground: a wide arc, a tight arc, a slide to the side without any turn, and a turn on the spot. The vehicle with fixed wheels must drag them sideways and needs by far the most energy.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 10.8, 1.27, 0.60)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 12.6, 1.27, 0.60)),
     seconds: 21.5,
     limits: Limits {
         budget: 900.0,
@@ -608,14 +608,19 @@ impl Scene for Race {
         });
         canvas.side = Some(0.3);
         canvas.panel(self.panel());
-        canvas.text("same weight, same wheels, same speed: 0.5 m/s");
+        canvas.text("same weight, same speed, one motor per wheel; braking gives nothing back");
         if self.time > SPEC.seconds - 2.0 {
             let [skid, hinge] = [3, 4].map(|k| self.carts[k].1.work);
             canvas.text(format!(
-                "the same way: fixed wheels {skid:.0} J, bent in the middle {hinge:.0} J"
+                "the same way: fixed wheels {skid:.0} J, bent in the middle {hinge:.0} J (measured only)"
+            ));
+            let turn = self.carts[3].1.legs[1][1];
+            let hand = PI * drag_per_angle();
+            canvas.text(format!(
+                "turn on fixed wheels: {turn:.0} J, by hand friction x load x way {hand:.0} J"
             ));
         }
-        canvas.focus = Some(Vec3::new(1.5, 0.0, 0.45));
+        canvas.focus = Some(Vec3::new(1.5, 0.0, 1.75));
     }
 
     fn rows(&self) -> Option<RowTotals> {
