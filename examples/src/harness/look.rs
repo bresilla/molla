@@ -704,6 +704,7 @@ const TITLES: &[(&str, &str)] = &[
     ("vehicle_terrain", "Buggy on rolling ground"),
     ("water_pour", "Pouring water"),
     ("wheeled_balancer", "One push too many"),
+    ("wing_flower", "The flower that turns itself inside out"),
 ];
 
 /// Example name in plain words: `arm_ik` reads "Arm IK".

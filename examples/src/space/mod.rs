@@ -8,6 +8,7 @@ pub mod satellite_catch;
 pub mod solar_array;
 pub mod space_docking;
 pub mod starship;
+pub mod wing_flower;
 
 use crate::catalog::Entry;
 
@@ -17,6 +18,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&satellite_catch::SPEC),
     Entry::Scene(&debris_net::SPEC),
     Entry::Scene(&asteroid_bounce::SPEC),
+    Entry::Scene(&wing_flower::SPEC),
     Entry::App(&space_docking::APP),
     Entry::App(&starship::APP),
 ];
