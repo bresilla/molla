@@ -3,17 +3,22 @@
 
 use super::rover::machine::draw_linkage;
 use super::rover::small::{ARM_MASS, Small, UPRIGHT_MASS, draw_axle};
+use crate::harness::ground_work::SmallSteps;
 use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
 use crate::harness::steering::ease;
 use crate::harness::tone;
+use molla_core::{Pack, SavedState, Unpack};
 use molla_sim::Heightfield;
+use molla_sim::JointTargetMode;
+use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_sim::runtime::ColliderDesc;
 use molla_solvers::suspension::Corner;
-use molla_vehicle::{DiffNode, Differential, WheelShaft};
+use molla_vehicle::Differential;
 use rayon::prelude::*;
 use std::f64::consts::TAU;
+use std::path::PathBuf;
 
 pub const SPEC: Spec = Spec {
     name: "twist_climb",
@@ -54,11 +59,17 @@ const WHEEL_MASS: f64 = 1.2;
 /// Drive torque on both rear wheels per error of the speed ahead (N m s/m) and its limit (N m).
 const PULL: f64 = 180.0;
 const TORQUE: f64 = 26.0;
-/// Difference between the ground's torque given to the differential and the one found in the step
-/// that is small enough (N m), the most tries per step, and the most steps that may miss it.
+/// Torque that joined wheels may take more or less than the axle gives (N m), the most tries per step,
+/// and the most steps that may miss it.
 const CLOSE: f64 = 0.01;
-const TRIES: usize = 10;
+const TRIES: usize = 40;
+/// Most tries to share the torque between two wheels.
+const SPLITS: usize = 12;
+/// Most that joined rims may differ (m/s).
+const APART: f64 = 0.01;
 const MISSES: f64 = 3.0;
+/// Hold of joined wheels on their common speed (N m s/rad).
+const HOLD: f64 = 1e5;
 /// Torque ratio of the limited-slip differential.
 const BIAS: f64 = 4.0;
 /// Torque that its clutches move even without load on a wheel (N m).
@@ -81,12 +92,19 @@ struct Cart {
     body: BodyHandle,
     wheels: Vec<Corner>,
     spins: [f64; 2],
-    /// Torque of the ground on the left driven wheel over the last step, less that on the right
-    /// one (N m).
-    drag: f64,
+    /// Common speed of joined wheels (rad/s), and the torque it costs to change it (N m s/rad).
+    common: f64,
+    effort: f64,
+    /// Which way the clutches slip: 1 with the left wheel faster, -1 with the right one, 0 joined.
+    slips: f64,
     /// Steps whose torques did not agree within `CLOSE`, and the largest remainder (N m).
-    misses: usize,
+    misses: f64,
     remainder: f64,
+    /// Steps in which a wheel is just between gripping and sliding: the torque jumps over the wanted
+    /// one between two all but equal speeds, and the step is taken with torques in between.
+    jumps: f64,
+    /// Steps of the solver.
+    tries: f64,
     /// Largest speed difference of the driven rims after the first second (m/s).
     apart: f64,
     /// Ground forces on both driven wheels (N), smoothed.
@@ -96,14 +114,36 @@ struct Cart {
     uneven: f64,
     /// Torques on the left and right driven wheel, smoothed (N m).
     torques: [f64; 2],
+    energy: Energy,
+    /// Motion of the wheels in the last step.
+    steps: SmallSteps,
     /// Rim speeds (m/s) and torques of both driven wheels over the time.
     history: Vec<(f64, [[f64; 2]; 2])>,
+}
+
+/// Where the energy of a vehicle comes from and goes (J).
+#[derive(Clone, Copy, Debug, Default)]
+struct Energy {
+    /// Stored at the start in motion, height and springs.
+    start: f64,
+    /// Work of the drive on the axle and of the steering motors.
+    motors: f64,
+    /// Lost at the ground and in slipping clutches.
+    ground: f64,
+    clutches: f64,
+    /// Torque of the axle over time, and how far both wheels together were off it (N m s).
+    asked: f64,
+    off: f64,
 }
 
 struct Climb {
     field: Heightfield,
     carts: Vec<(RigidWorld, Cart)>,
     time: f64,
+    /// Folder named by `TWIST_STATES` with one file per picture. A picture that has its file is taken
+    /// from there.
+    states: Option<PathBuf>,
+    frame: usize,
 }
 
 /// Height of the track `right` of the middle of a lane.
@@ -174,22 +214,30 @@ impl Cart {
             };
             wheels.push(linkage.insert(world, body)?);
         }
-        Ok(Self {
+        let mut cart = Self {
             kind,
             colour,
             body,
             wheels,
             spins: [0.0; 2],
-            drag: 0.0,
-            misses: 0,
+            common: 0.0,
+            effort: 5.0,
+            slips: 0.0,
+            misses: 0.0,
             remainder: 0.0,
+            jumps: 0.0,
+            tries: 0.0,
             apart: 0.0,
             loads: [0.25 * mass() * 9.81; 2],
             lightest: f64::INFINITY,
             uneven: 0.0,
             torques: [0.0; 2],
+            energy: Energy::default(),
+            steps: SmallSteps::default(),
             history: Vec::new(),
-        })
+        };
+        cart.energy.start = cart.stored(world)?.0;
+        Ok(cart)
     }
 
     fn pose(&self, world: &RigidWorld) -> Transform {
@@ -218,7 +266,9 @@ impl Cart {
         // The motor gives way from twice to three times the wanted speed of the faster wheel.
         let spin = self.spins[0].max(self.spins[1]) * RADIUS / SPEED;
         let total = total * (3.0 - spin).clamp(0.0, 1.0);
+        let spins = self.spins;
         let torques = self.turn(world, total, h)?;
+        self.account(world, total, torques, spins, h)?;
         if time > 1.0 {
             let apart = (self.spins[0] - self.spins[1]).abs() * RADIUS;
             self.apart = self.apart.max(apart);
@@ -248,60 +298,249 @@ impl Cart {
         Ok(())
     }
 
-    /// One step with `total` on the driven axle; gives the torques on its two wheels. The
-    /// differential needs the torques of the ground on the wheels, which are known after the
-    /// step only: the step is taken again until they agree.
-    fn turn(&mut self, world: &mut RigidWorld, total: f64, h: f64) -> Result<[f64; 2]> {
-        let inertia = 0.7 * WHEEL_MASS * RADIUS * RADIUS;
-        let axle = DiffNode::axle(self.kind, 0, 1);
-        let before = self.spins;
-        let start = if self.kind == Differential::Open {
-            None
-        } else {
-            Some(world.save()?)
-        };
-        let mut torques = [0.0; 2];
-        let mut gain = 1.0;
-        let mut last: Option<[f64; 2]> = None;
-        for left in (0..TRIES).rev() {
-            let shafts =
-                [(before[0], self.drag), (before[1], 0.0)].map(|(speed, load)| WheelShaft {
-                    speed,
-                    inertia,
-                    load,
-                });
-            torques = [0.0; 2];
-            axle.distribute(total, &shafts, h, &mut torques);
-            let mut found = [0.0; 2];
-            for (wheel, torque) in self.wheels[2..].iter().zip(torques) {
-                wheel.set_drive(world, torque)?;
+    /// Energy in motion, height and springs, and that lost in the dampers so far (J).
+    fn stored(&self, world: &RigidWorld) -> Result<(f64, f64)> {
+        let mut bodies = vec![self.body];
+        bodies.extend(self.wheels.iter().flat_map(Corner::bodies));
+        let (mut stored, mut lost) = (rigid::energy(world, &bodies)?, 0.0);
+        for wheel in &self.wheels {
+            let r = wheel.reading(world)?;
+            stored += r.spring_energy + r.stop_energy;
+            lost += r.damper_loss + r.stop_loss;
+        }
+        Ok((stored, lost))
+    }
+
+    fn step(&mut self, world: &mut RigidWorld, h: f64) -> Result<()> {
+        let wheels: Vec<_> = self.wheels.iter().map(|w| w.wheel).collect();
+        self.steps = SmallSteps::take(world, &wheels, h)?;
+        self.tries += 1.0;
+        Ok(())
+    }
+
+    /// Adds up the energy of a step with `total` on the axle, from the wheels' `spins` before it.
+    fn account(
+        &mut self,
+        world: &RigidWorld,
+        total: f64,
+        torques: [f64; 2],
+        spins: [f64; 2],
+        h: f64,
+    ) -> Result<()> {
+        let [left, right] = [0, 1].map(|k| 0.5 * (spins[k] + self.spins[k]));
+        let both = torques[0] + torques[1];
+        let energy = &mut self.energy;
+        energy.motors += both * 0.5 * (left + right) * h;
+        energy.clutches += 0.5 * (torques[1] - torques[0]) * (left - right) * h;
+        energy.asked += total.abs() * h;
+        energy.off += (both - total).abs() * h;
+        for wheel in &self.wheels[..2] {
+            let r = wheel.reading(world)?;
+            energy.motors += r.steer_torque * r.steer_rate * h;
+        }
+        let touches = self.steps.touches(world);
+        energy.ground += touches.iter().map(|t| t.loss()).sum::<f64>();
+        Ok(())
+    }
+
+    /// Most torque that the clutches move from the faster to the slower wheel, as in
+    /// [`Differential`].
+    fn cap(&self, total: f64) -> f64 {
+        match self.kind {
+            Differential::Open => 0.0,
+            Differential::Locked => f64::INFINITY,
+            Differential::LimitedSlip { preload, bias } => {
+                0.5 * (preload + total.abs() * (bias - 1.0) / (bias + 1.0))
             }
-            world.step(h)?;
-            for (k, wheel) in self.wheels[2..].iter().enumerate() {
-                self.spins[k] = wheel.reading(world)?.spin;
-                found[k] = inertia * (self.spins[k] - before[k]) / h - torques[k];
-            }
-            let given = self.drag;
-            let miss = found[0] - found[1] - given;
-            let Some(start) = &start else {
-                break;
+        }
+    }
+
+    fn back(&mut self, world: &mut RigidWorld, start: &[u8]) -> Result<()> {
+        world.restore(start)?;
+        Ok(())
+    }
+
+    /// One step with a torque of its own on each driven wheel.
+    fn push(&mut self, world: &mut RigidWorld, torques: [f64; 2], h: f64) -> Result<[f64; 2]> {
+        for (wheel, torque) in self.wheels[2..].iter().zip(torques) {
+            let free = JointMotor::default();
+            world
+                .scene
+                .set_joint_motor(wheel.spin, JointAxis::AngX, free)?;
+            wheel.set_drive(world, torque)?;
+        }
+        self.step(world, h)?;
+        self.look(world)?;
+        Ok(torques)
+    }
+
+    /// One step with both driven wheels held at `speed`; gives the torques that takes.
+    fn hold(&mut self, world: &mut RigidWorld, speed: f64, h: f64) -> Result<[f64; 2]> {
+        for wheel in &self.wheels[2..] {
+            let motor = JointMotor {
+                mode: JointTargetMode::Velocity,
+                target_velocity: speed,
+                damping: HOLD,
+                max_force: 1e4,
+                ..Default::default()
             };
-            if left == 0 || miss.abs() <= CLOSE {
-                self.drag += miss;
-                self.misses += usize::from(miss.abs() > CLOSE);
-                self.remainder = self.remainder.max(miss.abs());
-                break;
-            }
-            // The next try follows the line through the last two.
-            if let Some([given_before, miss_before]) = last {
-                let slope = (miss_before - miss) / (given - given_before);
-                gain = (1.0 / slope.max(1e-9)).clamp(0.5, 4.0 * gain);
-            }
-            last = Some([given, miss]);
-            self.drag += gain * miss;
-            world.restore(start)?;
+            world
+                .scene
+                .set_joint_motor(wheel.spin, JointAxis::AngX, motor)?;
+            wheel.set_drive(world, 0.0)?;
+        }
+        self.step(world, h)?;
+        self.look(world)?;
+        let mut torques = [0.0; 2];
+        for (torque, wheel) in torques.iter_mut().zip(&self.wheels[2..]) {
+            let joint = world.scene.joint_index(wheel.spin).ok_or("no spin joint")?;
+            let dof = world.scene.model().joint_dof_offset.host()?[joint.index()];
+            *torque = world.solver.joint_efforts()[dof as usize].drive;
         }
         Ok(torques)
+    }
+
+    fn look(&mut self, world: &RigidWorld) -> Result<()> {
+        for (spin, wheel) in self.spins.iter_mut().zip(&self.wheels[2..]) {
+            *spin = wheel.reading(world)?.spin;
+        }
+        Ok(())
+    }
+
+    /// One step with `total` on the driven axle; gives the torques on its two wheels. Joined wheels
+    /// end the step at one speed, and the step is taken again until that speed takes `total`.
+    /// Clutches that would have to move more than their limit slip instead.
+    fn turn(&mut self, world: &mut RigidWorld, total: f64, h: f64) -> Result<[f64; 2]> {
+        let cap = self.cap(total);
+        let slipping = |side: f64| [0.5 * total - side * cap, 0.5 * total + side * cap];
+        if self.kind == Differential::Open {
+            return self.push(world, slipping(0.0), h);
+        }
+        let start = world.save()?;
+        if self.slips != 0.0 {
+            let torques = self.push(world, slipping(self.slips), h)?;
+            if self.slips * (self.spins[0] - self.spins[1]) > 0.0 {
+                return Ok(torques);
+            }
+            self.back(world, &start)?;
+            self.common = 0.5 * (self.spins[0] + self.spins[1]);
+        }
+        let mut torques = [0.0; 2];
+        let mut miss = 0.0;
+        let mut sides: [Option<(f64, [f64; 2])>; 2] = [None; 2];
+        let mut last: Option<[f64; 2]> = None;
+        let (mut width, mut jump) = (f64::INFINITY, false);
+        for left in (0..TRIES).rev() {
+            torques = self.hold(world, self.common, h)?;
+            miss = torques[0] + torques[1] - total;
+            if left == 0 || miss.abs() <= CLOSE {
+                break;
+            }
+            // The next speed lies on the line through the last tries, between too slow and too fast. It
+            // is the middle of the two when they did not come twice as close as at the last try.
+            if let Some([speed, before]) = last
+                && self.common != speed
+            {
+                let slope = (miss - before) / (self.common - speed);
+                self.effort = slope.clamp(0.5, 1e4);
+            }
+            last = Some([self.common, miss]);
+            sides[usize::from(miss > 0.0)] = Some((self.common, torques));
+            let mut next = self.common - miss / self.effort;
+            if let [Some((slow, _)), Some((fast, _))] = sides {
+                let now = fast - slow;
+                jump = now.abs() < 1e-9;
+                if jump {
+                    break;
+                }
+                if !(slow < next && next < fast) || now > 0.5 * width {
+                    next = 0.5 * (slow + fast);
+                }
+                width = now;
+            }
+            self.common = next;
+            self.back(world, &start)?;
+        }
+        if let [Some((_, slow)), Some((_, fast))] = sides
+            && jump
+        {
+            let [low, high] = [slow, fast].map(|t| t[0] + t[1]);
+            let share = (total - low) / (high - low);
+            torques = [0, 1].map(|k| slow[k] + share * (fast[k] - slow[k]));
+        }
+        let moved = 0.5 * (torques[1] - torques[0]);
+        if moved.abs() > cap {
+            self.back(world, &start)?;
+            self.slips = moved.signum();
+            return self.push(world, slipping(self.slips), h);
+        }
+        self.slips = 0.0;
+        if jump {
+            torques = self.split(world, &start, torques, h)?;
+            let moved = 0.5 * (torques[1] - torques[0]);
+            if moved.abs() > cap {
+                self.back(world, &start)?;
+                self.slips = moved.signum();
+                return self.push(world, slipping(self.slips), h);
+            }
+            self.jumps += 1.0;
+            miss = torques[0] + torques[1] - total;
+            let apart = (self.spins[0] - self.spins[1]).abs() * RADIUS;
+            self.misses += f64::from(u8::from(apart > APART));
+        }
+        self.misses += f64::from(u8::from(miss.abs() > CLOSE));
+        self.remainder = self.remainder.max(miss.abs());
+        Ok(torques)
+    }
+
+    /// One step with the sum of `torques` on the axle, from `start`. Torque goes from one wheel to
+    /// the other until both rims turn alike.
+    fn split(
+        &mut self,
+        world: &mut RigidWorld,
+        start: &[u8],
+        torques: [f64; 2],
+        h: f64,
+    ) -> Result<[f64; 2]> {
+        let shifted = |by: f64| [torques[0] - by, torques[1] + by];
+        let (mut by, mut best, mut last) = (0.0, (f64::INFINITY, 0.0), None);
+        for _ in 0..SPLITS {
+            self.back(world, start)?;
+            self.push(world, shifted(by), h)?;
+            let apart = (self.spins[0] - self.spins[1]) * RADIUS;
+            if apart.abs() < best.0 {
+                best = (apart.abs(), by);
+            }
+            if apart.abs() <= 0.1 * APART {
+                return Ok(shifted(by));
+            }
+            // The line through the last two tries; at first a wheel that turns freely.
+            let slope = match last {
+                Some((other, before)) if by != other && apart != before => {
+                    (apart - before) / (by - other)
+                }
+                _ => -4.0 * h / (WHEEL_MASS * RADIUS),
+            };
+            last = Some((by, apart));
+            by -= apart / slope;
+        }
+        self.back(world, start)?;
+        self.push(world, shifted(best.1), h)
+    }
+
+    /// Every number that the pictures, the checks and the next step need, apart from the world.
+    fn numbers(&mut self) -> Vec<&mut f64> {
+        let mut out = vec![&mut self.common, &mut self.effort, &mut self.slips];
+        out.extend([&mut self.misses, &mut self.remainder, &mut self.jumps]);
+        out.extend([&mut self.tries, &mut self.apart, &mut self.lightest]);
+        out.push(&mut self.uneven);
+        let e = &mut self.energy;
+        out.extend([&mut e.motors, &mut e.ground, &mut e.clutches]);
+        out.extend([&mut e.start, &mut e.asked, &mut e.off]);
+        out.extend(&mut self.spins);
+        out.extend(&mut self.loads);
+        out.extend(&mut self.torques);
+        out
     }
 
     fn draw(&self, world: &RigidWorld, canvas: &mut Canvas, shift: Vec3) {
@@ -358,10 +597,16 @@ fn build() -> Result<Box<dyn Scene>> {
         let cart = Cart::build(&mut world, k)?;
         carts.push((world, cart));
     }
+    let states = std::env::var_os("TWIST_STATES").map(PathBuf::from);
+    if let Some(folder) = &states {
+        std::fs::create_dir_all(folder)?;
+    }
     Ok(Box::new(Climb {
         field,
         carts,
         time: 0.0,
+        states,
+        frame: 0,
     }))
 }
 
@@ -406,6 +651,44 @@ impl Climb {
         }
     }
 
+    fn run(&mut self, dt: f64) -> Result<()> {
+        let count = (dt * RATE).round().max(1.0) as usize;
+        let h = dt / count as f64;
+        let start = self.time;
+        let missed = self.carts.par_iter_mut().find_map_any(|(world, cart)| {
+            (0..count)
+                .find_map(|i| cart.advance(world, start + i as f64 * h, h).err())
+                .map(|e| e.to_string())
+        });
+        missed.map_or(Ok(()), |e| Err(e.into()))
+    }
+
+    fn to_bytes(&mut self) -> Result<Vec<u8>> {
+        let mut state = SavedState::new();
+        for (k, (world, cart)) in self.carts.iter_mut().enumerate() {
+            let mut pack = Pack::new();
+            for value in cart.numbers() {
+                pack.reals(&[*value]);
+            }
+            state.put(&format!("cart {k}"), pack.finish());
+            state.put(&format!("world {k}"), world.save()?);
+        }
+        Ok(state.to_bytes())
+    }
+
+    fn take(&mut self, bytes: &[u8]) -> Result<()> {
+        let state = SavedState::from_bytes(bytes)?;
+        for (k, (world, cart)) in self.carts.iter_mut().enumerate() {
+            let mut numbers = Unpack::new(state.part(&format!("cart {k}"))?);
+            for value in cart.numbers() {
+                [*value] = numbers.reals()?;
+            }
+            numbers.end()?;
+            world.restore(state.part(&format!("world {k}"))?)?;
+        }
+        Ok(())
+    }
+
     fn panel(&self) -> Panel {
         let mut sheet = Sheet::new(520, 960).with_letters(22.0);
         for (k, ((world, cart), (_, name, colour))) in self.carts.iter().zip(FLEET).enumerate() {
@@ -446,16 +729,19 @@ impl Climb {
 
 impl Scene for Climb {
     fn step(&mut self, dt: f64) -> Result<()> {
-        let count = (dt * RATE).round().max(1.0) as usize;
-        let h = dt / count as f64;
-        let start = self.time;
-        let missed = self.carts.par_iter_mut().find_map_any(|(world, cart)| {
-            (0..count)
-                .find_map(|i| cart.advance(world, start + i as f64 * h, h).err())
-                .map(|e| e.to_string())
-        });
-        if let Some(e) = missed {
-            return Err(e.into());
+        self.frame += 1;
+        let name = format!("{:05}.state", self.frame);
+        let file = self.states.as_ref().map(|f| f.join(name));
+        match file.as_ref().filter(|f| f.exists()) {
+            Some(file) => self.take(&std::fs::read(file)?)?,
+            None => {
+                self.run(dt)?;
+                if let Some(file) = file {
+                    let half = file.with_extension("half");
+                    std::fs::write(&half, self.to_bytes()?)?;
+                    std::fs::rename(half, file)?;
+                }
+            }
         }
         self.time += dt;
         for (_, cart) in &mut self.carts {
@@ -533,15 +819,39 @@ impl Scene for Climb {
             }
             let apart = format!("{name}: driven rims apart");
             out.push(if kind == Differential::Locked {
-                Check::at_most(apart, cart.apart, 0.01, "m/s")
+                Check::at_most(apart, cart.apart, APART, "m/s")
             } else {
                 Check::note(apart, cart.apart, "m/s")
             });
             if kind != Differential::Open {
                 let steps = format!("{name}: steps without agreement");
-                out.push(Check::at_most(steps, cart.misses as f64, MISSES, ""));
+                out.push(Check::at_most(steps, cart.misses, MISSES, ""));
                 let most = format!("{name}: largest remainder");
                 out.push(Check::note(most, cart.remainder, "N m"));
+                let jumps = format!("{name}: steps between grip and slide");
+                out.push(Check::note(jumps, cart.jumps, ""));
+                let tries = format!("{name}: steps of the solver in all");
+                out.push(Check::note(tries, cart.tries, ""));
+            }
+            let e = cart.energy;
+            let off = 100.0 * e.off / e.asked.max(1e-9);
+            let both = format!("{name}: both wheels' torque off the axle's");
+            out.push(Check::at_most(both, off, 1.0, "%"));
+            if let Ok((stored, lost)) = cart.stored(world) {
+                let gained = stored - e.start;
+                let gap = e.motors - gained - lost - e.ground - e.clutches;
+                for (what, value) in [
+                    ("work of the motors", e.motors),
+                    ("gained", gained),
+                    ("lost in dampers", lost),
+                    ("lost at the ground", e.ground),
+                    ("lost in the clutches", e.clutches),
+                ] {
+                    out.push(Check::note(format!("{name}: {what}"), value, "J"));
+                }
+                let gap = 100.0 * gap / e.motors.max(1.0);
+                let name = format!("{name}: energy unaccounted, of the motors' work");
+                out.push(Check::within(name, gap, 5.0, "%"));
             }
             let [asked, given] = by_hand(kind, cart.lightest);
             out.push(if kind == Differential::Open {
@@ -572,7 +882,6 @@ impl Scene for Climb {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use molla_sim::joint_control::JointAxis;
 
     #[test]
     fn a_lock_keeps_both_wheels_alike_and_an_open_differential_does_not() {

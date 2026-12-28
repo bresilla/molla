@@ -121,7 +121,7 @@ fn seat(k: usize, slant: f64) -> Transform {
 
 fn build() -> Result<Box<dyn Scene>> {
     let mut world = RigidWorld::new()?;
-    world.solver.substeps = INNER;
+    world.solver.substeps = std::env::var("MEC_INNER").ok().and_then(|v| v.parse().ok()).unwrap_or(INNER);
     rigid::ground(&mut world, FRICTION)?;
     let inertia = rigid::box_inertia(BODY_MASS, Vec3::new(0.30, 0.05, 0.16));
     let place = Transform::from_translation(Vec3::Y * RIDE);
@@ -250,6 +250,30 @@ impl Mecanum {
         self.tell(h);
         self.world.step(h)?;
         self.time += h;
+        if std::env::var_os("MEC_FINE").is_some() && (5.76..5.80).contains(&self.time) {
+            for (k, w) in self.wheels.iter().enumerate() {
+                for (r, roller) in w.rollers.iter().enumerate() {
+                    let pose = self.pose(*roller);
+                    let v = self.world.scene.body_velocity(*roller)?;
+                    let axle = pose.rotation * Vec3::Y;
+                    let low = pose.position.y - ((THICK * THICK) * (1.0 - axle.y * axle.y) + (long_axis() * axle.y).powi(2)).sqrt();
+                    if low < 0.012 {
+                        eprintln!("F {:.4} wheel {k} rim {:.3} roller {r} gap {:.2} mm fall {:.3} spin {:.1}", self.time, w.rate * RADIUS, 1e3 * low, v.linear.y, v.angular.dot(axle));
+                    }
+                    for pair in self.world.contact_pairs().iter().filter(|p| p.bodies.contains(&Some(*roller))) {
+                        for q in &pair.points {
+                            eprintln!("C {:.4} wheel {k} roller {r} depth {:.3} mm normal {:.4} Ns tangent {:.4?} dt {:.5} force {:.1?} at {:.4?} {:?}", self.time, 1e3 * q.penetration, q.normal_impulse, q.tangent_impulse, q.sample_dt, q.force_on_b, q.point - self.pose(w.corner.wheel).position, q.friction_regime);
+                        }
+                    }
+                }
+            }
+        }
+        if std::env::var_os("MEC_LOG").is_some() {
+            let t = self.twist()?;
+            let loads: Vec<_> = self.wheels.iter().map(|w| self.world.contact_pairs().into_iter().filter(|p| w.rollers.iter().any(|r| p.bodies.contains(&Some(*r)))).map(|p| p.points.iter().map(|q| q.normal_impulse).sum::<f64>() / h).sum::<f64>().round()).collect();
+            let more: Vec<_> = self.wheels.iter().map(|w| { let r = w.corner.reading(&self.world).unwrap(); format!("{:.1}/{:.2}", 1e3 * r.travel, w.held) }).collect();
+            eprintln!("{:.4} go {:.2} {:.2} {:.2} is {:.2} {:.2} {:.2} rim {:?} load {loads:?} travel/held {more:?}", self.time, go.ahead, go.right, go.turn, t.ahead, t.right, t.turn, self.wheels.iter().map(|w| (100.0 * w.rate * RADIUS).round()).collect::<Vec<_>>());
+        }
         Ok(())
     }
 
@@ -357,7 +381,7 @@ fn draw_roller(canvas: &mut Canvas, pose: Transform, colour: Color32) {
 
 impl Scene for Mecanum {
     fn step(&mut self, dt: f64) -> Result<()> {
-        let count = (dt * RATE).round().max(1.0);
+        let count = (dt * std::env::var("MEC_RATE").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(RATE)).round().max(1.0);
         for _ in 0..count as usize {
             self.advance(dt / count)?;
             if self.time > 0.5 {
