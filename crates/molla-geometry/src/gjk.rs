@@ -165,9 +165,8 @@ fn reduce_simplex(simplex: &mut Vec<SupportPoint>, weights: &mut [Real; 4]) -> O
             Some(p)
         }
         3 => {
-            let w = bary_triangle(simplex[0].w, simplex[1].w, simplex[2].w, Vec3::ZERO);
-            let p = simplex[0].w * w.0 + simplex[1].w * w.1 + simplex[2].w * w.2;
-            keep(simplex, weights, &[0, 1, 2], &[w.0, w.1, w.2]);
+            let (p, w) = closest_on_triangle([simplex[0].w, simplex[1].w, simplex[2].w]);
+            keep(simplex, weights, &[0, 1, 2], &w);
             Some(p)
         }
         _ => {
@@ -176,7 +175,7 @@ fn reduce_simplex(simplex: &mut Vec<SupportPoint>, weights: &mut [Real; 4]) -> O
                 .map(|i| (pts[i] - pts[0]).length())
                 .fold(0.0, Real::max);
             let degenerate = 1e-12 * edge * edge * edge;
-            let mut best: Option<(Real, [usize; 3], (Real, Real, Real), Vec3)> = None;
+            let mut best: Option<(Real, [usize; 3], [Real; 3], Vec3)> = None;
             for (face, opposite) in [
                 ([0, 1, 2], 3),
                 ([0, 1, 3], 2),
@@ -190,15 +189,14 @@ fn reduce_simplex(simplex: &mut Vec<SupportPoint>, weights: &mut [Real; 4]) -> O
                 if origin_side * opposite_side >= 0.0 && opposite_side.abs() > degenerate {
                     continue;
                 }
-                let w = bary_triangle(pts[i], pts[j], pts[k], Vec3::ZERO);
-                let p = pts[i] * w.0 + pts[j] * w.1 + pts[k] * w.2;
+                let (p, w) = closest_on_triangle([pts[i], pts[j], pts[k]]);
                 let d = p.length_squared();
                 if best.as_ref().is_none_or(|b| d < b.0) {
                     best = Some((d, face, w, p));
                 }
             }
             let (_, face, w, p) = best?;
-            keep(simplex, weights, &face, &[w.0, w.1, w.2]);
+            keep(simplex, weights, &face, &w);
             Some(p)
         }
     }
@@ -220,6 +218,47 @@ fn keep(simplex: &mut Vec<SupportPoint>, weights: &mut [Real; 4], indices: &[usi
     }
     *simplex = kept;
     *weights = kept_w;
+}
+
+/// Point of a triangle closest to the origin and its barycentric weights. The answer of
+/// [`bary_triangle`] stands when no corner lies nearer along the direction to it; in a
+/// thin triangle, where that can fail, the nearest of the three edges and the inside.
+fn closest_on_triangle(t: [Vec3; 3]) -> (Vec3, [Real; 3]) {
+    let at = |w: [Real; 3]| t[0] * w[0] + t[1] * w[1] + t[2] * w[2];
+    let (u, v, w) = bary_triangle(t[0], t[1], t[2], Vec3::ZERO);
+    let (p, weights) = (at([u, v, w]), [u, v, w]);
+    let size = t.iter().map(|c| c.length()).fold(0.0, Real::max);
+    let nearest = t.iter().map(|c| c.dot(p)).fold(Real::INFINITY, Real::min);
+    if u.min(v).min(w) >= 0.0 && nearest >= p.length_squared() - 1e-14 * p.length() * size {
+        return (p, weights);
+    }
+    let mut best = (Vec3::ZERO, [0.0; 3]);
+    let mut least = Real::INFINITY;
+    for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+        let (p, w) = closest_on_segment(t[i], t[j]);
+        if p.length_squared() < least {
+            least = p.length_squared();
+            let mut weights = [0.0; 3];
+            (weights[i], weights[j]) = (w[0], w[1]);
+            best = (p, weights);
+        }
+    }
+    let normal = (t[1] - t[0]).cross(t[2] - t[0]);
+    let square = normal.length_squared();
+    if square > 0.0 {
+        let foot = normal * (t[0].dot(normal) / square);
+        let [a, b, c] = t.map(|corner| corner - foot);
+        let (u, v) = (
+            b.cross(c).dot(normal) / square,
+            c.cross(a).dot(normal) / square,
+        );
+        let weights = [u, v, 1.0 - u - v];
+        let p = at(weights);
+        if weights.iter().all(|w| *w > 0.0) && p.length_squared() < least {
+            best = (p, weights);
+        }
+    }
+    best
 }
 
 /// Closest point to the origin on segment `ab`, with its weights.
@@ -281,6 +320,76 @@ pub(crate) fn bary_triangle(a: Vec3, b: Vec3, c: Vec3, p: Vec3) -> (Real, Real, 
 mod tests {
     use super::*;
     use molla_math::Quat;
+
+    /// A wheel 4 mm above a roller, turned out of parallel about three axes in small steps,
+    /// and boxes and cylinders placed at random: the distance reported is the gap between
+    /// the supports along the line that joins the closest points.
+    #[test]
+    fn the_distance_is_the_gap_along_the_line_between_the_closest_points() {
+        let placed = |geom, xf| Placed {
+            geom,
+            xf,
+            hulls: &[],
+        };
+        let lying = Quat::from_rotation_x(0.5 * std::f64::consts::PI);
+        let roller = ShapeGeometry::Cylinder {
+            half_height: 2.0,
+            radius: 0.6,
+        };
+        let wheel = ShapeGeometry::Cylinder {
+            half_height: 0.1,
+            radius: 0.35,
+        };
+        let mut pairs = Vec::new();
+        let below = Transform::new(Vec3::ZERO, lying);
+        for axis in [Vec3::Y, Vec3::new(0.6, 0.8, 0.0), Vec3::new(0.02, 1.0, 0.0)] {
+            let mut angle = 1e-9;
+            while angle < 0.7 {
+                let turn = Quat::from_axis_angle(axis.normalize(), angle) * lying;
+                let low = placed(wheel, Transform::new(Vec3::ZERO, turn)).support(-Vec3::Y);
+                let at = Vec3::new(0.0, 0.604 - low.y, 0.8);
+                pairs.push((roller, below, wheel, Transform::new(at, turn)));
+                angle *= 1.02;
+            }
+        }
+        let mut seed = 5_u64;
+        let mut draw = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            2.0 * ((seed >> 11) as Real / (1_u64 << 53) as Real) - 1.0
+        };
+        let can = ShapeGeometry::Cylinder {
+            half_height: 0.1,
+            radius: 0.07,
+        };
+        let brick = ShapeGeometry::Box {
+            half_extents: Vec3::new(0.1, 0.05, 0.2),
+        };
+        for k in 0..2000 {
+            let mut pose = |reach: Real| {
+                let turn = Quat::from_xyzw(draw(), draw(), draw(), draw()).normalize();
+                Transform::new(Vec3::new(draw(), draw(), draw()) * reach, turn)
+            };
+            let (a, b) = (pose(0.0), pose(0.35));
+            pairs.push((if k % 2 == 0 { can } else { brick }, a, can, b));
+        }
+        let (mut apart, mut worst) = (0, (0.0, 0));
+        for (k, (a, at_a, b, at_b)) in pairs.iter().enumerate() {
+            let (a, b) = (placed(*a, *at_a), placed(*b, *at_b));
+            let GjkResult::Disjoint(d) = gjk_maps(&a, &b) else {
+                continue;
+            };
+            apart += 1;
+            let along = (d.point_b - d.point_a) / d.distance;
+            let gap = (b.support(-along) - a.support(along)).dot(along);
+            if d.distance - gap > worst.0 {
+                worst = (d.distance - gap, k);
+            }
+        }
+        assert!(apart > 3000, "{apart} of {}", pairs.len());
+        assert!(worst.0 < 2e-8, "{worst:?} of {}", pairs.len());
+    }
 
     #[test]
     fn tetra_reduction_uses_closest_exterior_face_for_every_ordering() {

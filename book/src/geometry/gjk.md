@@ -94,27 +94,27 @@ if v_dot_v - v_dot_w <= 1e-10 * v_dot_v {
 
 ## Simplex update
 
-`do_simplex` routes by current simplex size:
+`reduce_simplex` replaces the simplex by the vertices that carry its point
+closest to the origin:
 
-* **2 vertices (line).** `do_simplex_line` (`gjk.rs:204-219`):
-  classify origin against the edge — if "behind" the newer vertex,
-  drop the older one; otherwise keep both and search perpendicular
-  via the triple product `(ab × ao) × ab`.
-* **3 vertices (triangle).** `do_simplex_triangle` (`gjk.rs:221-255`):
-  test the origin against each edge plane; either drop a vertex
-  and recurse, or pick the half-space above/below the triangle and
-  search the face normal.
-* **4 vertices (tetrahedron).** `do_simplex_tetra`
-  (`gjk.rs:257-293`): test against the three faces incident to the
-  newest vertex (ABC / ACD / ADB); drop the opposite vertex if any
-  is on the origin's side, otherwise the tetra contains the
-  origin → `ContainsOrigin`.
+* **2 vertices.** The origin is projected onto the segment and clamped to
+  its ends.
+* **3 vertices.** `closest_on_triangle` takes the region of the triangle
+  (corner, edge or inside) the origin projects to, by Ericson's tests. In a
+  thin triangle rounding can pick the wrong region. The answer is therefore
+  checked: no corner may lie nearer to the origin along the direction found.
+  If one does, the nearest of the three edges and the inside is taken.
+* **4 vertices.** Each face with the origin on its outer side is treated as
+  a triangle and the closest one is kept. With no such face, the tetrahedron
+  contains the origin.
 
-The simplex always keeps the newest support point at the back of
-the `Vec` and uses index conventions
-`[a]` / `[b, a]` / `[c, b, a]` / `[d, c, b, a]` (newest last) so
-the routines can address by position without tracking which vertex
-is which.
+Long shapes that touch along a line, such as a capsule lying along a roller,
+produce thin triangles all the time. Without the check, GJK stopped early
+there and reported too large a distance: a capsule 0.1 mm deep in a roller
+counted as separate in some poses. The test
+`the_distance_is_the_gap_along_the_line_between_the_closest_points` turns a
+wheel over a roller through small angles and compares the distance with the
+gap between the supports.
 
 ## Closest-point recovery
 

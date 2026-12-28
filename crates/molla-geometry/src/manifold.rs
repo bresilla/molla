@@ -2752,6 +2752,86 @@ mod tests {
         assert!((out[0].midpoint().x - out[1].midpoint().x).abs() > 1.1);
     }
 
+    /// Two poses of a wheel on a turning roller, 1/3840 s apart, with the axes parallel to
+    /// rounding: both ends of the wheel hold in both orders, at the same depth.
+    #[test]
+    fn a_wheel_on_a_turning_roller_keeps_both_ends_in_either_order() {
+        let wheel = ShapeGeometry::Cylinder {
+            half_height: 0.5 * 0.2,
+            radius: 0.3,
+        };
+        let roller = ShapeGeometry::Cylinder {
+            half_height: 2.0,
+            radius: 0.24,
+        };
+        let at = |x, y, z, turn| Transform::new(Vec3::new(x, y, z), Quat::from_array(turn));
+        let poses = [
+            (
+                at(
+                    -0.00043438605779450024,
+                    0.5604196850984817,
+                    0.8,
+                    [
+                        0.2636772351455066,
+                        -0.6561054150561639,
+                        -0.656105415056164,
+                        0.26367723514550667,
+                    ],
+                ),
+                at(
+                    -0.03930541785665637,
+                    0.021910822145999886,
+                    0.0,
+                    [
+                        0.1778667126334216,
+                        0.6843708296946764,
+                        0.6843708296946766,
+                        0.17786671263342163,
+                    ],
+                ),
+                9.005e-5,
+            ),
+            (
+                at(
+                    -0.00043440989003362684,
+                    0.5603926693475709,
+                    0.8,
+                    [
+                        0.2634897522500345,
+                        -0.656180730027342,
+                        -0.6561807300273421,
+                        0.2634897522500345,
+                    ],
+                ),
+                at(
+                    -0.03931975003659637,
+                    0.021885092119056315,
+                    0.0,
+                    [
+                        0.17764274328306048,
+                        0.6844289997938929,
+                        0.684428999793893,
+                        0.1776427432830605,
+                    ],
+                ),
+                9.0303466553e-5,
+            ),
+        ];
+        for (at_wheel, at_roller, depth) in poses {
+            let (a, b) = (convex(wheel, at_wheel), convex(roller, at_roller));
+            for (first, second) in [(&a, &b), (&b, &a)] {
+                let mut points = Vec::new();
+                convex_manifold(first, second, 0.0, &mut points);
+                assert_eq!(points.len(), 2, "{points:?}");
+                points.sort_by(|p, q| p.point_a.z.total_cmp(&q.point_a.z));
+                for (point, z) in points.iter().zip([0.7, 0.9]) {
+                    assert!((point.point_a.z - z).abs() < 1e-6, "{points:?}");
+                    assert!((point.separation + depth).abs() < 1e-8, "{points:?}");
+                }
+            }
+        }
+    }
+
     /// Unit directions spread evenly over the sphere, then around the z axis.
     fn scan_directions() -> Vec<Vec3> {
         let turn = PI * (3.0 - (5.0 as Real).sqrt());
