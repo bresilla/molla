@@ -11,6 +11,7 @@ use flight::STEP;
 use molla_core::WorldId;
 use molla_math::{Real, Vec3};
 use molla_sim::{ClothMaterial, Model, ModelBuilder};
+use molla_solvers::VbdSolver;
 
 const STEPS: usize = 24;
 
@@ -97,9 +98,15 @@ fn layers_fall_together_as_fast_as_free_ones() {
 fn long_sheets(apart: Real, pin: bool) -> Model {
     let mut b = ModelBuilder::new();
     b.set_world_gravity(WorldId(0), Vec3::ZERO);
+    add_long_sheets(&mut b, 0.0, apart, pin);
+    b.build().unwrap()
+}
+
+/// Adds the sheets of [`long_sheets`] with their end at `x`.
+fn add_long_sheets(b: &mut ModelBuilder, x: Real, apart: Real, pin: bool) {
     for k in 0..4 {
         let material = ClothMaterial::neo_hookean(1.0e3, 0.0, 1.64e-4, 0.05825).unwrap();
-        let (corner, across) = (Vec3::Y * (apart * k as Real), Vec3::Z * 0.1);
+        let (corner, across) = (Vec3::new(x, apart * k as Real, 0.0), Vec3::Z * 0.1);
         let g = b
             .add_cloth_sheet(corner, Vec3::X, across, 21, 3, material, 0.004, WorldId(0))
             .unwrap();
@@ -107,7 +114,47 @@ fn long_sheets(apart: Real, pin: bool) -> Model {
             b.pin_particle(g.particle(i % 10, i / 10));
         }
     }
-    b.build().unwrap()
+}
+
+/// Layers 5 mm apart, inside the contact margin, push each other apart. Half of a second pile
+/// 5 m away falls at 10 m/s. Free, it does not move the first one: the two fly along with
+/// steps of their own. Partly pinned, it needs many detections a step, and each of them takes
+/// the first pile's contacts back to their stiffness at the start of the step and moves it:
+/// 2.88 mm measured, a quarter more allowed.
+#[test]
+fn busy_pile_far_away_moves_a_lying_one_by_millimetres_at_most() {
+    let run = |busy: Option<bool>| {
+        let mut b = ModelBuilder::new();
+        b.set_world_gravity(WorldId(0), Vec3::ZERO);
+        add_long_sheets(&mut b, 0.0, 0.005, false);
+        if let Some(pin) = busy {
+            add_long_sheets(&mut b, 5.0, 0.005, pin);
+        }
+        let launch = |_: usize, p: Vec3| Vec3::new(0.0, if p.x > 5.5 { -10.0 } else { 0.0 }, 0.0);
+        let mut detections = 0;
+        let count =
+            |s: &mut VbdSolver| detections = s.read_stats().unwrap().detections.max(detections);
+        let frames = flight::fly(&b.build().unwrap(), launch, 8, 12, count);
+        (frames, detections)
+    };
+    let (alone, _) = run(None);
+    for (pin, most) in [(false, 1.0e-6), (true, 3.6e-3)] {
+        let (beside, detections) = run(Some(pin));
+        let off = alone
+            .iter()
+            .zip(&beside)
+            .flat_map(|((a, _), (b, _))| a.iter().zip(b));
+        let off = off.map(|(a, b)| (*a - *b).length()).fold(0.0, Real::max);
+        eprintln!(
+            "pile beside a busy one, pinned {pin}: off by {off:.2e} m, detections at most \
+             {detections}"
+        );
+        assert!(
+            !pin || detections > 4,
+            "the pinned pile needs only {detections} detections"
+        );
+        assert!(off <= most, "pinned {pin}: the pile moves by {off} m");
+    }
 }
 
 /// Layers 8 mm apart, one half at rest while the other falls: both outer thirds move within

@@ -254,6 +254,60 @@ falling half moves it by 6.5 mm in 12 steps and is itself held back by
 resting half alone but hold the falling one back by about 120 and
 470 mm.
 
+*Limit: stiffness lost far away.* Contacts grow stiffer with every
+iteration they stay penetrated. A repeated detection takes all of them,
+in the whole model, back to the stiffness they had at the start of the
+step. So a pile that lies still loses the stiffness it has just built up
+whenever anything else is stopped, however far away. Layers 5 mm apart,
+margin 6 mm, move by up to 2.9 mm in 12 steps of 1/240 s when half of
+another pile, 5 m away, falls at 10 m/s. The seven other cases tried
+(gaps of 5 and 8 mm, 3 and 10 m/s, second pile free or partly pinned)
+move by nothing.
+
+Keeping the stiffness cures the pile but costs the free fold, because
+the first iterations of an impact are deep and stiffen the contacts
+before anything has settled. The momentum the fold gains, here as a share
+of half the cloth's mass at 1 m/s:
+
+| on a repeated detection | 10 / 20 / 40 / 80 / 160 iterations | pile moves by |
+| --- | --- | --- |
+| all contacts go back (in use) | 5.9 / 2.5 / 1.1 / 1.5 / 0.9% | 2.9 mm |
+| all keep their stiffness | 3.3 / 1.3 / 5.6 / 1.8 / 1.5% | 0 |
+| all keep 99% of it | 2.9 / 1.5 / 3.3 / 1.4 / 1.2% | 0.04 mm |
+| all keep 95% of it | 4.1 / 2.1 / 3.4 / 2.8 / 2.3% | 0.22 mm |
+| back only where a particle was cut | 5.0 / 3.3 / 1.1 / 1.7 / 0.8% | 0 |
+| the same, cut by over 5% of the margin | 5.3 / 3.3 / 1.1 / 1.3 / 0.9% | 0 |
+| the same, by over 25% | 3.5 / 3.1 / 3.1 / 1.2 / 1.3% | 0 |
+| the same, by over 100% | 3.3 / 1.1 / 2.9 / 2.9 / 2.0% | 0 |
+
+None was as good as the first at every number of iterations, to a tenth.
+All go the same way in the end: at 1000 iterations the first gains 0.18%
+and the second 0.32%. In steps of 1/480 s instead of 1/120 s both gain
+the same, 0.68% at 20 iterations.
+
+Going back only where a particle was cut does protect the pile: next to
+one that was shaken for 2 s, none of its contacts lost its stiffness.
+
+The groups matter for the same scene. If the whole model moved with one
+common step instead of each connected group with its own, the pile at
+rest would move by 72 mm where the second one falls free at 10 m/s.
+
+*Open: more momentum gained in very small steps.* The same fold in steps
+of 1/1920 s gains 9.3% at 20 iterations and 3.7% at 80, against 0.68% and
+0.02% in steps of 1/480 s. Almost all of it comes in the two steps in
+which the halves meet. No particle is cut in them and one detection is
+enough, but the solve ends far from balance. More iterations do not help:
+8·10⁴ m/s² are left over after 20 and after 80 of them, while in the
+steps around them the rest falls a hundredfold. In every iteration some
+node still moves by about 0.8 mm, nearly as far as the halves close in
+one step, and the deepest penetration goes up and down. The solve circles
+instead of settling.
+The guess was that a contact of 1000 N/m is too soft for so small a step,
+since that number caps a stiffness that otherwise starts at mass over dt².
+It is wrong: at 4000 N/m the cap no longer matters, 16 000 N/m gives the
+same result, and the fold still gains 7.8% and 5.1% in the same two
+steps. Why the solve circles is not known.
+
 *Limit: a node between two driven surfaces.* A node pinched between two
 surfaces whose particles are moved from outside has no position that
 satisfies both. The cut then holds it at its planes. [Harmon 2008] names
