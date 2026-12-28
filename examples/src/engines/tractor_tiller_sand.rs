@@ -177,8 +177,9 @@ fn build() -> Result<Box<dyn Scene>> {
         speed: SPEED,
         topsoil: 0.03,
         pto: 0.0,
+        watched: 5.0..6.0,
     };
-    let mut field = Field::new(setup, |world, sand, tractor, axle| {
+    let mut field = Field::new(setup, |world, soil, tractor, axle| {
         let up = axle + Vec3::Y * RAISED;
         let inertia = rigid::box_inertia(FRAME_MASS, Vec3::new(0.4, 0.3, 0.9));
         let pose = Transform::from_translation(up + ROTOR + Vec3::Y * 0.3);
@@ -205,7 +206,7 @@ fn build() -> Result<Box<dyn Scene>> {
             -Vec3::Z,
         )?;
         turning = Some((rotor_body, spin));
-        let sdf = sand.world.add_sdf(rotor())?;
+        let sdf = soil.world_mut().add_sdf(rotor())?;
         let link = GranularLink::new(rotor_body, ColliderShape::Grid { sdf }).with_friction(0.4);
         Ok(Implement {
             body,
@@ -512,7 +513,8 @@ impl Scene for TractorTillerSand {
         let near = smooth((self.field.time - MOVE[0]) / (MOVE[1] - MOVE[0]));
         let far = Vec3::new(self.field.axle() - 1.0, 0.85, 0.0);
         let chain = Vec3::new(self.field.axle() - 1.42, self.field.level + 0.30, 0.60);
-        canvas.focus = Some(far.lerp(chain, near));
+        let aim = far.lerp(chain, near);
+        canvas.focus = Some(aim);
         canvas.locked = true;
         canvas.side = Some(0.36);
         let distance = DISTANCE * (NEAR / DISTANCE).powf(near);
@@ -523,7 +525,7 @@ impl Scene for TractorTillerSand {
             YAW.cos() * PITCH.cos(),
         );
         canvas.hero(|canvas| {
-            let drawn = self.field.draw(canvas, eye);
+            let drawn = self.field.draw(canvas, aim + eye * distance, eye);
             drawn.and(self.draw_tiller(canvas)).ok();
         });
         canvas.panel_with(|| self.plots());

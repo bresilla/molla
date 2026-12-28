@@ -1,5 +1,5 @@
 use super::diesel_pto::smooth;
-use super::field::{Chart, Field, HALF, Implement, LENGTH, Setup, line, panel};
+use super::field::{Chart, Field, Implement, Setup, line, panel};
 use super::sound::{self, Track};
 use super::tractor_plough::{driveline, gas, train};
 use crate::harness::prelude::*;
@@ -128,8 +128,9 @@ fn build() -> Result<Box<dyn Scene>> {
         speed: 1.6,
         topsoil: 0.12,
         pto: 0.0,
+        watched: 5.0..6.0,
     };
-    let field = Field::new(setup, |world, sand, tractor, axle| {
+    let field = Field::new(setup, |world, soil, tractor, axle| {
         let up = Vec3::Y * RAISED;
         let inertia = rigid::box_inertia(MASS, Vec3::new(1.2, 0.3, 0.45));
         let pose = Transform::from_translation(axle + PLOUGH + up);
@@ -146,7 +147,7 @@ fn build() -> Result<Box<dyn Scene>> {
         let grid = SdfGrid::from_fn(low, [0.09, HIGH as f32 + 0.09, 0.71], 0.015, |p| {
             share(Vec3::from_array(p.to_array().map(f64::from))) as f32
         });
-        let sdf = sand.world.add_sdf(grid)?;
+        let sdf = soil.world_mut().add_sdf(grid)?;
         let link = |tip: &Vec3| {
             GranularLink::new(body, ColliderShape::Grid { sdf })
                 .with_local(Transform::from_translation(*tip))
@@ -181,14 +182,6 @@ impl TractorPloughSand {
             p.tread,
             self.field.energy()?,
         ])
-    }
-
-    /// Stretch of the furrow that the last share has left behind at full depth.
-    fn done(&self) -> [f64; 2] {
-        let axle = self.field.axle();
-        let end = axle + PLOUGH.x + SHARES[SHARES.len() - 1].x - LONG - 0.1;
-        let begin = 1.2 + DOWN[0] + DOWN[1] + PLOUGH.x + SHARES[SHARES.len() - 1].x + 0.1;
-        [begin.max(end - 1.0), end]
     }
 
     fn plots(&self) -> Panel {
@@ -310,7 +303,7 @@ impl TractorPloughSand {
             0.07,
             palette::AMBER,
         );
-        for &tip in SHARES {
+        for tip in SHARES {
             let foot = tip + Vec3::new(-0.55, HIGH - 0.06, 0.5 * PLATE);
             let head = Vec3::new(foot.x, 0.12, foot.z - 0.05);
             bar(
@@ -320,7 +313,7 @@ impl TractorPloughSand {
                 palette::AMBER,
             );
         }
-        for &tip in SHARES {
+        for tip in SHARES {
             let place = Transform::new(pose.transform_point(tip), pose.rotation);
             Self::draw_share(canvas, &place);
         }
@@ -356,7 +349,7 @@ impl Scene for TractorPloughSand {
             let on = field.loads;
             let sunk = field.sunk()?.map(|d| 100.0 * d);
             println!(
-                "t {:.2} axle {:.2} speed {:.2} rpm {:.0} gear {:?} slip {:.3} depth {:.3} | plough {:.1} {:.1} kN | wheels x {:.1} {:.1} {:.1} {:.1} y {:.1} {:.1} {:.1} {:.1} | treads cm {:.1} {:.1} {:.1} {:.1}",
+                "t {:.2} axle {:.2} speed {:.2} rpm {:.0} gear {:?} slip {:.3} depth {:.3} | plough {:.1} {:.1} kN | wheels x {:.1} {:.1} {:.1} {:.1} y {:.1} {:.1} {:.1} {:.1} | treads cm {:.1} {:.1} {:.1} {:.1} | awake {}",
                 field.time,
                 field.axle(),
                 field.speed(),
@@ -378,6 +371,7 @@ impl Scene for TractorPloughSand {
                 sunk[1],
                 sunk[2],
                 sunk[3],
+                field.soil.awake[1],
             );
         }
         Ok(())
@@ -390,7 +384,8 @@ impl Scene for TractorPloughSand {
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::VEHICLE);
         let axle = self.field.axle();
-        canvas.focus = Some(Vec3::new(axle - 1.7, 0.70, 0.0));
+        let aim = Vec3::new(axle - 1.7, 0.70, 0.0);
+        canvas.focus = Some(aim);
         canvas.locked = true;
         canvas.side = Some(0.36);
         canvas.camera = Some(camera([0.0; 3], DISTANCE, YAW, PITCH));
@@ -400,7 +395,7 @@ impl Scene for TractorPloughSand {
             YAW.cos() * PITCH.cos(),
         );
         canvas.hero(|canvas| {
-            let drawn = self.field.draw(canvas, eye);
+            let drawn = self.field.draw(canvas, aim + eye * DISTANCE, eye);
             drawn.and(self.draw_plough(canvas)).ok();
         });
         canvas.panel_with(|| self.plots());
@@ -433,14 +428,25 @@ impl Scene for TractorPloughSand {
 
     fn checks(&self) -> Vec<Check> {
         let field = &self.field;
-        let [open, wide, deep, cut] = field.furrow(self.done());
         let s = field.steady;
-        let [a, b] = self.done();
-        println!(
-            "furrow {a:.2}..{b:.2} m of {LENGTH} x {}: open {open:.3} deep {wide:.2} wide, soil moved {deep:.3} deep {cut:.2} wide; shares {:.3} deep",
-            2.0 * HALF,
-            s.depth / s.time
-        );
+        let mut deepest = f64::NAN;
+        if let Ok(w) = field.worked() {
+            deepest = w.deep;
+            println!(
+                "furrow: open {:.3} deep {:.2} wide, soil moved {:.3} deep {:.2} wide; shares {:.3} deep\nturned: {:.2} of the deep soil lies higher, {:.2} of the top beside the furrow is from below",
+                w.open,
+                w.wide,
+                w.deep,
+                w.cut,
+                s.depth / s.time,
+                w.raised,
+                w.brown
+            );
+            for (name, strips) in ["3 to 12", "12 to 30"].iter().zip(w.firm) {
+                let strips = strips.map(|s| format!("{s:.2}")).join(" ");
+                println!("cohesion left {name} cm deep, every 20 cm across: {strips}");
+            }
+        }
         println!(
             "at depth for {:.2} s: slip {:.3}, grip / load {:.3}, load {:.1} of {:.1} kN, plough {:.1} kN, standard {:.1} kN",
             s.time,
@@ -451,20 +457,10 @@ impl Scene for TractorPloughSand {
             1e-3 * s.hitch[1] / s.time,
             1e-3 * standard(s.depth / s.time, field.speed()),
         );
-        let [raised, brown] = field.overturned(self.done());
-        println!(
-            "turned: {raised:.2} of the deep soil lies higher, {brown:.2} of the top beside the furrow is from below"
-        );
-        if let Ok(layers) = field.firmness(self.done()) {
-            for (name, strips) in ["3 to 12", "12 to 30"].iter().zip(layers) {
-                let strips = strips.map(|s| format!("{s:.2}")).join(" ");
-                println!("cohesion left {name} cm deep, every 20 cm across: {strips}");
-            }
-        }
         let mut checks = field.checks();
         checks.push(Check::at_least(
             "deepest soil that moved / depth of the shares",
-            deep / (s.depth / s.time),
+            deepest / (s.depth / s.time),
             1.0,
             "",
         ));

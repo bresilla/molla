@@ -46,6 +46,16 @@ the plane of shear. This is a simplified rule for firm soil:
 - The straight line, and using a value from the subsoil for a whole bed, are assumptions made here.
 - Packed soil gains no strength.
 
+What the rule does, measured with a tractor of 8.5 t that pulls two shares 19 cm deep at 1.8 m/s through soil of 33
+degrees and 12 kPa in cells of 30 mm:
+
+| | with `tear_pressure` | without |
+|---|---|---|
+| slip of the rear wheels | 8 to 10 % | 13 to 16 %, rising |
+| mean depth of the rear treads | 0.6 and 0.7 cm | 1.4 and 1.5 cm |
+| cohesion left under the wheels, 3 to 12 cm deep | 64 to 71 % | 11 to 25 % |
+| pull of the plough | 11.9 kN | 11.5 kN |
+
 `YieldSurface::MohrCoulomb` returns onto the Mohr-Coulomb pyramid instead,
 with the face and edge returns of de Souza Neto, Peric and Owen
 (Computational Methods for Plasticity, 2008, ch. 8) at zero dilatancy. A
@@ -75,6 +85,8 @@ cone holds more than the values it was given: for 33 degrees and 12 kPa it acts 
 | 12 kPa that never breaks | 1.75 | 1.17 |
 | 12 kPa that crumbles after 2 cm of slip | 0.87 | 0.71 |
 
+The last row was measured while soil that had opened once still lost its cohesion at rest, so it is too low.
+
 So take the pyramid for cutting, digging and driving on cohesive soil, and the cone for heaps and runouts.
 A third way is a cone fitted to plane strain; it costs less than the pyramid and is too weak in triaxial
 compression. It is not built in. The condition set before these runs was a draught within 30 % of the
@@ -85,9 +97,10 @@ keeps it, so the choice rests on the first two rows, where both are the same soi
 Known limits of cutting and driving at 30 mm cells:
 
 - The draught still grows on a finer grid: by 12 % from 30 to 24 mm for the crumbling soil on the pyramid.
-- `tear_strain` takes away all cohesion under any pressure. A smooth tyre of 0.85 m radius under 16 kN then
-  pulls 0.11 of its load at 30 % slip, against 0.39 when the soil does not crumble. The friction of the
-  tyre does not limit it: 2.0 instead of 0.6 gives 0.12.
+- A smooth tyre of 0.85 m radius under 16 kN pulls 0.29 of its load at 30 % slip with `tear_pressure` and 0.20
+  without it.
+- Two shares need 45 % more pull than the medium soil of ASAE D497.5, one share 69 %; the standard allows 40 %.
+- A slice cut 5 cm deep breaks into clods up to 44 cm long; 41 % of its cohesion is left.
 - The density counted in layers of 2 cm ahead of the blade scatters by more than 3 % from the soil at rest,
   layer by layer; the mean over the layers does not change.
 

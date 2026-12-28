@@ -1,14 +1,15 @@
 //! The diesel tractor on a bed of soil with a tool behind it: wheels and tool are pushed only by
 //! what the grains give back to them.
 
+use super::strip::Strip;
 use super::tractor_plough::{Look, gas, spec, train};
 use crate::harness::car::{self, G, Machine};
 use crate::harness::prelude::*;
-use crate::harness::sand::{GrainView, LAYERS, Sand, seeds};
 use crate::harness::sheet::{Area, Axes, Sheet};
 use crate::harness::tone;
 use molla_combustion::{CombustionEngine, Tally};
-use molla_granular::{ColliderShape, GranularConfig, GranularMaterial, SdfGrid, YieldSurface};
+use molla_granular::ground::Grain;
+use molla_granular::{ColliderShape, GranularMaterial, SdfGrid, YieldSurface};
 use molla_sim::JointTargetMode;
 use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_solvers::granular_coupling::{GranularCoupling, GranularLink};
@@ -27,11 +28,13 @@ pub struct Setup {
     pub topsoil: f64,
     /// Engagement of the power take-off, from 0 to 1.
     pub pto: f64,
+    /// Stretch of the strip in which the grains are followed, m.
+    pub watched: std::ops::Range<f64>,
 }
 
 /// Height of the undisturbed soil and length and half width of the bed, m.
 pub const SURFACE: f64 = 0.5;
-pub const LENGTH: f64 = 13.5;
+pub const LENGTH: f64 = 67.2;
 pub const HALF: f64 = 1.8;
 const CELL: f64 = 0.03;
 /// Longest time between two exchanges of load and motion with the grains, s.
@@ -55,9 +58,7 @@ pub fn soil() -> GranularMaterial {
         cohesion,
         tensile_strength: 0.3 * cohesion,
         tear_strain: Some(0.02 / CELL as f32),
-        tear_pressure: std::env::var("FIELD_TEAR")
-            .map_or(Some(0.5 * 96.8e3), |v| v.parse().ok())
-            .filter(|p| *p > 0.0),
+        tear_pressure: Some(0.5 * 96.8e3),
         yield_surface: YieldSurface::MohrCoulomb,
         ..GranularMaterial::dry_sand()
     }
@@ -91,6 +92,22 @@ pub struct Passed {
     pub lift: f64,
 }
 
+/// What the tool did to a stretch of soil.
+pub struct Worked {
+    /// Open depth and width of the furrow, m.
+    pub open: f64,
+    pub wide: f64,
+    /// Depth and width of the soil that moved by more than 5 cm, m.
+    pub deep: f64,
+    pub cut: f64,
+    /// Share of that soil from 12 to 19 cm deep that lies higher now.
+    pub raised: f64,
+    /// Share of the lower layer in the top 3 cm beside the furrow.
+    pub brown: f64,
+    /// Cohesion left every 20 cm across, from 3 to 12 cm and from 12 to 30 cm deep.
+    pub firm: [[f64; 18]; 2],
+}
+
 /// What is measured while the tool works at depth.
 #[derive(Clone, Copy, Default)]
 pub struct Steady {
@@ -108,7 +125,7 @@ pub struct Steady {
 
 pub struct Field {
     pub world: RigidWorld,
-    pub sand: Sand,
+    pub soil: Strip,
     pub tractor: Machine,
     pub tool: Implement,
     coupling: GranularCoupling,
@@ -127,9 +144,8 @@ pub struct Field {
     motion: f64,
     /// Mean force of the soil on the four wheels and the tool in the last frame, N.
     pub loads: [Vec3; 5],
-    /// Home of each grain by its number.
-    home: Vec<[f32; 3]>,
     pub level: f64,
+    watched: std::ops::Range<f64>,
     /// Engagement of the power take-off, from 0 to 1.
     pub pto: f64,
     ballast: f64,
@@ -163,36 +179,11 @@ impl Field {
     /// Bed, tractor and the tool that `attach` puts in for a rear axle above the given point.
     pub fn new(
         setup: Setup,
-        attach: impl FnOnce(&mut RigidWorld, &mut Sand, &Machine, Vec3) -> Result<Implement>,
+        attach: impl FnOnce(&mut RigidWorld, &mut Strip, &Machine, Vec3) -> Result<Implement>,
     ) -> Result<Self> {
-        let mut cfg =
-            GranularConfig::new([0.0, 0.0, -HALF as f32], [LENGTH as f32, 1.8, HALF as f32]);
-        cfg.cell_size = CELL as f32;
-        cfg.floor_friction = 0.6;
-        cfg.wall_friction = 0.5;
-        let spacing = cfg.particle_spacing();
-        let volume = (LENGTH * SURFACE * 2.0 * HALF) as f32;
-        cfg.max_particles = (volume / spacing.powi(3) * 1.05) as u32 + 4096;
-        let mut sand = Sand::new(cfg, soil())?;
-        let top = [LENGTH as f32, SURFACE as f32, HALF as f32];
-        let grains = seeds([0.0, 0.0, -HALF as f32], top, spacing, |p| {
-            Some(u32::from(p.y < SURFACE - setup.topsoil))
-        });
-        sand.world.spawn_particles(&grains)?;
-        drop(grains);
-        for _ in 0..15 {
-            sand.world.step(1.0 / 60.0)?;
-        }
-        sand.read()?;
-        let mut heights: Vec<f32> = sand.grains.iter().map(|g| g.position[1]).collect();
-        let k = heights.len() - heights.len() / 100;
-        let level = *heights.select_nth_unstable_by(k, f32::total_cmp).1;
-        let level = f64::from(level) + 0.25 * CELL;
-        let most = sand.grains.iter().map(|g| g.id).max().unwrap_or(0) as usize;
-        let mut home = vec![[0.0; 3]; most + 1];
-        for g in &sand.grains {
-            home[g.id as usize] = g.position;
-        }
+        let size = [LENGTH, SURFACE, HALF];
+        let mut soil = Strip::new(soil(), CELL, size, setup.topsoil, setup.watched.clone())?;
+        let level = SURFACE;
 
         let mut world = RigidWorld::new()?;
         let axle = Vec3::new(START, level + 0.012, 0.0);
@@ -204,7 +195,7 @@ impl Field {
                 .vehicle
                 .clone()
                 .with_driveline(setup.driveline, Gear::Forward(2), false)?;
-        let tool = attach(&mut world, &mut sand, &tractor, axle)?;
+        let tool = attach(&mut world, &mut soil, &tractor, axle)?;
         world.set_reaction_readout(true)?;
         tractor.launch(&mut world, setup.speed)?;
         for body in std::iter::once(&tool.body).chain(&tool.parts) {
@@ -215,17 +206,17 @@ impl Field {
         for (wheel, phase) in tractor.vehicle.wheels.iter().zip(PHASES) {
             let radius = tractor.spec.wheel_radius(wheel.steer.is_some());
             let half = 0.5 * tractor.spec.width * (radius / tractor.spec.radius).sqrt();
-            let sdf = sand.world.add_sdf(tyre(radius, half))?;
+            let sdf = soil.world_mut().add_sdf(tyre(radius, half))?;
             let link = GranularLink::new(wheel.body, ColliderShape::Grid { sdf })
                 .with_local(Transform::from_rotation(Quat::from_rotation_z(phase)))
                 .with_friction(0.6);
             links.push(link);
         }
         links.extend(tool.links.iter().copied());
-        let coupling = GranularCoupling::new(&world, &mut sand.world, links, 1)?;
+        let coupling = GranularCoupling::new(&world, soil.world_mut(), links, 1)?;
         let mut field = Self {
             world,
-            sand,
+            soil,
             tractor,
             tool,
             coupling,
@@ -240,8 +231,8 @@ impl Field {
             push: [0.0; 3],
             motion: 0.0,
             loads: [Vec3::ZERO; 5],
-            home,
             level,
+            watched: setup.watched,
             pto: setup.pto,
             ballast: setup.ballast,
         };
@@ -355,6 +346,7 @@ impl Field {
         self.loads = [Vec3::ZERO; 5];
         let full = -wanted(f64::MAX);
         let bodies: Vec<BodyHandle> = self.coupling.links().iter().map(|l| l.body).collect();
+        self.soil.ground.wake()?;
         for _ in 0..steps as usize {
             let depth = wanted(self.axle() - START);
             self.set_lift(h, depth)?;
@@ -369,7 +361,7 @@ impl Field {
                 ..Default::default()
             };
             self.coupling
-                .step_with(&mut self.world, &mut self.sand.world, h, |world, h| {
+                .step_with(&mut self.world, self.soil.world_mut(), h, |world, h| {
                     vehicle.apply(world, input, h)?;
                     world.step_with_forces(
                         h,
@@ -398,7 +390,7 @@ impl Field {
             self.passed.lift += h * held.dot(apart);
             let deep = (depth + full).abs() < 1e-3 && self.depth() > 0.9 * depth;
             self.account(h, &bodies, &before, held, deep)?;
-            let soil = self.soil();
+            let soil = self.pushes();
             for (mean, load) in self.loads.iter_mut().zip(soil) {
                 *mean += load / steps;
             }
@@ -413,7 +405,8 @@ impl Field {
         {
             p.state.gear = Gear::Forward(1);
         }
-        self.sand.read()?;
+        self.soil.ground.rest()?;
+        self.soil.read()?;
         let sunk = self.sunk()?;
         if self.time > 0.5 {
             for (sum, x) in self.rut.iter_mut().zip([sunk[2], sunk[3], 1.0]) {
@@ -437,7 +430,7 @@ impl Field {
     }
 
     /// Force of the soil on each wheel and on the whole tool.
-    fn soil(&self) -> [Vec3; 5] {
+    fn pushes(&self) -> [Vec3; 5] {
         let mut out = [Vec3::ZERO; 5];
         for i in 0..self.coupling.links().len() {
             out[i.min(4)] += self.coupling.load(i).unwrap_or_default().force;
@@ -472,7 +465,7 @@ impl Field {
                 self.passed.tool += given;
             }
         }
-        let soil = self.soil();
+        let soil = self.pushes();
         self.push[1] += h * soil.iter().map(|f| f.x).sum::<f64>();
         self.push[2] += h * soil.iter().map(|f| f.x.abs()).sum::<f64>();
         if deep {
@@ -495,15 +488,15 @@ impl Field {
     }
 
     /// Height of the soil against its old level in strips across the bed, mean over a stretch.
-    pub fn profile(&self, x: [f64; 2]) -> [f64; STRIPS] {
-        let long = ((x[1] - x[0]) / STRIP) as usize;
+    fn profile(&self, x: [f64; 2], grains: &[Grain]) -> [f64; STRIPS] {
+        let long = ((x[1] - x[0]) / STRIP).round() as usize;
         let mut top = vec![0.0f32; long.max(1) * STRIPS];
-        for g in &self.sand.grains {
-            let p = g.position.map(f64::from);
-            let (i, k) = ((p[0] - x[0]) / STRIP, (p[2] + HALF) / STRIP);
+        for g in grains {
+            let p = g.position.as_dvec3();
+            let (i, k) = ((p.x - x[0]) / STRIP, (p.z + HALF) / STRIP);
             if i >= 0.0 && k >= 0.0 && (i as usize) < long && (k as usize) < STRIPS {
                 let cell = &mut top[k as usize * long + i as usize];
-                *cell = cell.max(g.position[1]);
+                *cell = cell.max(g.position.y);
             }
         }
         std::array::from_fn(|k| {
@@ -523,97 +516,83 @@ impl Field {
         Ok(out)
     }
 
-    /// Open depth and width of the furrow over a stretch, and the deepest and the widest soil in
-    /// it that moved by more than 5 cm, m.
-    pub fn furrow(&self, x: [f64; 2]) -> [f64; 4] {
-        let heights = self.profile(x);
+    /// What the tool did to the followed stretch.
+    pub fn worked(&self) -> Result<Worked> {
+        let x = [self.watched.start, self.watched.end];
+        let grains = self.soil.stretch([x[0] - 1.0, x[1] + 1.0])?;
+        let heights = self.profile(x, &grains);
         let inner = |k: usize| ((k as f64 + 0.5) * STRIP - HALF).abs() < 0.7;
         let strips = || (0..STRIPS).filter(|&k| inner(k)).map(|k| -heights[k]);
-        let open = strips().fold(0.0, f64::max);
-        let wide = strips().filter(|&d| d > 0.05).count() as f64 * STRIP;
-        let (mut deep, mut span) = (0.0, [0usize; STRIPS]);
-        for g in &self.sand.grains {
-            let h = self.home[g.id as usize].map(f64::from);
-            if !(x[0]..x[1]).contains(&h[0]) || h[2].abs() > 0.7 {
-                continue;
-            }
-            let far = (0..3).map(|a| (f64::from(g.position[a]) - h[a]).powi(2));
-            if far.sum::<f64>().sqrt() > 0.05 {
-                deep = f64::max(deep, self.level - h[1]);
-                if self.level - h[1] > 0.1 {
-                    span[(((h[2] + HALF) / STRIP) as usize).min(STRIPS - 1)] += 1;
-                }
-            }
-        }
-        let most = span.iter().max().copied().unwrap_or(0);
-        let cut = span.iter().filter(|&&n| n > most / 5).count() as f64 * STRIP;
-        [open, wide, deep, cut]
-    }
-
-    /// How well a stretch was turned: the share of grains from 12 to 19 cm deep that moved by more
-    /// than 5 cm and lie higher now, and the share of soil from below 12 cm in the top 3 cm beside
-    /// the furrow.
-    pub fn overturned(&self, x: [f64; 2]) -> [f64; 2] {
-        const NODES: usize = 20;
         let column = |p: Vec3| {
             let k = ((p.x - x[0]) / STRIP) as usize;
-            let near = (x[0]..x[1]).contains(&p.x) && (0.2..1.0).contains(&p.z) && k < NODES;
-            near.then(|| k * 16 + ((p.z - 0.2) / STRIP) as usize)
+            let near = (x[0]..x[1]).contains(&p.x) && (0.2..1.0).contains(&p.z);
+            near.then(|| k * 17 + ((p.z - 0.2) / STRIP) as usize)
         };
-        let now = |g: &molla_granular::Particle| Vec3::from_array(g.position.map(f64::from));
-        let mut top = [f64::MIN; NODES * 16 + 1];
-        for g in &self.sand.grains {
-            let p = now(g);
+        let columns = ((x[1] - x[0]) / STRIP).ceil() as usize + 1;
+        let mut top = vec![f64::MIN; columns * 17];
+        for g in &grains {
+            let p = g.position.as_dvec3();
             if let Some(k) = column(p) {
                 top[k] = top[k].max(p.y);
             }
         }
-        let (mut raised, mut brown) = ([0.0; 2], [0.0; 2]);
-        for g in &self.sand.grains {
-            let (p, home) = (
-                now(g),
-                Vec3::from_array(self.home[g.id as usize].map(f64::from)),
-            );
-            let deep = self.level - home.y;
-            let along = (x[0]..x[1]).contains(&home.x) && home.z.abs() < 0.7;
-            if along && (0.12..0.19).contains(&deep) && p.distance(home) > 0.05 {
-                raised[0] += f64::from(u8::from(p.y > home.y));
-                raised[1] += 1.0;
+        let (mut raised, mut brown, mut firm) = ([0.0; 2], [0.0; 2], [[[0.0; 2]; 18]; 2]);
+        let (mut deep, mut span) = (0.0, [0usize; STRIPS]);
+        let soil = self.soil.world().materials()[0];
+        for g in &grains {
+            let p = g.position.as_dvec3();
+            let below = self.level - p.y;
+            if (x[0]..x[1]).contains(&p.x) && (0.03..0.3).contains(&below) {
+                let strip = (((p.z + HALF) / 0.2) as usize).min(17);
+                let sum = &mut firm[usize::from(below > 0.12)][strip];
+                sum[0] += f64::from(soil.cohesion_left(g.plastic));
+                sum[1] += 1.0;
             }
             if let Some(k) = column(p)
                 && p.y > top[k] - 0.03
             {
-                brown[0] += f64::from(u8::from(deep > 0.12));
+                brown[0] += f64::from(g.tag);
                 brown[1] += 1.0;
             }
-        }
-        [raised, brown].map(|s| s[0] / s[1])
-    }
-
-    /// Mean share of the cohesion left over a stretch in strips of 20 cm across the bed, from 3 to
-    /// 12 cm and from 12 to 30 cm below the undisturbed soil.
-    pub fn firmness(&self, x: [f64; 2]) -> Result<[[f64; 18]; 2]> {
-        let soil = self.sand.world.materials()[0];
-        let mut sums = [[[0.0; 2]; 18]; 2];
-        for g in self.sand.world.read_grain_states()? {
-            let p = g.position.as_dvec3();
-            let deep = self.level - p.y;
-            if !(x[0]..x[1]).contains(&p.x) || !(0.03..0.3).contains(&deep) {
+            let Some(home) = self.soil.home(g.id).filter(|h| h.z.abs() < 0.7) else {
                 continue;
+            };
+            let from = self.level - home.y;
+            if p.distance(home) > 0.05 {
+                deep = f64::max(deep, from);
+                if from > 0.1 {
+                    span[(((home.z + HALF) / STRIP) as usize).min(STRIPS - 1)] += 1;
+                }
+                if (0.12..0.19).contains(&from) {
+                    raised[0] += f64::from(u8::from(p.y > home.y));
+                    raised[1] += 1.0;
+                }
             }
-            let strip = (((p.z + HALF) / 0.2) as usize).min(17);
-            let sum = &mut sums[usize::from(deep > 0.12)][strip];
-            sum[0] += f64::from(soil.cohesion_left(g.plastic));
-            sum[1] += 1.0;
         }
-        Ok(sums.map(|layer| layer.map(|s| s[0] / s[1])))
+        let most = span.iter().max().copied().unwrap_or(0);
+        let share = |s: [f64; 2]| s[0] / s[1];
+        Ok(Worked {
+            open: strips().fold(0.0, f64::max),
+            wide: strips().filter(|&d| d > 0.05).count() as f64 * STRIP,
+            deep,
+            cut: span.iter().filter(|&&n| n > most / 5).count() as f64 * STRIP,
+            raised: share(raised),
+            brown: share(brown),
+            firm: firm.map(|layer| layer.map(share)),
+        })
     }
 
     pub fn finite(&self) -> bool {
-        rigid::finite(&self.world) && self.sand.finite()
+        rigid::finite(&self.world) && self.soil.finite()
     }
 
     pub fn checks(&self) -> Vec<Check> {
+        let ground = self.soil.ground.living();
+        let [most, now] = self.soil.awake;
+        println!(
+            "tiles awake: at most {most}, at the end {now}; {:?}",
+            ground.counts()
+        );
         let percent = |a: f64, b: f64| 100.0 * (a / b - 1.0).abs();
         let nan = |_| f64::NAN;
         let gained = self.energy().unwrap_or(f64::NAN) - self.motion;
@@ -621,6 +600,7 @@ impl Field {
         let p = self.passed;
         let s = self.steady;
         let ruts = [self.rut[0], self.rut[1]].map(|sum| sum / self.rut[2]);
+        let missed = ground.counts().missed as f64;
         vec![
             Check::at_most(
                 "momentum of the machine - push of the soil / all forces",
@@ -652,11 +632,12 @@ impl Field {
                 3.0,
                 "cm",
             ),
+            Check::at_most("times the machine reached soil at rest", missed, 0.0, ""),
         ]
     }
 
-    /// Bed, grains and tractor.
-    pub fn draw(&self, canvas: &mut Canvas, eye: Vec3) -> Result<()> {
+    /// Bed, grains and tractor for a camera at `from`, which lies towards `eye` from its aim.
+    pub fn draw(&self, canvas: &mut Canvas, from: Vec3, eye: Vec3) -> Result<()> {
         let (wall, long) = (0.05, 0.5 * LENGTH);
         let high = 0.5 * SURFACE;
         for (at, half) in [
@@ -668,12 +649,7 @@ impl Field {
             let pose = Transform::from_translation(Vec3::from(at));
             canvas.cuboid(pose, Vec3::from(half), palette::SKY);
         }
-        let view = GrainView {
-            colors: &LAYERS,
-            hidden: &[[1, 0], [0, 0], [0, 1], [2, 0]],
-            ..Default::default()
-        };
-        self.sand.draw_grains(canvas, view);
+        self.soil.draw(canvas, from);
         let look = Look {
             world: &self.world,
             tractor: &self.tractor,

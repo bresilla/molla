@@ -1,0 +1,257 @@
+//! A long strip of soil that is grains around the machine and rests everywhere else. Slices that
+//! rest are drawn from pictures made once, in three grades of fineness.
+
+use crate::harness::prelude::*;
+use crate::harness::sand::{GrainView, LAYERS, draw_bed};
+use crate::render::studio::Grain as Dot;
+use molla_granular::ground::{
+    GivenGround, GivenSurface, Grain, GroundLayer, LivingConfig, LivingGround, TileKey,
+};
+use molla_granular::{
+    GranularConfig, GranularMaterial, GranularWorld, MaterialId, Particle, Variation,
+};
+use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
+
+/// Grains along one side of a tile and from the surface down.
+const COLUMNS: u32 = 16;
+const DEEP: u32 = 33;
+/// Small grains drawn for each one, and how far from the eye that is done, m.
+const GRADES: [(u32, f64); 3] = [(8, 9.0), (2, 22.0), (1, f64::INFINITY)];
+/// Room for grains beside the strip: soil wakes there too, m.
+const BESIDE: f64 = 1.8;
+
+/// A strip of soil along x, as long and as wide to each side as given.
+pub struct Strip {
+    pub ground: LivingGround,
+    /// Grains that move, inside the strip.
+    pub grains: Vec<Particle>,
+    half: f64,
+    side: f64,
+    /// Slices of one tile along the strip.
+    slices: Vec<Slice>,
+    /// Stretch whose grains are followed from where they lay, and those places by number.
+    watched: Range<f64>,
+    home: HashMap<u32, [f32; 3]>,
+    newest: u32,
+    /// Most tiles awake at once, and how many are now.
+    pub awake: [usize; 2],
+}
+
+#[derive(Default)]
+struct Slice {
+    /// Whether its picture shows it as it rests now.
+    fresh: bool,
+    pictures: [Vec<Dot>; GRADES.len()],
+}
+
+fn particle(g: &Grain) -> Particle {
+    Particle {
+        position: g.position.to_array(),
+        velocity: [0.0; 3],
+        material: MaterialId(g.material),
+        tag: g.tag,
+        id: g.id,
+        variation: g.variation,
+    }
+}
+
+impl Strip {
+    /// Soil up to the height `top`, its first `pale` metres in the other colour; the grains that
+    /// start within `watched` are followed.
+    pub fn new(
+        material: GranularMaterial,
+        cell: f64,
+        size: [f64; 3],
+        pale: f64,
+        watched: Range<f64>,
+    ) -> Result<Self> {
+        let [long, top, half] = size;
+        let margin = 4.0 * cell;
+        let mut cfg = GranularConfig::new(
+            [-1.5, -margin, -half - BESIDE].map(|v| v as f32),
+            [long + 1.5, top + 1.4, half + BESIDE].map(|v| v as f32),
+        );
+        cfg.cell_size = cell as f32;
+        cfg.floor_friction = 0.6;
+        cfg.max_particles = 1 << 23;
+        let layer = |thickness: f64, tag| GroundLayer {
+            thickness: thickness as f32,
+            material: MaterialId(0),
+            tag,
+        };
+        let given = GivenGround {
+            surface: GivenSurface::Flat(top),
+            layers: vec![layer(pale, 0), layer(top - pale, 1)],
+            spacing: 0.5 * cell as f32,
+            columns: COLUMNS,
+            grains: DEEP,
+            seed: 3,
+        };
+        let material = GranularMaterial {
+            variation: material.variation.or(Some(Variation::natural(0))),
+            ..material
+        };
+        let side = given.side();
+        let living = LivingConfig::new(given, cell as f32);
+        let engine = crate::harness::gpu::cached(molla_granular::engine()?)?;
+        let ground = LivingGround::new(&engine, cfg, living, &[material])?;
+        let count = (long / side).round() as usize;
+        let mut strip = Self {
+            ground,
+            grains: Vec::new(),
+            half,
+            side,
+            slices: (0..count).map(|_| Slice::default()).collect(),
+            watched,
+            home: HashMap::new(),
+            newest: 0,
+            awake: [0; 2],
+        };
+        strip.read()?;
+        Ok(strip)
+    }
+
+    pub fn world(&self) -> &GranularWorld {
+        self.ground.world()
+    }
+
+    pub fn world_mut(&mut self) -> &mut GranularWorld {
+        self.ground.world_mut()
+    }
+
+    fn keys(&self, i: usize) -> impl Iterator<Item = TileKey> + use<> {
+        let wide = (self.half / self.side).ceil() as i32;
+        (-wide..wide).map(move |z| TileKey { z, x: i as i32 })
+    }
+
+    fn rests(&self, i: usize) -> bool {
+        self.keys(i).all(|k| !self.ground.living().is_awake(k))
+    }
+
+    /// Grains of the tiles at rest in slice `i`, inside the strip.
+    fn resting(&self, i: usize) -> Vec<Grain> {
+        let living = self.ground.living();
+        self.keys(i)
+            .filter(|k| !living.is_awake(*k))
+            .flat_map(|k| living.resting_grains(k, self.world().materials()))
+            .filter(|g| f64::from(g.position.z).abs() < self.half)
+            .collect()
+    }
+
+    /// Reads the moving grains back and draws the slices that came to rest since.
+    pub fn read(&mut self) -> Result<()> {
+        self.grains = self.world().read_particles()?;
+        let newest = self.newest;
+        for g in self.grains.iter().filter(|g| g.id >= newest) {
+            self.newest = self.newest.max(g.id + 1);
+            if self.watched.contains(&f64::from(g.position[0])) {
+                self.home.insert(g.id, g.position);
+            }
+        }
+        let half = self.half as f32;
+        self.grains.retain(|g| g.position[2].abs() < half);
+        let awake = self.ground.living().awake().count();
+        self.awake = [self.awake[0].max(awake), awake];
+        let mut known = BTreeMap::new();
+        for i in 0..self.slices.len() {
+            if !self.rests(i) {
+                self.slices[i].fresh = false;
+            } else if !self.slices[i].fresh {
+                known.retain(|&k, _| k + 1 >= i);
+                self.slices[i] = Slice {
+                    fresh: true,
+                    pictures: self.pictures(i..i + 1, GRADES.map(|g| g.0), &mut known),
+                };
+            }
+        }
+        Ok(())
+    }
+
+    /// What is seen of some slices in each of the grades `detail`, with the soil beside them taken
+    /// into account; `known` keeps the grains at rest by slice.
+    fn pictures<const N: usize>(
+        &self,
+        slices: Range<usize>,
+        detail: [u32; N],
+        known: &mut BTreeMap<usize, Vec<Particle>>,
+    ) -> [Vec<Dot>; N] {
+        let around = slices.start.saturating_sub(1)..(slices.end + 1).min(self.slices.len());
+        let edge = |i: usize| (i as f64 * self.side) as f32;
+        let mut cfg = *self.world().config();
+        let low = edge(around.start);
+        let high = edge(around.end);
+        cfg.domain_min = [low, 0.0, -self.half as f32];
+        cfg.domain_max = [high, cfg.domain_max[1], self.half as f32];
+        let moving = self.grains.iter().copied();
+        let mut grains: Vec<Particle> = moving
+            .filter(|g| (low..high).contains(&g.position[0]))
+            .collect();
+        for i in around {
+            let rest = known
+                .entry(i)
+                .or_insert_with(|| self.resting(i).iter().map(particle).collect());
+            grains.extend(rest.iter());
+        }
+        let own = edge(slices.start)..edge(slices.end);
+        detail.map(|detail| {
+            let mut canvas = Canvas::default();
+            let view = GrainView {
+                colors: &LAYERS,
+                hidden: &[[1, 0], [0, 0], [0, 1], [2, 0]],
+                detail,
+                ..Default::default()
+            };
+            draw_bed(&cfg, &grains, &mut canvas, view);
+            canvas.grains.retain(|g| own.contains(&g.position[0]));
+            canvas.grains
+        })
+    }
+
+    /// Draws the strip as seen from `eye`.
+    pub fn draw(&self, canvas: &mut Canvas, eye: Vec3) {
+        let mut i = 0;
+        while i < self.slices.len() {
+            if self.slices[i].fresh {
+                let middle = (i as f64 + 0.5) * self.side;
+                let far =
+                    (eye - Vec3::new(middle, 0.0, eye.z.clamp(-self.half, self.half))).length();
+                let grade = GRADES.iter().position(|g| far < g.1).unwrap_or(0);
+                canvas.grains.extend(&self.slices[i].pictures[grade]);
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < self.slices.len() && !self.slices[i].fresh {
+                i += 1;
+            }
+            let [near] = self.pictures(start..i, [GRADES[0].0], &mut BTreeMap::new());
+            canvas.grains.extend(near);
+        }
+    }
+
+    /// All grains of a stretch, moving and at rest, with what they went through.
+    pub fn stretch(&self, x: [f64; 2]) -> Result<Vec<Grain>> {
+        let mut out: Vec<Grain> = self.world().read_grain_states()?;
+        let slice = |x: f64| (x / self.side).floor().max(0.0) as usize;
+        for i in slice(x[0])..=slice(x[1]).min(self.slices.len() - 1) {
+            out.extend(self.resting(i));
+        }
+        out.retain(|g| {
+            (x[0]..x[1]).contains(&f64::from(g.position.x))
+                && f64::from(g.position.z).abs() < self.half
+        });
+        Ok(out)
+    }
+
+    /// Where a grain lay before anything moved it, if it was followed.
+    pub fn home(&self, id: u32) -> Option<Vec3> {
+        let at = self.home.get(&id)?;
+        Some(Vec3::from_array(at.map(f64::from)))
+    }
+
+    pub fn finite(&self) -> bool {
+        let ok = |g: &Particle| g.position.iter().chain(&g.velocity).all(|v| v.is_finite());
+        self.grains.iter().all(ok)
+    }
+}

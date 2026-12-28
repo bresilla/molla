@@ -316,7 +316,7 @@ impl Sand {
             apart: &self.scatter.apart,
             ..view
         };
-        draw_grains(self.world.config(), &self.grains, canvas, view);
+        draw_bed(self.world.config(), &self.grains, canvas, view);
     }
 }
 
@@ -338,7 +338,7 @@ fn spread(filled: f64) -> f64 {
 
 /// Draw every grain within one grid cell of a free surface as `detail` round
 /// ones, and whole grains behind them that close the gaps.
-fn draw_grains(cfg: &GranularConfig, grains: &[Particle], canvas: &mut Canvas, view: GrainView) {
+pub fn draw_bed(cfg: &GranularConfig, grains: &[Particle], canvas: &mut Canvas, view: GrainView) {
     let cells = Cells::new(cfg);
     let homes: Vec<u32> = in_parts(grains, 4096, |part, out| {
         out.extend(part.iter().map(|g| cells.home(g.position) as u32));
@@ -896,7 +896,7 @@ mod tests {
                 apart: &scatter.apart,
                 ..Default::default()
             };
-            draw_grains(&cfg, &grains, &mut canvas, view);
+            draw_bed(&cfg, &grains, &mut canvas, view);
             let places: Vec<Vec3> = canvas
                 .grains
                 .iter()
@@ -958,7 +958,7 @@ mod tests {
                 ..Default::default()
             };
             let mut canvas = Canvas::default();
-            draw_grains(&cfg, &grains, &mut canvas, view);
+            draw_bed(&cfg, &grains, &mut canvas, view);
             let places = canvas
                 .grains
                 .iter()
@@ -1005,7 +1005,7 @@ mod tests {
             detail,
             ..Default::default()
         };
-        draw_grains(cfg, grains, &mut canvas, view);
+        draw_bed(cfg, grains, &mut canvas, view);
         canvas.grains
     }
 
