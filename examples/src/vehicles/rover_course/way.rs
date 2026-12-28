@@ -10,7 +10,7 @@ pub const STAIR_SPEED: f64 = 0.4;
 /// Direction of the slide over the rocks, to the right of straight ahead.
 pub const SLIDE: f64 = 65.0 * PI / 180.0;
 /// Largest swing of the body to either side.
-pub const SWING: f64 = 28.0 * PI / 180.0;
+pub const SWING: f64 = 26.0 * PI / 180.0;
 
 /// Distances along the second leg, from the place of the turn (m).
 pub const LOGS: [f64; 5] = [1.25, 2.0, 2.75, 3.5, 4.25];
@@ -130,13 +130,13 @@ impl Way {
 }
 
 /// The steering axis of the front left wheel keeps a straight line at constant speed while the
-/// body turns about it, two full swings. Returns the line of that wheel's hub.
+/// body turns about it, once to each side. Returns the line of that wheel's hub.
 fn swing(plan: &mut Plan) -> [[f64; 2]; 2] {
     let seconds = 7.6;
     let castor = LAYOUT.castor(true, false);
     let pivot = castor.pivot;
     let from = [plan.at[0] + pivot[0], plan.at[1] + pivot[1] + castor.offset];
-    let shape = |u: f64| SWING * ease(u / 0.2) * ease((1.0 - u) / 0.2) * (TAU * 2.0 * u).sin();
+    let shape = |u: f64| SWING * ease(u / 0.2) * ease((1.0 - u) / 0.2) * (TAU * u).sin();
     plan.go(seconds, None, |u, yaw| {
         let d = 1e-5;
         let turn = (shape(u + d) - shape(u - d)) / (2.0 * d * seconds);
@@ -153,6 +153,9 @@ fn swing(plan: &mut Plan) -> [[f64; 2]; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::harness::steering::{Twist, wrap};
+    use crate::vehicles::rover::layout::LAYOUT;
+    use crate::vehicles::rover::machine::{CORNERS, STEER_RATE};
 
     #[test]
     fn the_plan_is_one_drive_without_jumps() {
@@ -186,5 +189,29 @@ mod tests {
         }
         assert!((ends[1] - ends[0] - 7.6).abs() < 0.02);
         assert!(widest > 0.9 * SWING);
+    }
+
+    #[test]
+    fn no_wheel_has_to_steer_faster_than_its_motor_while_the_body_swings() {
+        let way = Way::new();
+        let h = 0.01;
+        for (front, right) in CORNERS {
+            let castor = LAYOUT.castor(front, right);
+            let (mut angle, mut time) = (0.0, way.begin(Part::Swing));
+            while time < way.begin(Part::Spin) {
+                let now = way.plan.at(time);
+                let (sin, cos) = now.yaw.sin_cos();
+                let [vx, vz, turn] = now.speed;
+                let twist = Twist {
+                    ahead: cos * vx - sin * vz,
+                    right: sin * vx + cos * vz,
+                    turn,
+                };
+                let next = castor.angle(twist, angle).unwrap();
+                let rate = wrap(next - angle).abs() / h;
+                assert!(rate < STEER_RATE, "{rate} at {time}");
+                (angle, time) = (next, time + h);
+            }
+        }
     }
 }

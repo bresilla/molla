@@ -43,7 +43,7 @@ const STEER_TORQUE: f64 = 40.0;
 const STEER_STIFFNESS: f64 = 900.0;
 const STEER_DAMPING: f64 = 30.0;
 /// Fastest change of a steering angle (rad/s).
-const STEER_RATE: f64 = 3.0;
+pub const STEER_RATE: f64 = 3.0;
 const DRIVE_TORQUE: f64 = 60.0;
 /// Speed control of a wheel: torque per error (N m s/rad) and per error over time (N m/rad).
 const DRIVE_GAINS: [f64; 2] = [8.0, 24.0];
