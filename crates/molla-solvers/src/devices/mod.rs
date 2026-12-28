@@ -30,6 +30,7 @@ mod sensors;
 mod space_env;
 mod spacecraft;
 mod thrusters;
+mod vehicle_air;
 
 pub use aero::{AIR_DENSITY, Aero, DragId, DragReading, DragSpec};
 pub use belts::{BeltId, BeltReading, BeltSpec, Belts};
@@ -77,6 +78,9 @@ pub use spacecraft::{
     SpacecraftSpec,
 };
 pub use thrusters::{ThrusterId, ThrusterModulation, ThrusterReading, ThrusterSpec, Thrusters};
+pub use vehicle_air::{
+    DOCTON_1996, VehicleAirId, VehicleAirReading, VehicleAirSpec, VehicleAirs, YawRow,
+};
 
 use std::collections::BTreeMap;
 
@@ -252,6 +256,7 @@ pub struct Devices {
     pub connectors: Connectors,
     pub copters: Copters,
     pub aero: Aero,
+    pub vehicle_airs: VehicleAirs,
     pub thrusters: Thrusters,
     pub reaction_wheels: ReactionWheels,
     pub orbital: Orbital,
@@ -274,6 +279,7 @@ impl Devices {
             && self.connectors.is_empty()
             && self.copters.is_empty()
             && !self.aero.active()
+            && !self.vehicle_airs.active()
             && self.thrusters.is_empty()
             && self.reaction_wheels.is_empty()
             && !self.orbital.active()
@@ -289,6 +295,7 @@ impl Devices {
     pub fn needs_forces(&self) -> bool {
         self.propellers.active()
             || self.aero.active()
+            || self.vehicle_airs.active()
             || self.thrusters.active()
             || self.reaction_wheels.active()
             || self.orbital.active()
@@ -318,6 +325,7 @@ impl Devices {
         self.rockets.before_step(scene, dt)?;
         self.rocket_aero.before_step(dt);
         self.aero.before_step(dt);
+        self.vehicle_airs.before_step();
         Ok(())
     }
 
@@ -334,6 +342,8 @@ impl Devices {
         let aero = &self.aero;
         let wind = |body, point| aero.wind_at(body, point);
         self.propellers
+            .apply(scene, state, wrenches, weight, &wind)?;
+        self.vehicle_airs
             .apply(scene, state, wrenches, weight, &wind)?;
         self.aero.apply(scene, state, wrenches, weight)?;
         self.thrusters.apply(scene, state, wrenches, weight)?;

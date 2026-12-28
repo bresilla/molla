@@ -68,6 +68,18 @@ outside the single scatter. The rotors turn 6 to 9 % too fast.
 For the 8 kg `Quadrotor` of `QuadrotorConfig::default()` these loads matter more than the drag of
 the frame: in 6.9 m/s it has to lean by 4.5 degrees, with the drag of the frame alone by 1.5.
 
+## Vehicles in wind
+
+`VehicleAirSpec` puts the air loads of a road vehicle on a body: drag, side force, lift at both
+axles, yaw and roll moment from a table over the angle between the vehicle and the air it moves
+through. The front and the rear half take the wind at their own axle, so a gust reaches the front
+first and turns the vehicle before it pushes all of it. `DOCTON_1996` is the table of a tall
+off-road car at full scale (Docton, Durham 1996), from 0 to 35 degrees; beyond the last angle its
+values hold and the reading says so.
+
+The tests put the car into an even wind from both sides and get the measured coefficients back.
+That checks how the table is used, not the table.
+
 ## Limits
 
 - A single seed is not the average. With 128 waves the variance of one seed over a long time

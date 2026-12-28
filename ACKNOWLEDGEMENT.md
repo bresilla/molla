@@ -913,6 +913,11 @@ Identification_. Dissertation, Delft University of Technology.**
 Chapter 3: the loads of a small rotor in moving air (`RotorAir::sun_2020`) and the
 lean of a drone in a wind tunnel, read from figure 3.9 for a test.
 
+**Mark K. R. Docton (1996). _The simulation of transient cross winds on passenger
+vehicles_. Doctoral thesis, Durham University.** Table 9.2: coefficients of a car at
+full scale over the yaw angle of the wind (`DOCTON_1996`); its roll moments are read
+from figure 9.6.
+
 `molla-wind` draws the waves of its turbulence from Mann's tensor, with the eddy
 length and shear of IEC 61400-1. The random choice of waves and the single gusts
 are Molla's own. It is an independent Rust and WGSL implementation; no source
