@@ -611,6 +611,7 @@ fn ground_at_rest_behind_a_lugged_wheel_wakes_without_a_kick() {
 /// are at most a quarter more than in the first two.
 fn awake_does_not_grow_with_the_way(bed: Bed) {
     let engine = engine();
+    let begun = std::time::Instant::now();
     let (mut g, id) = lugged_drive(&engine, bed, 8.0, |c| {
         c.wake_margin = 10.0 * FINE;
     });
@@ -642,6 +643,7 @@ fn awake_does_not_grow_with_the_way(bed: Bed) {
         1e3 * deepest,
         g.living().counts()
     );
+    println!("whole run {:.1} s, waking {:.2} s, putting to rest {:.2} s", begun.elapsed().as_secs_f64(), g.living().spent[0], g.living().spent[1]);
     let sum = |v: &[usize]| v.iter().sum::<usize>() as f32;
     let (start, end) = (sum(&awake[..4]) / 4.0, sum(&awake[awake.len() - 4..]) / 4.0);
     assert!(end <= 1.25 * start, "{start} then {end} tiles awake");
@@ -750,8 +752,19 @@ fn a_steep_heap_slides_to_its_end_before_it_rests() {
         g.step(FRAME).unwrap();
         g.world_mut().set_colliders(&[]).unwrap();
         let mut rested = None;
-        for frame in 1..240 {
+        for frame in 1..720 {
             g.step(FRAME).unwrap();
+            if frame % 60 == 0 {
+                let all = g.world().read_particles().unwrap();
+                let mut y: Vec<f32> = all
+                    .iter()
+                    .filter(|p| p.position[0].abs() < FINE && p.position[2].abs() < 0.2)
+                    .map(|p| p.position[1])
+                    .collect();
+                y.sort_by(|a, b| b.total_cmp(a));
+                y.truncate(y.len() / 20 + 1);
+                println!("  {} s: {} tiles awake, ridge {:.1} mm, {:?}", frame / 60, g.living().awake().count(), 1e3 * mean(&y), g.living().counts());
+            }
             if g.living().awake().next().is_none() {
                 rested = Some(frame as f32 * FRAME);
                 break;

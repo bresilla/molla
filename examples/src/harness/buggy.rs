@@ -131,7 +131,7 @@ fn lug(i: usize, count: usize, height: f64) -> (Quat, Vec3, Vec3) {
 }
 
 /// Distance to a wheel with lugs, the axle along Z.
-fn lugged(count: usize, height: f64) -> SdfGrid {
+pub fn lugged(count: usize, height: f64) -> SdfGrid {
     let box_at = |p: Vec3, half: Vec3| {
         let q = p.abs() - half;
         q.max(Vec3::ZERO).length() + q.max_element().min(0.0)
@@ -147,6 +147,16 @@ fn lugged(count: usize, height: f64) -> SdfGrid {
             .map(|&(turn, at, half)| box_at(turn.inverse() * p - at, half));
         bars.fold(core, f64::min) as f32
     })
+}
+
+/// Wheel with `count` lugs of `height` at `hub`, the axle along its Z.
+pub fn draw_lugged(canvas: &mut Canvas, hub: Transform, count: usize, height: f64) {
+    outdoor::wheel(canvas, hub, RADIUS - height, WIDTH - 0.008, palette::IVORY);
+    for i in 0..count {
+        let (turn, at, half) = lug(i, count, height);
+        let bar = Transform::new(turn * at, turn);
+        canvas.cuboid(hub.compose(&bar), half, outdoor::RUBBER);
+    }
 }
 
 impl Build {
@@ -462,12 +472,7 @@ impl Car {
         for w in &self.wheels {
             let hub = self::pose(world, w.body);
             if let Some((count, height)) = self.build.lugs {
-                outdoor::wheel(canvas, hub, RADIUS - height, WIDTH - 0.008, palette::IVORY);
-                for i in 0..count {
-                    let (turn, at, half) = lug(i, count, height);
-                    let bar = Transform::new(turn * at, turn);
-                    canvas.cuboid(hub.compose(&bar), half, outdoor::RUBBER);
-                }
+                draw_lugged(canvas, hub, count, height);
             } else {
                 outdoor::wheel(canvas, hub, RADIUS - 0.012, WIDTH, palette::IVORY);
                 outdoor::lugs(canvas, hub, RADIUS - 0.012, WIDTH, 16);

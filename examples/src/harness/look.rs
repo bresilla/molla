@@ -173,6 +173,8 @@ pub struct Canvas {
     /// Width of a tile group (m), the same in every frame, in place of the one chosen from
     /// the camera distance: [`tile`] has the usual sizes.
     pub tile: Option<f64>,
+    /// Direction towards the key light in place of the one chosen from the camera.
+    pub sun: Option<Vec3>,
     /// The scene draws all of its ground itself: leave out the level floor.
     pub relief: bool,
     /// Ranges of `triangles` that are not the subject: ground, trails, paths and theory.
@@ -290,6 +292,7 @@ impl Canvas {
             locked: self.locked,
             camera: self.camera,
             tile: self.tile,
+            sun: self.sun,
             relief: self.relief,
             notes: self.notes.clone(),
             heroes: self.heroes.clone(),
@@ -927,13 +930,14 @@ pub fn paint(
         origin: Vec3::ZERO,
         level: !canvas.relief,
     };
+    let sun = canvas.sun.unwrap_or(setup.sun);
     studio::paint_grains(
         &painter,
         camera,
         view,
         canvas.triangles,
         canvas.grains,
-        setup.sun,
+        sun,
         Some(floor),
     );
     if let Some(area) = panels {

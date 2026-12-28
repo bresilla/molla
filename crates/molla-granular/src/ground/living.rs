@@ -197,6 +197,7 @@ pub struct Living {
     /// Time in which swinging ground comes back, s.
     swing: f32,
     rest_time: f32,
+    pub spent: [f64; 2],
     store: TileStore,
     awake: BTreeMap<TileKey, Awake>,
     rims: BTreeMap<TileKey, Rim>,
@@ -288,6 +289,7 @@ impl Living {
         Ok(Self {
             unit_weight: lightest * config.gravity,
             swing,
+            spent: [0.0; 2],
             rest_time: config.rest_time.max(1.25 * swing),
             store: TileStore::new(config.memory_limit),
             config,
@@ -404,6 +406,7 @@ impl Living {
         if want.is_empty() {
             return Ok(());
         }
+        let begun = std::time::Instant::now();
         let materials = host.materials().to_vec();
         let gravity = self.config.gravity;
         let mut next_id = self.next_id;
@@ -448,7 +451,9 @@ impl Living {
             }
             self.awake.insert(key, tile);
         }
-        self.update_border(host, &materials)
+        let r = self.update_border(host, &materials);
+        self.spent[0] += begun.elapsed().as_secs_f64();
+        r
     }
 
     /// Puts quiet tiles away and marks tiles that moving grains have reached.
@@ -516,6 +521,7 @@ impl Living {
         if resting.is_empty() || self.short.is_some_and(full) {
             return self.check_grains(host);
         }
+        let begun = std::time::Instant::now();
         let materials = host.materials().to_vec();
         let before = host.moving();
         let taken = host.take(&owners, &resting)?;
@@ -545,7 +551,9 @@ impl Living {
             }
         }
         self.check_grains(host)?;
-        self.update_border(host, &materials)
+        let r = self.update_border(host, &materials);
+        self.spent[1] += begun.elapsed().as_secs_f64();
+        r
     }
 
     /// Stores one tile. Without room for it nothing changes and the answer is no.
