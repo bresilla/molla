@@ -86,7 +86,7 @@ impl Movie {
             .arg("-metadata")
             .arg(format!("title={title}"))
             .arg(&temporary);
-        // Pieces of equal length beside the film. A run cut short leaves all but its last second.
+        // Pieces of equal length beside the film. A run cut short leaves all but its last three seconds.
         if let Ok(length) = std::env::var("MOLLA_PIECES") {
             command
                 .args(["-an", "-c:v", "libx264", "-preset", "medium", "-crf", "17"])
