@@ -7,6 +7,8 @@ pub mod collision_pour;
 pub mod convex_pile;
 pub mod domino_run;
 pub mod friction_race;
+#[allow(dead_code)]
+pub mod great_chain;
 pub mod incline_rest;
 pub mod marble_run;
 pub mod pea_belts;
