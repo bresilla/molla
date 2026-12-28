@@ -77,7 +77,8 @@ struct Uniforms {
     n:           u32,
     shift:       u32,
     num_blocks:  u32,
-    _pad:        u32,
+    // Workgroups in a row; block b runs as workgroup (b % row, b / row).
+    row:         u32,
 };
 
 @group(0) @binding(0) var<storage, read>       keys_in:    array<u32>;
@@ -99,7 +100,6 @@ var<workgroup> local_bins: array<atomic<u32>, NUM_BINS>;
 
 @compute @workgroup_size(256)
 fn count_block_bins(
-    @builtin(global_invocation_id)   gid:  vec3<u32>,
     @builtin(local_invocation_id)    lid:  vec3<u32>,
     @builtin(workgroup_id)           wid:  vec3<u32>,
 ) {
@@ -107,7 +107,8 @@ fn count_block_bins(
     atomicStore(&local_bins[lid.x], 0u);
     workgroupBarrier();
 
-    let i = gid.x;
+    let block = wid.x + wid.y * u.row;
+    let i = block * BLOCK_SIZE + lid.x;
     if (i < u.n) {
         let key   = keys_in[i];
         let digit = (key >> u.shift) & 0xFFu;
@@ -118,9 +119,11 @@ fn count_block_bins(
     // Flush local histogram to global. Bin-major layout:
     //   block_bins[bin * num_blocks + block]
     let bin   = lid.x;
-    let block = wid.x;
     let count = atomicLoad(&local_bins[bin]);
-    block_bins[bin * u.num_blocks + block] = count;
+    // The last row may have more workgroups than blocks.
+    if (block < u.num_blocks) {
+        block_bins[bin * u.num_blocks + block] = count;
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -238,7 +241,7 @@ fn scatter(
 ) {
     // Each thread loads its block's per-digit global offset into
     // workgroup memory (one entry per bin).
-    let block = wid.x;
+    let block = wid.x + wid.y * u.row;
     let bin   = lid.x;
     local_offsets[bin] = block_bins[bin * u.num_blocks + block];
     workgroupBarrier();

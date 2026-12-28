@@ -42,7 +42,8 @@ struct Uniforms {
     n: u32,
     shift: u32,
     num_blocks: u32,
-    _pad: u32,
+    /// Workgroups in a row, where there is more than one row of them.
+    row: u32,
 }
 
 /// Reusable GPU radix-sort dispatcher. Holds the three compute
@@ -75,7 +76,7 @@ pub struct RadixSortKernel {
 /// Fixed-length stable sort with independent retained scratch and bindings.
 pub struct RadixSortDispatch {
     pipelines: Vec<wgpu::ComputePipeline>,
-    groups: Vec<u32>,
+    groups: Vec<[u32; 2]>,
     data: [wgpu::BindGroup; 2],
     uniforms: [wgpu::BindGroup; 4],
     scratch_bytes: u64,
@@ -85,12 +86,12 @@ impl RadixSortDispatch {
     /// Record the prepared stable sort without allocation, upload or submission.
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
         for digit in 0..4 {
-            for (pipeline, &groups) in self.pipelines.iter().zip(&self.groups) {
+            for (pipeline, &[x, y]) in self.pipelines.iter().zip(&self.groups) {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &self.data[digit % 2], &[]);
                 pass.set_bind_group(1, &self.uniforms[digit], &[]);
-                pass.dispatch_workgroups(groups, 1, 1);
+                pass.dispatch_workgroups(x, y, 1);
                 molla_core::gpu_metrics::record_dispatch();
             }
         }
@@ -272,7 +273,7 @@ impl RadixSortKernel {
         if len == 0
             || len > u32::MAX as usize
             || keys == values
-            || blocks > u64::from(limits.max_compute_workgroups_per_dimension)
+            || blocks > u64::from(limits.max_compute_workgroups_per_dimension).pow(2)
             || bins_bytes > limits.max_storage_buffer_binding_size
             || bins_bytes > limits.max_buffer_size
             || (parallel
@@ -288,6 +289,7 @@ impl RadixSortKernel {
                 "invalid retained radix-sort capacity or buffers".into(),
             ));
         }
+        let rows = self.rows(blocks as u32);
         let (pipelines, groups) = if parallel {
             let shader = self
                 .device
@@ -318,7 +320,7 @@ impl RadixSortKernel {
                         })
                 }),
             );
-            (pipelines, vec![blocks as u32, 256, 1, blocks as u32])
+            (pipelines, vec![rows, [256, 1], [1, 1], rows])
         } else {
             (
                 vec![
@@ -326,7 +328,7 @@ impl RadixSortKernel {
                     self.pipeline_scan.clone(),
                     self.pipeline_scatter.clone(),
                 ],
-                vec![blocks as u32, 1, blocks as u32],
+                vec![rows, [1, 1], rows],
             )
         };
         let scratch_keys = alloc_storage(&self.device, "retained sort keys", bytes);
@@ -366,7 +368,7 @@ impl RadixSortKernel {
                     n: len as u32,
                     shift: digit as u32 * 8,
                     num_blocks: blocks as u32,
-                    _pad: 0,
+                    row: rows[0],
                 },
             ));
             buffer.unmap();
@@ -386,6 +388,12 @@ impl RadixSortKernel {
             uniforms,
             scratch_bytes: bytes * 2 + bins_bytes + 64,
         })
+    }
+
+    /// Workgroups in a row and rows for `blocks` blocks: a row holds only so many.
+    fn rows(&self, blocks: u32) -> [u32; 2] {
+        let row = blocks.min(self.device.limits().max_compute_workgroups_per_dimension);
+        [row, blocks.div_ceil(row)]
     }
 
     fn ensure_capacity(&mut self, n: usize) {
@@ -432,6 +440,7 @@ impl RadixSortKernel {
 
         let n = len as u32;
         let num_blocks = n.div_ceil(BLOCK_SIZE);
+        let rows = self.rows(num_blocks);
 
         // Stage uniform buffers — one per pass (shifts 0, 8, 16, 24).
         for pass in 0..4 {
@@ -439,7 +448,7 @@ impl RadixSortKernel {
                 n,
                 shift: (pass * 8) as u32,
                 num_blocks,
-                _pad: 0,
+                row: rows[0],
             };
             molla_core::gpu_write_buffer!(
                 self.queue,
@@ -513,7 +522,7 @@ impl RadixSortKernel {
                 p.set_pipeline(&self.pipeline_count);
                 p.set_bind_group(0, &bg_data, &[]);
                 p.set_bind_group(1, &bg_uniforms, &[]);
-                p.dispatch_workgroups(num_blocks, 1, 1);
+                p.dispatch_workgroups(rows[0], rows[1], 1);
                 molla_core::gpu_metrics::record_dispatch();
             }
             // Scan.
@@ -537,7 +546,7 @@ impl RadixSortKernel {
                 p.set_pipeline(&self.pipeline_scatter);
                 p.set_bind_group(0, &bg_data, &[]);
                 p.set_bind_group(1, &bg_uniforms, &[]);
-                p.dispatch_workgroups(num_blocks, 1, 1);
+                p.dispatch_workgroups(rows[0], rows[1], 1);
                 molla_core::gpu_metrics::record_dispatch();
             }
         }
