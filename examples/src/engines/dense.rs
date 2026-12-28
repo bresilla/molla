@@ -42,10 +42,19 @@ impl Field {
             let low = Vec3::new(foot.x - 1.2, foot.y - 0.02, -1.0);
             let high = Vec3::new(foot.x + 1.2, self.level - 0.03, 1.0);
             let ahead = self.tool.ahead;
-            let front = filled(grains, low, high, |p| {
-                (0.0..two).contains(&ahead(pose.inverse_transform_point(p)))
-            });
-            out.push(format!("ahead of the tool {front:.3}"));
+            // the whole depth, then its lower, middle and upper third
+            let third = (high.y - low.y) / 3.0;
+            let [front, lower, middle, upper] = [[0.0, 3.0], [0.0, 1.0], [1.0, 2.0], [2.0, 3.0]]
+                .map(|[from, to]| {
+                    let bottom = Vec3::new(low.x, low.y + from * third, low.z);
+                    let top = Vec3::new(high.x, low.y + to * third, high.z);
+                    filled(grains, bottom, top, |p| {
+                        (0.0..two).contains(&ahead(pose.inverse_transform_point(p)))
+                    })
+                });
+            out.push(format!(
+                "ahead of the tool {front:.3} (lower third {lower:.3}, middle {middle:.3}, upper {upper:.3})"
+            ));
             for back in [0.6, 3.0] {
                 let x = foot.x + self.tool.last - back;
                 let low = Vec3::new(x - 0.2, foot.y - two - 0.02, -0.3);
