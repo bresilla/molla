@@ -144,11 +144,24 @@ pub struct AffineBody {
     pub a_mat: Mat3,
     pub v_p: Vec3,
     pub v_a: Mat3,
-    /// Total mass and the affine inertia J = Σ mᵢ x̄ᵢx̄ᵢᵀ.
+    /// Total mass and the affine inertia J, `Σ mᵢ x̄ᵢx̄ᵢᵀ` of the samples unless set.
     pub mass: Real,
     pub j_mat: Mat3,
     /// Orthogonality stiffness κ_o.
     pub kappa_ortho: Real,
+}
+
+impl AffineBody {
+    /// Measure the rest shape in a frame turned by `turn`, so that `a_mat` starts as `turn`,
+    /// with the second mass moment `j` in that frame.
+    pub(crate) fn set_frame(&mut self, turn: Mat3, j: Mat3) {
+        let back = turn.transpose() * self.a_mat;
+        for x in &mut self.rest {
+            *x = back * *x;
+        }
+        self.a_mat = turn;
+        self.j_mat = j;
+    }
 }
 
 /// One volumetric tet with a volume-preservation energy

@@ -644,8 +644,11 @@ impl Shape {
         }
         let own = count as f64 * look.spacing.powi(3);
         let shift = shrink(&depths, rest, own, cell, SHRINK * look.spacing);
+        // Thin water ends at the box the particles stay in, as dense water does by itself.
         for (&i, [_, thin]) in places.iter().zip(&depths) {
-            shown[i][0] = shown[i][0].max((far - thin - shift) as f32);
+            let node = nodes.at(i % nx, i / nx % ny, i / (nx * ny));
+            let outside = (look.min - node).max(node - look.max).max_element();
+            shown[i][0] = shown[i][0].max((far - (thin + shift).max(outside)) as f32);
         }
         let wet = wet.grown();
         let sharp: Vec<[f32; 2]> = places.iter().map(|&i| [shown[i][0], shown[i][2]]).collect();
@@ -1108,6 +1111,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_film_on_a_wall_ends_at_the_wall() {
+        let film = lattice([0.1, 0.1, 0.0], [0.3, 0.3, 0.02], 0.02, |_| true);
+        let water = drawn(&film, [0.0, -2.0, 0.0]);
+        let least = water.iter().flat_map(|t| t.p).map(|p| p.z);
+        let least = least.fold(f64::INFINITY, f64::min);
+        assert!(least.abs() < 0.003, "{least}");
     }
 
     #[test]

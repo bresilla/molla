@@ -263,7 +263,7 @@ fn a_chain_draped_over_stairs_rests_in_few_row_passes() {
         solves += stats.solves;
         passes += stats.passes;
         newton += stats.newton_iterations;
-        unconverged += usize::from(!stats.converged);
+        unconverged += usize::from(!stats.converged());
         worst = worst.max(stats.residual);
     }
     for (handle, _) in world.scene.bodies() {

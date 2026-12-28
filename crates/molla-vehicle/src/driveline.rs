@@ -117,6 +117,7 @@ impl Clutch {
 pub struct Pto {
     /// Crank speed over PTO shaft speed.
     pub ratio: Real,
+    /// Share of the power that passes, in either direction.
     pub efficiency: Real,
     /// Crank-side clutch torque per unit slip speed when fully engaged, N·m·s/rad.
     pub stiffness: Real,
@@ -125,6 +126,12 @@ pub struct Pto {
 }
 
 impl Pto {
+    /// Torque on the PTO shaft over the geared torque of its clutch, for a clutch `torque` while
+    /// the shaft turns at `speed`: like [`Gearbox::passing`].
+    pub fn passing(&self, torque: Real, speed: Real) -> Real {
+        passing(self.efficiency, torque, self.ratio * speed)
+    }
+
     fn validate(&self) -> Result<(), &'static str> {
         if !(self.ratio.is_finite() && self.ratio > 0.0) {
             return Err("PTO ratio must be positive");
@@ -274,8 +281,16 @@ pub struct Gearbox {
     pub shift_time: Real,
 }
 
-/// Speed of the gearbox input below which its losses fade, rad/s.
+/// Speed of the input of gears below which its losses fade, rad/s.
 const CREEP: Real = 2.0;
+
+/// Torque behind gears over the geared torque ahead of them, for a `torque` on their input that
+/// turns at `speed`: the efficiency when power goes forward, its inverse when it comes back, and
+/// 1 at standstill, with a smooth passage below [`CREEP`].
+pub(crate) fn passing(efficiency: Real, torque: Real, speed: Real) -> Real {
+    let way = (speed / CREEP).clamp(-1.0, 1.0);
+    efficiency.powf(way * torque.signum())
+}
 
 impl Gearbox {
     /// Signed crank-to-differential ratio of a gear; zero in neutral.
@@ -287,13 +302,11 @@ impl Gearbox {
         }
     }
 
-    /// Torque behind the gears over the geared torque ahead of them, for a `torque` on their
-    /// input that turns at `speed`: the efficiency when power goes to the wheels, its inverse
-    /// when the wheels drive the crank, and 1 at standstill, with a smooth passage below
-    /// [`CREEP`].
+    /// Torque behind this gearbox over the geared torque ahead of it, for a `torque` on its input
+    /// that turns at `speed`: the efficiency when power goes to the wheels, its inverse when the
+    /// wheels drive the crank, and 1 at standstill.
     pub fn passing(&self, torque: Real, speed: Real) -> Real {
-        let way = (speed / CREEP).clamp(-1.0, 1.0);
-        self.efficiency.powf(way * torque.signum())
+        passing(self.efficiency, torque, speed)
     }
 
     fn validate(&self) -> Result<(), &'static str> {
@@ -528,6 +541,11 @@ pub struct DrivelineState {
     pub since_shift: Real,
     /// Torque the coupling took from the crank in the last step.
     pub clutch_torque: Real,
+    /// Torque that went into the gears in the last step, times the ratio of its gear and before
+    /// the gearbox loss: the clutch's, the turbine's with a lock-up clutch, or the hydrostatic
+    /// motor's in the first place. A powershift changing gear has the clutch of the new gear in
+    /// the first place and that of the old one in the second, which is zero otherwise.
+    pub geared: [Real; 2],
     /// Torque the PTO clutch gave its shaft in the last step.
     pub pto_torque: Real,
     /// Hydrostatic pump stroke in [-1, 1], set by the driver.
@@ -551,6 +569,7 @@ impl DrivelineState {
             automatic,
             since_shift: 0.0,
             clutch_torque: 0.0,
+            geared: [0.0; 2],
             pto_torque: 0.0,
             stroke: 0.0,
             pressure: 0.0,
@@ -567,6 +586,7 @@ impl DrivelineState {
 struct Loads {
     taken: Real,
     output: Real,
+    geared: [Real; 2],
     pto: Real,
     pressure: Real,
 }
@@ -625,8 +645,11 @@ impl Driveline {
         let pto = self.pto.zip(pto);
         let loads = self.crank_loads(state, crank, pto, ratio, carrier, dt);
         state.clutch_torque = loads.taken;
+        state.geared = loads.geared;
         state.pressure = loads.pressure;
-        state.pto_torque = pto.map_or(0.0, |(p, _)| p.ratio * p.efficiency * loads.pto);
+        state.pto_torque = pto.map_or(0.0, |(p, d)| {
+            p.ratio * p.passing(loads.pto, d.shaft.speed) * loads.pto
+        });
         state.engine_speed = (crank.speed
             + dt * (crank.torque - loads.taken - loads.pto) / crank.inertia)
             .max(self.engine.lowest());
@@ -727,8 +750,9 @@ impl Driveline {
         let engaged = drive.engagement.clamp(0.0, 1.0);
         let (shaft, r) = (drive.shaft, pto.ratio);
         let k = engaged * pto.stiffness;
-        let gain = k * shaft.inertia / (shaft.inertia + dt * r * r * pto.efficiency * k);
         let free = shaft.speed + dt * shaft.load / shaft.inertia;
+        let eta = pto.passing(crank.speed - r * free, shaft.speed);
+        let gain = k * shaft.inertia / (shaft.inertia + dt * r * r * eta * k);
         let linear = Crank {
             inertia: crank.inertia + dt * gain,
             torque: crank.torque - gain * (crank.speed - r * free),
@@ -773,6 +797,7 @@ impl Driveline {
                     return Loads {
                         taken: new[0] + old[0],
                         output: new[1] + old[1],
+                        geared: [ratio * new[0], change.ratio * old[0]],
                         ..Default::default()
                     };
                 }
@@ -808,6 +833,7 @@ impl Driveline {
         Loads {
             taken,
             output: ratio * self.gearbox.passing(input, ratio * carrier.speed) * input,
+            geared: [ratio * input, 0.0],
             pto: 0.0,
             pressure,
         }

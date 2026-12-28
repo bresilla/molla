@@ -632,6 +632,78 @@ fn a_box_lying_on_a_box_keeps_its_face_through_tiny_tilts_on_device() {
     assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
 }
 
+/// Boxes resting on 40 cm cubes on a 20 degree slope, 0.01 to 3 mm deep and leaning by less
+/// than that depth across a face: every pair keeps four points on the lower face, at the
+/// depth the processor finds. In turn the upper one is an equal cube slid by up to 3 mm, one with
+/// flush edges, one turned about the vertical, a smaller box, and an equal cube slid
+/// across by about the clipping tolerance.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn resting_boxes_keep_their_face_on_device() {
+    use molla_geometry::ShapePair;
+    use molla_math::Quat;
+    let half = Vec3::splat(0.2);
+    let slope = Quat::from_rotation_z(20_f64.to_radians());
+    let clip = 7.629_394_5e-6 * 0.2 * 2_f64.sqrt();
+    let mut next = uniform(11);
+    let mut builder = ModelBuilder::new();
+    let (mut pairs, mut cases) = (Vec::new(), Vec::new());
+    for slot in 0..8192 {
+        let mut small = |largest: f64| (2.0 * next() - 1.0) * largest * 10_f64.powf(-5.0 * next());
+        let depth = 1e-5 + small(3e-3).abs();
+        let level = f64::from(slot % 5);
+        let kind = slot / 5 % 5;
+        let slide = if kind == 1 { 0.0 } else { 3e-3 };
+        let size = if kind == 3 {
+            Vec3::new(0.1, 0.05, 0.14) + Vec3::splat(small(0.04))
+        } else {
+            half
+        };
+        let yaw = if kind == 2 { small(3.0) } else { 0.0 };
+        let mut shift = Vec3::new(small(slide), 0.2 + size.y - depth, small(slide));
+        if kind == 4 {
+            shift.z = clip * (1.0 + small(0.3)) * small(1.0).signum();
+        }
+        let mut lean = || Vec3::new(small(1.0), small(1.0), small(1.0)) * 0.5 * depth;
+        let below = Quat::from_scaled_axis(lean());
+        let above = Quat::from_scaled_axis(lean()) * Quat::from_rotation_y(yaw);
+        let low = Vec3::Y * (0.2 + 0.4 * level);
+        let [lower, upper] =
+            [(low, below, half), (low + shift, above, size)].map(|(at, turn, half)| {
+                placed_box(&mut builder, half, Transform::new(slope * at, slope * turn))
+            });
+        let mut points = Vec::new();
+        let [a, b] = [lower, upper].map(placed_convex);
+        molla_geometry::convex_manifold(&a, &b, 0.0, &mut points);
+        assert_eq!(points.len(), 4, "{slot} on the processor");
+        let deepest = points.iter().map(|p| -p.separation).fold(0.0, f64::max);
+        pairs.push(ShapePair {
+            a: lower.0.0,
+            b: upper.0.0,
+        });
+        cases.push((slot, kind, deepest, [lower.2, upper.2]));
+    }
+    let mut model = builder.build().unwrap();
+    let device = device_manifolds(&mut model, &pairs, None);
+    let up = slope * Vec3::Y;
+    let wrong: Vec<_> = (device.iter().zip(&cases))
+        .filter(|(points, (_, _, deepest, poses))| {
+            let middle = poses[0].transform_point(Vec3::Y * 0.2);
+            let depth = points.iter().map(|p| p.2).fold(0.0, f64::max);
+            points.len() != 4
+                || (depth - deepest).abs() > 2e-6
+                || points.iter().any(|p| (p.1 - up).length() > 5e-3)
+                || points.iter().any(|p| (p.0 - middle).length() > 0.29)
+        })
+        .collect();
+    let mut kinds = [0; 5];
+    for (_, (_, kind, _, _)) in &wrong {
+        kinds[*kind as usize] += 1;
+    }
+    let shown = &wrong[..wrong.len().min(4)];
+    assert!(wrong.is_empty(), "{kinds:?} of 8192 wrong: {shown:?}");
+}
+
 /// A 40 cm post under a 120 cm plank whose low edge lies 5 cm deep and 1 mm
 /// inside the post's top face, the plank turned about that edge in 1e-5 rad
 /// steps through the tilt where the device normal leaves the post's face

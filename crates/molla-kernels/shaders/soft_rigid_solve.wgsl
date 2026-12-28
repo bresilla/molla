@@ -300,58 +300,66 @@ fn apply_delta(r: u32, direction: vec3<f32>, k: u32, impulse: f32) {
     }
 }
 
+// Relaxes one row; its impulses up to a fault stay applied. Returns the fault bits.
+fn serial_row(r: u32) -> u32 {
+    let contact = contacts[r];
+    if contact.ids.w == 3u {
+        let row = rows[r];
+        let diagonal = vec3<f32>(row.inverse_normal, row.tangent_lipschitz, row.target_speed);
+        let desired = loop_target(contact);
+        var lambda = row.lambda.xyz;
+        for (var k = 0u; k < 3u; k += 1u) {
+            let residual = desired[k] - relative_velocity(r,vec3<f32>(0.0),k);
+            if !finite(residual) { return 4u; }
+            if diagonal[k] == 0.0 {
+                if residual != 0.0 { return 2u; }
+                continue;
+            }
+            let impulse = residual / diagonal[k];
+            if !finite(impulse) { return 4u; }
+            apply_delta(r, vec3<f32>(0.0), k, impulse);
+            lambda[k] += impulse;
+        }
+        if !finite(dot(lambda,lambda)) { return 4u; }
+        rows[r].lambda = vec4<f32>(lambda,0.0);
+        return 0u;
+    }
+    if contact.ids.w != 1u && contact.ids.w != 5u { return 0u; }
+    let directions = basis(contact.normal_gap.xyz);
+    let row = rows[r];
+    var lambda = row.lambda.xyz;
+    if row.inverse_normal > 0.0 {
+        lambda.x = max(0.0, lambda.x + (row.target_speed-relative_velocity(r,directions[0],0u))/row.inverse_normal);
+    }
+    apply_delta(r, directions[0], 0u, lambda.x-row.lambda.x);
+    if row.tangent_lipschitz > 0.0 {
+        lambda.y -= relative_velocity(r,directions[1],1u)/row.tangent_lipschitz;
+        lambda.z -= relative_velocity(r,directions[2],2u)/row.tangent_lipschitz;
+    }
+    let tangent = length(lambda.yz);
+    let limit = contact.material.x*lambda.x;
+    if tangent > limit { lambda.y *= limit/tangent; lambda.z *= limit/tangent; }
+    apply_delta(r, directions[1], 1u, lambda.y-row.lambda.y);
+    apply_delta(r, directions[2], 2u, lambda.z-row.lambda.z);
+    rows[r].lambda = vec4<f32>(lambda,0.0);
+    if !finite(dot(lambda,lambda)) { return 4u; }
+    return 0u;
+}
+
+// Sweeps the active rows; a fault stops the solve after the rates reached so far are stored.
 @compute @workgroup_size(1)
 fn solve() {
     if atomicLoad(&status) != 0u { return; }
     for (var iteration = 0u; iteration < params.iterations; iteration += 1u) {
-        for (var rank = 0u; rank < active_rows[0]; rank += 1u) {
-            let r = active_rows[rank+1u];
-            let contact = contacts[r];
-            if contact.ids.w == 3u {
-                let row = rows[r];
-                let diagonal = vec3<f32>(row.inverse_normal, row.tangent_lipschitz, row.target_speed);
-                let desired = loop_target(contact);
-                var lambda = row.lambda.xyz;
-                for (var k = 0u; k < 3u; k += 1u) {
-                    let residual = desired[k] - relative_velocity(r,vec3<f32>(0.0),k);
-                    if !finite(residual) { atomicStore(&status,4u); return; }
-                    if diagonal[k] == 0.0 {
-                        if residual != 0.0 { atomicStore(&status,2u); return; }
-                        continue;
-                    }
-                    let impulse = residual / diagonal[k];
-                    if !finite(impulse) { atomicStore(&status,4u); return; }
-                    apply_delta(r, vec3<f32>(0.0), k, impulse);
-                    lambda[k] += impulse;
-                }
-                if !finite(dot(lambda,lambda)) { atomicStore(&status,4u); return; }
-                rows[r].lambda = vec4<f32>(lambda,0.0);
-                continue;
-            }
-            if contact.ids.w != 1u && contact.ids.w != 5u { continue; }
-            let directions = basis(contact.normal_gap.xyz);
-            let row = rows[r];
-            var lambda = row.lambda.xyz;
-            if row.inverse_normal > 0.0 {
-                lambda.x = max(0.0, lambda.x + (row.target_speed-relative_velocity(r,directions[0],0u))/row.inverse_normal);
-            }
-            apply_delta(r, directions[0], 0u, lambda.x-row.lambda.x);
-            if row.tangent_lipschitz > 0.0 {
-                lambda.y -= relative_velocity(r,directions[1],1u)/row.tangent_lipschitz;
-                lambda.z -= relative_velocity(r,directions[2],2u)/row.tangent_lipschitz;
-            }
-            let tangent = length(lambda.yz);
-            let limit = contact.material.x*lambda.x;
-            if tangent > limit { lambda.y *= limit/tangent; lambda.z *= limit/tangent; }
-            apply_delta(r, directions[1], 1u, lambda.y-row.lambda.y);
-            apply_delta(r, directions[2], 2u, lambda.z-row.lambda.z);
-            rows[r].lambda = vec4<f32>(lambda,0.0);
-            if !finite(dot(lambda,lambda)) { atomicStore(&status,4u); return; }
+        var fault = 0u;
+        for (var rank = 0u; rank < active_rows[0] && fault == 0u; rank += 1u) {
+            fault = serial_row(active_rows[rank+1u]);
         }
         for (var d = 0u; d < params.dofs; d += 1u) {
             rigid_velocity[d] += serial_delta_velocity[d];
             serial_delta_velocity[d] = 0.0;
         }
+        if fault != 0u { atomicOr(&status, fault); return; }
     }
 }
 

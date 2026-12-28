@@ -576,13 +576,15 @@ const ACRONYMS: [(&str, &str); 20] = [
 ];
 
 /// Titles in plain words of scenes whose names do not say what is shown.
-const TITLES: [(&str, &str); 122] = [
+const TITLES: &[(&str, &str)] = &[
     ("ag_spray", "Orchard spraying"),
     ("arm_fleet", "Ten thousand robot arms"),
     ("arm_ik", "Arm tracing a figure eight"),
     ("arm_swarm", "Twelve arms practise"),
     ("asteroid_bounce", "Bouncing on an asteroid"),
     ("bale_loader", "Stacking straw bales"),
+    ("battery_to_wheels", "From battery to wheels"),
+    ("wind_lifts", "Wind lifts a weight"),
     ("boat_waves", "Boat in waves"),
     ("brick_wall", "Wrecking ball and loose bricks"),
     ("brick_wall_gpu", "Brick wall on the GPU"),
@@ -627,6 +629,7 @@ const TITLES: [(&str, &str); 122] = [
     ("gyro_tops", "Spinning tops"),
     ("hexapod_terrain", "Six-legged robot on rough ground"),
     ("humanoid_hills", "200 humanoids learn to walk"),
+    ("hydrogen_cell", "Inside a fuel cell"),
     ("ik_arm", "Arm reaching four targets"),
     ("ilqr_arm", "7-joint arm reach"),
     ("ilqr_cartpole", "Cartpole swing-up"),
@@ -638,6 +641,7 @@ const TITLES: [(&str, &str); 122] = [
     ("lidar_presets", "Six laser scanners in one hall"),
     ("long_chain", "Long chain on the GPU"),
     ("mud_stuck", "Loaded car stuck in mud"),
+    ("motor_field", "Inside an electric motor"),
     ("muscle_arm", "Arm moved by muscles"),
     ("newtons_cradle", "Newton's cradles"),
     ("orchard_wind", "Apple trees in the wind"),
@@ -691,6 +695,7 @@ const TITLES: [(&str, &str); 122] = [
     ("tracked_obstacles", "Tracked carrier on an obstacle course"),
     ("tracked_skid_steer", "Tracked dozer"),
     ("tractor_hst", "Tractor driven by oil"),
+    ("tractor_hydrogen", "Fuel cell tractor in the hills"),
     ("tractor_plough", "Tractor ploughs up a hill"),
     ("tractor_pto", "Tractor with a mower"),
     ("truck_trailer", "Truck with a trailer"),

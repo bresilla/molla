@@ -183,8 +183,8 @@ impl RigidWorld {
     }
 
     /// Advances the world by `dt`. A solve that misses its tolerance does not fail the step:
-    /// after a CPU step, `row_stats` tells whether the exact rows of every solve converged, their
-    /// largest residual and the largest Newton error over all rows.
+    /// after a CPU step, `row_stats().converged()` tells whether every solve met its exact rows and
+    /// finished its Newton iterations and every impact settled; `row_stats` holds each of them.
     pub fn step(&mut self, dt: Real) -> Result<()> {
         self.step_entry(dt, |_, _| false)
     }

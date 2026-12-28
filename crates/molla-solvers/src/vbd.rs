@@ -395,15 +395,7 @@ impl VbdSolver {
         model: &Model,
     ) -> Result<Self> {
         model.validate_tet_viscosity()?;
-        let limits = device.limits();
-        if limits.max_bind_groups < 6
-            || limits.max_bindings_per_bind_group < 17
-            || limits.max_storage_buffers_per_shader_stage < 43
-        {
-            return Err(Error::Gpu(
-                "VBD requires 6 bind groups, 17 bindings per group and 43 storage buffers".into(),
-            ));
-        }
+        crate::kernels::VbdClothKernel::layout_need().check(&device.limits(), "VBD")?;
         let particle_count = model.particle_count as u32;
         let spring_count = model.spring_count as u32;
         let max_k = 1.0e7_f64;
@@ -1646,6 +1638,31 @@ pub(crate) struct SubstepSolve {
     pub(crate) audited: Real,
 }
 
+impl SubstepSolve {
+    /// Takes over the counts of `tally` and counts the particles that went from `from` to `at`
+    /// instead of `wanted`.
+    fn close(
+        &mut self,
+        tally: super::vbd_soft_pairs::CutTally,
+        from: &[Vec3],
+        at: &[Vec3],
+        wanted: &[Vec3],
+    ) {
+        self.cuts = tally;
+        self.at_cap = tally.pending;
+        for ((at, aim), from) in at.iter().zip(wanted).zip(from) {
+            let step = *aim - *from;
+            if at == aim || step == Vec3::ZERO {
+                continue;
+            }
+            let kept = ((*at - *from).dot(step) / step.length_squared()).clamp(0.0, 1.0);
+            self.short += 1;
+            self.lost_max = self.lost_max.max(1.0 - kept);
+            self.lost_sum += 1.0 - kept;
+        }
+    }
+}
+
 /// CPU oracle. Mirrors the GPU kernel's dispatch order: predict →
 /// outer-iters × (per-vertex Gauss-Seidel block solve + soft-contact
 /// pass) → velocity recovery.
@@ -2472,18 +2489,7 @@ pub(crate) fn cpu_step(
         converged = residual < tolerance;
     }
     loads.advance();
-    solve.cuts = tally;
-    solve.at_cap = tally.pending;
-    for ((at, aim), from) in x.iter().zip(&wanted).zip(&x_prev) {
-        let step = *aim - *from;
-        if at == aim || step == Vec3::ZERO {
-            continue;
-        }
-        let kept = ((*at - *from).dot(step) / step.length_squared()).clamp(0.0, 1.0);
-        solve.short += 1;
-        solve.lost_max = solve.lost_max.max(1.0 - kept);
-        solve.lost_sum += 1.0 - kept;
-    }
+    solve.close(tally, &x_prev, &x, &wanted);
 
     project_stretch_limits(model, inv_mass, &mut x, stretch_limit_sweeps)?;
     if model.stretch_limit_count > 0 {
@@ -2865,6 +2871,64 @@ mod tests {
     use crate::core::WorldId;
     use crate::math::Real;
     use crate::sim::{Contacts, ModelBuilder};
+    use crate::vbd_soft_pairs::{CutTally, SoftPairs};
+
+    /// A particle that may move 1/1024 m per detection. Wanting 8/1024 m it arrives with the
+    /// eighth detection, wanting 64/1024 m it stops a quarter of the way at the cap and shows in
+    /// the counts.
+    #[test]
+    fn stats_show_a_substep_that_ran_out_of_detections() {
+        let mut stats = VbdStats::default();
+        for (aim, detections, caps, short, lost) in [
+            (0.0078125, 8, 0, 0, 0.0),
+            (0.0625, MAX_DETECTIONS, 1, 1, 0.75),
+        ] {
+            let from = [Vec3::ZERO, Vec3::X];
+            let wanted = [Vec3::Y * aim, Vec3::X];
+            let mut detect = |x: &[Vec3], _: &[Vec3]| SoftPairs {
+                offsets: vec![0; 3],
+                flown: x.to_vec(),
+                origin: x.to_vec(),
+                bound: vec![1.0 / 1024.0; 2],
+                limit: vec![Real::INFINITY; 2],
+                ..Default::default()
+            };
+            let mut at = from;
+            let mut tally = CutTally {
+                pending: true,
+                ..Default::default()
+            };
+            SoftPairs::default().carry(&mut detect, &mut at, &wanted, &mut tally, MAX_DETECTIONS);
+            let mut solve = SubstepSolve {
+                iterations: 1,
+                residual: 0.0,
+                cap_excess: 0.0,
+                cuts: CutTally::default(),
+                at_cap: false,
+                short: 0,
+                lost_max: 0.0,
+                lost_sum: 0.0,
+                unbalanced: Vec3::ZERO,
+                audited: 0.0,
+            };
+            solve.close(tally, &from, &at, &wanted);
+            let before = stats.detections;
+            stats.record(&solve, 0.0);
+            assert_eq!(stats.detections - before, detections);
+            assert_eq!(stats.detection_caps, caps);
+            assert_eq!(stats.short_particles, short);
+            assert!(
+                (stats.max_lost - lost).abs() < 1.0e-12,
+                "{}",
+                stats.max_lost
+            );
+            assert!(
+                (stats.mean_lost - lost).abs() < 1.0e-12,
+                "{}",
+                stats.mean_lost
+            );
+        }
+    }
 
     /// Smoke: CPU VBD on a 4×4 cloth runs end-to-end without NaNs
     /// and the cloth actually falls.

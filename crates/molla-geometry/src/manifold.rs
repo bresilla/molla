@@ -1056,14 +1056,20 @@ fn clip_to_prism(subject: &[Vec3], clip: &[Vec3], n: Vec3) -> Vec<Vec3> {
     poly
 }
 
+/// Where the segment from `a` to `b`, at the signed distances `da` and `db` from a
+/// plane, meets the plane, or its end nearer to the plane when both lie on one side.
+fn plane_crossing(a: Vec3, b: Vec3, da: Real, db: Real) -> Vec3 {
+    a + (b - a) * (da / (da - db)).clamp(0.0, 1.0)
+}
+
 fn clip_segment(seg: &[Vec3], p: Vec3, side: Vec3, tolerance: Real) -> Vec<Vec3> {
     let (a, b) = (seg[0], seg[1]);
     let (da, db) = ((a - p).dot(side), (b - p).dot(side));
     match (da >= -tolerance, db >= -tolerance) {
         (true, true) => vec![a, b],
         (false, false) => Vec::new(),
-        (true, false) => vec![a, a + (b - a) * (da / (da - db))],
-        (false, true) => vec![a + (b - a) * (da / (da - db)), b],
+        (true, false) => vec![a, plane_crossing(a, b, da, db)],
+        (false, true) => vec![plane_crossing(a, b, da, db), b],
     }
 }
 
@@ -1075,11 +1081,11 @@ fn clip_polygon(poly: &[Vec3], p: Vec3, side: Vec3, tolerance: Real) -> Vec<Vec3
         let cur_d = (cur - p).dot(side);
         if cur_d >= -tolerance {
             if prev_d < -tolerance {
-                out.push(prev + (cur - prev) * (prev_d / (prev_d - cur_d)));
+                out.push(plane_crossing(prev, cur, prev_d, cur_d));
             }
             out.push(cur);
         } else if prev_d >= -tolerance {
-            out.push(prev + (cur - prev) * (prev_d / (prev_d - cur_d)));
+            out.push(plane_crossing(prev, cur, prev_d, cur_d));
         }
         prev = cur;
         prev_d = cur_d;
@@ -1562,6 +1568,32 @@ mod tests {
 
     fn convex(geom: ShapeGeometry, xf: Transform) -> Convex<'static> {
         Convex::new(geom, xf, &[], None)
+    }
+
+    /// Squares and segments that stick out of a clipping plane by about its tolerance: no
+    /// clipped point leaves their span.
+    #[test]
+    fn clipping_stays_within_the_clipped_shape() {
+        let tolerance = 1e-12;
+        for inner in [0.9, 0.999, 1.0] {
+            for outer in [1.0 + 1e-9, 1.001, 1.5, 1e6] {
+                let y = [-tolerance * inner, -tolerance * outer];
+                for (first, second) in [(y[0], y[1]), (y[1], y[0])] {
+                    let square = [
+                        Vec3::new(0.0, first, 0.0),
+                        Vec3::new(1.0, second, 0.0),
+                        Vec3::new(1.0, 1.0, 0.0),
+                        Vec3::new(0.0, 1.0, 0.0),
+                    ];
+                    let clipped = clip_polygon(&square, Vec3::ZERO, Vec3::Y, tolerance);
+                    let segment = clip_segment(&square[..2], Vec3::ZERO, Vec3::Y, tolerance);
+                    assert!(clipped.len() >= 4 && segment.len() == 2);
+                    for q in clipped.iter().chain(&segment) {
+                        assert!((0.0..=1.0).contains(&q.x) && q.y <= 1.0, "{q:?}");
+                    }
+                }
+            }
+        }
     }
 
     /// Uniform numbers in [0, 1) from a fixed seed.

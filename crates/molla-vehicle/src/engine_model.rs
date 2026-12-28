@@ -5,7 +5,7 @@ use crate::driveline::Engine;
 #[cfg(feature = "combustion")]
 use molla_combustion::{CombustionEngine, Controls, EngineState};
 #[cfg(feature = "electric")]
-use molla_electric::{DriveState, ElectricDrive};
+use molla_electric::{DriveState, ElectricDrive, Machine, MachineState, Supply};
 use molla_math::Real;
 
 /// Engine of a driveline.
@@ -19,6 +19,10 @@ pub enum EngineModel {
     /// Torque from the currents of a motor; a negative throttle brakes with it.
     #[cfg(feature = "electric")]
     Electric(Box<ElectricDrive>),
+    /// A motor on a line that it shares with others. Whoever steps the line sets the supply
+    /// before each step.
+    #[cfg(feature = "electric")]
+    Machine(Box<Machine>),
 }
 
 /// Running state of an [`EngineModel`] beside its speed.
@@ -29,6 +33,16 @@ pub enum EngineRun {
     Cylinders(Box<EngineState>),
     #[cfg(feature = "electric")]
     Electric(Box<DriveState>),
+    #[cfg(feature = "electric")]
+    Machine(Box<Supplied>),
+}
+
+/// Motor on a shared line, with what the line offers it now.
+#[cfg(feature = "electric")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Supplied {
+    pub machine: MachineState,
+    pub supply: Supply,
 }
 
 #[cfg(feature = "electric")]
@@ -37,6 +51,21 @@ impl EngineRun {
     pub fn electric(&self) -> Option<&DriveState> {
         match self {
             Self::Electric(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    /// State of a motor on a shared line, if it is one.
+    pub fn machine(&self) -> Option<&Supplied> {
+        match self {
+            Self::Machine(state) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub fn machine_mut(&mut self) -> Option<&mut Supplied> {
+        match self {
+            Self::Machine(state) => Some(state),
             _ => None,
         }
     }
@@ -75,6 +104,13 @@ impl From<ElectricDrive> for EngineModel {
     }
 }
 
+#[cfg(feature = "electric")]
+impl From<Machine> for EngineModel {
+    fn from(machine: Machine) -> Self {
+        Self::Machine(Box::new(machine))
+    }
+}
+
 impl EngineModel {
     /// The torque curve engine, if it is one.
     pub fn curve(&self) -> Option<&Engine> {
@@ -83,7 +119,7 @@ impl EngineModel {
             #[cfg(feature = "combustion")]
             Self::Cylinders(_) => None,
             #[cfg(feature = "electric")]
-            Self::Electric(_) => None,
+            Self::Electric(_) | Self::Machine(_) => None,
         }
     }
 
@@ -96,6 +132,15 @@ impl EngineModel {
         }
     }
 
+    /// The motor on a shared line, if it is one.
+    #[cfg(feature = "electric")]
+    pub fn machine(&self) -> Option<&Machine> {
+        match self {
+            Self::Machine(machine) => Some(machine),
+            _ => None,
+        }
+    }
+
     /// Idle speed, rad/s.
     pub fn idle(&self) -> Real {
         match self {
@@ -103,7 +148,7 @@ impl EngineModel {
             #[cfg(feature = "combustion")]
             Self::Cylinders(engine) => engine.idle,
             #[cfg(feature = "electric")]
-            Self::Electric(_) => 0.0,
+            Self::Electric(_) | Self::Machine(_) => 0.0,
         }
     }
 
@@ -115,6 +160,8 @@ impl EngineModel {
             Self::Cylinders(engine) => engine.redline,
             #[cfg(feature = "electric")]
             Self::Electric(drive) => drive.motor.fastest,
+            #[cfg(feature = "electric")]
+            Self::Machine(machine) => machine.motor.fastest,
         }
     }
 
@@ -123,6 +170,8 @@ impl EngineModel {
         match self {
             #[cfg(feature = "electric")]
             Self::Electric(drive) => -drive.motor.fastest,
+            #[cfg(feature = "electric")]
+            Self::Machine(machine) => -machine.motor.fastest,
             _ => 0.0,
         }
     }
@@ -134,6 +183,11 @@ impl EngineModel {
             Self::Cylinders(engine) => engine.validate(),
             #[cfg(feature = "electric")]
             Self::Electric(drive) => drive.validate(),
+            #[cfg(feature = "electric")]
+            Self::Machine(machine) => {
+                machine.inverter.validate()?;
+                machine.motor.validate()
+            }
         }
     }
 
@@ -147,6 +201,15 @@ impl EngineModel {
             Self::Electric(drive) => {
                 EngineRun::Electric(Box::new(drive.resting(CHARGE, TEMPERATURE)))
             }
+            // Without a supply the motor gives no torque.
+            #[cfg(feature = "electric")]
+            Self::Machine(machine) => EngineRun::Machine(Box::new(Supplied {
+                machine: machine.resting(TEMPERATURE),
+                supply: Supply {
+                    voltage: 1.0,
+                    power: [0.0; 2],
+                },
+            })),
         }
     }
 
@@ -191,6 +254,21 @@ impl EngineModel {
                 CrankDrive {
                     torque: step.torque,
                     inertia: step.inertia,
+                }
+            }
+            #[cfg(feature = "electric")]
+            Self::Machine(machine) => {
+                if !matches!(run, EngineRun::Machine(_)) {
+                    *run = self.start();
+                }
+                let EngineRun::Machine(state) = run else {
+                    unreachable!("the run was started above");
+                };
+                let supply = state.supply;
+                let step = machine.advance(&mut state.machine, supply, throttle, speed, dt);
+                CrankDrive {
+                    torque: step.torque,
+                    inertia: machine.motor.inertia,
                 }
             }
         }

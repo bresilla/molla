@@ -124,6 +124,28 @@ The cloth examples take their fabric from areal density with the ratios
 of the ZOZO PPF solver: a membrane of 5.5 kN/m per kg/m² (825 N/m for
 cotton at 150 g/m²) and bending near 1e-5 N m, both set through
 `ClothMaterial::neo_hookean(..).with_bending(..)`.
+The `flags` example runs on [`BarrierSolver`](./barrier_newton.md) and
+takes 22 kN/m per kg/m². Clothing fabrics without elastane, pulled to
+490 N/m, give about 19 to 150 (Petrak et al., Materials 14, 2021, 6259).
+
+**Stretch at a held corner.** Where a held edge meets a free one, elastic
+theory gives a stretch that grows without end towards the corner, like
+`r^-0.26` at Poisson 0.35. The first edge of a mesh therefore stretches
+more with every finer mesh. A 0.8 by 0.5 m flag of 60 g/m² and 1320 N/m,
+held along its short edge and hanging still, solved with `BarrierSolver`:
+
+| cell | first edge at the corner | mean over the first 9 cm |
+|---:|---:|---:|
+| 47 mm | 0.198 % | 0.172 % |
+| 23 mm | 0.244 % | 0.181 % |
+| 15 mm | 0.272 % | 0.183 % |
+| 10 mm | 0.300 % | 0.184 % |
+
+The mean over a fixed length settles, so it says something about the cloth
+and the single edge does not. The `flags` example checks both that mean,
+along the cloth and across the cells, and the worst edge elsewhere against
+the same limit. Its flags carry a canvas patch on both corners, as real
+ones do.
 
 **Stretch caps.** `with_max_stretch(c)` caps every cloth edge at
 `rest (1 + c)`. On both backends the cap holds inside the vertex solve
@@ -287,6 +309,12 @@ detections:
 A live simulation has to fit its slow steps into the frame, so for the
 ribbon the 95th percentile counts, not the median.
 
+**Restitution.** `set_cloth_restitution` and `set_tet_mesh_restitution` make
+soft contacts bounce. On the GPU a value above zero on any cloth or soft body
+adds a pass that walks all contact pairs one after another in every substep.
+For a self-colliding sheet of 128 by 128 nodes with a 6 mm margin, that pass
+took nine times as long as the rest of the step.
+
 **Stiff fabrics under impact.** A Gauss-Seidel sweep moves a correction
 about one vertex per iteration. A 1 kg box dropped 0.45 m into a
 25 kN/m canvas hammock of 64 by 64 nodes (4 substeps of 1/240 s)
@@ -336,6 +364,50 @@ An early stop can also add energy. A 1.3 m tablecloth of 64 by 64 nodes
 (1100 N/m, 200 g/m²) falls over a round table. At 6 × 12 without air it
 gains 0.114 J on the CPU, and its hem springs back up by 29 cm. At 36 × 2
 in still air it gains 0.0001 J and springs back by 9 cm.
+
+**How many sweeps a cloth needs.** In one sweep a correction travels about
+one cell. The sweeps a substep needs therefore grow with
+`1 + k dt² / (w h²)`: thread stiffness `k`, substep `dt`, areal density `w`,
+cell size `h`. A mesh twice as fine needs up to four times the sweeps. For a
+1.3 m cloth of 1100 N/m and 200 g/m², sweeps until a tenth of the error of
+one substep is left:
+
+| substep | 64 by 64 nodes | 128 by 128 nodes |
+|---:|---:|---:|
+| 1/240 s | 505 | 1905 |
+| 1/2160 s (36 per 1/60 s) | 9 | 35 |
+| 1/8640 s (144 per 1/60 s) | 2 | 3 |
+
+With too few sweeps the cloth is too stiff, and **a finer mesh with the same
+number of sweeps gets stiffer, not better**. The tablecloth above, 1.8 s after
+it was let go:
+
+| nodes | substeps × iterations | folds | lowest point of the hem |
+|---:|---:|---:|---:|
+| 64 by 64 | 36 × 2 | 10 | 0.24 m |
+| 128 by 128 | 36 × 2 | 5 | 0.31 m |
+| 128 by 128 | 36 × 16 | 11 | 0.23 m |
+| 128 by 128 | 144 × 2 | 14 | 0.23 m |
+
+The number of folds is not an exact figure. The graphics card collects
+and adds the contact pairs in a different order in every run, and folding
+amplifies such differences: the same scene has given 13 and 16 folds at rest.
+
+`VbdSolver::read_stats` tells whether the sweeps are enough. Its `residual` is
+the largest unbalanced acceleration of a vertex after the last sweep. Compare it
+with the size of the membrane forces: the magnitudes of the forces from its
+triangles, summed at each vertex, divided by its mass and averaged over the
+cloth. The same tablecloth, averaged from 1.0 s to 1.5 s:
+
+| nodes | substeps × iterations | residual (m/s²) | mean membrane force over mass (m/s²) | ratio | folds |
+|---:|---:|---:|---:|---:|---:|
+| 128 by 128 | 36 × 2 | 7196 | 4637 | 1.55 | 6 |
+| 64 by 64 | 36 × 2 | 1245 | 1355 | 0.92 | 9 |
+| 128 by 128 | 144 × 2 | 639 | 1600 | 0.40 | 13 |
+| 128 by 128 | 36 × 16 | 196 | 1484 | 0.13 | 11 |
+
+This cloth looks stiff with a ratio near 1 or above and folds freely below
+about 0.4. The bound comes from this one cloth.
 
 **Against measured cloth.** Both of these are hanging strips, not a
 tablecloth.
@@ -509,8 +581,8 @@ pub struct VbdSolver {
 }
 ```
 
-`iterations = 4` is the absolute minimum (visible jelly behaviour);
-`8–12` is comfortable; `20+` is overkill outside research.
+How many iterations a solve needs depends on the mesh, the substep and the
+stiffness; see "How many sweeps a cloth needs" above.
 
 ## Differentiability
 

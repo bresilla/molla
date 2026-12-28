@@ -203,6 +203,12 @@ fn polygon_normal(f: Feature, toward: vec3<f32>) -> vec3<f32> {
     return select(normal, -normal, dot(normal, toward) < 0.0);
 }
 
+// Where the segment from `a` to `b`, at the signed distances `da` and `db` from a
+// plane, meets the plane, or its end nearer to the plane when both lie on one side.
+fn plane_crossing(a: vec3<f32>, b: vec3<f32>, da: f32, db: f32) -> vec3<f32> {
+    return a + (b - a) * clamp(da / (da - db), 0.0, 1.0);
+}
+
 fn clip_segment_step(p: vec3<f32>, side: vec3<f32>, tolerance: f32) {
     let a = clip_poly[0];
     let b = clip_poly[1];
@@ -212,7 +218,7 @@ fn clip_segment_step(p: vec3<f32>, side: vec3<f32>, tolerance: f32) {
     let keep_b = db >= -tolerance;
     if (keep_a && keep_b) { return; }
     if (!keep_a && !keep_b) { clip_count = 0u; return; }
-    let cut = a + (b - a) * (da / (da - db));
+    let cut = plane_crossing(a, b, da, db);
     if (keep_a) { clip_poly[1] = cut; } else { clip_poly[0] = cut; }
 }
 
@@ -225,7 +231,7 @@ fn clip_polygon_step(p: vec3<f32>, side: vec3<f32>, tolerance: f32) {
         let cur_d = dot(cur - p, side);
         if (cur_d >= -tolerance) {
             if (prev_d < -tolerance && out < CLIP_POINTS) {
-                clip_next[out] = prev + (cur - prev) * (prev_d / (prev_d - cur_d));
+                clip_next[out] = plane_crossing(prev, cur, prev_d, cur_d);
                 out += 1u;
             }
             if (out < CLIP_POINTS) {
@@ -233,7 +239,7 @@ fn clip_polygon_step(p: vec3<f32>, side: vec3<f32>, tolerance: f32) {
                 out += 1u;
             }
         } else if (prev_d >= -tolerance && out < CLIP_POINTS) {
-            clip_next[out] = prev + (cur - prev) * (prev_d / (prev_d - cur_d));
+            clip_next[out] = plane_crossing(prev, cur, prev_d, cur_d);
             out += 1u;
         }
         prev = cur;

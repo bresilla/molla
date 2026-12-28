@@ -901,6 +901,180 @@ stretch along the motion, the blend of the two fields, the limits on the axes an
 the fit to the simulated volume are Molla's own. It is an independent Rust
 implementation; no source code or figures were copied.
 
+### [49] Electric motors, inverters and batteries
+
+**Burress, T. A., Campbell, S. L., Coomer, C. L., Ayers, C. W., Wereszczak, A. A.,
+Cunningham, J. P., Marlino, L. D., Seiber, L. E. and Lin, H. T. (2011). _Evaluation of the
+2010 Toyota Prius Hybrid Synergy Drive System_. ORNL/TM-2010/253, Oak Ridge National
+Laboratory.** [Report](https://info.ornl.gov/sites/publications/files/Pub26762.pdf).
+Sizes, winding, resistance, back-emf, torque at standstill, peak torque and efficiency maps of a
+60 kW motor and its inverter, and the times in which it gets hot. The curves were read from the
+drawings of the report. Source of the constants of `Motor::traction_60kw` and
+`Inverter::traction_60kw` and of the values their tests compare with.
+
+**Zhu, S., Dong, J., Li, Y. and Hua, W. (2020). _Fast calculation of carrier harmonic iron
+losses caused by pulse width modulation in interior permanent magnet synchronous motors_. IET
+Electric Power Applications 14(7), 1163–1176.**
+[doi:10.1049/iet-epa.2019.0837](https://doi.org/10.1049/iet-epa.2019.0837).
+Torque from finite elements at given currents for the same motor (table 2), used as a check,
+and loss coefficients of electrical steel (table 3).
+
+**Lelli, F., Hinkkanen, M. and Giulii Capponi, F. (2024). _A saturation model based on a
+simplified equivalent magnetic circuit for permanent magnet machines_. ICEM 2024.**
+[doi:10.1109/ICEM60801.2024.10700403](https://doi.org/10.1109/ICEM60801.2024.10700403).
+Currents as powers of the flux linkages with a shared term for both axes that keeps the field
+free of gains and losses. Molla uses a shorter form with fewer terms.
+
+**Awan, H. A. A., Saarakkala, S. E. and Hinkkanen, M. (2018). _Current control of saturated
+synchronous motors_. ECCE 2018.**
+[doi:10.1109/ECCE.2018.8558120](https://doi.org/10.1109/ECCE.2018.8558120).
+Consulted for control with the flux linkage as the state.
+
+**Chen, C.-H., Brosa Planella, F., O'Regan, K., Gastol, D., Widanage, W. D. and Kendrick, E.
+(2020). Experimental data for _Development of Experimental Techniques for Parameterization of
+Multi-scale Lithium-ion Battery Models_. Zenodo 4032561, CC BY 4.0.**
+[Data](https://zenodo.org/records/4032561).
+Discharges of three LG M50 cells at four currents, with their temperature. Molla's cell is fitted
+to three of these runs; tests hold thinned copies of eight. The paper itself
+([doi:10.1149/1945-7111/ab9050](https://doi.org/10.1149/1945-7111/ab9050)) was not read.
+
+Reviewed 2026-12-27. The report and the papers were read in part, in the sections named here.
+The equations of the synchronous motor in the frame of its rotor, space-vector modulation, the
+equivalent circuit of a cell, the ring that breathes and the point source of sound are common
+textbook knowledge, written without a particular source. No source code is copied.
+
+### [50] Fuel cells, hydrogen tanks and hydrogen engines
+
+**Vetter, R. and Schumacher, J. O. (2019). _Free open reference implementation of a two-phase
+PEM fuel cell model_. Computer Physics Communications 234, 223–234.**
+[Preprint](https://arxiv.org/abs/1811.09811). Source of the coefficients of the cell model:
+exchange currents, conductivity and diffusion of water in the membrane, gas diffusion,
+saturation pressure. No code is taken from their program.
+
+**Springer, T. E., Zawodzinski, T. A. and Gottesfeld, S. (1991). _Polymer electrolyte fuel cell
+model_. Journal of The Electrochemical Society 138, 2334.** Water uptake and drag of the membrane.
+**Neyerlin, K. C. et al. (2006).** Exchange current of the oxygen reaction. Neither paper was
+available: their formulas are quoted from Vetter and Schumacher.
+
+**Zawodzinski, T. A. et al. _Water transport properties of fuel cell ionomers_. Los Alamos
+National Laboratory** ([OSTI 5413080](https://www.osti.gov/servlets/purl/5413080)). Measured
+conductivity of the membrane, used for comparison.
+
+**Vetter, R. and Schumacher, J. O. (2018). _Experimental parameter uncertainty in PEM fuel cell
+modeling. Part I: Scatter in material parameterization_.** [Preprint](https://arxiv.org/abs/1811.10091). Exchange
+currents with their reference pressure.
+
+**García-Salaberri, P. A. et al. (2024). _Local oxygen transport resistance in polymer electrolyte
+fuel cells: origin, dependencies and mitigation_. Frontiers in Energy Research 12, 1357325.**
+[doi:10.3389/fenrg.2024.1357325](https://doi.org/10.3389/fenrg.2024.1357325). Resistance of the
+ionomer film on the platinum.
+
+**Takahashi, T. et al. (2022). _Accelerated durability testing of fuel cell stacks for commercial
+automotive applications: a case study_. Journal of The Electrochemical Society 169, 044523.**
+[doi:10.1149/1945-7111/ac662d](https://doi.org/10.1149/1945-7111/ac662d). Voltage, platinum,
+resistance and conditions of a vehicle stack, read from its figure 8 and table III.
+
+**Lohse-Busch, H. et al. _Automotive fuel cell stack and system efficiency and fuel consumption
+based on vehicle testing on a chassis dynamometer at minus 18 °C to positive 35 °C
+temperatures_** (accepted manuscript, [OSTI 1606353](https://www.osti.gov/servlets/purl/1606353)).
+Efficiency of the stack and of the system and power of the compressor, read from its figure 5.
+
+**Sery, J. and Leduc, P. (2022). _Fuel cell behavior and energy balance on board a Hyundai Nexo_.
+International Journal of Engine Research 23, 709–720** ([open copy](https://ifp.hal.science/hal-03694551)).
+Voltage, efficiency and power of the compressor of a second car, read from its figures 7 to 9.
+
+**Schwämmlein, J. N. et al. (2018). _Activity and stability of carbon supported PtxY alloys for the
+ORR determined by RDE and single-cell PEMFC measurements_. Journal of The Electrochemical Society 165,
+J3173.** [doi:10.1149/2.0221815jes](https://doi.org/10.1149/2.0221815jes). Activity of platinum
+alloys as quoted there.
+
+**Borup, R. et al. (2018). _FC-PAD: Fuel Cell Performance and Durability Consortium_. United
+States Department of Energy, Annual Merit Review, FC135.**
+[Slides](https://www.hydrogen.energy.gov/pdfs/review18/fc135_borup_2018_o.pdf). One measured
+curve of a single cell, to which two numbers are fitted, and the thickness of the membrane,
+platinum content and grain size of the cell of a production car.
+
+**Thompson, S. T. et al. (2018). _Direct hydrogen fuel cell electric vehicle cost analysis_.
+Journal of Power Sources** ([OSTI 1489250](https://www.osti.gov/servlets/purl/1489250)).
+Total area of the cells of that car.
+
+**Lemmon, E. W., Huber, M. L. and Leachman, J. W. (2008). _Revised standardized equation for
+hydrogen gas densities for fuel consumption applications_. Journal of Research of the National
+Institute of Standards and Technology 113, 341–350.**
+[doi:10.6028/jres.113.028](https://doi.org/10.6028/jres.113.028). Density of hydrogen.
+**NIST Chemistry WebBook, SRD 69.** Tabulated density, energy and entropy, used for comparison.
+
+**Mohamed, M. et al. (2024). _A comprehensive experimental investigation of NOx emission
+characteristics in hydrogen engine using an ultra-fast crank domain measurement_. Energies 17, 4141.**
+[doi:10.3390/en17164141](https://doi.org/10.3390/en17164141). Cylinder pressure of an engine
+running on hydrogen, read from its figure 7. **Mohamed, M. et al. (2024). _Hydrogen engine
+insights_. SAE 2024-01-2611**
+(accepted manuscript). Burning times of the same engine over the excess air.
+
+The seepage of hydrogen through the membrane follows a formula from general knowledge that was
+not checked against its source.
+
+### [51] Ground that is grains only where something disturbs it
+
+**Huzaifa Unjhawala, Luning Bakke, Harry Zhang, Michael Taylor, Ganesh
+Arivoli, Radu Serban and Dan Negrut (2025). _A Physics-Based Continuum Model for
+Versatile, Scalable, and Fast Terramechanics Simulation_. arXiv:2507.05643.**
+**Daniel Holz, Thomas Beer and Torsten Kuhlen (2009). _Soil Deformation Models
+for Real-Time Simulation: A Hybrid Approach_. VRIPHYS, 21–30.**
+**Martin Servin, Tomas Berglund and Samuel Nystedt (2021). _A multiscale model
+of terrain dynamics for real-time earthmoving simulation_. Advanced Modeling and
+Simulation in Engineering Sciences 8, 11.**
+
+`crates/molla-granular/src/ground` computes grains only in tiles near a tool, as
+the active boxes of the first paper do, and treats soil at rest as a boundary, as
+the other two do. The reach of a load uses the classical point and line loads on
+an elastic half-space (Boussinesq 1885, Flamant 1892). The packed grains, their
+stress on waking, the held border and the rules for rest are Molla's own. It is
+an independent Rust implementation; no source code or figures were copied.
+
+### [55] Wind
+
+**Jakob Mann (1994). _The spatial structure of neutral atmospheric surface-layer
+turbulence_. Journal of Fluid Mechanics 273, 141–168.**
+[doi:10.1017/S0022112094001886](https://doi.org/10.1017/S0022112094001886).
+Read in **Abhijit Chougule, Jakob Mann, Antonio Segalini and Ebba Dellwik (2015).
+_Spectral tensor parameters for wind turbine load modeling from forested and
+agricultural landscapes_. Wind Energy.**
+[doi:10.1002/we.1709](https://doi.org/10.1002/we.1709).
+
+**J. C. R. Hunt and J. M. R. Graham (1978). _Free-stream turbulence near plane
+boundaries_. Journal of Fluid Mechanics 84, 209–235.**
+[doi:10.1017/S0022112078000130](https://doi.org/10.1017/S0022112078000130).
+The flow without rotation that keeps the ground closed to every wave.
+
+`molla-wind` draws the waves of its turbulence from this tensor, with the eddy
+length and shear of IEC 61400-1. The random choice of waves and the single gusts
+are Molla's own. It is an independent Rust and WGSL implementation; no source
+code or figures were copied.
+
+### [56] Wind turbine rotors
+
+**Hand, M. M., Simms, D. A., Fingersh, L. J., Jager, D. W., Cotrell, J. R., Schreck, S. and
+Larwood, S. M. (2001). _Unsteady Aerodynamics Experiment Phase VI: Wind Tunnel Test
+Configurations and Available Data Campaigns_. NREL/TP-500-29955.**
+Shape of the test rotor, and lift and drag of the blade profile S809 (table A-7).
+
+**Simms, D., Schreck, S., Hand, M. and Fingersh, L. J. (2001). _NREL Unsteady Aerodynamics
+Experiment in the NASA-Ames Wind Tunnel: A Comparison of Predictions to Measurements_.
+NREL/TP-500-29494.** Measured torque at 10 m/s, read from figure 8.
+
+**Ning, S. A. (2014). _A simple solution method for the blade element momentum equations with
+guaranteed convergence_. Wind Energy 17, 1327–1345.**
+[doi:10.1002/we.1636](https://doi.org/10.1002/we.1636).
+The one equation whose root is the angle of the flow.
+
+**Viterna, L. A. and Corrigan, R. D. (1982). _Fixed pitch rotor performance of large horizontal
+axis wind turbines_. NASA Lewis Research Center.**
+Lift and drag beyond the measured angles.
+
+`molla_wind::rotor` is an independent Rust implementation; no source code or figures were
+copied.
+
 ## Citation and attribution notes
 
 Suggested short attribution:
