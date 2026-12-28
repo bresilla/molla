@@ -37,7 +37,7 @@ pub struct Setup {
 /// Height of the undisturbed soil, and length and half width of the bed when no other length is set, m.
 pub const SURFACE: f64 = 0.5;
 const LENGTH: f64 = 30.0;
-pub const HALF: f64 = 1.8;
+pub const HALF: f64 = 1.92;
 const CELL: f64 = 0.03;
 /// Slip at which a drive is given up.
 const SLIPPING: f64 = 0.30;
@@ -58,8 +58,10 @@ const PHASES: [f64; 4] = [0.05, 0.21, 0.13, 0.29];
 /// Speed of the engine at which the driver changes down, rad/s.
 const LUGGED: f64 = 1700.0 * TAU / 60.0;
 /// Width of a strip in which the height of the soil is measured, m.
+/// Heights and cross-sections are taken this far to each side of the middle, m.
+const MEASURED: f64 = 1.8;
 const STRIP: f64 = 0.05;
-const STRIPS: usize = (2.0 * HALF / STRIP) as usize;
+const STRIPS: usize = (2.0 * MEASURED / STRIP) as usize;
 
 /// Length of the strip in whole tiles, m; `FIELD_LENGTH` sets another one.
 pub fn length() -> f64 {
@@ -557,11 +559,15 @@ impl Field {
         let tool = self.world.scene.body_pose(self.tool.body)?;
         let tool = tool.transform_point(self.tool.foot).x;
         let (mut tiles, mut back, mut front) = ([0; 3], 0.0f64, 0.0f64);
+        let mut beyond = [0; 5];
         for key in ground.living().awake() {
             let across = ((f64::from(key.z) + 0.5) * side).abs();
             tiles[usize::from(across > 0.6) + usize::from(across > 1.1)] += 1;
             let x = f64::from(key.x) * side;
             back = back.max(tool - x);
+            for (n, m) in beyond.iter_mut().zip([2.0, 4.0, 6.0, 8.0, 10.0]) {
+                *n += usize::from(tool - x > m);
+            }
             front = front.max(x + side - tool);
         }
         let loads = ground.loads().map(|l| format!("{:.1}", 1e-3 * l));
@@ -576,6 +582,7 @@ impl Field {
             loads.collect::<Vec<_>>().join(" "),
             ground.living().counts()
         );
+        println!("AWAKE more than 2, 4, 6, 8, 10 m behind the tool: {beyond:?} tiles");
         let way = self.axle() - START;
         if way % 2.0 < 0.5 {
             let end = tool - back;
@@ -678,7 +685,7 @@ impl Field {
         let mut top = vec![0.0f32; long.max(1) * STRIPS];
         for g in grains {
             let p = g.position.as_dvec3();
-            let (i, k) = ((p.x - x[0]) / STRIP, (p.z + HALF) / STRIP);
+            let (i, k) = ((p.x - x[0]) / STRIP, (p.z + MEASURED) / STRIP);
             if i >= 0.0 && k >= 0.0 && (i as usize) < long && (k as usize) < STRIPS {
                 let cell = &mut top[k as usize * long + i as usize];
                 *cell = cell.max(g.position.y);
@@ -709,7 +716,7 @@ impl Field {
         let mut count = vec![[0.0; LAYERS]; STRIPS];
         for g in grains {
             let p = g.position.as_dvec3();
-            let (k, j) = ((p.z + HALF) / STRIP, (p.y - low) / STRIP);
+            let (k, j) = ((p.z + MEASURED) / STRIP, (p.y - low) / STRIP);
             if (x[0]..x[1]).contains(&p.x) && k >= 0.0 && j >= 0.0 {
                 let layer = count
                     .get_mut(k as usize)
@@ -721,7 +728,7 @@ impl Field {
         }
         let usual = (x[1] - x[0]) * STRIP * STRIP / (0.5 * CELL).powi(3);
         for (k, height) in heights.iter().enumerate() {
-            let z = (k as f64 + 0.5) * STRIP - HALF;
+            let z = (k as f64 + 0.5) * STRIP - MEASURED;
             if !(-0.8..1.2).contains(&z) {
                 continue;
             }
@@ -822,7 +829,7 @@ impl Field {
         let grains = self.soil.stretch([x[0] - 1.0, x[1] + 1.0])?;
         let heights = self.profile(x, &grains);
         self.section(x, &grains, &heights);
-        let inner = |k: usize| ((k as f64 + 0.5) * STRIP - HALF).abs() < 0.7;
+        let inner = |k: usize| ((k as f64 + 0.5) * STRIP - MEASURED).abs() < 0.7;
         let strips = || (0..STRIPS).filter(|&k| inner(k)).map(|k| -heights[k]);
         let column = |p: Vec3| {
             let k = ((p.x - x[0]) / STRIP) as usize;
@@ -843,8 +850,8 @@ impl Field {
         for g in &grains {
             let p = g.position.as_dvec3();
             let below = self.level - p.y;
-            if (x[0]..x[1]).contains(&p.x) && (0.03..0.3).contains(&below) {
-                let strip = (((p.z + HALF) / 0.2) as usize).min(17);
+            if (x[0]..x[1]).contains(&p.x) && p.z.abs() < MEASURED && (0.03..0.3).contains(&below) {
+                let strip = (((p.z + MEASURED) / 0.2) as usize).min(17);
                 let sum = &mut firm[usize::from(below > 0.12)][strip];
                 sum[0] += f64::from(soil.cohesion_left(g.plastic));
                 sum[1] += 1.0;
@@ -862,7 +869,7 @@ impl Field {
             if p.distance(home) > 0.05 {
                 deep = f64::max(deep, from);
                 if from > 0.1 {
-                    span[(((home.z + HALF) / STRIP) as usize).min(STRIPS - 1)] += 1;
+                    span[(((home.z + MEASURED) / STRIP) as usize).min(STRIPS - 1)] += 1;
                 }
                 if (0.12..0.19).contains(&from) {
                     raised[0] += f64::from(u8::from(p.y > home.y));

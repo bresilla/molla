@@ -135,7 +135,7 @@ impl Strip {
     }
 
     fn keys(&self, i: usize) -> impl Iterator<Item = TileKey> + use<> {
-        let wide = (self.half / self.side).ceil() as i32;
+        let wide = (self.half / self.side - 1e-3).ceil() as i32;
         (-wide..wide).map(move |z| TileKey { z, x: i as i32 })
     }
 
