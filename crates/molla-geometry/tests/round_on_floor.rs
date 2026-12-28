@@ -171,3 +171,42 @@ fn witnesses_of_the_depth_search_face_each_other() {
     }
     assert!(wrong.is_empty(), "not opposite:\n{}", wrong.join("\n"));
 }
+
+/// A body that stands in the floor touches it, however shallow.
+#[test]
+fn a_body_in_a_wide_floor_always_touches_it() {
+    let mut wrong = Vec::new();
+    for (name, geom) in bodies() {
+        for size in SIZES {
+            let (mut count, mut deepest) = (0, 0.0 as Real);
+            for (gap, pose) in poses(geom, size, -1.0) {
+                for points in contacts(geom, pose, size, 0.0) {
+                    if points.is_empty() {
+                        count += 1;
+                        deepest = deepest.max(-gap);
+                    }
+                }
+            }
+            if count > 0 {
+                wrong.push(format!(
+                    "{name} on +-{size} m: {count} of 6000, up to {deepest:.1e} m deep"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "no contact:\n{}", wrong.join("\n"));
+}
+
+/// A body above the floor does not touch it, however close.
+#[test]
+fn a_body_above_a_wide_floor_never_touches_it() {
+    for (name, geom) in bodies() {
+        for size in SIZES {
+            for (gap, pose) in poses(geom, size, 1.0) {
+                for points in contacts(geom, pose, size, 0.0) {
+                    assert!(points.is_empty(), "{name} on +-{size} m, {gap:e} m above");
+                }
+            }
+        }
+    }
+}
