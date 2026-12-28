@@ -76,8 +76,12 @@ impl Touches {
         self.names.insert(body, name.into());
     }
 
-    /// Reads touches and speeds of the named bodies after the step that ended at `time` (s).
+    /// Reads touches and speeds of the named bodies after the step that ended at `time` (s), before
+    /// anybody sets a pose or a velocity.
     pub fn watch(&mut self, world: &RigidWorld, time: f64) -> Result<()> {
+        if !world.contacts_are_current() {
+            return Err("a body was moved after the step, so its touches are lost".into());
+        }
         for pair in world.contact_pairs() {
             if pair.points.iter().all(|p| p.normal_impulse <= 0.0) {
                 continue;
@@ -387,6 +391,21 @@ mod tests {
             seen.watch(&world, f64::from(step) / 300.0).unwrap();
         }
         seen
+    }
+
+    /// A pose set between the step and the look is an error, for the touches of the step are gone.
+    #[test]
+    fn a_body_moved_after_the_step_is_an_error() {
+        use crate::harness::prelude::*;
+        let mut world = RigidWorld::new().unwrap();
+        rigid::ground(&mut world, 0.5).unwrap();
+        let pose = Transform::from_translation(Vec3::Y);
+        let body = rigid::body(&mut world, pose, 0.2, Vec3::splat(1e-4)).unwrap();
+        let mut seen = Touches::default();
+        world.step(1.0 / 300.0).unwrap();
+        seen.watch(&world, 1.0 / 300.0).unwrap();
+        world.scene.set_body_pose(body, pose).unwrap();
+        assert!(seen.watch(&world, 2.0 / 300.0).is_err());
     }
 
     /// A brick that drops 0.3 mm has only settled; one that drops 3 mm, or leans and falls, has moved.
