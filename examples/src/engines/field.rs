@@ -548,7 +548,10 @@ impl Field {
         }
         let tile = length() / self.soil.count() as f64;
         let flown = self.soil.fastest[1] * look() as f64 * exchange();
-        let why = if flown > 0.9 * tile {
+        let asked = std::env::var_os("STOP").is_some_and(|f| std::path::Path::new(&f).exists());
+        let why = if asked {
+            "asked to stop by the file STOP".to_string()
+        } else if flown > 0.9 * tile {
             format!("a grain flew {flown:.2} m between two looks, a tile is {tile:.2} m")
         } else if counts.missed + counts.refused > 0 {
             format!(
