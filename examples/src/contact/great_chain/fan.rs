@@ -175,7 +175,7 @@ pub fn add(world: &mut RigidWorld, at: Vec3, charge: f64) -> Result<Fan> {
 }
 
 impl Fan {
-    fn touches(&self, world: &RigidWorld) -> bool {
+    pub(super) fn touches(&self, world: &RigidWorld) -> bool {
         let [a, b] = self.sides;
         world.contact_pairs().iter().any(|p| {
             (p.colliders == [a, b] || p.colliders == [b, a])

@@ -6,6 +6,8 @@ pub mod fan;
 pub mod lamp;
 pub mod ribbon;
 pub mod sail_car;
+#[cfg(test)]
+mod switch_run;
 pub mod table_chain;
 pub mod worm_cam;
 

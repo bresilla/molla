@@ -32,9 +32,9 @@ const SHOTS: [Camera; 4] = [
 ];
 
 /// Left edge of the table, in front of the clock.
-const EDGE: Vec3 = Vec3::new(0.0, 0.95, 0.55);
+pub(super) const EDGE: Vec3 = Vec3::new(0.0, 0.95, 0.55);
 /// How far the pad of the hook lies behind the table: under the weight.
-const BACK: f64 = EDGE.z - clockwork::WEIGHT_AT.z;
+pub(super) const BACK: f64 = EDGE.z - clockwork::WEIGHT_AT.z;
 /// Room between the weight and the pad of the hook at the start (m).
 const ROOM: f64 = 0.06;
 /// The water wheel's shaft right of the cam, and its middle in front of the bevel gears.
@@ -96,7 +96,7 @@ pub struct Rig {
 }
 
 /// Places of clock and cam that fit the table at `edge`.
-fn places(edge: Vec3) -> [Transform; 2] {
+pub(super) fn places(edge: Vec3) -> [Transform; 2] {
     let weight = clockwork::WEIGHT_AT;
     let pad = table_chain::pad(BACK);
     let bottom = pad.y + ROOM + clockwork::HALF_WEIGHT.y;
