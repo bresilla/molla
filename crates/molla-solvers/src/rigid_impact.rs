@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Approach speed (m/s) below which a new contact settles as a resting one
 /// instead of starting an impact, as PhysX's bounce threshold.
-const IMPACT_ONSET_SPEED: Real = 0.2;
+pub(crate) const IMPACT_ONSET_SPEED: Real = 0.2;
 /// Distance, as a fraction of a collider's half diagonal, within which a contact point in its
 /// body's frame is the one seen at the substep before.
 const SAME_POINT: Real = 0.1;

@@ -274,7 +274,7 @@ impl RuntimeContacts {
                     .checked_mul(2)
                     .and_then(u32::checked_next_power_of_two)
                     .ok_or_else(|| Error::Gpu("impact episode capacity overflow".into()))?,
-                approach_speed: 1e-4,
+                approach_speed: crate::rigid_impact::IMPACT_ONSET_SPEED as f32,
                 normal_similarity: 0.95,
             },
         )?;
