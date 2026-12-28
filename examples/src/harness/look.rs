@@ -573,7 +573,7 @@ const ACRONYMS: [(&str, &str); 20] = [
 ];
 
 /// Titles in plain words of scenes whose names do not say what is shown.
-const TITLES: [(&str, &str); 121] = [
+const TITLES: [(&str, &str); 122] = [
     ("ag_spray", "Orchard spraying"),
     ("arm_fleet", "Ten thousand robot arms"),
     ("arm_ik", "Arm tracing a figure eight"),
@@ -695,6 +695,7 @@ const TITLES: [(&str, &str); 121] = [
     ("wheeled_balancer", "One push too many"),
     ("wind_drones", "Two drones in a gust"),
     ("wind_meadow", "A gust crosses a meadow"),
+    ("wind_race", "Faster than the wind"),
 ];
 
 /// Example name in plain words: `arm_ik` reads "Arm IK".
