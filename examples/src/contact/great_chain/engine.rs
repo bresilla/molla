@@ -4,10 +4,13 @@
 use super::links::{Load, Shaft, Shape, Toggle, spin};
 use crate::engines::cutaway::heat;
 use crate::harness::prelude::*;
+#[cfg(test)]
+use crate::harness::touches::Touches;
 use molla_combustion::{
     CombustionEngine, Controls, CrankCylinder, Crankshaft, EngineState, Mechanism, MovingMasses,
     Slider,
 };
+use molla_core::{Pack, Unpack};
 use molla_electric::{
     Battery, Cell, DriveState, ElectricDrive, FluxMap, Inverter, Iron, Motor, MotorHeat,
 };
@@ -89,7 +92,7 @@ impl Setup {
 
 pub struct Engine {
     at: Vec3,
-    setup: Setup,
+    pub setup: Setup,
     pub crank: BodyHandle,
     rotor: BodyHandle,
     weights: [BodyHandle; 2],
@@ -237,6 +240,22 @@ impl Engine {
         })
     }
 
+    /// Names of the parts for the record of what sets off what.
+    #[cfg(test)]
+    pub fn name(&self, seen: &mut Touches) {
+        seen.name(self.switch.lever, "starter switch");
+        seen.name(self.crank, "crank");
+    }
+
+    /// Notes the states after the step that ended at `time`.
+    #[cfg(test)]
+    pub fn note(&self, seen: &mut Touches, time: f64) {
+        seen.state("starter switch closed", self.switch.thrown(), time);
+        seen.state("starter circuit", self.starting(), time);
+        seen.state("flyweights open", !self.slow, time);
+        seen.state("ignition", self.ignition, time);
+    }
+
     /// The starter's circuit is closed: switch, flyweights and ignition.
     pub fn starting(&self) -> bool {
         self.switch.thrown() && self.slow && self.ignition
@@ -336,6 +355,38 @@ impl Engine {
             add_wrench(world, body, -force, -torque)?;
         }
         Ok(())
+    }
+
+    /// Everything the steps have changed apart from the bodies, between two steps.
+    pub fn save(&self) -> Vec<u8> {
+        let mut pack = Pack::new();
+        pack.flag(self.ignition);
+        pack.flag(self.slow);
+        let Shaft {
+            speed,
+            inertia,
+            torque,
+        } = self.shaft;
+        pack.reals(&[speed, inertia, torque, self.cranking, self.switch.press]);
+        pack.bytes(&self.state.save());
+        pack.bytes(&self.power.save());
+        pack.finish()
+    }
+
+    pub fn restore(&mut self, saved: &[u8]) -> Result<()> {
+        let mut from = Unpack::new(saved);
+        self.ignition = from.flag()?;
+        self.slow = from.flag()?;
+        let [speed, inertia, torque, cranking, press] = from.reals()?;
+        self.shaft = Shaft {
+            speed,
+            inertia,
+            torque,
+        };
+        (self.cranking, self.switch.press) = (cranking, press);
+        self.state = self.model.restore(from.bytes()?)?;
+        self.power = self.drive.restore(from.bytes()?)?;
+        Ok(from.end()?)
     }
 
     /// Whether the engine runs by itself: its starter is off and it turns near its idle speed.
@@ -513,6 +564,7 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
+    use super::super::links::Times;
     use super::*;
 
     const H: f64 = 1.0 / 300.0;
@@ -524,6 +576,8 @@ mod tests {
         engine: Engine,
         started: Option<f64>,
         fastest: f64,
+        /// Changes of the switch, of the starter's circuit and of the flyweights' contacts.
+        times: [Times; 3],
     }
 
     impl Run {
@@ -542,6 +596,12 @@ mod tests {
             engine.unload(world).unwrap();
             add_wrench(world, lever, Vec3::ZERO, -torque).unwrap();
             self.fastest = self.fastest.max(self.engine.shaft.speed);
+            let e = &self.engine;
+            let now = [e.switch.thrown(), e.starting(), e.slow];
+            self.times
+                .iter_mut()
+                .zip(now)
+                .for_each(|(t, now)| t.look(now));
         }
     }
 
@@ -554,6 +614,7 @@ mod tests {
             engine,
             started: None,
             fastest: 0.0,
+            times: Default::default(),
         };
         for i in 0..(seconds / H) as usize {
             run.step(pull);
@@ -600,6 +661,9 @@ mod tests {
         let share = speed / run.engine.model.idle;
         assert!((0.8..1.3).contains(&share), "{speed}");
         assert!(run.engine.cranking == 0.0 && run.engine.switch.thrown());
+        let times = run.times.map(Times::both);
+        println!("switch, starter's circuit, flyweights: on and off {times:?} times");
+        assert_eq!(times, [[1, 0], [1, 1], [0, 1]]);
     }
 
     #[test]

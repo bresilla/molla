@@ -5,6 +5,9 @@ use super::engine::{self, Engine};
 use super::flag::{self, Solid};
 use super::links::{Load, Shaft, Shape, Toggle, block, press, spin};
 use crate::harness::prelude::*;
+#[cfg(test)]
+use crate::harness::touches::Touches;
+use molla_core::{Pack, Unpack};
 use molla_sim::joint_control::JointAxis;
 use molla_sim::runtime::ColliderHandle;
 use molla_solvers::coupling::{add_wrench, body_state};
@@ -216,6 +219,45 @@ impl Hoist {
         Ok(())
     }
 
+    /// Names of the parts for the record of what sets off what.
+    #[cfg(test)]
+    pub fn name(&self, seen: &mut Touches) {
+        for (body, name) in [
+            (self.shaft, "long shaft"),
+            (self.lever.lever, "clutch lever"),
+            (self.drum, "drum"),
+            (self.bar, "banner bar"),
+            (self.stop, "top switch arm"),
+        ] {
+            seen.name(body, name);
+        }
+    }
+
+    /// Notes the states after the step that ended at `time`.
+    #[cfg(test)]
+    pub fn note(&self, seen: &mut Touches, time: f64) {
+        let holds = self.grip > 0.0 && self.through.abs() < self.grip;
+        seen.state("clutch lever thrown", self.lever.thrown(), time);
+        seen.state("clutch holds", holds, time);
+    }
+
+    /// Everything the steps have changed apart from the bodies, between two steps.
+    pub fn save(&self) -> Vec<u8> {
+        let mut pack = Pack::new();
+        pack.flag(self.closed);
+        let press = self.lever.press;
+        pack.reals(&[self.wound, self.pull, self.through, self.grip, press]);
+        pack.finish()
+    }
+
+    pub fn restore(&mut self, saved: &[u8]) -> Result<()> {
+        let mut from = Unpack::new(saved);
+        self.closed = from.flag()?;
+        let press = &mut self.lever.press;
+        [self.wound, self.pull, self.through, self.grip, *press] = from.reals()?;
+        Ok(from.end()?)
+    }
+
     /// Height of the bar over the floor and its speed.
     pub fn bar(&self, world: &RigidWorld) -> Result<[f64; 2]> {
         let state = body_state(world, self.bar)?;
@@ -425,7 +467,10 @@ impl Hoist {
 #[cfg(test)]
 mod tests {
     use super::super::engine::Setup;
+    use super::super::flag::Banner;
+    use super::super::links::Times;
     use super::*;
+    use crate::harness::touches::Link;
 
     const H: f64 = 1.0 / 300.0;
     const PLACES: [Vec3; 2] = [Vec3::ZERO, Vec3::new(4.8, 0.0, 0.0)];
@@ -442,10 +487,17 @@ mod tests {
         speeds: [f64; 2],
         /// Largest torque that the clutch had to carry while it did not slip, and its grip then.
         held: [f64; 2],
+        /// Largest torque in the first second after the clutch closed, and its grip then.
+        start: [f64; 2],
         highest: f64,
         /// Time the switch at the top opened, and the engine stood still.
         cut: Option<f64>,
         still: Option<f64>,
+        /// Changes of the lever's contact, of the clutch between slipping and holding, and of the
+        /// ignition.
+        times: [Times; 3],
+        /// Force (N) and way (m) with which the cord moves the switch and the car the lever.
+        hands: [[f64; 2]; 2],
     }
 
     /// Runs both stages with an outside `push` on the lever and on the starter's switch.
@@ -460,13 +512,16 @@ mod tests {
             hoist,
             speeds: [0.0, f64::INFINITY],
             held: [0.0; 2],
+            start: [0.0; 2],
             highest: 0.0,
             cut: None,
             still: None,
+            times: Default::default(),
+            hands: [[6.0, 0.020], [push, CAR[1]]],
         };
         for i in 0..(seconds / H) as usize {
             let time = i as f64 * H;
-            run.step(time, push);
+            run.step(time);
             if show && i % 75 == 0 {
                 let [y, v] = run.hoist.bar(&run.world).unwrap();
                 println!(
@@ -485,13 +540,14 @@ mod tests {
     }
 
     impl Run {
-        fn step(&mut self, time: f64, push: f64) {
+        fn step(&mut self, time: f64) {
             let Self {
                 world,
                 engine,
                 hoist,
                 ..
             } = self;
+            let [cord, car] = self.hands;
             let mut outside = Vec::new();
             let mut lean =
                 |world: &RigidWorld, toggle: &Toggle, force: f64, way: f64, sign: f64| {
@@ -501,9 +557,9 @@ mod tests {
                         outside.push((toggle.lever, tip.cross(Vec3::X * (sign * force))));
                     }
                 };
-            lean(world, &engine.switch, 6.0, 0.020, -1.0);
+            lean(world, &engine.switch, cord[0], cord[1], -1.0);
             if time > WAIT {
-                lean(world, &hoist.lever, push, CAR[1], 1.0);
+                lean(world, &hoist.lever, car[0], car[1], 1.0);
             }
             for &(body, torque) in &outside {
                 add_wrench(world, body, Vec3::ZERO, torque).unwrap();
@@ -529,7 +585,19 @@ mod tests {
                     self.held = now;
                 }
             }
+            if hoist.grip > 0.0 && time < WAIT + 1.0 && hoist.through.abs() > self.start[0] {
+                self.start = [hoist.through.abs(), hoist.grip];
+            }
             self.highest = self.highest.max(hoist.risen(world));
+            let holds = hoist.grip > 0.0 && hoist.through.abs() < hoist.grip;
+            // The contacts of the switch at the top come together in the first steps.
+            if time > 0.1 {
+                let now = [hoist.lever.thrown(), holds, engine.ignition];
+                self.times
+                    .iter_mut()
+                    .zip(now)
+                    .for_each(|(t, now)| t.look(now));
+            }
             if time > WAIT && !engine.ignition {
                 self.cut = self.cut.or(Some(time));
                 if speed < 0.01 {
@@ -554,6 +622,9 @@ mod tests {
             run.highest,
             run.hoist.risen(&run.world)
         );
+        let times = run.times.map(Times::both);
+        println!("lever, clutch, ignition: on and off {times:?} times");
+        assert_eq!(times, [[1, 0], [1, 0], [0, 1]]);
         assert!(run.highest < HIGH - LOW - 0.02, "{}", run.highest);
         assert!(run.speeds[1] > 0.7 * run.speeds[0], "{:?}", run.speeds);
         let risen = run.hoist.risen(&run.world);
@@ -564,19 +635,31 @@ mod tests {
         assert!(LOW + risen > flag::SIZE[1] + 0.1, "{risen}");
     }
 
-    /// The small car brings 2 J: it throws the lever, and the stop behind it holds.
+    /// Speed of the small car just before the lever, measured in its own stage (m/s).
+    const ARRIVES: f64 = 2.51;
+
+    /// The small car brings 1.6 J: it throws the lever, and the stop behind it holds.
     #[test]
     fn a_fast_car_throws_the_lever_and_no_farther() {
+        for share in [1.0, 0.9, 1.1] {
+            for side in [0.0, -0.003, 0.003] {
+                hit(ARRIVES * share, side);
+            }
+        }
+    }
+
+    /// The car hits the lever at `speed`, `side` off its middle.
+    fn hit(speed: f64, side: f64) {
         let mut world = RigidWorld::new().unwrap();
         world.solver.substeps = 4;
         let mut toggle = Toggle::add(&mut world, LEVER).unwrap();
-        let tip = LEVER.hinge + Vec3::new(-0.12, -LEVER.arm, 0.0);
+        let tip = LEVER.hinge + Vec3::new(-0.12, -LEVER.arm, side);
         let half = Vec3::new(0.04, 0.02, 0.03);
         let pose = Transform::from_translation(tip);
         let car = rigid::body(&mut world, pose, 0.5, rigid::box_inertia(0.5, half)).unwrap();
         rigid::joint(&mut world, None, car, JointType::Prismatic, tip, Vec3::X).unwrap();
         block(&mut world, car, Vec3::ZERO, half).unwrap();
-        let twist = SpatialVector::new(Vec3::X * 2.83, Vec3::ZERO);
+        let twist = SpatialVector::new(Vec3::X * speed, Vec3::ZERO);
         world.scene.set_body_velocity(car, twist).unwrap();
         let mut farthest = f64::NEG_INFINITY;
         let lever = toggle.lever;
@@ -591,7 +674,7 @@ mod tests {
             farthest = farthest.max(last);
         }
         println!(
-            "farthest {farthest:.3} rad, at the end {last:.3}, press {:.2} N",
+            "{speed:.2} m/s, {side:.3} m aside: farthest {farthest:.3} rad, at the end {last:.3}, press {:.2} N",
             toggle.press
         );
         assert!(farthest < LEVER.turns[1] + 0.1, "{farthest}");
@@ -610,8 +693,13 @@ mod tests {
         let whole = run(CAR[0], 6.5, false);
         let [through, grip] = whole.held;
         println!(
-            "clutch carries {through:.3} of {grip:.3} N m: reserve {:.2}",
+            "clutch carries {through:.3} of {grip:.3} N m while it lifts: reserve {:.2}",
             grip / through
+        );
+        let [most, held] = whole.start;
+        println!(
+            "clutch carries {most:.3} of {held:.3} N m at the start: {:.2} before it slips once",
+            held / most
         );
         let throws = |push| run(push, WAIT + 0.6, false).hoist.lever.thrown();
         let mut range = [0.0, CAR[0]];
@@ -626,5 +714,156 @@ mod tests {
             CAR[0] / range[1]
         );
         assert!(grip / through >= 1.5 && CAR[0] / range[1] >= 1.5);
+    }
+
+    /// What differs from the plan in engine, hoist, ignition and clutch when cord and car move
+    /// the levers with these forces and ways. The hands are torques, so they show as no touches.
+    /// The fuel lasts until `dry` (s).
+    fn record(hands: [[f64; 2]; 2], dry: f64) -> [Vec<String>; 4] {
+        let engine = [
+            Link::turns("starter switch closed", true),
+            Link::turns("starter circuit", true),
+            Link::after("starter circuit", "crank"),
+            Link::after("crank", "long shaft"),
+            Link::turns("flyweights open", true),
+            Link::turns("starter circuit", false),
+            // The hoist has cut the ignition and the engine runs down.
+            Link::turns("flyweights open", false),
+        ];
+        let hoist = [
+            Link::turns("clutch lever thrown", true),
+            Link::after("clutch lever", "drum"),
+            Link::after("drum", "banner bar"),
+            Link::hits("banner bar", "top switch arm"),
+        ];
+        // The flyweights may only fall back once the ignition is off.
+        let ignition = [
+            Link::turns("ignition", true),
+            Link::turns("flyweights open", true),
+            Link::turns("ignition", false),
+            Link::turns("flyweights open", false),
+        ];
+        // Clutch and rope start in the same few steps, so neither list waits for the other.
+        let clutch = [
+            Link::turns("clutch lever thrown", true),
+            Link::turns("clutch holds", true),
+        ];
+        let mut run = run(0.0, 0.0, false);
+        run.hands = hands;
+        let mut seen = Touches::default();
+        run.engine.name(&mut seen);
+        run.hoist.name(&mut seen);
+        for i in 0..(8.0 / H) as usize {
+            run.engine.setup.fuel = (i as f64 * H) < dry;
+            run.step(i as f64 * H);
+            let time = (i + 1) as f64 * H;
+            seen.watch(&run.world, time).unwrap();
+            run.engine.note(&mut seen, time);
+            run.hoist.note(&mut seen, time);
+        }
+        println!("cord and car {hands:.3?}\n{}", seen.story());
+        println!("ties: {:?} {:?}", seen.ties(&engine), seen.ties(&hoist));
+        let faults = [&engine[..], &hoist, &ignition, &clutch].map(|list| seen.faults(list));
+        println!("faults: {faults:#?}");
+        faults
+    }
+
+    #[test]
+    fn the_parts_set_each_other_off_as_planned() {
+        const NEVER: f64 = f64::INFINITY;
+        let whole = record([[6.0, 0.020], CAR], NEVER);
+        let idle = record([[6.0, 0.020], [0.0, CAR[1]]], NEVER);
+        // The engine runs dry before the hoist cuts the ignition.
+        let dry = record([[6.0, 0.020], CAR], 5.0);
+        assert!(whole.iter().all(Vec::is_empty), "{whole:#?}");
+        assert!(!idle[1].is_empty() && !idle[2].is_empty(), "{idle:#?}");
+        assert!(!dry[2].is_empty(), "{dry:#?}");
+    }
+
+    /// The net moves the tip of the switch by 52 mm at 3 N, the car that of the lever by 58 mm at 6 N.
+    #[test]
+    fn a_trigger_a_little_off_still_works() {
+        let faults = [1.0, 0.9, 1.1].map(|share| {
+            let hands = [[3.0, 0.052], [6.0, 0.058]].map(|hand| hand.map(|x| x * share));
+            record(hands, f64::INFINITY)
+        });
+        let none = faults.iter().flatten().all(Vec::is_empty);
+        assert!(none, "at 1.0, 0.9 and 1.1: {faults:#?}");
+    }
+
+    /// Saved while the starter turns, while the engine runs, as the clutch closes and with the
+    /// banner half up, both stages and the cloth go on in a new world as if never stopped.
+    #[test]
+    fn restored_stages_go_on_bit_for_bit() {
+        struct All(Run, Banner);
+        impl All {
+            fn new() -> Self {
+                let run = run(CAR[0], 0.0, false);
+                let banner = Banner::new(Hoist::bar_start(PLACES[1]), &run.hoist.solids());
+                Self(run, banner.unwrap())
+            }
+
+            fn step(&mut self, i: usize) {
+                self.0.step(i as f64 * H);
+                let [height, speed] = self.0.hoist.bar(&self.0.world).unwrap();
+                self.1.step(PLACES[1].y + height, speed, H).unwrap();
+            }
+
+            fn save(&self) -> [Vec<u8>; 4] {
+                let run = &self.0;
+                let (world, banner) = (run.world.save(), self.1.save());
+                [
+                    world.unwrap(),
+                    run.engine.save(),
+                    run.hoist.save(),
+                    banner.unwrap(),
+                ]
+            }
+        }
+        let moments: [fn(&Run, f64) -> bool; 4] = [
+            |run, _| run.engine.cranking > 0.1,
+            |run, time| run.engine.set_off() && time > 2.0,
+            |run, _| run.hoist.grip > 0.0,
+            |run, _| run.hoist.risen(&run.world) > 0.9,
+        ];
+        const LATER: usize = 300;
+        let mut whole = All::new();
+        let (mut saved, mut later) = (Vec::new(), Vec::new());
+        let mut i = 0;
+        while later.len() < moments.len() {
+            whole.step(i);
+            i += 1;
+            let next = moments.get(saved.len());
+            if next.is_some_and(|reached| reached(&whole.0, i as f64 * H)) {
+                println!("saved at {:.3} s", i as f64 * H);
+                saved.push((i, whole.save()));
+            }
+            if saved
+                .get(later.len())
+                .is_some_and(|(at, _)| i == at + LATER)
+            {
+                later.push(whole.save());
+            }
+            assert!(i < 3000, "only {} moments came", saved.len());
+        }
+        for ((at, state), later) in saved.iter().zip(&later) {
+            let mut other = All::new();
+            let All(run, banner) = &mut other;
+            run.world.restore(&state[0]).unwrap();
+            run.engine.restore(&state[1]).unwrap();
+            run.hoist.restore(&state[2]).unwrap();
+            banner.restore(&state[3]).unwrap();
+            assert!(other.save() == *state, "changed by saving, step {at}");
+            for i in *at..at + LATER {
+                other.step(i);
+            }
+            let now = other.save();
+            for (k, part) in ["bodies", "engine", "hoist", "banner"].iter().enumerate() {
+                assert!(
+                    now[k] == later[k],
+                    "{part} went another way after step {at}"
+                );
+            }
+        }
     }
 }

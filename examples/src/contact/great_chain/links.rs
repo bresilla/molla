@@ -211,6 +211,29 @@ impl Shaft {
     }
 }
 
+/// How often something has come on and gone off again since the first look at it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Times {
+    before: Option<bool>,
+    pub on: usize,
+    pub off: usize,
+}
+
+#[cfg(test)]
+impl Times {
+    pub fn look(&mut self, now: bool) {
+        if let Some(before) = self.before.replace(now) {
+            self.on += usize::from(now && !before);
+            self.off += usize::from(before && !now);
+        }
+    }
+
+    pub fn both(self) -> [usize; 2] {
+        [self.on, self.off]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,6 +242,15 @@ mod tests {
 
     /// Without its spring a lever that stands or hangs 0.5 rad from the vertical swings as a rod of
     /// its two bars does.
+    #[test]
+    fn every_change_is_counted_but_not_the_first_look() {
+        let mut times = Times::default();
+        for now in [true, true, false, true, false, false] {
+            times.look(now);
+        }
+        assert_eq!(times.both(), [1, 2]);
+    }
+
     #[test]
     fn a_lever_without_its_spring_falls_like_its_bars() {
         for way in [Vec3::Y, Vec3::NEG_Y] {

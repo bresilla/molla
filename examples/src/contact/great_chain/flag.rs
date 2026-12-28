@@ -5,6 +5,7 @@
 use crate::harness::emblem::{self, Emblem};
 use crate::harness::prelude::*;
 use molla_core::{BodyId, WorldId};
+use molla_core::{Pack, Unpack};
 use molla_sim::{ClothGrid, ClothMaterial, Contacts, Control, Model, ModelBuilder, State};
 use molla_sim::{SoftSurface, soft_crossings};
 use molla_solvers::vbd_air::Air;
@@ -222,6 +223,25 @@ impl Banner {
             self.state.particle_qd.host_mut()?.fill(Vec3::ZERO);
         }
         Ok(())
+    }
+
+    /// The cloth and all that the steps have changed, between two steps.
+    pub fn save(&self) -> Result<Vec<u8>> {
+        let mut pack = Pack::new();
+        pack.bytes(&self.solver.save(&self.model, &self.state)?);
+        pack.whole(self.crossed as u64);
+        pack.whole(self.nearest as u64);
+        pack.reals(&[self.clearance, self.still, self.rest]);
+        Ok(pack.finish())
+    }
+
+    pub fn restore(&mut self, saved: &[u8]) -> Result<()> {
+        let mut from = Unpack::new(saved);
+        self.state = self.solver.restore(&self.model, from.bytes()?)?;
+        self.crossed = from.whole()? as usize;
+        self.nearest = from.whole()? as usize;
+        [self.clearance, self.still, self.rest] = from.reals()?;
+        Ok(from.end()?)
     }
 
     /// The cloth lies or hangs still and is not stepped.
