@@ -1,7 +1,7 @@
 //! The diesel tractor on a bed of soil with a tool behind it: wheels and tool are pushed only by
 //! what the grains give back to them.
 
-use super::strip::{COLUMNS, Strip};
+use super::strip::{Strip, TILE, spacing};
 use super::tractor_plough::{Look, gas, spec, train};
 use crate::harness::car::{self, G, Machine};
 use crate::harness::prelude::*;
@@ -38,7 +38,11 @@ pub struct Setup {
 pub const SURFACE: f64 = 0.5;
 const LENGTH: f64 = 30.0;
 pub const HALF: f64 = 1.92;
-const CELL: f64 = 0.03;
+/// Side of a grid cell of the soil, m; `CELL` sets another one.
+fn cell() -> f64 {
+    let set = std::env::var("CELL").ok();
+    set.and_then(|v| v.parse().ok()).unwrap_or(0.015)
+}
 /// Slip at which a drive is given up.
 const SLIPPING: f64 = 0.30;
 /// Longest time between two exchanges of load and motion with the grains, s.
@@ -65,10 +69,9 @@ const STRIPS: usize = (2.0 * MEASURED / STRIP) as usize;
 
 /// Length of the strip in whole tiles, m; `FIELD_LENGTH` sets another one.
 pub fn length() -> f64 {
-    let tile = COLUMNS as f64 * 0.5 * CELL;
     let set = std::env::var("FIELD_LENGTH").ok();
     let asked = set.and_then(|v| v.parse().ok()).unwrap_or(LENGTH);
-    (asked / tile).round() * tile
+    (asked / TILE).round() * TILE
 }
 
 pub fn soil(slip: f64) -> GranularMaterial {
@@ -78,7 +81,7 @@ pub fn soil(slip: f64) -> GranularMaterial {
         youngs: 15e6,
         cohesion,
         tensile_strength: 0.3 * cohesion,
-        tear_strain: Some((slip / CELL) as f32),
+        tear_strain: Some((slip / cell()) as f32),
         tear_pressure: Some(0.5 * 96.8e3),
         yield_surface: YieldSurface::MohrCoulomb,
         ..GranularMaterial::dry_sand()
@@ -194,7 +197,7 @@ fn tyre(radius: f64, half: f64) -> SdfGrid {
         })
         .collect();
     let reach = [radius + 0.08, radius + 0.08, half + 0.08].map(|x| x as f32);
-    SdfGrid::from_fn(reach.map(|x| -x), reach, 0.5 * CELL as f32, |p| {
+    SdfGrid::from_fn(reach.map(|x| -x), reach, 0.5 * cell() as f32, |p| {
         let p = Vec3::from_array(p.to_array().map(f64::from));
         let (out, side) = (p.x.hypot(p.y) - 0.94 * radius, p.z.abs() - 0.94 * half);
         let core = out.max(0.0).hypot(side.max(0.0)) + out.max(side).min(0.0);
@@ -224,7 +227,7 @@ impl Field {
         }
         let mut soil = Strip::new(
             soil(setup.slip),
-            CELL,
+            cell(),
             size,
             setup.topsoil,
             setup.watched.clone(),
@@ -560,11 +563,16 @@ impl Field {
         let tool = tool.transform_point(self.tool.foot).x;
         let (mut tiles, mut back, mut front) = ([0; 3], 0.0f64, 0.0f64);
         let mut beyond = [0; 5];
+        let mut rows = std::collections::BTreeMap::new();
         for key in ground.living().awake() {
             let across = ((f64::from(key.z) + 0.5) * side).abs();
             tiles[usize::from(across > 0.6) + usize::from(across > 1.1)] += 1;
             let x = f64::from(key.x) * side;
             back = back.max(tool - x);
+            if tool > x {
+                let row: &mut (f64, usize) = rows.entry(key.z).or_default();
+                *row = (row.0.max(tool - x), row.1 + 1);
+            }
             for (n, m) in beyond.iter_mut().zip([2.0, 4.0, 6.0, 8.0, 10.0]) {
                 *n += usize::from(tool - x > m);
             }
@@ -581,6 +589,15 @@ impl Field {
             self.soil.fastest[1] * look() as f64 * exchange(),
             loads.collect::<Vec<_>>().join(" "),
             ground.living().counts()
+        );
+        let speed = self.speed().max(0.1);
+        let rows = rows.iter().map(|(z, (far, n))| {
+            let z = f64::from(*z) * side;
+            format!("{z:+.2}: {far:.1} m {:.1} s {n}", far / speed)
+        });
+        println!(
+            "ROWS awake behind the tool, from z: farthest, how long ago, tiles; {speed:.2} m/s: {}",
+            rows.collect::<Vec<_>>().join(" | ")
         );
         println!("AWAKE more than 2, 4, 6, 8, 10 m behind the tool: {beyond:?} tiles");
         let way = self.axle() - START;
@@ -726,7 +743,7 @@ impl Field {
                 }
             }
         }
-        let usual = (x[1] - x[0]) * STRIP * STRIP / (0.5 * CELL).powi(3);
+        let usual = (x[1] - x[0]) * STRIP * STRIP / spacing().powi(3);
         for (k, height) in heights.iter().enumerate() {
             let z = (k as f64 + 0.5) * STRIP - MEASURED;
             if !(-0.8..1.2).contains(&z) {
@@ -809,7 +826,7 @@ impl Field {
         let mut tops = std::collections::HashMap::new();
         for p in places().filter(inside) {
             let top = tops
-                .entry([p.x, p.z].map(|v| (v / CELL).floor() as i32))
+                .entry([p.x, p.z].map(|v| (v / 0.03).floor() as i32))
                 .or_insert(f64::MIN);
             *top = top.max(p.y);
         }
@@ -820,7 +837,7 @@ impl Field {
         };
         let lying = places().filter(|p| inside(p) && p.y < top).count() as f64;
         let room = 1.4 * (top - self.level + deep);
-        Ok([lying * (0.5 * CELL).powi(3) / room, top - self.level])
+        Ok([lying * spacing().powi(3) / room, top - self.level])
     }
 
     /// What the tool did to the followed stretch.

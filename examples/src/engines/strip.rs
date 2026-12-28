@@ -14,13 +14,27 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::OnceLock;
 
-/// Grains along one side of a tile and from the surface down.
-pub const COLUMNS: u32 = 16;
-const DEEP: u32 = 33;
+/// Side of a tile, m.
+pub const TILE: f64 = 0.24;
+
+/// Grains along one side of a tile; `SIDE` sets another number.
+pub fn columns() -> u32 {
+    static COLUMNS: OnceLock<u32> = OnceLock::new();
+    *COLUMNS.get_or_init(|| {
+        let set = std::env::var("SIDE").ok();
+        set.and_then(|v| v.parse().ok()).unwrap_or(24)
+    })
+}
+
+/// Distance between the grains, m.
+pub fn spacing() -> f64 {
+    TILE / f64::from(columns())
+}
+
 /// Small grains drawn for each one, and how far from the eye that is done, m.
 const GRADES: [(u32, f64); 3] = [(8, 9.0), (2, 22.0), (1, f64::INFINITY)];
 /// Room for grains around the strip: soil wakes there too, m.
-const BESIDE: f64 = 4.0;
+const BESIDE: f64 = 4.08;
 
 /// A strip of soil along x, as long and as wide to each side as given.
 pub struct Strip {
@@ -76,6 +90,7 @@ impl Strip {
             [long + BESIDE, top + 1.4, half + BESIDE].map(|v| v as f32),
         );
         cfg.cell_size = cell as f32;
+        cfg = cfg.with_grain_spacing(spacing() as f32);
         cfg.floor_friction = 0.6;
         let room = std::env::var("GRAINS")
             .ok()
@@ -89,9 +104,9 @@ impl Strip {
         let given = GivenGround {
             surface: GivenSurface::Flat(top),
             layers: vec![layer(pale, 0), layer(top - pale, 1)],
-            spacing: 0.5 * cell as f32,
-            columns: COLUMNS,
-            grains: DEEP,
+            spacing: spacing() as f32,
+            columns: columns(),
+            grains: (top / spacing()).round() as u32,
             seed: 3,
         };
         let material = GranularMaterial {
