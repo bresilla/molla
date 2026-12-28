@@ -18,7 +18,7 @@ const BUMPS: f64 = 0.06;
 const CELL: f64 = 0.10;
 const ROCK: Color32 = Color32::from_rgb(134, 142, 154);
 const LOOSE_ROCKS: usize = 7;
-const LOOSE: Color32 = Color32::from_rgb(178, 186, 196);
+const LOOSE: Color32 = Color32::from_rgb(240, 184, 64);
 const BED_PAINT: [Color32; 2] = [Color32::from_rgb(196, 202, 210), Color32::WHITE];
 const STEP_PAINT: [Color32; 2] = [
     Color32::from_rgb(120, 180, 250),
@@ -28,13 +28,13 @@ const LOG_RADIUS: f64 = 0.09;
 /// Slant of the logs across the way.
 const SLANT: f64 = 0.36;
 /// See-saw: half thickness, half width, mass and its tilt at rest.
-const BOARD: [f64; 2] = [0.02, 0.62];
-const BOARD_MASS: f64 = 30.0;
-const TILT: f64 = 9.0 * TAU / 360.0;
+pub const BOARD: [f64; 2] = [0.02, 0.62];
+pub const BOARD_MASS: f64 = 30.0;
+pub const TILT: f64 = 9.0 * TAU / 360.0;
 /// Turning resistance of its hinge (N m s/rad).
-const HINGE_DAMPING: f64 = 60.0;
+pub const HINGE_DAMPING: f64 = 60.0;
 /// Its centre of mass lies this far on the near side of the hinge, so the near end rests below.
-const BOARD_BIAS: f64 = 0.03;
+pub const BOARD_BIAS: f64 = 0.03;
 
 struct Rock {
     vertices: Vec<Vec3>,
@@ -242,7 +242,7 @@ impl Course {
     fn log(&self, k: usize) -> Transform {
         let slant = if k % 2 == 0 { SLANT } else { -SLANT };
         // The logs lie in the ground to differing depths, so none is like the last.
-        let sunk = [0.025, 0.005, 0.035, 0.01, 0.02][k];
+        let sunk = [0.0283, 0.0093, 0.0378, 0.014, 0.0235][k];
         let turn = Quat::from_rotation_y(slant) * Quat::from_rotation_z(FRAC_PI_2);
         Transform::new(self.along(LOGS[k], DECK - sunk, 0.0), turn)
     }
@@ -315,11 +315,6 @@ impl Course {
         let axis = molla_sim::joint_control::JointAxis::AngX;
         world.scene.set_joint_brake(hinge, axis, HINGE_DAMPING)?;
         Ok(())
-    }
-
-    /// How far the rover's centre of mass must be past the hinge to tip the board (m).
-    pub fn tipping_point(&self, rover_mass: f64) -> f64 {
-        BOARD_BIAS * BOARD_MASS / rover_mass
     }
 
     /// Loose rocks.

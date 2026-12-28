@@ -3,10 +3,12 @@
 
 use super::Drive;
 use crate::harness::prelude::*;
+use crate::render::video_capture::FPS;
 use molla_core::{Pack, SavedState, Unpack};
 use std::path::PathBuf;
 
-/// Folder named by `ROVER_STATES`, and the picture the drive is at.
+/// Folder named by `ROVER_STATES`, and the picture the drive is at. With `ROVER_FROM` the scene
+/// begins that many seconds into the drive.
 #[derive(Default)]
 pub struct States {
     folder: Option<PathBuf>,
@@ -19,7 +21,9 @@ impl States {
         if let Some(folder) = &folder {
             std::fs::create_dir_all(folder)?;
         }
-        Ok(Self { folder, frame: 0 })
+        let from = std::env::var("ROVER_FROM").map_or(Ok(0.0), |v| v.parse::<f64>())?;
+        let frame = (from * f64::from(FPS)).round() as usize;
+        Ok(Self { folder, frame })
     }
 
     /// File of the next picture.
@@ -31,8 +35,17 @@ impl States {
 }
 
 impl Drive {
-    /// Every number that a step changes, apart from the world. The see-saw's
-    /// is NaN until then.
+    /// Takes the picture at which the scene begins, if that is not the start of the drive.
+    pub fn skip(&mut self) -> Result<()> {
+        if self.states.frame == 0 {
+            return Ok(());
+        }
+        self.states.frame -= 1;
+        let file = self.states.next().ok_or("ROVER_FROM needs ROVER_STATES")?;
+        self.take(&std::fs::read(file)?)
+    }
+
+    /// Every number that a step changes, apart from the world.
     fn numbers(&mut self) -> Vec<&mut f64> {
         let mut out = self.rover.numbers();
         let pilot = &mut self.pilot;
@@ -41,6 +54,7 @@ impl Drive {
         out.extend([&mut self.gap, &mut self.tipped, &mut self.share]);
         out.extend(&mut self.edge);
         out.extend([&mut self.ledger.contact, &mut self.ledger.hinge]);
+        out.push(&mut self.ledger.widest);
         out.extend(&mut self.ledger.slip);
         for tally in &mut self.tallies {
             out.extend([&mut tally.time, &mut tally.way, &mut tally.lean]);
@@ -48,6 +62,7 @@ impl Drive {
             out.extend(tally.travel.iter_mut().flatten());
             out.extend(&mut tally.stopped);
         }
+        out.extend([&mut self.ledger.unsplit, &mut self.lifted]);
         out
     }
 
@@ -69,8 +84,7 @@ impl Drive {
             [*value] = numbers.reals()?;
         }
         numbers.end()?;
-        self.world.restore(state.part("world")?)?;
-        self.rover.resume(&mut self.world)
+        Ok(self.world.restore(state.part("world")?)?)
     }
 
     /// The next picture: from its file, or by `count` steps of `h`, which are then kept.
@@ -82,6 +96,7 @@ impl Drive {
         for _ in 0..count {
             self.advance(h)?;
         }
+        self.ledger.watch(&self.world, &self.moving, &self.rover)?;
         if let Some(file) = file {
             let half = file.with_extension("half");
             std::fs::write(&half, self.to_bytes()?)?;

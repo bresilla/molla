@@ -54,6 +54,11 @@ fn onward(speed: f64) -> [f64; 3] {
 
 impl Way {
     pub fn new() -> Self {
+        Self::with_plank(STAIR_SPEED)
+    }
+
+    /// The drive with its own speed (m/s) over the see-saw.
+    pub fn with_plank(plank: f64) -> Self {
         let mut plan = Plan::new([0.0; 2], 0.0);
         let start = toward(SPEED, 0.0);
         plan.stand(0.8, start);
@@ -82,12 +87,12 @@ impl Way {
             line,
             corner,
         };
-        way.leg();
+        way.leg(plank);
         way
     }
 
     /// The second leg along -Z, over logs, steps and plank.
-    fn leg(&mut self) {
+    fn leg(&mut self, plank: f64) {
         let Self {
             plan,
             parts,
@@ -101,7 +106,7 @@ impl Way {
             (Part::Logs, STEPS_DOWN - near - 0.1, SPEED),
             (Part::Down, STEPS_UP - near - 0.15, STAIR_SPEED),
             (Part::Up, top + LAYOUT.reach + 0.1, STAIR_SPEED),
-            (Part::Plank, FINISH - 0.25, STAIR_SPEED),
+            (Part::Plank, FINISH - 0.625 * plank, plank),
         ] {
             parts.push((plan.seconds(), part));
             plan.go(0.8, Some(onward(1.0)), |u, _| {
@@ -112,7 +117,7 @@ impl Way {
             before = speed;
         }
         plan.go(1.25, Some(onward(1.0)), |u, _| {
-            onward(STAIR_SPEED * (1.0 - ease(u)))
+            onward(plank * (1.0 - ease(u)))
         });
         plan.stand(1.2, onward(1.0));
     }

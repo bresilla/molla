@@ -9,7 +9,9 @@ use molla_math::Mat3;
 use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_sim::runtime::{BodyDesc, ColliderDesc};
 use molla_sim::{BodyParams, JointTargetMode, MassProperties};
-use molla_solvers::suspension::{self, Arm, Coil, DoubleWishbone, Steer, WheelBody, WheelRates};
+use molla_solvers::suspension::{
+    self, Arm, Coil, Creep, DoubleWishbone, Steer, WheelBody, WheelRates,
+};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 /// Corners in order: front left, front right, rear left, rear right.
@@ -20,6 +22,8 @@ pub const RIDE: f64 = 0.30;
 /// Travel of a wheel down and up from rest before its stops touch (m).
 pub const TRAVEL: [f64; 2] = [0.06, 0.08];
 const BODY_MASS: f64 = 44.0;
+/// Mass of the whole rover (kg).
+pub const MASS: f64 = BODY_MASS + 4.0 * (UPRIGHT_MASS + WHEEL_MASS + 2.0 * ARM_MASS);
 /// Centre of mass of the body ahead of its middle, by the battery in the front half (m).
 const FORWARD: f64 = 0.10;
 /// Force per travel at the wheel (N/m), and the share of critical damping.
@@ -29,7 +33,7 @@ const UPRIGHT_MASS: f64 = 1.0;
 const ARM_MASS: f64 = 0.25;
 const WHEEL_MASS: f64 = 4.0;
 /// Belly of the frame, which can touch rocks.
-const BELLY: Vec3 = Vec3::new(0.50, 0.08, 0.15);
+pub const BELLY: Vec3 = Vec3::new(0.50, 0.08, 0.15);
 /// Frame: half width, height of the lower and upper rails, and depth of both ends, which carry the
 /// arms (m from the body centre).
 const WAIST: f64 = 0.155;
@@ -38,6 +42,11 @@ const DEEP: f64 = -0.16;
 /// Height of the upper pivots, and the distance between the bushings of an arm.
 const UPPER: f64 = -0.005;
 const SPAN: f64 = 0.14;
+
+/// Side force of a rolling tread per slope of its drift and per load (1/rad), as measured on bicycle
+/// tyres; taken over for this wheel. Way over which the drift follows the force (m), assumed.
+const CORNERING: f64 = 12.0;
+const RELAXATION: f64 = 0.10;
 
 const STEER_TORQUE: f64 = 40.0;
 const STEER_STIFFNESS: f64 = 900.0;
@@ -137,6 +146,8 @@ enum Hanger {
 struct Corner {
     hanger: Hanger,
     castor: Castor,
+    /// Sideways drift of a sprung wheel's tread.
+    creep: Creep,
     /// Steering angle asked for (rad), and the part of the torque that adds up over time.
     angle: f64,
     held: f64,
@@ -149,7 +160,8 @@ pub struct Reading {
     pub travel: f64,
     pub steer: f64,
     pub spin: f64,
-    pub steer_power: f64,
+    pub steer_rate: f64,
+    pub steer_torque: f64,
     pub drive_torque: f64,
     /// Energy stored in spring and stops, and lost in damper and stops so far (J).
     pub stored: f64,
@@ -251,7 +263,8 @@ impl Hanger {
             travel: c.travel,
             steer: c.steer,
             spin: c.spin,
-            steer_power: c.steer_torque * c.steer_rate,
+            steer_rate: c.steer_rate,
+            steer_torque: c.steer_torque,
             drive_torque: 0.0,
             stored: c.spring_energy + c.stop_energy,
             lost: c.damper_loss + c.stop_loss,
@@ -309,6 +322,8 @@ impl Rover {
             half_extents: BELLY,
         };
         rigid::collider(world, body, belly, 0.3, 0.0)?;
+        let load = 0.25 * MASS * 9.81;
+        let creep = Creep::new(CORNERING * load, RELAXATION)?;
         let mut corners = Vec::new();
         for (front, right) in CORNERS {
             let castor = LAYOUT.castor(front, right);
@@ -323,16 +338,19 @@ impl Rover {
             corners.push(Corner {
                 hanger,
                 castor,
+                creep,
                 angle: 0.0,
                 held: 0.0,
             });
         }
-        Ok(Self {
+        let mut rover = Self {
             body,
             corners,
             readings: [Reading::default(); 4],
             work: [0.0; 2],
-        })
+        };
+        rover.read(world, 0.0)?;
+        Ok(rover)
     }
 
     pub fn bodies(&self) -> Vec<BodyHandle> {
@@ -359,37 +377,40 @@ impl Rover {
         Ok((mass, sum / mass))
     }
 
-    /// Steers every wheel for the motion `steer` and drives it so that the body moves as `go`,
-    /// both in the frame of the body, over the next `h` seconds.
     /// Every number that a step changes, apart from the world.
     pub fn numbers(&mut self) -> Vec<&mut f64> {
         let mut out: Vec<&mut f64> = self.work.iter_mut().collect();
         for corner in &mut self.corners {
             out.extend([&mut corner.angle, &mut corner.held]);
+            out.push(&mut corner.creep.slope);
         }
         for r in &mut self.readings {
-            out.extend([&mut r.travel, &mut r.steer, &mut r.spin, &mut r.steer_power]);
+            out.extend([&mut r.travel, &mut r.steer, &mut r.spin]);
+            out.extend([&mut r.steer_rate, &mut r.steer_torque]);
             out.extend([&mut r.drive_torque, &mut r.stored, &mut r.lost, &mut r.gap]);
         }
         out
     }
 
-    /// Gives the motors of a restored world the commands of its last step again.
-    pub fn resume(&self, world: &mut RigidWorld) -> Result<()> {
-        for (corner, last) in self.corners.iter().zip(&self.readings) {
-            corner
-                .hanger
-                .command(world, corner.angle, last.drive_torque)?;
+    /// Reads every corner after a step of `h` and adds the work of its motors.
+    pub fn read(&mut self, world: &RigidWorld, h: f64) -> Result<()> {
+        for (corner, last) in self.corners.iter().zip(&mut self.readings) {
+            let now = corner.hanger.reading(world, self.body)?;
+            self.work[0] += last.drive_torque * 0.5 * (now.spin + last.spin) * h;
+            self.work[1] += now.steer_torque * (now.steer - last.steer);
+            *last = Reading {
+                drive_torque: last.drive_torque,
+                ..now
+            };
         }
         Ok(())
     }
 
+    /// Steers every wheel for the motion `steer` and drives it so that the body moves as `go`,
+    /// both in the frame of the body, over the next `h` seconds. [`Self::read`] follows the step.
     pub fn drive(&mut self, world: &mut RigidWorld, steer: Twist, go: Twist, h: f64) -> Result<()> {
         for (corner, last) in self.corners.iter_mut().zip(&mut self.readings) {
-            let now = corner.hanger.reading(world, self.body)?;
-            self.work[0] += last.drive_torque * 0.5 * (now.spin + last.spin) * h;
-            self.work[1] += now.steer_power * h;
-
+            let now = *last;
             let wanted = corner.castor.angle(steer, corner.angle);
             let change = wrap(wanted.unwrap_or(corner.angle) - corner.angle);
             let change = change.clamp(-STEER_RATE * h, STEER_RATE * h);
@@ -401,10 +422,10 @@ impl Rover {
             let torque = DRIVE_GAINS[0] * error + corner.held;
             let torque = torque.clamp(-DRIVE_TORQUE, DRIVE_TORQUE);
             corner.hanger.command(world, corner.angle, torque)?;
-            *last = Reading {
-                drive_torque: torque,
-                ..now
-            };
+            last.drive_torque = torque;
+            if let Hanger::Sprung(c) = &corner.hanger {
+                corner.creep.apply(world, c, h)?;
+            }
         }
         Ok(())
     }

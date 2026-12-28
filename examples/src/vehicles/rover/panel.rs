@@ -86,12 +86,14 @@ impl Strip {
         sheet.curve(area, &map, lean, 4.0, palette::SKY);
         let pitch = self.samples.iter().map(|s| (s.time, s.pitch));
         sheet.curve(area, &map, pitch, 4.0, palette::VIOLET);
-        sheet.text(
-            66,
-            area.1 + area.3 + 8,
+        let notes = [
             "last 8 s, red: spring stops",
-            tone::INK,
-        );
+            "plus: spring pressed together",
+            "left/right as the rover drives",
+        ];
+        for (k, note) in notes.into_iter().enumerate() {
+            sheet.text(66, area.1 + area.3 + 6 + 24 * k, note, tone::INK);
+        }
         sheet.into_panel("Spring travel")
     }
 }

@@ -43,6 +43,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&suspension_course::SPEC),
     Entry::Scene(&rover_climb::SPEC),
     Entry::Scene(&rover_course::SPEC),
+    Entry::Scene(&rover_course::rocks::SPEC),
     Entry::Scene(&rover_tray::SPEC),
     Entry::Scene(&mecanum_rover::SPEC),
     Entry::Scene(&six_turns::SPEC),

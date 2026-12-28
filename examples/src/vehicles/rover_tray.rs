@@ -254,6 +254,9 @@ impl Scene for Trays {
                 load.drive(&mut self.world, h)?;
             }
             self.world.step(h)?;
+            for load in &mut self.loads {
+                load.rover.read(&self.world, h)?;
+            }
             self.time += h;
         }
         for load in &mut self.loads {

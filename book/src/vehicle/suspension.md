@@ -63,6 +63,18 @@ is the travel by which the spring misses its rest. Where that matters, take a na
 `rover_course` uses 12 N/rad per newton of wheel load and a relaxation length of 0.10 m. The first is
 from a bicycle tyre test, not measured for this wheel; the second is assumed.
 
+## A step by hand
+
+`rover_course` compares the pitch of the rover, as its rear wheels climb the last step, with a slow
+climb by hand: wheels at their limit of grip, springs at rest under the load they then carry. The hand
+value takes the height of the step that is left when the pitch is read, because the rear wheels have
+risen a few millimetres by then. This correction was found after a miss: with the whole step the drive
+of 28 December was 1.53 deg below the hand value, with a limit of 1.5 deg.
+
+About 1 deg stays. The dampers, which hold back springs that are still moving, account for 0.5 deg of
+it; they are not in the hand value, since their speed would have to come from the drive itself. The
+other 0.5 deg is not explained.
+
 ## Steps and stability
 
 A substep limits damping to `1 / (h w)`, where `w` is the speed a unit impulse

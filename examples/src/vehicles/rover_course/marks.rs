@@ -1,9 +1,10 @@
 //! What each part of the course is judged by.
 
-use super::way::Part;
+use super::course::{BOARD, BOARD_BIAS, BOARD_MASS, HINGE_DAMPING, TILT};
+use super::way::{PLANK, Part};
 use crate::harness::prelude::*;
 use crate::vehicles::rover::layout::LAYOUT;
-use crate::vehicles::rover::machine::TRAVEL;
+use crate::vehicles::rover::machine::{BELLY, TRAVEL};
 
 /// Sums over the time the rover spends on one part.
 #[derive(Clone, Copy, Debug)]
@@ -136,6 +137,31 @@ pub fn last_step(step: f64, ahead: f64, height: f64, weight: f64, rate: f64) -> 
     }
 }
 
+/// Turn of the see-saw from which it counts as tipping (rad).
+pub const TIPPED: f64 = 0.01;
+
+/// How far the centre of mass of the rover, `height` above its wheels' ground, is past the hinge when
+/// the see-saw has begun to tip (m), by hand: rover and board turn as one rigid body about the hinge
+/// while the rover drives on at `speed`, and the hinge brakes.
+pub fn tipping(mass: f64, height: f64, speed: f64) -> f64 {
+    let plate = |m: f64, half: [f64; 2]| m / 3.0 * (half[0].powi(2) + half[1].powi(2));
+    let board = plate(BOARD_MASS, [BOARD[0], 0.5 * (PLANK[1] - PLANK[0])]);
+    let body = plate(mass, [BELLY.x, BELLY.y]);
+    let above = height + BOARD[0];
+    let (speed, h) = (speed * TILT.cos(), 1e-4);
+    let start = BOARD_BIAS * BOARD_MASS / mass;
+    let (mut past, mut angle, mut rate) = (start, 0.0, 0.0);
+    while angle < TIPPED {
+        let inertia = board + body + mass * (past * past + above * above);
+        let torque = 9.81 * mass * (past + above * angle - start)
+            - (HINGE_DAMPING + 2.0 * mass * past * speed) * rate;
+        rate += torque / inertia * h;
+        angle += rate * h;
+        past += speed * h;
+    }
+    past + above * angle
+}
+
 pub fn speed_check(name: &str, tally: &Tally, wanted: f64) -> Check {
     let off = 100.0 * (tally.speed() / wanted - 1.0);
     Check::within(format!("{name}: mean speed off the plan"), off, 5.0, "%")
@@ -144,6 +170,15 @@ pub fn speed_check(name: &str, tally: &Tally, wanted: f64) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vehicles::rover::machine::MASS;
+
+    #[test]
+    fn a_rolling_rover_tips_the_board_later_than_a_standing_one() {
+        let past = [0.0, 0.25, 0.4, 0.6].map(|v: f64| tipping(MASS, 0.29, v.max(1e-3)));
+        println!("tips {past:.4?} m past the hinge");
+        assert!(past.windows(2).all(|p| p[0] < p[1]), "{past:?}");
+        assert!((0.09..0.11).contains(&past[2]), "{past:?}");
+    }
 
     #[test]
     fn climbing_by_hand() {
