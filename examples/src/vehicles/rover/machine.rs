@@ -374,6 +374,16 @@ impl Rover {
         out
     }
 
+    /// Gives the motors of a restored world the commands of its last step again.
+    pub fn resume(&self, world: &mut RigidWorld) -> Result<()> {
+        for (corner, last) in self.corners.iter().zip(&self.readings) {
+            corner
+                .hanger
+                .command(world, corner.angle, last.drive_torque)?;
+        }
+        Ok(())
+    }
+
     pub fn drive(&mut self, world: &mut RigidWorld, steer: Twist, go: Twist, h: f64) -> Result<()> {
         for (corner, last) in self.corners.iter_mut().zip(&mut self.readings) {
             let now = corner.hanger.reading(world, self.body)?;

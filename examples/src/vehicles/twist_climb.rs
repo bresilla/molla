@@ -332,6 +332,29 @@ fn by_hand(kind: Kind, light: f64) -> [f64; 2] {
 }
 
 impl Climb {
+    /// Sides and inner walls of the track under its surface, which stop the light.
+    fn walls(&self, canvas: &mut Canvas, shift: Vec3) {
+        let field = &self.field;
+        let low = Vec3::Y * 0.004;
+        let mut wall = |a: Vec3, b: Vec3| {
+            let [a, b] = [a, b].map(|p| p + shift - low);
+            let [c, d] = [a, b].map(|p| p.with_y(0.0));
+            canvas.sheet([a, b, d], palette::IVORY);
+            canvas.sheet([a, d, c], palette::IVORY);
+        };
+        let last = [field.nx as u32 - 1, field.nz as u32 - 1];
+        for i in 0..last[0] {
+            for j in [0, last[1] / 2, last[1]] {
+                wall(field.vertex(i, j), field.vertex(i + 1, j));
+            }
+        }
+        for j in 0..last[1] {
+            for i in (0..=last[0]).step_by(4) {
+                wall(field.vertex(i, j), field.vertex(i, j + 1));
+            }
+        }
+    }
+
     fn panel(&self) -> Panel {
         let mut sheet = Sheet::new(520, 960).with_letters(22.0);
         for (k, ((world, cart), (_, name, colour))) in self.carts.iter().zip(FLEET).enumerate() {
@@ -392,6 +415,11 @@ impl Scene for Climb {
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::ROBOT);
+        outdoor::tiled(canvas, |canvas| {
+            for k in 0..FLEET.len() {
+                self.walls(canvas, middle() + lane(k));
+            }
+        });
         canvas.ground(|canvas| {
             for k in 0..FLEET.len() {
                 let shift = middle() + lane(k);
@@ -411,8 +439,8 @@ impl Scene for Climb {
         canvas.hero(|canvas| {
             for (k, (world, cart)) in self.carts.iter().enumerate() {
                 cart.draw(world, canvas, lane(k));
-                let over = cart.pose(world).position + lane(k) + Vec3::Y * 0.34;
-                plate(canvas, over, VIEW, FLEET[k].1, 0.055);
+                let over = cart.pose(world).position + lane(k) + Vec3::Y * 0.27;
+                plate(canvas, over, VIEW, FLEET[k].1, 0.034);
             }
         });
         canvas.side = Some(0.28);

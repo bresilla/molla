@@ -70,7 +70,7 @@ impl Drive {
         }
         numbers.end()?;
         self.world.restore(state.part("world")?)?;
-        Ok(())
+        self.rover.resume(&mut self.world)
     }
 
     /// The next picture: from its file, or by `count` steps of `h`, which are then kept.
@@ -111,6 +111,10 @@ mod tests {
         for drive in [&mut whole, &mut again] {
             drive.picture(60, h).unwrap();
         }
-        assert_eq!(whole.to_bytes().unwrap(), again.to_bytes().unwrap());
+        let same = whole.to_bytes().unwrap() == again.to_bytes().unwrap();
+        assert!(
+            same,
+            "the drive that went on differs from the one that never stopped"
+        );
     }
 }
