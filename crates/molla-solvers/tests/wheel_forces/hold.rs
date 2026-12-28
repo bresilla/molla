@@ -40,6 +40,12 @@ fn body(scene: &mut RigidScene, pose: Transform, mass: Real, inertia: Vec3) -> B
 /// A four-wheel car on a 10 degree slope whose wheel hinges are held at zero
 /// by stiff position drives.
 fn parked() -> (RigidWorld, BodyHandle, Vec<JointHandle>) {
+    parked_in(|scene| RigidWorld::from_scene(scene).unwrap())
+}
+
+fn parked_in(
+    world: impl FnOnce(RigidScene) -> RigidWorld,
+) -> (RigidWorld, BodyHandle, Vec<JointHandle>) {
     let mut scene = RigidScene::new().unwrap();
     let tilt = Quat::from_rotation_z(-SLOPE.to_radians());
     let mut ground = ColliderDesc::new(ColliderGeometry::Cuboid {
@@ -99,7 +105,7 @@ fn parked() -> (RigidWorld, BodyHandle, Vec<JointHandle>) {
             )),
         });
     }
-    let mut world = RigidWorld::from_scene(scene).unwrap();
+    let mut world = world(scene);
     world.solver.substeps = SUBSTEPS;
     world
         .wheels
@@ -202,4 +208,59 @@ fn held_wheels_carry_the_slope_load_through_their_drives() {
     let creep = (end - start).length();
     println!("hold: creep {creep:.3e} m over 1.5 s, bound {bound:.3e} m");
     assert!(creep <= bound, "crept {creep} m, bound {bound}");
+}
+
+/// Largest relative wheel spin and the chassis speed after every frame.
+#[cfg(feature = "gpu")]
+fn parked_trace(
+    world: &mut RigidWorld,
+    chassis: BodyHandle,
+    hinges: &[JointHandle],
+) -> Vec<(Real, Real)> {
+    (0..180)
+        .map(|_| {
+            world.step(DT).unwrap();
+            let spin = hinges
+                .iter()
+                .map(|&j| hinge(world, j).1.abs())
+                .fold(0.0, Real::max);
+            let speed = world.scene.body_velocity(chassis).unwrap().linear.length();
+            (spin, speed)
+        })
+        .collect()
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires a hardware GPU"]
+fn held_wheels_stand_on_the_gpu_as_on_the_cpu() {
+    let engine = Arc::new(molla_compute::Engine::new_gpu().unwrap());
+    println!("adapter={:?}", engine.adapter_info().unwrap());
+    let (mut world, chassis, hinges) = parked();
+    let cpu = parked_trace(&mut world, chassis, &hinges);
+    let (mut world, chassis, hinges) =
+        parked_in(|scene| RigidWorld::from_scene_gpu(scene, engine.clone()).unwrap());
+    let gpu = parked_trace(&mut world, chassis, &hinges);
+    for frame in [0, 1, 2, 3, 4, 9, 29, 59, 119, 179] {
+        println!(
+            "frame {:3}: spin cpu {:.3e} gpu {:.3e} rad/s, chassis cpu {:.3e} gpu {:.3e} m/s",
+            frame + 1,
+            cpu[frame].0,
+            gpu[frame].0,
+            cpu[frame].1,
+            gpu[frame].1
+        );
+    }
+    let load = TOTAL * 9.81 * SLOPE.to_radians().sin();
+    // Spin of a wheel that takes its share of the slope load for one substep without its drive.
+    let loose = load * RADIUS / 4.0 * DT / SUBSTEPS as Real / SPIN_INERTIA;
+    for (frame, (c, g)) in cpu.iter().zip(&gpu).enumerate() {
+        assert!(
+            (c.0 - g.0).abs() <= 1e-2 * loose,
+            "frame {}: spin cpu {} gpu {}, loose wheel {loose}",
+            frame + 1,
+            c.0,
+            g.0
+        );
+    }
 }
