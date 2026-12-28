@@ -375,7 +375,10 @@ fn drive(
                 }
                 shown += usize::from(complete);
             }
-            Ok(Event::Halted(reason)) => halted = Some(reason),
+            Ok(Event::Halted(reason)) => {
+                eprintln!("HALTED at {simulated:.3} s: {reason}");
+                halted = Some(reason);
+            }
             Ok(Event::Checks(checks, solved, track)) => {
                 (scene_checks, rows, sound) = (Some(checks), solved, track);
                 break;
@@ -397,7 +400,9 @@ fn drive(
             None => note,
         });
     }
-    if let (Some(reason), Some(last)) = (&halted, &last) {
+    // A film in pieces ends where the run broke off.
+    let whole = std::env::var_os("MOLLA_PIECES").is_none();
+    if let (Some(reason), Some(last), true) = (&halted, &last, whole) {
         for i in shown..frames {
             let mut canvas = last.duplicate();
             canvas.moment = Moment::default();
@@ -461,7 +466,10 @@ fn render(
     still: Option<&Path>,
 ) -> Result<Option<Shot>> {
     // The first moment stands for the framing of the whole video frame.
-    let first = canvas.moment.index == 0;
+    // Pictures of very many grains are measured twice a second.
+    let frame = (time * f64::from(FPS)).round() as u64;
+    let light = canvas.grains.len() < 1_000_000 || still.is_some();
+    let first = canvas.moment.index == 0 && (light || frame.is_multiple_of(15));
     let subject = first.then(|| Subject::of(camera, &canvas));
     let hero = first.then(|| Subject::hero(camera, &canvas)).flatten();
     let sharp = RefCell::default();

@@ -1,7 +1,7 @@
 //! The diesel tractor on a bed of soil with a tool behind it: wheels and tool are pushed only by
 //! what the grains give back to them.
 
-use super::strip::Strip;
+use super::strip::{COLUMNS, Strip};
 use super::tractor_plough::{Look, gas, spec, train};
 use crate::harness::car::{self, G, Machine};
 use crate::harness::prelude::*;
@@ -32,13 +32,17 @@ pub struct Setup {
     pub watched: std::ops::Range<f64>,
 }
 
-/// Height of the undisturbed soil and length and half width of the bed, m.
+/// Height of the undisturbed soil, and length and half width of the bed when no other length is set, m.
 pub const SURFACE: f64 = 0.5;
-pub const LENGTH: f64 = 67.2;
+const LENGTH: f64 = 30.0;
 pub const HALF: f64 = 1.8;
 const CELL: f64 = 0.03;
 /// Longest time between two exchanges of load and motion with the grains, s.
+/// Slip at which a drive is given up.
+const SLIPPING: f64 = 0.30;
 const EXCHANGE: f64 = 1.0 / 480.0;
+/// Exchanges between two looks at what wakes and rests: no grain may fly over a whole tile within them.
+const LOOK: usize = 8;
 /// Where the rear axle starts, m.
 const START: f64 = 1.2;
 pub const LUGS: usize = 18;
@@ -49,6 +53,14 @@ const LUGGED: f64 = 1700.0 * TAU / 60.0;
 /// Width of a strip in which the height of the soil is measured, m.
 const STRIP: f64 = 0.05;
 const STRIPS: usize = (2.0 * HALF / STRIP) as usize;
+
+/// Length of the strip in whole tiles, m; `FIELD_LENGTH` sets another one.
+pub fn length() -> f64 {
+    let tile = COLUMNS as f64 * 0.5 * CELL;
+    let set = std::env::var("FIELD_LENGTH").ok();
+    let asked = set.and_then(|v| v.parse().ok()).unwrap_or(LENGTH);
+    (asked / tile).round() * tile
+}
 
 pub fn soil() -> GranularMaterial {
     let cohesion = 12e3;
@@ -74,6 +86,8 @@ pub struct Implement {
     pub parts: Vec<BodyHandle>,
     /// Point whose height above the soil the lift holds, in the frame of `body`.
     pub foot: Vec3,
+    /// Last cutting edge from the foot, along the way, m.
+    pub last: f64,
     /// Height of the foot above the soil when the tool was put in, m.
     pub raised: f64,
 }
@@ -149,6 +163,14 @@ pub struct Field {
     /// Engagement of the power take-off, from 0 to 1.
     pub pto: f64,
     ballast: f64,
+    /// Way at which the state of the ground is printed next, m.
+    told: f64,
+    /// Pictures in a row with too much slip, and tiles awake once the tool has worked for a while.
+    slipping: usize,
+    usual: usize,
+    idle: std::time::Instant,
+    settle: super::settle::Settle,
+    looks: usize,
 }
 
 /// Distance to a tyre with slanting lugs, the axle along Z.
@@ -181,7 +203,7 @@ impl Field {
         setup: Setup,
         attach: impl FnOnce(&mut RigidWorld, &mut Strip, &Machine, Vec3) -> Result<Implement>,
     ) -> Result<Self> {
-        let size = [LENGTH, SURFACE, HALF];
+        let size = [length(), SURFACE, HALF];
         let mut soil = Strip::new(soil(), CELL, size, setup.topsoil, setup.watched.clone())?;
         let level = SURFACE;
 
@@ -235,6 +257,12 @@ impl Field {
             watched: setup.watched,
             pto: setup.pto,
             ballast: setup.ballast,
+            told: 0.0,
+            slipping: 0,
+            usual: 0,
+            idle: std::time::Instant::now(),
+            settle: Default::default(),
+            looks: 0,
         };
         if let Some(p) = &mut field.tractor.vehicle.powertrain {
             p.state.engine_speed = CombustionEngine::from_rpm(2200.0);
@@ -347,9 +375,14 @@ impl Field {
         let full = -wanted(f64::MAX);
         let bodies: Vec<BodyHandle> = self.coupling.links().iter().map(|l| l.body).collect();
         let clock = std::time::Instant::now();
-        self.soil.ground.wake()?;
-        let woke = clock.elapsed();
-        for _ in 0..steps as usize {
+        let before_it = self.idle.elapsed();
+        let mut woke = std::time::Duration::ZERO;
+        for i in 0..steps as usize {
+            if i.is_multiple_of(LOOK) {
+                let from = clock.elapsed();
+                self.soil.ground.wake()?;
+                woke += clock.elapsed() - from;
+            }
             let depth = wanted(self.axle() - START);
             self.set_lift(h, depth)?;
             let before = self.twists(&bodies)?;
@@ -399,6 +432,9 @@ impl Field {
             let gears = train(&self.tractor)?.driveline.gearbox.final_drive;
             self.turned += h * self.tractor.vehicle.readout()[2].spin * gears;
             self.time += h;
+            if (i + 1).is_multiple_of(LOOK) || i + 1 == steps as usize {
+                self.soil.ground.rest()?;
+            }
         }
         let lugged = self.engine_speed() < LUGGED;
         if let Some(p) = &mut self.tractor.vehicle.powertrain
@@ -408,18 +444,31 @@ impl Field {
             p.state.gear = Gear::Forward(1);
         }
         let stepped = clock.elapsed();
-        self.soil.ground.rest()?;
-        let rested = clock.elapsed();
         self.soil.read()?;
-        if self.time < 0.5 {
+        {
             let y = self.loads.map(|l| (1e-3 * l.y).round());
             eprintln!(
-                "TIME {:.3}: wake {woke:.1?}, steps to {stepped:.1?}, rest to {rested:.1?}, read to {:.1?}; {} tiles, {} grains, loads {y:?}",
+                "TIME {:.3}: before {before_it:.1?}, wake {woke:.1?}, steps to {stepped:.1?}, read to {:.1?}; {} tiles, {} grains, loads {y:?}",
                 self.time,
                 clock.elapsed(),
                 self.soil.awake[1],
                 self.soil.grains.len()
             );
+        }
+        self.idle = std::time::Instant::now();
+        if self.axle() - START >= self.told {
+            self.told += 0.5;
+            self.tell()?;
+        }
+        self.hold_on()?;
+        self.looks += 1;
+        if self.looks.is_multiple_of(5) && std::env::var_os("SETTLE").is_some() {
+            let tool = self.world.scene.body_pose(self.tool.body)?;
+            let edge = tool.transform_point(self.tool.foot).x + self.tool.last;
+            super::settle::Settle::keep(&self.soil, self.time, 2.0, edge)?;
+            if self.looks.is_multiple_of(15) {
+                self.settle.look(&self.soil, self.time, 2.0, edge);
+            }
         }
         let sunk = self.sunk()?;
         if self.time > 0.5 {
@@ -427,6 +476,71 @@ impl Field {
                 *sum += x;
             }
         }
+        Ok(())
+    }
+
+    /// Gives the drive up when the picture would no longer be worth its time.
+    fn hold_on(&mut self) -> Result<()> {
+        let counts = self.soil.ground.living().counts();
+        let sunk = self.sunk()?;
+        let tread = sunk[2].max(sunk[3]);
+        let slips = self.slip() > SLIPPING && self.time > 2.0;
+        self.slipping = if slips { self.slipping + 1 } else { 0 };
+        let awake = self.soil.awake[1];
+        if self.steady.way > 3.0 && self.usual == 0 {
+            self.usual = awake;
+        }
+        let tile = length() / self.soil.count() as f64;
+        let flown = self.soil.fastest[1] * LOOK as f64 * EXCHANGE;
+        let why = if flown > 0.9 * tile {
+            format!("a grain flew {flown:.2} m between two looks, a tile is {tile:.2} m")
+        } else if counts.missed + counts.refused > 0 {
+            format!(
+                "soil at rest reached {} times, no room to wake {} times",
+                counts.missed, counts.refused
+            )
+        } else if self.slipping > 15 {
+            format!("wheels slip by {:.0} %", 100.0 * self.slip())
+        } else if tread > 0.03 {
+            format!("treads {:.1} cm deep", 100.0 * tread)
+        } else if self.usual > 0
+            && 2 * awake > 3 * self.usual
+            && std::env::var_os("SETTLE").is_none()
+        {
+            format!("{awake} tiles awake, {} before", self.usual)
+        } else {
+            return Ok(());
+        };
+        println!("STOPPED at {:.2} s: {why}", self.time);
+        Err(why.into())
+    }
+
+    /// Prints how much of the strip is grains now and what presses on it.
+    fn tell(&self) -> Result<()> {
+        let ground = &self.soil.ground;
+        let side = length() / self.soil.count() as f64;
+        let tool = self.world.scene.body_pose(self.tool.body)?;
+        let tool = tool.transform_point(self.tool.foot).x;
+        let (mut tiles, mut back, mut front) = ([0; 3], 0.0f64, 0.0f64);
+        for key in ground.living().awake() {
+            let across = ((f64::from(key.z) + 0.5) * side).abs();
+            tiles[usize::from(across > 0.6) + usize::from(across > 1.1)] += 1;
+            let x = f64::from(key.x) * side;
+            back = back.max(tool - x);
+            front = front.max(x + side - tool);
+        }
+        let loads = ground.loads().map(|l| format!("{:.1}", 1e-3 * l));
+        println!(
+            "GROUND way {:.2} m, tool {:.2} m deep: tiles {tiles:?}, {back:.2} m behind and {front:.2} m ahead of the tool, {} grains, fastest {:.1} m/s, ever {:.1} m/s or {:.2} m between two looks, loads kN {}, {:?}",
+            self.axle() - START,
+            self.depth(),
+            self.soil.grains.len(),
+            self.soil.fastest[0],
+            self.soil.fastest[1],
+            self.soil.fastest[1] * LOOK as f64 * EXCHANGE,
+            loads.collect::<Vec<_>>().join(" "),
+            ground.living().counts()
+        );
         Ok(())
     }
 
@@ -530,11 +644,47 @@ impl Field {
         Ok(out)
     }
 
+    /// Prints the cross-section of a stretch: for each 5 cm across the mean height, and how dense
+    /// the soil is in layers of 5 cm that lie wholly below the surface, 1 being undisturbed.
+    fn section(&self, x: [f64; 2], grains: &[Grain], heights: &[f64; STRIPS]) {
+        const LAYERS: usize = 7;
+        let low = self.level - 0.25;
+        let mut count = vec![[0.0; LAYERS]; STRIPS];
+        for g in grains {
+            let p = g.position.as_dvec3();
+            let (k, j) = ((p.z + HALF) / STRIP, (p.y - low) / STRIP);
+            if (x[0]..x[1]).contains(&p.x) && k >= 0.0 && j >= 0.0 {
+                let layer = count
+                    .get_mut(k as usize)
+                    .and_then(|c| c.get_mut(j as usize));
+                if let Some(n) = layer {
+                    *n += 1.0;
+                }
+            }
+        }
+        let usual = (x[1] - x[0]) * STRIP * STRIP / (0.5 * CELL).powi(3);
+        for (k, height) in heights.iter().enumerate() {
+            let z = (k as f64 + 0.5) * STRIP - HALF;
+            if !(-0.8..1.2).contains(&z) {
+                continue;
+            }
+            let dense = (0..LAYERS)
+                .filter(|j| low + (*j as f64 + 1.0) * STRIP < self.level + height)
+                .map(|j| format!("{:.2}", count[k][j] / usual));
+            println!(
+                "SECTION z {z:+.3} m, height {:+.1} cm, density from 25 cm deep upwards {}",
+                100.0 * height,
+                dense.collect::<Vec<_>>().join(" ")
+            );
+        }
+    }
+
     /// What the tool did to the followed stretch.
     pub fn worked(&self) -> Result<Worked> {
         let x = [self.watched.start, self.watched.end];
         let grains = self.soil.stretch([x[0] - 1.0, x[1] + 1.0])?;
         let heights = self.profile(x, &grains);
+        self.section(x, &grains, &heights);
         let inner = |k: usize| ((k as f64 + 0.5) * STRIP - HALF).abs() < 0.7;
         let strips = || (0..STRIPS).filter(|&k| inner(k)).map(|k| -heights[k]);
         let column = |p: Vec3| {
@@ -615,6 +765,7 @@ impl Field {
         let s = self.steady;
         let ruts = [self.rut[0], self.rut[1]].map(|sum| sum / self.rut[2]);
         let missed = ground.counts().missed as f64;
+        let refused = ground.counts().refused as f64;
         vec![
             Check::at_most(
                 "momentum of the machine - push of the soil / all forces",
@@ -647,17 +798,18 @@ impl Field {
                 "cm",
             ),
             Check::at_most("times the machine reached soil at rest", missed, 0.0, ""),
+            Check::at_most("times soil had no room to wake", refused, 0.0, ""),
         ]
     }
 
     /// Bed, grains and tractor for a camera at `from`, which lies towards `eye` from its aim.
     pub fn draw(&self, canvas: &mut Canvas, from: Vec3, eye: Vec3) -> Result<()> {
-        let (wall, long) = (0.05, 0.5 * LENGTH);
+        let (wall, long) = (0.05, 0.5 * length());
         let high = 0.5 * SURFACE;
         for (at, half) in [
             ([long, -wall, 0.0], [long + 2.0 * wall, wall, HALF]),
             ([-wall, high, 0.0], [wall, high, HALF]),
-            ([LENGTH + wall, high, 0.0], [wall, high, HALF]),
+            ([length() + wall, high, 0.0], [wall, high, HALF]),
             ([long, high, -HALF - wall], [long + 2.0 * wall, high, wall]),
         ] {
             let pose = Transform::from_translation(Vec3::from(at));
@@ -743,7 +895,9 @@ pub fn panel(bars: &[(&str, Color32)], power: &[f64], charts: Vec<Chart>, now: f
     let each = (HIGH - first) / charts.len();
     let from = (now - SHOWN).max(0.0);
     let to = from + SHOWN;
-    let marks: Vec<f64> = (from.ceil() as usize..=to as usize).map(|s| s as f64).collect();
+    let marks: Vec<f64> = (from.ceil() as usize..=to as usize)
+        .map(|s| s as f64)
+        .collect();
     for (k, chart) in charts.into_iter().enumerate() {
         let area = Area(110, first + each * k, 772, each - 100);
         let axes = Axes {

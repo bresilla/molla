@@ -43,7 +43,8 @@ impl Movie {
     fn new(destination: &Path, title: &str) -> Result<Self> {
         let temporary = destination.with_extension(format!("{}.partial.mp4", std::process::id()));
         let log = std::fs::File::create(destination.with_extension("ffmpeg.log"))?;
-        let mut encoder = Command::new("ffmpeg")
+        let mut command = Command::new("ffmpeg");
+        command
             .args([
                 "-hide_banner",
                 "-nostdin",
@@ -84,7 +85,20 @@ impl Movie {
             ])
             .arg("-metadata")
             .arg(format!("title={title}"))
-            .arg(&temporary)
+            .arg(&temporary);
+        // Finished pieces beside the film, so that a run cut short leaves something to see.
+        if let Ok(length) = std::env::var("MOLLA_PIECES") {
+            command
+                .args(["-an", "-c:v", "libx264", "-preset", "medium", "-crf", "17"])
+                .args(["-pix_fmt", "yuv420p", "-threads", "4", "-vf"])
+                .arg("scale=out_color_matrix=bt709:out_range=tv")
+                .arg("-force_key_frames")
+                .arg(format!("expr:gte(t,n_forced*{length})"))
+                .args(["-f", "segment", "-reset_timestamps", "1", "-segment_time"])
+                .arg(&length)
+                .arg(destination.with_extension("%02d.mp4"));
+        }
+        let mut encoder = command
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::from(log))

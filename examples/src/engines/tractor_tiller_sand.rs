@@ -12,8 +12,8 @@ pub const SPEC: Spec = Spec {
     name: "tractor_tiller_sand",
     about: "A diesel tractor drives a rotary tiller over its power take-off.",
     look_for: "the shaft from the tractor, the gearbox and the chain turn the discs with the red blades; they cut the firm soil bite by bite and throw it back. Most of the engine's power goes over the shaft, not over the wheels.",
-    view: View::Fixed(camera([0.0; 3], DISTANCE, YAW[0], PITCH[0])),
-    seconds: 56.0,
+    view: View::Fixed(camera([0.0; 3], 10.0, -0.80, 0.38)),
+    seconds: 23.0,
     limits: Limits {
         budget: 30000.0,
         ..Limits::DEFAULT
@@ -22,13 +22,36 @@ pub const SPEC: Spec = Spec {
     build,
 };
 
-const DISTANCE: f64 = 10.0;
-/// Direction of the camera far away and close by: turned from the side to the back, and up.
-const YAW: [f64; 2] = [-0.80, -0.50];
-const PITCH: [f64; 2] = [0.38, 0.68];
-/// Distance of the camera close to the shaft, m, and when it goes there and back again, s.
-const NEAR: f64 = 3.4;
-const MOVE: [[f64; 2]; 2] = [[2.0, 3.6], [49.0, 51.5]];
+/// Where the camera stands from a time on until it leaves for the next place: time, s, point it
+/// looks at from the soil below the rear axle, m, distance, m, turn from the side to the back and
+/// angle above the ground.
+struct Stand(f64, [f64; 3], f64, f64, f64);
+
+/// The whole tractor, the shaft from above, the tilled strip from the other side, and back.
+const STANDS: [Stand; 7] = [
+    Stand(2.0, [-1.0, 0.35, 0.0], 10.0, -0.80, 0.38),
+    Stand(3.6, [-1.25, 0.35, 0.25], 3.4, -0.50, 0.68),
+    Stand(9.0, [-1.25, 0.35, 0.25], 3.4, -0.50, 0.68),
+    Stand(12.0, [-2.2, 0.2, -0.2], 5.5, -3.83, 0.42),
+    Stand(15.5, [-2.2, 0.2, -0.2], 5.5, -3.83, 0.42),
+    Stand(18.0, [-1.25, 0.35, 0.25], 3.4, -0.50, 0.68),
+    Stand(19.5, [-1.25, 0.35, 0.25], 3.4, -0.50, 0.68),
+];
+/// When the camera is far away again, s.
+const BACK: f64 = 21.5;
+
+/// The stand of the camera at a time.
+fn stand(time: f64) -> Stand {
+    let last = Stand(BACK, STANDS[0].1, STANDS[0].2, STANDS[0].3, STANDS[0].4);
+    let next = STANDS.iter().position(|s| time < s.0);
+    let i = next.unwrap_or(STANDS.len()).max(1);
+    let (a, b) = (&STANDS[i - 1], STANDS.get(i).unwrap_or(&last));
+    let share = smooth((time - a.0) / (b.0 - a.0));
+    let mix = |a: f64, b: f64| a + (b - a) * share;
+    let aim = std::array::from_fn(|k| mix(a.1[k], b.1[k]));
+    let distance = a.2 * (b.2 / a.2).powf(share);
+    Stand(time, aim, distance, mix(a.3, b.3), mix(a.4, b.4))
+}
 
 const DEPTH: f64 = 0.15;
 const RAISED: f64 = 0.12;
@@ -215,6 +238,7 @@ fn build() -> Result<Box<dyn Scene>> {
             links: vec![link],
             parts: vec![rotor_body],
             foot: Vec3::Y * (-0.3 - RADIUS),
+            last: -RADIUS,
             raised: RAISED,
         })
     })?;
@@ -511,16 +535,15 @@ impl Scene for TractorTillerSand {
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::VEHICLE);
-        let gone = MOVE.map(|[from, to]| smooth((self.field.time - from) / (to - from)));
-        let near = gone[0] - gone[1];
-        let [yaw, pitch] = [YAW, PITCH].map(|a| a[0] + (a[1] - a[0]) * near);
-        let far = Vec3::new(self.field.axle() - 1.0, 0.85, 0.0);
-        let chain = Vec3::new(self.field.axle() - 1.25, self.field.level + 0.35, 0.25);
-        let aim = far.lerp(chain, near);
+        let time = match std::env::var("TOUR") {
+            Ok(_) if self.field.time > 5.4 => 9.0 + (self.field.time - 5.4) * 3.5,
+            _ => self.field.time,
+        };
+        let Stand(_, [ahead, up, side], distance, yaw, pitch) = stand(time);
+        let aim = Vec3::new(self.field.axle() + ahead, self.field.level + up, side);
         canvas.focus = Some(aim);
         canvas.locked = true;
         canvas.side = Some(0.36);
-        let distance = DISTANCE * (NEAR / DISTANCE).powf(near);
         canvas.camera = Some(camera([0.0; 3], distance, yaw, pitch));
         let eye = Vec3::new(
             yaw.sin() * pitch.cos(),

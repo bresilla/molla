@@ -11,10 +11,10 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "tractor_plough_sand",
-    about: "A diesel tractor pulls a plough through soil of grains.",
+    about: "A diesel tractor pulls a plough through firm soil.",
     look_for: "the wide tyres stay on top while the narrow shares cut in, and the pale soil on top is turned under the red soil from below. Nothing but the grains pushes on wheels and shares.",
     view: View::Fixed(camera([0.0; 3], DISTANCE, YAW, PITCH)),
-    seconds: 5.4,
+    seconds: 14.0,
     limits: Limits {
         budget: 6000.0,
         ..Limits::DEFAULT
@@ -163,6 +163,7 @@ fn build() -> Result<Box<dyn Scene>> {
             links: SHARES.iter().map(link).collect(),
             parts: Vec::new(),
             foot: Vec3::new(0.0, SHARES[0].y, 0.0),
+            last: SHARES[1].x,
             raised: RAISED,
         })
     })?;
@@ -190,13 +191,20 @@ impl TractorPloughSand {
     }
 
     fn plots(&self) -> Panel {
+        // The standard for soils of other texture, from the logged one for medium soil.
+        let norm = |texture: f64| {
+            let points = self.log.iter().map(|p| (p[0], p[2] * texture / 0.70));
+            (points.collect(), 3.0, palette::GRAPHITE)
+        };
         let charts = vec![
             Chart {
-                heading: "pull of the plough, kN (grey: ASABE standard)",
+                heading: "pull, kN; grey: ASABE for fine, medium, coarse soil",
                 range: [0.0, 25.0],
                 marks: &[0.0, 10.0, 20.0],
                 lines: vec![
-                    line(&self.log, 2, 3.0, palette::GRAPHITE),
+                    norm(1.0),
+                    norm(0.70),
+                    norm(0.45),
                     line(&self.log, 1, 4.0, palette::AMBER),
                 ],
             },

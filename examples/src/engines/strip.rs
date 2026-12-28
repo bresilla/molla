@@ -15,12 +15,12 @@ use std::ops::Range;
 use std::sync::OnceLock;
 
 /// Grains along one side of a tile and from the surface down.
-const COLUMNS: u32 = 16;
+pub const COLUMNS: u32 = 16;
 const DEEP: u32 = 33;
 /// Small grains drawn for each one, and how far from the eye that is done, m.
 const GRADES: [(u32, f64); 3] = [(8, 9.0), (2, 22.0), (1, f64::INFINITY)];
-/// Room for grains beside the strip: soil wakes there too, m.
-const BESIDE: f64 = 1.8;
+/// Room for grains around the strip: soil wakes there too, m.
+const BESIDE: f64 = 4.0;
 
 /// A strip of soil along x, as long and as wide to each side as given.
 pub struct Strip {
@@ -37,6 +37,8 @@ pub struct Strip {
     newest: u32,
     /// Most tiles awake at once, and how many are now.
     pub awake: [usize; 2],
+    /// Speed of the fastest grain in the last picture and ever, m/s.
+    pub fastest: [f64; 2],
 }
 
 #[derive(Default)]
@@ -70,12 +72,12 @@ impl Strip {
         let [long, top, half] = size;
         let margin = 4.0 * cell;
         let mut cfg = GranularConfig::new(
-            [-1.5, -margin, -half - BESIDE].map(|v| v as f32),
-            [long + 1.5, top + 1.4, half + BESIDE].map(|v| v as f32),
+            [-BESIDE, -margin, -half - BESIDE].map(|v| v as f32),
+            [long + BESIDE, top + 1.4, half + BESIDE].map(|v| v as f32),
         );
         cfg.cell_size = cell as f32;
         cfg.floor_friction = 0.6;
-        cfg.max_particles = 1 << 23;
+        cfg.max_particles = 3 << 22;
         let layer = |thickness: f64, tag| GroundLayer {
             thickness: thickness as f32,
             material: MaterialId(0),
@@ -94,7 +96,9 @@ impl Strip {
             ..material
         };
         let side = given.side();
-        let living = LivingConfig::new(given, cell as f32);
+        let mut living = LivingConfig::new(given, cell as f32);
+        let beyond = std::env::var("REST_BEYOND").ok();
+        living.rest_beyond = beyond.and_then(|v| v.parse().ok());
         let engine = crate::harness::gpu::cached(molla_granular::engine()?)?;
         let ground = LivingGround::new(&engine, cfg, living, &[material])?;
         let count = (long / side).round() as usize;
@@ -108,6 +112,7 @@ impl Strip {
             home: HashMap::new(),
             newest: 0,
             awake: [0; 2],
+            fastest: [0.0; 2],
         };
         strip.read()?;
         Ok(strip)
@@ -119,6 +124,11 @@ impl Strip {
 
     pub fn world_mut(&mut self) -> &mut GranularWorld {
         self.ground.world_mut()
+    }
+
+    /// Number of slices of the strip.
+    pub fn count(&self) -> usize {
+        self.slices.len()
     }
 
     fn keys(&self, i: usize) -> impl Iterator<Item = TileKey> + use<> {
@@ -154,6 +164,9 @@ impl Strip {
         self.grains.retain(|g| g.position[2].abs() < half);
         let awake = self.ground.living().awake().count();
         self.awake = [self.awake[0].max(awake), awake];
+        let speed = |g: &Particle| Vec3::from_array(g.velocity.map(f64::from)).length();
+        let fast = self.grains.iter().map(speed).fold(0.0, f64::max);
+        self.fastest = [fast, self.fastest[1].max(fast)];
         for i in 0..self.slices.len() {
             let fresh = self.rests(i);
             if fresh != self.slices[i].fresh {
