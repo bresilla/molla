@@ -2,6 +2,7 @@
 //! bevel teeth, their colliders and their drawing.
 
 use crate::harness::prelude::*;
+use molla_core::{Pack, Unpack};
 use molla_math::SpatialVector;
 use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_sim::runtime::{ColliderDesc, JointEquality};
@@ -583,6 +584,20 @@ impl Shaft {
         self.last = now;
         self.angle += step;
         Ok(step)
+    }
+
+    #[allow(dead_code)]
+    pub fn save(&self, pack: &mut Pack) {
+        let q = self.last;
+        pack.reals(&[q.x, q.y, q.z, q.w, self.angle]);
+    }
+
+    #[allow(dead_code)]
+    pub fn restore(&mut self, unpack: &mut Unpack) -> Result<()> {
+        let [x, y, z, w, angle] = unpack.reals()?;
+        self.last = Quat { x, y, z, w };
+        self.angle = angle;
+        Ok(())
     }
 
     pub fn rate(&self, world: &RigidWorld) -> f64 {

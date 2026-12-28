@@ -25,10 +25,10 @@ pub const SPEC: Spec = Spec {
 
 /// Views of worm and cam, of the clock, of its weight above the hook, and of the chain.
 const SHOTS: [Camera; 4] = [
-    camera([2.05, 1.32, 0.05], 1.5, 0.1, 0.12),
-    camera([1.40, 1.35, 0.0], 1.1, 0.1, 0.12),
-    camera([0.92, 1.05, 0.25], 0.9, 0.1, 0.12),
-    camera([0.40, 0.80, 0.55], 1.5, 0.1, 0.12),
+    camera([2.15, 1.30, 0.05], 1.75, 0.1, 0.12),
+    camera([1.40, 1.27, 0.0], 1.35, 0.1, 0.12),
+    camera([0.98, 1.15, 0.25], 1.15, 0.1, 0.12),
+    camera([0.40, 0.78, 0.55], 1.3, 0.1, 0.12),
 ];
 
 /// Left edge of the table, in front of the clock.
@@ -229,6 +229,10 @@ impl Rig {
             palette::BRICK
         };
         canvas.cuboid(at(self.arm.body), ARM, color);
+        for z in [-0.05, 0.05] {
+            let top = HINGE + Vec3::Z * z;
+            canvas.cylinder(top.with_y(0.0), top, 0.008, palette::STEEL);
+        }
         canvas.cylinder(
             HINGE - Vec3::Z * 0.05,
             HINGE + Vec3::Z * 0.05,
@@ -395,6 +399,45 @@ mod tests {
         let order = [t.freed, t.landed, t.unhooked, t.switched].map(|t| t.unwrap_or(f64::NAN));
         assert!(order.is_sorted(), "{t:?}");
         assert!(rig.swing >= 1.5 * clockwork::least_swing(), "{}", rig.swing);
+    }
+
+    /// Pose and speed of every moving part.
+    fn state(rig: &Rig) -> Vec<(Transform, [Vec3; 2])> {
+        let (cam, clock, chain) = (&rig.cam, &rig.clock, &rig.chain);
+        let parts = [rig.shaft.body, cam.worm, cam.wheel, clock.anchor]
+            .into_iter()
+            .chain([clock.wheel.body, chain.hook, chain.block, chain.ball])
+            .chain(clock.weight)
+            .chain(chain.links.iter().copied());
+        let scene = &rig.world.scene;
+        parts
+            .map(|b| {
+                let speed = scene.body_velocity(b).unwrap();
+                (scene.body_pose(b).unwrap(), [speed.linear, speed.angular])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_restored_clock_goes_on_as_if_it_had_not_stopped() {
+        let mut rig = Rig::new(Case::WHOLE).unwrap();
+        while rig.time < 5.2 {
+            rig.step().unwrap();
+        }
+        let bodies = rig.world.save().unwrap();
+        let clock = rig.clock.save().unwrap();
+        let mut other = Rig::new(Case::WHOLE).unwrap();
+        other.world.restore(&bodies).unwrap();
+        other.clock.restore(&clock).unwrap();
+        other.time = rig.time;
+        assert!((3.0..5.0).contains(&other.clock.ticks()));
+        for step in 0..300 {
+            rig.step().unwrap();
+            other.step().unwrap();
+            assert_eq!(state(&rig), state(&other), "step {step}");
+            assert_eq!(rig.clock.ticks(), other.clock.ticks(), "step {step}");
+        }
+        assert!(rig.chain.pressed(&rig.world));
     }
 
     #[test]

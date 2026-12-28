@@ -9,6 +9,7 @@ use crate::joints::gears::{GRAVITY, Shaft, band, drive, prism, spokes, teeth};
 use crate::joints::pendulum_clock::{
     BALL, DEPTH, Escapement, FRICTION, HALF, LENGTH, MASS, REST, START, TEETH, WHEEL, WHEEL_INERTIA,
 };
+use molla_core::{Pack, Unpack};
 use molla_sim::runtime::ColliderDesc;
 use molla_solvers::coupling::{add_wrench, body_state};
 use std::f64::consts::TAU;
@@ -231,6 +232,25 @@ impl Clockwork {
             add_wrench(world, body, -force, -torque)?;
         }
         Ok(())
+    }
+
+    /// What the clock keeps beside its bodies, taken between two steps.
+    #[allow(dead_code)]
+    pub fn save(&self) -> Result<Vec<u8>> {
+        let mut pack = Pack::new();
+        self.swing.save(&mut pack);
+        self.wheel.save(&mut pack);
+        pack.reals(&[self.pull]);
+        Ok(pack.finish())
+    }
+
+    #[allow(dead_code)]
+    pub fn restore(&mut self, saved: &[u8]) -> Result<()> {
+        let mut unpack = Unpack::new(saved);
+        self.swing.restore(&mut unpack)?;
+        self.wheel.restore(&mut unpack)?;
+        [self.pull] = unpack.reals()?;
+        Ok(unpack.end()?)
     }
 
     pub fn draw(&self, world: &RigidWorld, canvas: &mut Canvas) {
