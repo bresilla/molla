@@ -1,6 +1,7 @@
 //! Stages of the great chain reaction, each with its own tests.
 
 pub mod fan;
+pub mod lamp;
 pub mod ribbon;
 pub mod sail_car;
 
