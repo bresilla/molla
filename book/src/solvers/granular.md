@@ -66,6 +66,10 @@ been predicted. The likely cause is the blades, which has not been tested: they 
 and a real one is about 1 cm. The number stands for this soil and these cells only, until one disc has been compared with
 a measured one.
 
+When its clutch takes hold, the shaft swings 17.2 times a second with the rotor like a weight on a spring and settles within
+about a second. Half the step gives the same swing with peaks within 0.4 %, and by hand the shafts and the chain give 17.6
+without their own mass.
+
 `YieldSurface::MohrCoulomb` returns onto the Mohr-Coulomb pyramid instead,
 with the face and edge returns of de Souza Neto, Peric and Owen
 (Computational Methods for Plasticity, 2008, ch. 8) at zero dilatancy. A
