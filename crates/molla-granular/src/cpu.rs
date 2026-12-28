@@ -247,7 +247,7 @@ impl CpuGranular {
                 }
             }
             for (col, impulse) in self.colliders.iter().zip(&mut self.impulses) {
-                if col.thin {
+                if col.is_blade() {
                     continue;
                 }
                 let mut moved = *col;
@@ -416,7 +416,9 @@ impl GrainHost for CpuGranular {
             let corner = key.corner(owners.side);
             let local = p.x - Vec3::new(corner[0], 0.0, corner[1]);
             let tile = tiles.entry(key).or_default();
-            tile.count(local, owners.side as f32, look.strip, left, new);
+            // a grain at a thin blade keeps its tile awake: a mark does not outlast sleep
+            let held = new || !p.sides.is_empty();
+            tile.count(local, owners.side as f32, look.strip, left, held);
         }
         Ok(tiles.into_iter().collect())
     }

@@ -29,7 +29,12 @@ struct Params {
     capacity: u32,
     // bit 2 * axis + side marks a mirror face, side 0 at domain_min
     mirror: u32,
+//@thin
+    // 1 when the marks of the last substep still hold
+    marks_kept: u32,
+//@else
     pad0: u32,
+//@end
     pad1: u32,
     pad2: u32,
 }
@@ -318,6 +323,9 @@ fn p2g(
     var xp = vec3<f32>(3.0);
     var mass = 0.0;
     var momentum = vec3<f32>(0.0);
+//@thin
+    var blades: Blades;
+//@end
     var affine = mat3x3<f32>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
     if live {
         let s1 = ps[2u * p + 1u];
@@ -325,8 +333,18 @@ fn p2g(
         mass = mat.elastic.z * P.particle_volume;
         xp = (px[p].xyz - P.origin) * P.inv_dx;
         let tau = symmetric(ps[2u * p], s1);
+//@thin
+        affine = tau * (-P.dt * P.particle_volume * 4.0 * P.inv_dx * P.inv_dx) + affine_of(p) * mass;
+//@else
         affine = tau * (-P.dt * P.particle_volume * 4.0 * P.inv_dx * P.inv_dx) + pc[p] * mass;
+//@end
         momentum = pv[p].xyz * mass;
+//@thin
+        let marks = mark_blades(marks_of(p) * P.marks_kept, px[p].xyz);
+        pc_words[3u * p].w = bitcast<f32>(marks.x);
+        pc_words[3u * p + 1u].w = bitcast<f32>(marks.y);
+        blades = blades_of(marks);
+//@end
     }
     let corner = (vec3<i32>(floor(xp)) / 4) * 4 - vec3<i32>(1);
     let last = min(WG, P.count - first) - 1u;
@@ -375,6 +393,9 @@ fn p2g(
                 for (var k = 0; k < 3; k++) {
                     let weight = w[i].x * w[j].y * w[k].z;
                     let dpos = (vec3<f32>(f32(i), f32(j), f32(k)) - fx) * P.dx;
+//@thin
+                    if blades.count > 0u && cut_by(&blades, px[p].xyz + dpos) != NO_BLADE { continue; }
+//@end
                     let m = vec4<f32>(weight * (momentum + affine * dpos), weight * mass);
                     let node = b + vec3<i32>(i, j, k);
                     if tile < 2u {
@@ -523,8 +544,15 @@ fn tile_activity(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_wor
     } else {
         pc_words[3u * p + 2u].w = place_mark(mark, away);
     }
+//@thin
+    atomicAdd(&tiles[o], 1u);
+    // a grain at a blade keeps its tile awake: a mark does not outlast sleep
+    if P.marks_kept == 1u && any(marks_of(p) != vec2<u32>(0u)) { atomicMax(&tiles[o + 1u], 1u); }
+    if !gone { return; }
+//@else
     atomicAdd(&tiles[o], 1u);
     if !gone { return; }
+//@end
     atomicMax(&tiles[o + 1u], 1u);
     if !marked { return; }
     if local.x < 2.0 { atomicMax(&tiles[o + 2u], 1u); }
@@ -723,8 +751,20 @@ fn grid_update(
         let arm = x - center;
         let local = quat_rotate(vec4<f32>(-q.xyz, q.w), arm);
         let s = local_surface(u32(col.position_kind.w + 0.5), col.dims.xyz, local);
+//@thin
+        var n = quat_rotate(q, s.normal);
+        if col.dims.w > 0.5 {
+            let b = thin_blade(i, 1.0, 0.0);
+            let l = blade_local(b, x);
+            if !over_face(b, l) || abs(l[b.axis]) > b.half[b.axis] + 0.5 * P.dx { continue; }
+            n = blade_normal(b, side_of(l[b.axis]));
+        } else if s.distance > 0.0 {
+            continue;
+        }
+//@else
         if s.distance > 0.0 { continue; }
         let n = quat_rotate(q, s.normal);
+//@end
         let vb = col.linear_friction.xyz + cross(col.angular.xyz, arm);
         let before = v;
         v = vb + friction_project(v - vb, n, col.linear_friction.w);
@@ -1016,12 +1056,54 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     let b = vec3<i32>(base);
     var vel = vec3<f32>(0.0);
     var bm = mat3x3<f32>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+//@thin
+    var blades = blades_of(marks_of(p));
+    let own_c = affine_of(p);
+    let own_v = pv[p].xyz;
+    var arms: array<vec4<f32>, 4>;
+    var blows: array<vec3<f32>, 4>;
+    var turns: array<vec3<f32>, 4>;
+    var grain_mass = 0.0;
+    var push: mat3x3<f32>;
+    if blades.count > 0u {
+        let s1 = ps[2u * p + 1u];
+        grain_mass = materials[u32(s1.w)].elastic.z * P.particle_volume;
+        push = symmetric(ps[2u * p], s1)
+            * (-P.dt * P.particle_volume * 4.0 * P.inv_dx * P.inv_dx / grain_mass);
+        for (var i = 0; i < 27; i++) {
+            let o = vec3<i32>(i / 9, (i / 3) % 3, i % 3);
+            let dpos = (vec3<f32>(o) - fx) * P.dx;
+            let k = cut_by(&blades, xw.xyz + dpos);
+            if k != NO_BLADE { arms[k] += w[o.x].x * w[o.y].y * w[o.z].z * vec4<f32>(dpos, 1.0); }
+        }
+    }
+//@end
     let slots = stencil_slots(b);
     for (var i = 0; i < 3; i++) {
         for (var j = 0; j < 3; j++) {
             for (var k = 0; k < 3; k++) {
                 let weight = w[i].x * w[j].y * w[k].z;
                 let dpos = (vec3<f32>(f32(i), f32(j), f32(k)) - fx) * P.dx;
+//@thin
+                var cut = NO_BLADE;
+                if blades.count > 0u { cut = cut_by(&blades, xw.xyz + dpos); }
+                if cut != NO_BLADE {
+                    let blade = blades.at[cut];
+                    let at = xw.xyz + dpos;
+                    let arm = arms[cut].xyz / arms[cut].w;
+                    let free = own_v + own_c * dpos + push * arm + P.dt * P.gravity;
+                    let vb = blade_velocity(blade, at);
+                    let held = vb + friction_project(free - vb, blade_normal(blade, blade.side), blade.friction);
+                    let blow = weight * grain_mass * (free - held);
+                    blows[cut] += blow;
+                    turns[cut] += cross(at - blade.centre, blow)
+                        + weight * grain_mass * cross(dpos, push * (dpos - arm));
+                    let h = held * weight;
+                    vel += h;
+                    bm += mat3x3<f32>(h * dpos.x, h * dpos.y, h * dpos.z);
+                    continue;
+                }
+//@end
                 let n = stencil_node(slots, b, b + vec3<i32>(i, j, k));
                 if n == NO_SLOT { continue; }
                 let g = gv[n].xyz * weight;
@@ -1032,6 +1114,14 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     }
     let cmat = bm * (4.0 * P.inv_dx * P.inv_dx);
     var x = xw.xyz + P.dt * vel;
+//@thin
+    for (var k = 0u; k < blades.count; k++) {
+        let face = put_back(blades.at[k], xw.xyz, x);
+        turns[k] -= grain_mass * cross(face - x, vel);
+        x = face;
+        blade_wrench(blades.at[k].index, blows[k], turns[k]);
+    }
+//@end
     for (var a = 0; a < 3; a++) {
         if x[a] < P.domain_min[a] { x[a] = P.domain_min[a]; vel[a] = max(vel[a], 0.0); }
         if x[a] > P.domain_max[a] { x[a] = P.domain_max[a]; vel[a] = min(vel[a], 0.0); }

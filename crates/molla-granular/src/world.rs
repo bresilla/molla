@@ -1,6 +1,7 @@
 //! GPU granular world: buffers, pipelines and stepping.
 
 mod ground;
+mod shader;
 
 use std::sync::Arc;
 
@@ -62,7 +63,8 @@ struct Params {
     bodies: u32,
     capacity: u32,
     mirror: u32,
-    pad: [u32; 3],
+    marks_kept: u32,
+    pad: [u32; 2],
 }
 
 #[repr(C)]
@@ -130,6 +132,7 @@ struct Checkpoint {
     bodies: Vec<Body>,
     body_loads: Vec<Wrench>,
     emitters: Vec<(Emitter, EmitterState)>,
+    marks_kept: bool,
 }
 
 fn storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
@@ -254,6 +257,38 @@ struct Pipelines {
     leaving: wgpu::ComputePipeline,
 }
 
+/// The stages that differ in a world with thin blades, made when the first one appears.
+struct ThinPipelines {
+    p2g: wgpu::ComputePipeline,
+    grid: wgpu::ComputePipeline,
+    g2p: wgpu::ComputePipeline,
+    activity: wgpu::ComputePipeline,
+}
+
+fn shader_module(device: &wgpu::Device, native: bool, thin: bool) -> wgpu::ShaderModule {
+    let source = shader::source(shader_prelude(native), thin);
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("molla::granular"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    })
+}
+
+fn compute_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    entry: &str,
+) -> wgpu::ComputePipeline {
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry),
+        layout: Some(layout),
+        module,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
 /// Particle reordering by grid block through the shared radix sort.
 struct Sorter {
     kernel: RadixSortKernel,
@@ -292,6 +327,10 @@ pub struct GranularWorld {
     bg_grid: wgpu::BindGroup,
     bg_sort: [wgpu::BindGroup; 2],
     pipelines: Pipelines,
+    pipeline_layout: wgpu::PipelineLayout,
+    thin_pipelines: Option<ThinPipelines>,
+    /// Whether the grains carry marks of thin blades from the last substep.
+    marks_kept: bool,
     sorter: Sorter,
     colliders: Vec<Collider>,
     bodies: Vec<Body>,
@@ -335,15 +374,7 @@ impl GranularWorld {
             )));
         }
 
-        let source = format!(
-            "{}{}",
-            shader_prelude(native_atomics),
-            include_str!("../shaders/granular.wgsl")
-        );
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("molla::granular"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
+        let module = shader_module(&device, native_atomics, false);
 
         let layout_params = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("granular params"),
@@ -391,16 +422,7 @@ impl GranularWorld {
             ],
             immediate_size: 0,
         });
-        let pipeline = |entry: &str| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&pipeline_layout),
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
+        let pipeline = |entry: &str| compute_pipeline(&device, &pipeline_layout, &module, entry);
         let pipelines = Pipelines {
             mark: pipeline("mark_blocks"),
             assign: pipeline("assign_slots"),
@@ -514,6 +536,9 @@ impl GranularWorld {
             bg_grid,
             bg_sort,
             pipelines,
+            pipeline_layout,
+            thin_pipelines: None,
+            marks_kept: false,
             sorter: Sorter {
                 kernel,
                 keys: sort_keys,
@@ -766,7 +791,7 @@ impl GranularWorld {
     }
 
     /// Colliders and bodies thinner than [`HOLDING_CELLS`] grid cells, which grains can
-    /// pass through.
+    /// pass through; thin blades hold them and are left out.
     pub fn thin_colliders(&self) -> Vec<ThinCollider> {
         let cell = self.config.cell_size;
         let kinematic = self.colliders.iter().map(|c| (false, c));
@@ -776,6 +801,9 @@ impl GranularWorld {
         for (body, c) in kinematic.chain(bodies) {
             let index = counts[usize::from(body)];
             counts[usize::from(body)] += 1;
+            if c.is_blade() {
+                continue;
+            }
             let Some(t) = c.shape.thickness(&self.sdf_deepest) else {
                 continue;
             };
@@ -805,8 +833,8 @@ impl GranularWorld {
     }
 
     fn check_shape(&self, c: &Collider) -> Result<()> {
-        if c.thin {
-            return Err(Error::Build("thin blades run on `CpuGranular` only".into()));
+        if c.thin && !c.is_blade() {
+            return Err(Error::Build("only a box can be a thin blade".into()));
         }
         match c.shape {
             ColliderShape::Grid { sdf } if sdf.0 as usize >= self.sdfs.len() => {
@@ -1110,6 +1138,7 @@ impl GranularWorld {
             bodies: self.bodies.clone(),
             body_loads: self.body_loads.clone(),
             emitters: self.emitters.clone(),
+            marks_kept: self.marks_kept,
         }
     }
 
@@ -1155,6 +1184,7 @@ impl GranularWorld {
         self.bodies = saved.bodies;
         self.body_loads = saved.body_loads;
         self.emitters = saved.emitters;
+        self.marks_kept = saved.marks_kept;
         self.blocks_stale = true;
     }
 
@@ -1168,6 +1198,11 @@ impl GranularWorld {
         mut stamps: Option<&mut Stamps>,
     ) -> Result<bool> {
         let total = n as f32 * substep;
+        let thin = self.has_blades();
+        self.marks_kept &= thin;
+        if thin && self.thin_pipelines.is_none() {
+            self.thin_pipelines = Some(self.build_thin_pipelines());
+        }
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1236,12 +1271,16 @@ impl GranularWorld {
             let params: Vec<u8> = (0..chunk)
                 .flat_map(|k| {
                     let mut bytes = vec![0u8; PARAM_STRIDE as usize];
-                    let p = self.params_at(substep, k as f32 * substep, sort_len);
+                    let mut p = self.params_at(substep, k as f32 * substep, sort_len);
+                    if thin && k > 0 {
+                        p.marks_kept = 1;
+                    }
                     bytes[..std::mem::size_of::<Params>()].copy_from_slice(bytemuck::bytes_of(&p));
                     bytes
                 })
                 .collect();
             molla_core::gpu_write_buffer!(self.queue, &self.params, 0, &params);
+            self.marks_kept = thin;
             let bodies = (self.bodies.len() as u32).div_ceil(64);
             for k in 0..chunk {
                 let offset = (u64::from(k) * PARAM_STRIDE) as u32;
@@ -1338,19 +1377,42 @@ impl GranularWorld {
         encoder.copy_buffer_to_buffer(&self.grid.args, 0, &self.grid.indirect, 0, 12);
     }
 
+    fn has_blades(&self) -> bool {
+        let bodies = self.bodies.iter().map(|b| &b.collider);
+        self.colliders.iter().chain(bodies).any(Collider::is_blade)
+    }
+
+    fn build_thin_pipelines(&self) -> ThinPipelines {
+        let module = shader_module(&self.device, self.native_atomics, true);
+        let pipeline =
+            |entry| compute_pipeline(&self.device, &self.pipeline_layout, &module, entry);
+        ThinPipelines {
+            p2g: pipeline("p2g"),
+            grid: pipeline("grid_update"),
+            g2p: pipeline("g2p"),
+            activity: pipeline("tile_activity"),
+        }
+    }
+
+    /// The stages for thin blades, while the grains carry their marks.
+    fn blade_pipelines(&self) -> Option<&ThinPipelines> {
+        self.thin_pipelines.as_ref().filter(|_| self.marks_kept)
+    }
+
     fn dispatch_stage(&self, pass: &mut wgpu::ComputePass<'_>, stage: Stage) {
+        let thin = self.blade_pipelines();
         match stage {
             Stage::P2g => {
-                pass.set_pipeline(&self.pipelines.p2g);
+                pass.set_pipeline(thin.map_or(&self.pipelines.p2g, |t| &t.p2g));
                 dispatch_groups(pass, self.count.div_ceil(WG));
             }
             Stage::Grid => {
-                pass.set_pipeline(&self.pipelines.grid);
+                pass.set_pipeline(thin.map_or(&self.pipelines.grid, |t| &t.grid));
                 pass.dispatch_workgroups_indirect(&self.grid.indirect, 0);
                 molla_core::gpu_metrics::record_dispatch();
             }
             Stage::G2p => {
-                pass.set_pipeline(&self.pipelines.g2p);
+                pass.set_pipeline(thin.map_or(&self.pipelines.g2p, |t| &t.g2p));
                 dispatch_groups(pass, self.count.div_ceil(WG));
             }
             Stage::Sort | Stage::Blocks => {}
@@ -1481,7 +1543,8 @@ impl GranularWorld {
             bodies: self.bodies.len() as u32,
             capacity: self.grid.capacity,
             mirror: c.mirror_mask(),
-            pad: [0; 3],
+            marks_kept: u32::from(self.marks_kept),
+            pad: [0; 2],
         }
     }
 

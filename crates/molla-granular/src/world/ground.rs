@@ -298,7 +298,8 @@ impl GrainHost for GranularWorld {
         {
             let mut pass = super::begin_pass(&mut encoder, "granular activity", None);
             self.bind(&mut pass, 0);
-            pass.set_pipeline(&self.pipelines.activity);
+            let thin = self.blade_pipelines().map(|t| &t.activity);
+            pass.set_pipeline(thin.unwrap_or(&self.pipelines.activity));
             dispatch_groups(&mut pass, self.count.div_ceil(WG));
         }
         self.queue.submit(Some(encoder.finish()));

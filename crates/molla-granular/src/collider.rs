@@ -81,6 +81,11 @@ impl Collider {
         self
     }
 
+    /// Whether the collider holds sand apart as a thin blade: a box marked so.
+    pub fn is_blade(&self) -> bool {
+        self.thin && matches!(self.shape, ColliderShape::Box { .. })
+    }
+
     /// Mark a box as a thin blade.
     pub fn with_thin(mut self, thin: bool) -> Self {
         self.thin = thin;
@@ -178,7 +183,12 @@ impl Collider {
                 self.angular_velocity[2],
                 0.0,
             ],
-            dims: [dims[0], dims[1], dims[2], 0.0],
+            dims: [
+                dims[0],
+                dims[1],
+                dims[2],
+                f32::from(u8::from(self.is_blade())),
+            ],
         }
     }
 }
