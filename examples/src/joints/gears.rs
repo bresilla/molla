@@ -28,7 +28,7 @@ pub struct Spur {
 }
 
 impl Spur {
-    pub fn pitch(&self, teeth: usize) -> f64 {
+    pub const fn pitch(&self, teeth: usize) -> f64 {
         0.5 * self.module * teeth as f64
     }
 
