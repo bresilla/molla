@@ -690,7 +690,7 @@ fn cost_of_one_wheel() {
             *p += ahead;
         }
         l.toe_link = l.toe_link.map(|p| p + ahead);
-        if i % 2 == 0 { l } else { l.mirrored() }
+        if i.is_multiple_of(2) { l } else { l.mirrored() }
     };
     time("vertical slider", &|world, chassis, i| {
         let at = place(i).wheel.centre;
