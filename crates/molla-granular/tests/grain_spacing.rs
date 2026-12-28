@@ -170,7 +170,7 @@ impl Seam {
     }
 }
 
-/// The solid ground carries the weight of all grains, frozen ones included, and no more. The
+/// The solid ground carries the weight of all grains, frozen ones included, less what sets them moving. The
 /// usual 8 grains in a cell of 3 cm miss that by 0.1 %.
 const CARRIED: f32 = 0.005;
 
@@ -181,19 +181,25 @@ fn border_carries_the_weight_of_the_grains() {
     for (cell, columns) in SETTINGS {
         let mut seam = Seam::new(cell, columns);
         let [moving, all] = seam.weights();
-        let mut carried = 0.0;
         const STEPS: usize = 60;
+        let time = STEPS as f32 * seam.dt;
+        let mut carried = 0.0;
         for _ in 0..STEPS {
             seam.sim.substep(seam.dt, 0.0);
-            carried -= seam.sim.held_impulse.y / (STEPS as f32 * seam.dt);
+            carried -= seam.sim.held_impulse.y / time;
         }
+        let mean =
+            seam.sim.particles.iter().map(|p| p.v.y).sum::<f32>() / seam.sim.particles.len() as f32;
+        let sets_moving = -mean / (9.81 * time) * moving;
         println!(
-            "cell {:.1} cm, {columns} a side: border carries {:.4} of the moving weight, {:.4} of all with the frozen",
+            "cell {:.1} cm, {columns} a side: border carries {:.4} of the moving weight, {:.4} of all with the frozen, {:.4} more went into {:.4} mm/s downwards",
             100.0 * cell,
             carried / moving,
-            carried / all
+            carried / all,
+            sets_moving / all,
+            -1e3 * mean
         );
-        off.push((carried / all - 1.0).abs());
+        off.push(((carried + sets_moving) / all - 1.0).abs());
     }
     assert!(off.iter().all(|o| *o < CARRIED), "off by {off:?}");
 }
@@ -202,7 +208,7 @@ fn border_carries_the_weight_of_the_grains() {
 #[test]
 #[ignore = "runs in release"]
 fn untouched_ground_wakes_and_rests_without_a_kick() {
-    for (cell, columns) in [SETTINGS[0], SETTINGS[1]] {
+    for (cell, columns) in [SETTINGS[1], SETTINGS[0]] {
         let mut seam = Seam::new(cell, columns);
         for round in 0..2 {
             if round > 0 {
