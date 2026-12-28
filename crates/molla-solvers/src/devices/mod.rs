@@ -25,6 +25,7 @@ mod reaction_wheels;
 mod rocket;
 mod rocket_aero;
 mod rocket_structure;
+mod rotor_air;
 mod sensors;
 mod space_env;
 mod spacecraft;
@@ -59,6 +60,7 @@ pub use rocket_structure::{
     BiquadNotchFilter, FlexBodyId, FlexBodyReading, FlexBodySpec, RocketStructure,
     free_free_beam_mode,
 };
+pub use rotor_air::RotorAir;
 pub use sensors::{
     ImuId, ImuReading, ImuSpec, LidarId, LidarReading, LidarSpec, NavigationFilter, SpaceSensors,
     StarTrackerId, StarTrackerReading, StarTrackerSpec, WorldReadout,
@@ -330,10 +332,9 @@ impl Devices {
         weight: Real,
     ) -> Result<()> {
         let aero = &self.aero;
+        let wind = |body, point| aero.wind_at(body, point);
         self.propellers
-            .apply(scene, state, wrenches, weight, &|body, point| {
-                aero.wind_at(body, point)
-            })?;
+            .apply(scene, state, wrenches, weight, &wind)?;
         self.aero.apply(scene, state, wrenches, weight)?;
         self.thrusters.apply(scene, state, wrenches, weight)?;
         self.reaction_wheels

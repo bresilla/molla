@@ -68,6 +68,7 @@ fn drag_and_rotors_feel_the_air_where_they_are() {
                 ..Default::default()
             },
             max_torque: 1.0,
+            air: None,
         };
         let drag = world.devices.aero.insert(&world.scene, drag).unwrap();
         let rotor = world

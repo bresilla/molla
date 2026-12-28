@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     about: "A 5.6 kg quadrotor flies sideways, forward and diagonally, then holds its place in a gust.",
     look_for: "the thrust axis leans into each start and back against each stop, the heading turns on the diagonal leg, and the drone holds its last point through the gust (blue arrows).",
     view: View::Fixed(camera([-0.99, 2.0, 1.21], 4.6, -1.0, 0.32)),
-    seconds: 22.0,
+    seconds: 23.5,
     limits: Limits::DEFAULT,
     gpu: false,
     build,

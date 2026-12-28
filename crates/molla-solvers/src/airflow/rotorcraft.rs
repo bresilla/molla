@@ -1,7 +1,7 @@
 use super::{AirForces, RotorDisk, invalid};
 use crate::devices::{
     CopterCommand, CopterId, CopterLimits, CopterSpec, DragId, DragSpec, MotorLimits, PropellerId,
-    PropellerSpec,
+    PropellerSpec, RotorAir,
 };
 use crate::rigid_world::RigidWorld;
 use molla_core::Result;
@@ -18,6 +18,8 @@ pub struct QuadrotorConfig {
     pub torque_coefficient: f64,
     pub maximum_speed: f64,
     pub motor_acceleration: f64,
+    /// Drag areas of the frame along its own axes (m²), forward, left and up.
+    pub drag_area: Vec3,
     pub flight_limits: CopterLimits,
 }
 impl Default for QuadrotorConfig {
@@ -30,6 +32,7 @@ impl Default for QuadrotorConfig {
             torque_coefficient: 5.0e-7,
             maximum_speed: 1100.0,
             motor_acceleration: 5000.0,
+            drag_area: Vec3::new(0.07, 0.07, 0.14),
             flight_limits: CopterLimits {
                 max_speed: 2.0,
                 max_climb: 1.2,
@@ -133,6 +136,7 @@ impl Quadrotor {
                         ..Default::default()
                     },
                     max_torque: config.torque_coefficient * config.maximum_speed.powi(2),
+                    air: Some(RotorAir::sun_2020(config.rotor_radius)),
                 },
             )?);
         }
@@ -152,7 +156,7 @@ impl Quadrotor {
             DragSpec {
                 body,
                 frame: Transform::IDENTITY,
-                area: Vec3::new(0.07, 0.07, 0.14),
+                area: config.drag_area,
                 density: 1.225,
             },
         )?;

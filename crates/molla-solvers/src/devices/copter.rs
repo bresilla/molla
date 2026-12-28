@@ -323,7 +323,7 @@ impl Copters {
             let measured_force = rotors
                 .iter()
                 .filter_map(|r| propellers.reading(r.id))
-                .map(|r| r.world_force)
+                .map(|r| r.world_force - r.air_force)
                 .sum();
             let speeds = control(scene, copter, &rotors, measured_force, dt)?;
             for (rotor, omega) in rotors.iter().zip(speeds) {

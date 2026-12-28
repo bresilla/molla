@@ -43,6 +43,31 @@ of the step. A wind that is the same everywhere gives the same bits as before.
   ahead of a gust, which keeps it free of divergence too. The gust fades around its `height`: with
   25 m over grassland it adds 90 % of its wind at 10 m, 35 % at 30 m and 6 % at 50 m.
 
+## Drones in wind
+
+A rotor in moving air has less or more thrust than in still air, is pushed along with the air and
+tips over a little. `RotorAir::sun_2020(radius)` gives these loads after wind tunnel and flight
+tests of a 0.51 kg quadrotor (Sun, TU Delft 2020, chapter 3), relative to the loads in still air.
+`Quadrotor` uses them for its four rotors; `PropellerSpec::air` takes them for any other one.
+
+The test `drone_wind` lets that drone hold its place. The measured values are read from the
+picture of figure 3.9 of the thesis, with their scatter.
+
+| wind, m/s | lean calculated, degrees | lean measured, degrees | rotors calculated, rad/s | measured |
+| --- | --- | --- | --- | --- |
+| 4 | 6.4 | 8.3 ± 1.1 | 846 | 800 |
+| 6 | 9.6 | 11.0 ± 1.2 | 839 | 790 |
+| 8 | 12.9 | 14.2 ± 1.7 | 834 | 777 |
+| 10 | 16.5 | 17.1 ± 1.6 | 848 | 775 |
+| 12 | 20.8 | 20.8 ± 1.5 | 898 | 845 |
+| 14 | 26.3 | 25.0 ± 1.4 | 1006 | 943 |
+
+The lean stays within twice the scatter. At 4 m/s and 6 m/s it is up to 1.9 degrees too small,
+outside the single scatter. The rotors turn 6 to 9 % too fast.
+
+For the 8 kg `Quadrotor` of `QuadrotorConfig::default()` these loads matter more than the drag of
+the frame: in 6.9 m/s it has to lean by 4.5 degrees, with the drag of the frame alone by 1.5.
+
 ## Limits
 
 - A single seed is not the average. With 128 waves the variance of one seed over a long time

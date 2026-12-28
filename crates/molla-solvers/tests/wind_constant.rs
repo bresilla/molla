@@ -74,6 +74,7 @@ fn body_with_rotors(own: bool) -> u64 {
                 ..Default::default()
             },
             max_torque: 1.0,
+            air: None,
         };
         let rotor = world.devices.propellers.insert(&world.scene, spec).unwrap();
         world.devices.propellers.set_speed(rotor, 1000.0).unwrap();
