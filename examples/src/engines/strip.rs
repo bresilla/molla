@@ -96,6 +96,10 @@ impl Strip {
             .ok()
             .and_then(|v| v.parse::<f64>().ok());
         cfg.max_particles = (1e6 * room.unwrap_or(8.4)) as u32;
+        // blocks of the grid from the start, so that it need not grow on the way
+        if let Some(blocks) = std::env::var("BLOCKS").ok().and_then(|v| v.parse().ok()) {
+            cfg.block_capacity = blocks;
+        }
         let layer = |thickness: f64, tag| GroundLayer {
             thickness: thickness as f32,
             material: MaterialId(0),
