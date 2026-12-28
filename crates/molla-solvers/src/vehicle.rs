@@ -11,7 +11,9 @@ use molla_math::{Real, SpatialVector, Vec3};
 use molla_sim::JointTargetMode;
 use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_sim::runtime::{BodyHandle, JointHandle};
-use molla_vehicle::{Abs, Driveline, DrivelineState, Gear, PtoDrive, WheelShaft, ackermann};
+use molla_vehicle::{
+    Abs, Driveline, DrivelineState, Gear, PtoDrive, ShaftLine, StageState, WheelShaft, ackermann,
+};
 
 /// Wheel spin speed at which a brake reaches its full torque (rad/s).
 pub const BRAKE_SLIP_SPEED: Real = 0.02;
@@ -105,6 +107,8 @@ pub struct Vehicle {
     pto_shaft: Option<Shaft>,
     pto_engagement: Real,
     pto_impulse: Real,
+    /// Shafts between the PTO and the driven body, and what they did last.
+    pto_line: Option<(ShaftLine, Vec<StageState>)>,
 }
 
 /// Spin shaft of one wheel resolved to model body indices.
@@ -143,6 +147,7 @@ impl Vehicle {
             pto_shaft: None,
             pto_engagement: 0.0,
             pto_impulse: 0.0,
+            pto_line: None,
         }
     }
 
@@ -182,11 +187,27 @@ impl Vehicle {
         Ok(self)
     }
 
+    /// [`Vehicle::with_pto`] through a line of shafts, gears and chains, which starts at rest.
+    ///
+    /// The joint parent takes the reaction to the torque on the driven body. What gears that turn
+    /// the axis of the line put on their housing is left out.
+    pub fn with_pto_line(mut self, joint: JointHandle, line: ShaftLine) -> Result<Self> {
+        self = self.with_pto(joint)?;
+        let state = line.turning(0.0);
+        self.pto_line = Some((line, state));
+        Ok(self)
+    }
+
+    /// Stages of the shaft line behind the PTO after the last step.
+    pub fn pto_line(&self) -> Option<&[StageState]> {
+        self.pto_line.as_ref().map(|(_, state)| state.as_slice())
+    }
+
     pub fn readout(&self) -> &[WheelReadout] {
         &self.readout
     }
 
-    /// Mean torque the PTO gave its shaft over the last step (N·m).
+    /// Mean torque the PTO gave its own shaft over the last step (N·m).
     pub fn pto_torque(&self) -> Real {
         if self.drive_time > 0.0 {
             self.pto_impulse / self.drive_time
@@ -348,16 +369,20 @@ impl Vehicle {
         let pto_axle = self
             .pto_shaft
             .map(|s| (s, poses[s.body].rotation * s.local_axle));
-        let pto = pto_axle.map(|(s, axle)| {
+        let tool = pto_axle.map(|(s, axle)| {
             let carrier = s.parent.map_or(Vec3::ZERO, |p| twists[p].angular);
-            PtoDrive {
-                engagement: self.pto_engagement,
-                shaft: WheelShaft {
-                    speed: (twists[s.body].angular - carrier).dot(axle),
-                    inertia: s.inertia,
-                    load: wrenches[s.body].angular.dot(axle),
-                },
+            WheelShaft {
+                speed: (twists[s.body].angular - carrier).dot(axle),
+                inertia: s.inertia,
+                load: wrenches[s.body].angular.dot(axle),
             }
+        });
+        let pto = tool.map(|tool| PtoDrive {
+            engagement: self.pto_engagement,
+            shaft: match &self.pto_line {
+                Some((line, state)) => line.as_shaft(state, &tool, dt),
+                None => tool,
+            },
         });
         let mut torques = vec![0.0; shafts.len()];
         power.driveline.step(
@@ -369,13 +394,17 @@ impl Vehicle {
             &mut torques,
         );
         self.drive_time += dt;
-        if let Some((s, axle)) = pto_axle {
-            let torque = power.state.pto_torque;
+        if let (Some((s, axle)), Some(tool)) = (pto_axle, tool) {
+            let given = power.state.pto_torque;
+            self.pto_impulse += given * dt;
+            let torque = match &mut self.pto_line {
+                Some((line, state)) => line.step(state, given, &tool, dt),
+                None => given,
+            };
             wrenches[s.body].angular += axle * torque;
             if let Some(p) = s.parent {
                 wrenches[p].angular -= axle * torque;
             }
-            self.pto_impulse += torque * dt;
         }
         for (i, (s, &axle)) in self.shafts.iter().zip(&axles).enumerate() {
             wrenches[s.body].angular += axle * torques[i];

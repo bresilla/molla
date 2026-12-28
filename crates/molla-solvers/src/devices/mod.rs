@@ -28,6 +28,7 @@ mod rocket_structure;
 mod sensors;
 mod space_env;
 mod spacecraft;
+mod springs;
 mod thrusters;
 
 pub use aero::{AIR_DENSITY, Aero, DragId, DragReading, DragSpec};
@@ -74,6 +75,7 @@ pub use spacecraft::{
     SpacecraftCommand, SpacecraftControllers, SpacecraftId, SpacecraftLimits, SpacecraftReading,
     SpacecraftSpec,
 };
+pub use springs::{Coil, SpringId, SpringReading, SpringSpec, Springs};
 pub use thrusters::{ThrusterId, ThrusterModulation, ThrusterReading, ThrusterSpec, Thrusters};
 
 use std::collections::BTreeMap;
@@ -246,6 +248,7 @@ impl MotorController {
 pub struct Devices {
     pub motors: Motors,
     pub propellers: Propellers,
+    pub springs: Springs,
     pub belts: Belts,
     pub connectors: Connectors,
     pub copters: Copters,
@@ -268,6 +271,7 @@ impl Devices {
     pub fn is_empty(&self) -> bool {
         self.motors.is_empty()
             && self.propellers.is_empty()
+            && self.springs.is_empty()
             && self.belts.is_empty()
             && self.connectors.is_empty()
             && self.copters.is_empty()
@@ -286,6 +290,7 @@ impl Devices {
     /// Whether a device needs the per-substep force path this step.
     pub fn needs_forces(&self) -> bool {
         self.propellers.active()
+            || self.springs.active()
             || self.aero.active()
             || self.thrusters.active()
             || self.reaction_wheels.active()
@@ -307,6 +312,7 @@ impl Devices {
         self.belts.before_step(scene, dt)?;
         self.copters.before_step(scene, &mut self.propellers, dt)?;
         self.propellers.before_step(dt);
+        self.springs.before_step();
         self.spacecraft
             .before_step(scene, &mut self.thrusters, &mut self.reaction_wheels, dt)?;
         self.thrusters.before_step(scene, dt)?;
@@ -358,6 +364,19 @@ impl Devices {
             sub_dt,
             weight,
         )
+    }
+
+    /// Adds the springs' forces for one substep of `sub_dt`.
+    pub(crate) fn apply_springs(
+        &mut self,
+        scene: &RigidScene,
+        response: &mut crate::articulated_response::ArticulatedResponse<'_>,
+        wrenches: &mut [SpatialVector],
+        sub_dt: Real,
+        weight: Real,
+    ) -> Result<()> {
+        self.springs
+            .apply(scene, response, wrenches, sub_dt, weight)
     }
 
     /// Records one substep's loop-joint reactions with `weight`.

@@ -166,6 +166,7 @@ pub(super) fn loop_hint_shader(
     unsafe {
         device.create_shader_module_passthrough(wgpu::ShaderModuleDescriptorPassthrough {
             label: Some("test loop-preservation hint"),
+            entry_points: no_contraction_tests::passthrough_entry("featherstone_step"),
             spirv: Some(if hint { candidate } else { original }.into()),
             ..Default::default()
         })

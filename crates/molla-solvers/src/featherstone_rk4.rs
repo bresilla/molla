@@ -1,10 +1,11 @@
 use super::activation::ActiveSet;
 use super::carry::Carried;
+use super::symplectic::exponential_positions;
 use super::{JointEffort, apply_joint_equalities, clamp_joint_pos, clamp_or_passthrough};
 use super::{cpu_euler_step, integration, joint_type_from_u32};
 use crate::core::Result;
 use crate::joint_mass::MassSeed;
-use crate::math::Real;
+use crate::math::{Real, Vec3};
 use crate::penalty_contact::ContactForce;
 use crate::sim::{
     BodyFlags, Contacts, Control, JointType, Model, State, eval_body_velocities, eval_fk,
@@ -89,6 +90,27 @@ impl<'m> Stages<'_, 'm> {
                     && flags[children[j] as usize] & BodyFlags::IMMOVABLE == 0
                     && self.activation.is_none_or(|active| active.joints[j])
             })
+            .collect())
+    }
+
+    /// First rate of every advancing ball or free-like rotation with three unlocked axes.
+    fn turns(&self, advancing: &[bool]) -> Result<Vec<usize>> {
+        let model = self.model;
+        let kinds = model.joint_type.host()?;
+        let dofs = model.joint_dof_offset.host()?;
+        let lower = model.joint_limit_lower.host()?;
+        let upper = model.joint_limit_upper.host()?;
+        let locked = |k: usize| {
+            lower[k].is_finite() && upper[k].is_finite() && (upper[k] - lower[k]).abs() < 1e-12
+        };
+        Ok((0..model.joint_count)
+            .filter(|&j| advancing[j])
+            .filter_map(|j| match joint_type_from_u32(kinds[j]) {
+                JointType::Ball => Some(dofs[j] as usize),
+                JointType::Free | JointType::D6 | JointType::Distance => Some(dofs[j] as usize + 3),
+                _ => None,
+            })
+            .filter(|&d| !(d..d + 3).any(locked))
             .collect())
     }
 
@@ -177,6 +199,18 @@ impl<'m> Stages<'_, 'm> {
     }
 }
 
+/// Adds `factor` times the commutator `a × b` of two angular velocities to `rates`, for the
+/// rotations that start at `turns`.
+fn commute(rates: &mut [Real], turns: &[usize], a: &[Real], b: &[Real], factor: Real) {
+    let at = |v: &[Real], d: usize| Vec3::new(v[d], v[d + 1], v[d + 2]);
+    for &d in turns {
+        let change = at(a, d).cross(at(b, d)) * factor;
+        for k in 0..3 {
+            rates[d + k] += change[k];
+        }
+    }
+}
+
 /// One stage of an RK4 step: its coordinates, rates, acceleration and weight.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Stage {
@@ -205,8 +239,10 @@ pub(crate) struct Trace {
 
 /// One classic fourth-order Runge-Kutta step. A stage's acceleration is the
 /// rate change of an Euler step of length `dt` from the stage state; the
-/// coordinates of every stage and of the result advance from the start. The
-/// contacts of a later stage move with their bodies and keep their normals.
+/// coordinates of every stage and of the result advance from the start.
+/// Rotations advance by the exponential map, with the two commutators of
+/// angular velocities that keep them fourth order (Runge-Kutta-Munthe-Kaas).
+/// The contacts of a later stage move with their bodies and keep their normals.
 /// `recorded`, when given, receives the four stages and the rates the step ends at.
 pub(super) fn step<'m>(
     stages: &Stages<'_, 'm>,
@@ -228,6 +264,8 @@ pub(super) fn step<'m>(
         return Ok(());
     }
     let active_joints = stages.activation.map(|active| active.joints.as_slice());
+    let advancing = stages.advancing()?;
+    let turns = stages.turns(&advancing)?;
     let mut q0 = state_in.joint_q.host()?.to_vec();
     let mut v0 = state_in.joint_qd.host()?.to_vec();
     apply_joint_equalities(model, &mut q0, &mut v0, active_joints)?;
@@ -257,8 +295,12 @@ pub(super) fn step<'m>(
     let mut stage_forces = Vec::new();
     let mut stage_efforts = Vec::new();
     let mut previous = v0.clone();
-    for (node, &weight) in NODES.into_iter().zip(&WEIGHTS[1..]) {
-        let q = stages.positions(&q0, &previous, node * dt)?;
+    for (k, (node, &weight)) in NODES.into_iter().zip(&WEIGHTS[1..]).enumerate() {
+        let mut moving = previous.clone();
+        if k == 1 {
+            commute(&mut moving, &turns, &v0, &previous, -0.25 * dt);
+        }
+        let q = exponential_positions(stages, &advancing, &q0, &moving, node * dt)?;
         let rate: Vec<Real> = v0
             .iter()
             .zip(&slope)
@@ -305,14 +347,14 @@ pub(super) fn step<'m>(
     }
 
     let total: Real = WEIGHTS.iter().sum();
-    let mean_rate: Vec<Real> = rate_sum.iter().map(|v| v / total).collect();
-    let mut q = stages.positions(&q0, &mean_rate, dt)?;
+    let mut mean_rate: Vec<Real> = rate_sum.iter().map(|v| v / total).collect();
+    commute(&mut mean_rate, &turns, &v0, &previous, -dt / 12.0);
+    let mut q = exponential_positions(stages, &advancing, &q0, &mean_rate, dt)?;
     let mut qd: Vec<Real> = v0
         .iter()
         .zip(&acceleration_sum)
         .map(|(v, a)| v + dt * a / total)
         .collect();
-    let advancing = stages.advancing()?;
     keep_euler(model, &advancing, state_out, &mut q, &mut qd)?;
     if !stages.defer_constraints {
         stages.bound(&advancing, &mut q, &mut qd)?;

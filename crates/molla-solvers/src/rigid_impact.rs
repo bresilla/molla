@@ -1,12 +1,13 @@
 //! CPU contact episodes and instantaneous impact correction.
 
+use crate::rigid_world::saved::{Order, put_vec, vec};
 use crate::{
     contact_drift::{self, Touch},
     distance_constraints::{self, ConstraintReadings, DistanceBound},
     penalty_contact::{ContactForce, FrictionRegime},
     rigid_impulse::{ImpactConstraint, ImpactContact, ImpactDrive, ImpactRow, apply_moving_impact},
 };
-use molla_core::{BodyId, Error, Result, ShapeId};
+use molla_core::{BodyId, Error, Pack, Result, ShapeId, Unpack};
 use molla_math::{Real, SpatialVector, Transform, Vec3};
 use molla_sim::runtime::{BodyHandle, ColliderHandle, RigidScene, SceneStamp};
 use molla_sim::{BodyFlags, Contacts, JointTargetMode, ShapeFlags, State, eval_body_velocities};
@@ -97,6 +98,23 @@ pub(crate) struct ImpactCache {
     stalled: bool,
 }
 
+/// What two colliders are now: their shapes and places, and the bodies they sit on.
+fn identity(scene: &RigidScene, key: [ColliderHandle; 2]) -> Identity {
+    let colliders = key.map(|id| scene.collider(id).unwrap());
+    Identity {
+        stamps: key.map(|id| scene.collider_stamp(id).unwrap()),
+        bodies: std::array::from_fn(|side| {
+            colliders[side].parent.map(|body| {
+                (
+                    scene.body_contact_episode_stamp(body).unwrap(),
+                    scene.body_state_stamp(body).unwrap(),
+                )
+            })
+        }),
+        poses: colliders.map(|c| c.pose),
+    }
+}
+
 fn normal_speed(scene: &RigidScene, state: &State, contact: &ImpactContact) -> Result<Real> {
     let mut speed = 0.;
     for side in 0..2 {
@@ -161,6 +179,50 @@ fn drives(scene: &RigidScene, arts: &[usize], span: Real) -> Result<Vec<ImpactDr
 }
 
 impl ImpactCache {
+    /// Pairs that touch and the points where they do.
+    pub(crate) fn save(&self, order: &Order, pack: &mut Pack) {
+        pack.whole(self.episodes.len() as u64);
+        for (key, episode) in &self.episodes {
+            key.iter().for_each(|&c| order.put_collider(pack, c));
+            put_vec(pack, episode.normal);
+            pack.whole(episode.points.len() as u64);
+            for point in &episode.points {
+                pack.whole(point.len() as u64);
+                point.iter().for_each(|&p| put_vec(pack, p));
+            }
+        }
+    }
+
+    /// Take the pairs of [`Self::save`] as touching in `scene`, whose state is already the saved one.
+    pub(crate) fn restore(
+        &mut self,
+        scene: &RigidScene,
+        order: &Order,
+        unpack: &mut Unpack<'_>,
+    ) -> Result<()> {
+        *self = Self::default();
+        for _ in 0..unpack.whole()? {
+            let key = [order.collider(unpack)?, order.collider(unpack)?];
+            let normal = vec(unpack)?;
+            let mut points = Vec::new();
+            for _ in 0..unpack.whole()? {
+                let frames = unpack.whole()?;
+                points.push((0..frames).map(|_| vec(unpack)).collect::<Result<_>>()?);
+            }
+            let identity = identity(scene, key);
+            self.episodes.insert(
+                key,
+                Episode {
+                    identity,
+                    normal,
+                    points,
+                },
+            );
+        }
+        self.published.record(scene);
+        Ok(())
+    }
+
     pub(crate) fn record_published(&mut self, scene: &RigidScene) {
         self.published.record(scene);
     }
@@ -380,18 +442,7 @@ impl ImpactCache {
         self.episodes.retain(|key, _| present.contains(key));
         for (key, mut samples) in groups {
             let colliders = key.map(|id| scene.collider(id).unwrap());
-            let identity = Identity {
-                stamps: key.map(|id| scene.collider_stamp(id).unwrap()),
-                bodies: std::array::from_fn(|side| {
-                    colliders[side].parent.map(|body| {
-                        (
-                            scene.body_contact_episode_stamp(body).unwrap(),
-                            scene.body_state_stamp(body).unwrap(),
-                        )
-                    })
-                }),
-                poses: colliders.map(|c| c.pose),
-            };
+            let identity = identity(scene, key);
             if let Some(previous) = self.episodes.get_mut(&key) {
                 for side in 0..2 {
                     if let Some(body) = colliders[side].parent

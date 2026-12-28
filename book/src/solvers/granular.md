@@ -41,6 +41,10 @@ where heaps, runouts and cuts should stand at `phi` and `c`. Poured heaps at
 | 33 | 31.3 | 28.8 | 28.6 |
 | 40 | 36.1 | 32.3 | 32.7 |
 
+The cone is fitted to `phi` in triaxial compression. Where the sand cannot move
+sideways, as ahead of a wide blade, it is stronger than that: at 33 deg it holds
+like Mohr-Coulomb sand of 37.5 deg.
+
 Each face of the domain box is a frictional wall or, with
 `GranularConfig::with_mirror`, a mirror plane: zero normal velocity both ways
 and a free tangent, so half a symmetric scene runs as the whole. Grid nodes
@@ -49,6 +53,12 @@ start on `domain_min`, so a mirror there always holds nodes; a mirror on a
 any other span with an error naming the nearest valid ones. Particles are
 clamped to the domain box, so a mirror plane off the nodes would put the
 grid's symmetry plane and the particles' plane apart.
+
+A mirror plane is exact only for a symmetric bed. Grains placed with a small
+random offset press a little differently on two mirrors that face each other, and
+the mirrors take up the difference: in a small test block this put 0.36 % of the
+grains' momentum into the bed. Every scene with a mirror plane and grains placed
+at random has it.
 
 ## Stepping
 
@@ -77,6 +87,51 @@ the far side. `thin_colliders()` lists the colliders and bodies under
 `HOLDING_CELLS` cells with their thickness in cells, and `set_colliders` and
 `add_body` warn about each of them once.
 
+The hold of these nodes is also softer than it should be. A 12 cm pile of dry sand
+on a plate four cells thick, friction 0.5, swings with a period of 0.036 s; a column
+held at its foot takes four times its height over the speed of sound, 0.028 s.
+
+### Thin blades
+
+`Collider::with_thin(true)` lets a box of any thickness part the sand: a plate, a
+share, the wall of a trailer. Each grain near it remembers which face it is on.
+Grid nodes on the other side get nothing from the grain. When it gathers its
+velocity they are replaced by its own motion and stress, stopped once at the face
+with Coulomb friction, and what that takes from the grain goes to the blade as
+force and torque. A grain that still ends up past its face is moved back onto it
+without a change of speed. The method follows the compatible particle in cell
+transfer of Hu et al. (2018), [47] in the acknowledgements, and changes nothing
+where no blade is near.
+
+On the reference solver, at 20 mm cells and a blade 8 mm thick:
+
+| check | result |
+|---|---|
+| weight of a resting pile on the plate | within 1 % |
+| friction force over normal force, plate dragged at a coefficient of 0.3 | within 5 % |
+| grains that pass a blade pushed at 6 m/s | none |
+| force from the sand on one face when the other is loaded too | within 1 % |
+| lowest grains above the face, against a plate four cells thick, at four positions in the grid | within 0.025 cells |
+| period of a resting pile's swing | 0.0266 s against 0.0280 s for a held column |
+
+A smooth plate at rest is the test that shows a faulty contact. With a friction of
+0.5 the grains stood still wherever they were and every force was right, while on a
+smooth plate they gathered against the face.
+
+### Volume drift and gaps
+
+The volume that the grains record drifts from the space they take where a tool stirs
+the sand for long. An upright board four cells thick, pushed through dry sand at
+1.4 m/s on the reference solver, leaves the sand 1 to 4 cells ahead of it denser than
+the grains record. Far ahead of the board the two agree within 0.3 %.
+
+| travel, cells | recorded volume over space taken, mean | highest |
+|---|---|---|
+| 1 to 20 | 1.001 | 1.022 |
+| 21 to 40 | 1.026 | 1.055 |
+
+The cause is open, and so is whether the drift levels off on a longer way.
+
 Two bodies of sand that move towards each other stop about one cell apart,
 because both already share the grid nodes between them. The gap stays open as a
 crack, for instance where the two sides of a silo's funnel meet. Two blocks
@@ -95,6 +150,31 @@ checkpoint; a step that outgrows the grid is rolled back to it, the grid
 grows, and the step runs again, so only running out of device memory is an
 error. `grid_usage()` reports the peak block count, the steps run again and
 the bytes held by the grid, the particles and the checkpoint.
+
+## Living ground
+
+`LivingGround` keeps ground as grains only near bodies and moving colliders.
+The rest is packed away in square tiles and acts as a solid, so memory and
+time follow the disturbed area, not the size of the field. A tile turns to
+grains before a load reaches it, and rests again once no grain has gone
+farther than `still` cells from its place without coming back within `swing`,
+for `rest_time` seconds.
+
+`rest_beyond` puts tiles farther than a given distance from every body to rest
+even while grains in them creep. It is off by default and an approximation:
+the motion left there is cut off. `counts().cut` says how many tiles it took.
+
+Known limits:
+
+- Behind a lugged wheel on dry sand 0.4 m deep the ground awake grows with the
+  way, 74 to 213 tiles over 8 m; grains in the walls of the rut creep on at up
+  to 5 mm/s. On cohesive soil (12 kPa, 15 MPa, 0.5 m deep) it stays at about 95
+  tiles and reaches at most 1.7 m behind the wheel.
+- A sliding heap of dry sand, 50 degrees steep, does not come to rest within 4 s.
+  Its shape matches that on grains alone, but whether any tile rested is not
+  known yet, so that match says nothing about resting.
+- A tile can rest while single grains in it still creep more slowly than
+  `still` cells in `rest_time`: 10 mm/s with 25 mm cells and the defaults.
 
 ## Coupling with `RigidWorld`
 

@@ -60,6 +60,8 @@ impl GlobalNewtonState {
         mut config: GlobalNewtonConfig,
     ) -> Result<Self> {
         config.solve.validate()?;
+        molla_kernels::VbdClothKernel::linearization_need()
+            .check(&device.limits(), "global Newton")?;
         config.contact_capacity = config.contact_capacity.min(rows);
         let n = model.particle_count as u32;
         let r = config.contact_capacity;
@@ -70,8 +72,6 @@ impl GlobalNewtonState {
             || u64::from(config.restart) > dimension
             || model.linear_damping != 0.0
             || !model.vertex_cable_bending_entries.is_empty()
-            || device.limits().max_bind_groups < 7
-            || device.limits().max_storage_buffers_per_shader_stage < 47
             || dimension * (u64::from(config.restart) + 1) * 4
                 > device.limits().max_storage_buffer_binding_size
         {

@@ -306,7 +306,12 @@ impl Scene for Hammock {
     fn checks(&self) -> Vec<Check> {
         vec![
             Check::at_least("smallest gap of box and canvas", self.gap * 1e3, 0.0, "mm"),
-            Check::at_most("energy gained over the start", self.gain, 0.0, "J"),
+            Check::at_most(
+                "energy of motion and height gained, without the canvas stretch",
+                self.gain,
+                0.0,
+                "J",
+            ),
             Check::at_least("swing towards the left bar", self.reach[0], 0.15, "m"),
             Check::at_least("swing towards the right bar", self.reach[1], 0.15, "m"),
             Check::at_most(

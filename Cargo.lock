@@ -1725,6 +1725,7 @@ dependencies = [
  "molla-compute",
  "molla-core",
  "molla-electric",
+ "molla-fuelcell",
  "molla-geometry",
  "molla-granular",
  "molla-math",
@@ -1755,6 +1756,14 @@ dependencies = [
  "molla-storage",
  "tracing",
  "wgpu 30.0.0",
+]
+
+[[package]]
+name = "molla-fuelcell"
+version = "0.0.1"
+dependencies = [
+ "molla-combustion",
+ "molla-math",
 ]
 
 [[package]]
@@ -1869,6 +1878,7 @@ dependencies = [
  "bytemuck",
  "criterion",
  "glam",
+ "libc",
  "molla-actuators",
  "molla-compute",
  "molla-core",

@@ -213,6 +213,22 @@ impl<'a> ArticulatedResponse<'a> {
             .map(|(&art, rhs)| Ok((art, self.solve(art, rhs)?)))
             .collect()
     }
+
+    /// Response `Σ wᵀ J M⁻¹ Jᵀ w` of COM wrenches acting together.
+    pub(crate) fn joint_quadratic(&mut self, wrenches: &[(usize, SpatialVector)]) -> Result<Real> {
+        let forces = self.generalized(wrenches)?;
+        let rates = self.solve_generalized(&forces)?;
+        let mut total = 0.0;
+        for (art, force) in &forces {
+            total += force
+                .iter()
+                .zip(&rates[art])
+                .map(|(f, v)| f * v)
+                .sum::<Real>();
+        }
+        Ok(total)
+    }
+
     /// COM wrench quadratic response `wᵀ J M⁻¹ Jᵀ w` at the current substep state.
     pub(crate) fn quadratic(&mut self, body: usize, wrench: SpatialVector) -> Result<Real> {
         if !wrench.linear.is_finite() || !wrench.angular.is_finite() {

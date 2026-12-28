@@ -542,6 +542,37 @@ pub(super) fn residual_shader(
     load_shader(device, source, entry, Some(Protection::Residual))
 }
 
+/// Entry point list of a passthrough module; Vulkan reads the workgroup size from the binary.
+pub(super) fn passthrough_entry(
+    name: &str,
+) -> std::borrow::Cow<'_, [wgpu::PassthroughShaderEntryPoint<'_>]> {
+    vec![wgpu::PassthroughShaderEntryPoint {
+        name: name.into(),
+        workgroup_size: (1, 1, 1),
+    }]
+    .into()
+}
+
+/// Whether the validator and the artifact folder of [`load_shader`] are given; names what is
+/// missing otherwise.
+pub(super) fn passthrough_tools_given() -> bool {
+    let missing: Vec<_> = [
+        ("SPIRV_VAL", "the spirv-val program of SPIRV-Tools"),
+        (
+            "SOIL_NO_CONTRACTION_OUTPUT",
+            "a folder for the shader binaries",
+        ),
+    ]
+    .into_iter()
+    .filter(|(name, _)| std::env::var_os(name).is_none())
+    .map(|(name, what)| format!("{name} is not set to {what}"))
+    .collect();
+    if !missing.is_empty() {
+        eprintln!("skipping: {}", missing.join(" and "));
+    }
+    missing.is_empty()
+}
+
 fn load_shader(
     device: &wgpu::Device,
     source: &str,
@@ -584,6 +615,7 @@ fn load_shader(
     unsafe {
         device.create_shader_module_passthrough(wgpu::ShaderModuleDescriptorPassthrough {
             label: Some("test selective no-contraction"),
+            entry_points: passthrough_entry(entry),
             spirv: Some(words.into()),
             ..Default::default()
         })
@@ -611,7 +643,7 @@ fn component_source() -> String {
         barrier_prelude(1),
         r#"
 @group(0) @binding(0) var<storage,read> inputs:array<vec2<f32>>;
-@group(0) @binding(3) var<storage,read_write> outputs:array<vec4<f32>>;
+@group(0) @binding(2) var<storage,read_write> outputs:array<vec4<f32>>;
 @compute @workgroup_size(64)
 fn evaluate(@builtin(global_invocation_id) id:vec3<u32>) {
     if id.x>=arrayLength(&inputs) { return; }
@@ -892,7 +924,7 @@ fn rounding_barrier_keeps_products_out_of_compensated_sums() {
         label: None,
         source: wgpu::ShaderSource::Wgsl(source.into()),
     });
-    let (layout, pipeline_layout) = component_layout(device, 3);
+    let (layout, pipeline_layout) = component_layout(device, 2);
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: None,
         layout: Some(&pipeline_layout),
@@ -907,7 +939,7 @@ fn rounding_barrier_keeps_products_out_of_compensated_sums() {
         entries: &[
             buffer_entry(0, &input),
             buffer_entry(1, &joint_count),
-            buffer_entry(3, &output),
+            buffer_entry(2, &output),
         ],
     });
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -984,6 +1016,9 @@ fn residual_sum_preserves_composed_caller_products() {
 }
 
 fn component_comparison(product: bool, protection: Option<Protection>) {
+    if !passthrough_tools_given() {
+        return;
+    }
     let engine = Engine::new_gpu_with_features(wgpu::Features::PASSTHROUGH_SHADERS).unwrap();
     assert_eq!(engine.adapter_info().unwrap().backend, "Vulkan");
     let device = engine.device().unwrap();
@@ -1029,14 +1064,14 @@ fn component_comparison(product: bool, protection: Option<Protection>) {
     let joint_count = joint_count_uniform(device);
     let output = buffer(cases.len() as u64 * 16);
     queue.write_buffer(&input, 0, bytemuck::cast_slice(&cases));
-    let (layout, pipeline_layout) = component_layout(device, 3);
+    let (layout, pipeline_layout) = component_layout(device, 2);
     let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &layout,
         entries: &[
             buffer_entry(0, &input),
             buffer_entry(1, &joint_count),
-            buffer_entry(3, &output),
+            buffer_entry(2, &output),
         ],
     });
     let reference = component_source();
