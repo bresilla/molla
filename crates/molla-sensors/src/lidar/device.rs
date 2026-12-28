@@ -447,7 +447,7 @@ impl LidarBatch {
             );
             let (colors, color_count) = match scene {
                 Some(scene) => scene_colors(&self.empty_colors, scene),
-                None => colors(&self.empty_colors, model),
+                None => colors(&self.empty_colors, model)?,
             };
             let hits = self.raycaster.device_hits(0);
             let buffers = [
@@ -590,14 +590,17 @@ impl LidarBatch {
     }
 }
 
-/// Shape colors for return intensity, or the fallback buffer when the model has none on device.
-fn colors<'m>(fallback: &'m wgpu::Buffer, model: &'m Model) -> (&'m wgpu::Buffer, u32) {
-    match model.shape_color.device_buffer_current() {
-        Ok(buffer) if model.shape_count != 0 && model.shape_color.len() == model.shape_count => {
-            (buffer, model.shape_count as u32)
-        }
-        _ => (fallback, 0),
+/// Shape colors for return intensity, or the fallback buffer when the model has no shapes.
+fn colors<'m>(fallback: &'m wgpu::Buffer, model: &'m Model) -> Result<(&'m wgpu::Buffer, u32)> {
+    if model.shape_color.len() != model.shape_count {
+        return Err(Error::Solver(
+            "lidar: shape color count differs from the shape count".into(),
+        ));
     }
+    Ok((
+        model.shape_color.device_buffer_or(fallback)?,
+        model.shape_count as u32,
+    ))
 }
 
 /// Appearance entries per scene shape id, including deformable ids, flagged for the shader.
