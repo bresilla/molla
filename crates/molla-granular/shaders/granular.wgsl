@@ -78,13 +78,10 @@ struct SdfHead {
 @group(0) @binding(4) var<storage, read> sdf_values: array<f32>;
 @group(0) @binding(5) var<storage, read_write> bodies: array<Body>;
 // ground at rest: node x and z of its first column, columns along x and z,
-// columns along a tile, tiles along x and z, how far a grain may move from its
-// place, seconds since the last look per cell, the same in 63rds of a swing; then
-// the solid height
+// columns along a tile, tiles along x and z, a free word; then the solid height
 // of every column, then a mark per tile: 1 grains, 2 leaving, 0 at rest
 @group(0) @binding(6) var<storage, read> ground: array<u32>;
-// per tile: grains, 1 when a grain has left its place, the same by side -x, +x,
-// -z, +z;
+// per tile: grains, fastest grain, fastest grain by side -x, +x, -z, +z;
 // then grains outside the tiles, leaving grains and frozen grains
 @group(0) @binding(7) var<storage, read_write> tiles: array<atomic<u32>>;
 
@@ -418,7 +415,7 @@ fn p2g(
 
 // ---- ground at rest --------------------------------------------------------
 
-const GROUND_HEAD: u32 = 10u;
+const GROUND_HEAD: u32 = 8u;
 const TILE_WORDS: u32 = 6u;
 // first wrench word behind the 64 colliders
 const HELD_WRENCH: u32 = 512u;
@@ -485,14 +482,6 @@ fn owner_tile(place: vec2<f32>) -> vec2<i32> {
     return home;
 }
 
-// where a grain lies within its cell, 8 bits an axis, and for how long it has been
-// away from there, 6 bits, as the bits of a finite number; kept in the free word
-// behind the third column of its affine matrix
-fn place_mark(place: vec3<u32>, away: u32) -> f32 {
-    let v = place.x | (place.y << 8u) | (place.z << 16u) | (away << 24u);
-    return bitcast<f32>((v & 0x1fffffffu) | 0x20000000u | ((v >> 29u) << 31u));
-}
-
 @compute @workgroup_size(WG)
 fn tile_activity(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
     let p = thread_index(gid, nwg);
@@ -507,30 +496,13 @@ fn tile_activity(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_wor
     let o = TILE_WORDS * u32(t.y * n.x + t.x);
     let side = f32(ground[4]);
     let local = place - vec2<f32>(t) * side;
-    let within = fract((px[p].xyz - P.origin) * P.inv_dx);
-    let word = bitcast<u32>(pc_words[3u * p + 2u].w);
-    let marked = (word & 0x20000000u) != 0u;
-    let v = (word & 0x1fffffffu) | ((word >> 31u) << 29u);
-    let mark = vec3<u32>(v, v >> 8u, v >> 16u) & vec3<u32>(255u);
-    let d = within - (vec3<f32>(mark) + 0.5) / 256.0;
-    let way = length(d - round(d));
-    // away for longer than a swing, or so fast that it may have crossed half a cell
-    let away = select(0u, (v >> 24u) + ground[9], way > bitcast<f32>(ground[7]));
-    let fast = max(way, length(pv[p].xyz) * bitcast<f32>(ground[8])) > 0.4;
-    let gone = !marked || fast || away >= 63u;
-    if gone {
-        pc_words[3u * p + 2u].w = place_mark(vec3<u32>(within * 256.0) & vec3<u32>(255u), 0u);
-    } else {
-        pc_words[3u * p + 2u].w = place_mark(mark, away);
-    }
+    let speed = bitcast<u32>(length(pv[p].xyz));
     atomicAdd(&tiles[o], 1u);
-    if !gone { return; }
-    atomicMax(&tiles[o + 1u], 1u);
-    if !marked { return; }
-    if local.x < 2.0 { atomicMax(&tiles[o + 2u], 1u); }
-    if local.x > side - 2.0 { atomicMax(&tiles[o + 3u], 1u); }
-    if local.y < 2.0 { atomicMax(&tiles[o + 4u], 1u); }
-    if local.y > side - 2.0 { atomicMax(&tiles[o + 5u], 1u); }
+    atomicMax(&tiles[o + 1u], speed);
+    if local.x < 2.0 { atomicMax(&tiles[o + 2u], speed); }
+    if local.x > side - 2.0 { atomicMax(&tiles[o + 3u], speed); }
+    if local.y < 2.0 { atomicMax(&tiles[o + 4u], speed); }
+    if local.y > side - 2.0 { atomicMax(&tiles[o + 5u], speed); }
 }
 
 // ---- grid update -----------------------------------------------------------
@@ -1064,9 +1036,7 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
 
     px[p] = vec4<f32>(x, xw.w);
     pv[p] = vec4<f32>(vel, pr.vc);
-    for (var c = 0u; c < 3u; c++) {
-        pc_words[3u * p + c] = vec4<f32>(cmat[c], pc_words[3u * p + c].w);
-    }
+    pc[p] = cmat;
     pf[p] = f_new;
     ps[2u * p] = vec4<f32>(tau[0][0], tau[1][1], tau[2][2], s0.w + pr.plastic);
     ps[2u * p + 1u] = vec4<f32>(tau[1][0], tau[2][0], tau[2][1], material);
