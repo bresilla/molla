@@ -23,10 +23,6 @@ struct Uniforms {
 
 const WORKGROUP_SIZE: u32 = 1;
 
-/// Workgroup memory of `crba.wgsl`: three 128-joint index arrays, two 2304-float
-/// motion-subspace arrays and one 1280-float inertia array.
-const CRBA_WORKGROUP_BYTES: u32 = (3 * 128 + 2 * 2304 + 1280) * 4;
-
 /// Retained CRBA bindings for one model, state and output buffer.
 pub struct MassMatrixDispatch {
     pipeline: wgpu::ComputePipeline,
@@ -66,6 +62,10 @@ pub struct MassMatrixKernel {
 }
 
 impl MassMatrixKernel {
+    /// Workgroup memory of `crba.wgsl`: three 128-joint index arrays, two 2304-float
+    /// motion-subspace arrays and one 1280-float inertia array.
+    pub const WORKGROUP_BYTES: u32 = (3 * 128 + 2 * 2304 + 1280) * 4;
+
     pub fn new(engine: &Engine, model: &Model) -> Result<Self> {
         let device = engine
             .device()
@@ -87,7 +87,7 @@ impl MassMatrixKernel {
     ) -> Result<Self> {
         molla_core::require_workgroup_storage(
             "CRBA",
-            CRBA_WORKGROUP_BYTES,
+            Self::WORKGROUP_BYTES,
             device.limits().max_compute_workgroup_storage_size,
         )?;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
