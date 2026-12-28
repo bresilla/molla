@@ -69,7 +69,7 @@ fn heat_of_the_reaction_warms_the_cell_and_dries_the_water() {
     feed.pressure = [1.5e5; 2];
     let mut state = cell.start(&feed, t);
     for _ in 0..1000 {
-        cell.advance(&mut state, &feed, Load::Current(60.0), 0.01);
+        cell.advance(&mut state, &feed, Load::Current(3.0), 0.01);
     }
     let s = state.tally;
     // Steam that left took its heat of evaporation along; the gases were warmed by the way.
@@ -80,6 +80,9 @@ fn heat_of_the_reaction_warms_the_cell_and_dries_the_water() {
         "heat {:.0} J, solid {warmed:.0} J, steam {latent:.0} J",
         s.heat
     );
+    // The cell also gives power: a fifth of it counted as heat has to break the limit below.
+    println!("electric {:.0} J, charge {:.0} C", s.electric, s.charge);
+    assert!(0.2 * s.electric > 0.05 * s.heat);
     assert!((warmed + latent - s.heat).abs() < 0.05 * s.heat);
 }
 
@@ -109,4 +112,8 @@ fn a_stack_accounts_for_all_its_power() {
         s.gross - s.compressor - s.pumps - s.converter - s.net,
         s.gross,
     );
+    // Not a comparison: a boost converter of this size loses a few percent.
+    let lost = s.converter / s.gross;
+    println!("converter loses {:.1} %", 100.0 * lost);
+    assert!((0.01..0.05).contains(&lost));
 }

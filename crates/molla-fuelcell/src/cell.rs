@@ -275,7 +275,7 @@ impl Site {
 
     /// The supply of gas holds the current back.
     fn cut(&self, i: Real) -> bool {
-        i > self.limit - 1e-6 * self.limit.abs()
+        i >= self.limit - 1e-6 * self.limit.abs()
     }
 
     /// Change of the voltage with the current density.
@@ -788,6 +788,19 @@ mod tests {
             let change = site.losses(i + d).voltage() - site.losses(i - d).voltage();
             let gap = site.slope(i) / (change / (2.0 * d)) - 1.0;
             assert!(gap.abs() < 1e-5, "{share}: {gap}");
+        }
+    }
+
+    #[test]
+    fn the_supply_holds_the_current_back_on_either_side_of_zero() {
+        let cell = Cell::laboratory(25e-4);
+        let feed = Feed::default();
+        let state = cell.start(&feed, 343.15);
+        let mut site = cell.site(&state, &feed, 0, 1e-3);
+        for limit in [-50.0, 0.0, 50.0] {
+            site.limit = limit;
+            assert!(site.cut(limit) && site.cut(limit + 1.0), "{limit}");
+            assert!(!site.cut(limit - 1.0), "{limit}");
         }
     }
 
