@@ -163,6 +163,7 @@ pub mod prelude {
 mod tests {
     use super::run::cpu_seconds;
     use super::*;
+    use molla_math::Vec3;
 
     #[test]
     fn example_names_are_unique_and_lowercase() {
@@ -265,6 +266,60 @@ mod tests {
     #[ignore = "needs a GPU adapter; `make test-examples` runs it under the GPU lock"]
     fn gpu_scenes_build_step_sample_and_draw() {
         smoke_scenes(true);
+    }
+
+    /// Card scenes with rigid contacts, and the frames that each run of them steps.
+    const REPEATED: [(&str, usize); 3] = [
+        ("brick_wall_gpu", 150),
+        ("car_fleet_gpu", 60),
+        ("long_chain", 60),
+    ];
+    const REPEATS: usize = 5;
+
+    /// Every run of a card scene from the same start draws the same picture, bit for bit.
+    #[test]
+    #[ignore = "needs a GPU adapter; steps each scene five times"]
+    fn card_scenes_repeat_bit_for_bit() {
+        let mut faults = Vec::new();
+        for (name, frames) in REPEATED {
+            let spec = crate::catalog::scenes().find(|s| s.name == name).unwrap();
+            let mut first: Vec<Vec<Vec3>> = Vec::new();
+            for run in 0..REPEATS {
+                let start = std::time::Instant::now();
+                let mut scene = (spec.build)().unwrap();
+                let (mut parts, mut most) = (None, 0.0f64);
+                for frame in 0..frames {
+                    scene.step(1.0 / 60.0).unwrap();
+                    let mut canvas = Canvas::default();
+                    scene.draw(&mut canvas);
+                    let points: Vec<Vec3> = canvas.triangles.iter().flat_map(|t| t.p).collect();
+                    if run == 0 {
+                        first.push(points);
+                        continue;
+                    }
+                    assert_eq!(points.len(), first[frame].len(), "{name}");
+                    let bits = |p: &Vec3| p.to_array().map(f64::to_bits);
+                    let differs = |(a, b): &(&Vec3, &Vec3)| bits(a) != bits(b);
+                    if points.iter().zip(&first[frame]).any(|pair| differs(&pair)) {
+                        parts = parts.or(Some(frame));
+                        most = points
+                            .iter()
+                            .zip(&first[frame])
+                            .map(|(a, b)| (*a - *b).length())
+                            .fold(most, f64::max);
+                    }
+                }
+                let seconds = start.elapsed().as_secs_f64();
+                let verdict = parts.map_or("the same as run 1".to_string(), |frame| {
+                    format!("parts at frame {frame}, by up to {:.6} mm", 1e3 * most)
+                });
+                println!("{name}, run {}: {verdict} ({seconds:.0} s)", run + 1);
+                if parts.is_some() {
+                    faults.push(format!("{name}, run {}", run + 1));
+                }
+            }
+        }
+        assert!(faults.is_empty(), "not repeatable: {}", faults.join("; "));
     }
 
     /// The limit that scenes smoked for `cpu` seconds of CPU time and `wall` seconds have reached.
