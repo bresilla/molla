@@ -27,6 +27,7 @@ molla-core = { path = "../molla-core", default-features = false }
 molla-compute = { path = "../molla-compute", default-features = false }
 molla-compute-primitives = { path = "../molla-compute-primitives", default-features = false }
 pollster = { version = "0.4", optional = true }
+rayon = "1.10"
 tracing = "0.1"
 wgpu = { version = "30", optional = true, default-features = false, features = [
     "wgsl",

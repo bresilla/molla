@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::Vec3;
 use molla_core::{Error, Result};
 
+use rayon::prelude::*;
+
 use super::grain::Grain;
 use super::held::HeldGround;
 use super::load::load_radius;
@@ -170,6 +172,15 @@ struct Awake {
     record: Record,
     quiet: f32,
     footing: Vec<Grain>,
+}
+
+/// A tile about to rest.
+enum Packed {
+    /// As given ground is anyway, with this many grains.
+    Given(usize),
+    /// As it was when it woke.
+    Same(KeptTile),
+    New(KeptTile),
 }
 
 /// Resting tile beside grains: its surface columns and the grains near its sides.
@@ -423,34 +434,41 @@ impl Living {
         let materials = host.materials().to_vec();
         let gravity = self.config.gravity;
         let mut next_id = self.next_id;
-        let mut grains = Vec::new();
-        let mut woken = Vec::new();
-        for &key in &want {
-            let corner = self.corner(key);
-            let record = match self.store.get(key) {
-                Some(t) => {
-                    grains.extend(shifted(t.grains(), corner));
-                    Record::Kept(t.clone())
+        let per_tile = self.config.ground.grains_per_tile() as u32;
+        let plan: Vec<(TileKey, u32)> = want
+            .iter()
+            .map(|&key| {
+                let first_id = next_id;
+                if self.store.get(key).is_none() {
+                    next_id = next_id.wrapping_add(per_tile);
                 }
-                None => {
-                    let tile = self.config.ground.tile(key, next_id, &materials, gravity);
-                    let first_id = next_id;
-                    next_id = next_id.wrapping_add(tile.len() as u32);
-                    grains.extend(shifted(tile.into_iter(), corner));
-                    Record::Given { first_id }
-                }
-            };
-            let layers = (REACH * self.config.cell / self.config.ground.spacing).ceil() as u32;
-            let footing = self.config.ground.footing(key, layers, &materials, gravity);
-            woken.push((
-                key,
-                Awake {
+                (key, first_id)
+            })
+            .collect();
+        let layers = (REACH * self.config.cell / self.config.ground.spacing).ceil() as u32;
+        let made: Vec<(Vec<Grain>, Awake)> = plan
+            .par_iter()
+            .map(|&(key, first_id)| {
+                let corner = self.corner(key);
+                let (grains, record) = match self.store.get(key) {
+                    Some(t) => (shifted(t.grains(), corner), Record::Kept(t.clone())),
+                    None => {
+                        let tile = self.config.ground.tile(key, first_id, &materials, gravity);
+                        let given = Record::Given { first_id };
+                        (shifted(tile.into_iter(), corner), given)
+                    }
+                };
+                let footing = self.config.ground.footing(key, layers, &materials, gravity);
+                let awake = Awake {
                     record,
                     quiet: 0.0,
                     footing: shifted(footing.into_iter(), corner),
-                },
-            ));
-        }
+                };
+                (grains, awake)
+            })
+            .collect();
+        let (parts, woken): (Vec<_>, Vec<_>) = made.into_iter().unzip();
+        let grains = parts.concat();
         if let Err(e) = host.add(&grains) {
             self.pending = want;
             return Err(e);
@@ -458,7 +476,7 @@ impl Living {
         self.next_id = next_id;
         self.counts.woken += woken.len() as u64;
         self.moving += grains.len();
-        for (key, tile) in woken {
+        for ((key, _), tile) in plan.into_iter().zip(woken) {
             if self.store.take(key).is_none() {
                 self.taken += self.config.ground.grains_per_tile();
             }
@@ -607,11 +625,19 @@ impl Living {
             )));
         }
         self.moving -= grains;
+        let packed: Vec<Result<Packed>> = resting
+            .par_iter()
+            .zip(&taken)
+            .map(|(k, grains)| self.pack(*k, grains, &materials))
+            .collect();
         let mut tiles = resting.into_iter().zip(taken);
-        while let Some((key, grains)) = tiles.next() {
+        for packed in packed {
+            let Some((key, grains)) = tiles.next() else {
+                break;
+            };
             let moved = self.awake.get(&key);
             let moved = moved.is_some_and(|t| t.quiet < self.rest_time);
-            let stored = self.put_away(key, &grains, &materials);
+            let stored = packed.and_then(|p| self.put_away(key, p));
             self.counts.cut += u64::from(moved && matches!(stored, Ok(true)));
             if !matches!(stored, Ok(true)) {
                 let back: Vec<Grain> = grains
@@ -628,15 +654,15 @@ impl Living {
         self.update_border(host, &materials)
     }
 
-    /// Stores one tile. Without room for it nothing changes and the answer is no.
-    fn put_away(
-        &mut self,
+    /// Compares the grains of a tile with what it was and packs them.
+    fn pack(
+        &self,
         key: TileKey,
         grains: &[Grain],
         materials: &[GranularMaterial],
-    ) -> Result<bool> {
+    ) -> Result<Packed> {
         let Some(tile) = self.awake.get(&key) else {
-            return Ok(true);
+            return Ok(Packed::Given(0));
         };
         let corner = self.corner(key);
         let local = shifted(grains.iter().copied(), [-corner[0], -corner[1]]);
@@ -647,24 +673,27 @@ impl Living {
             }
             Record::Kept(t) => t.grains().collect(),
         };
-        let same = self.is_untouched(&before, &local);
-        let kept = if same {
-            match &tile.record {
-                Record::Given { .. } => {
-                    self.taken -= before.len();
-                    None
-                }
-                Record::Kept(t) => Some(t.clone()),
-            }
-        } else {
+        Ok(if !self.is_untouched(&before, &local) {
             let side = self.config.ground.side() as f32;
-            Some(KeptTile::new(&local, side, self.cells())?)
-        };
-        if let Some(t) = kept {
-            if !self.has_room(t.bytes()) {
-                return Ok(false);
+            Packed::New(KeptTile::new(&local, side, self.cells())?)
+        } else if let Record::Kept(t) = &tile.record {
+            Packed::Same(t.clone())
+        } else {
+            Packed::Given(before.len())
+        })
+    }
+
+    /// Stores one tile. Without room for it nothing changes and the answer is no.
+    fn put_away(&mut self, key: TileKey, packed: Packed) -> Result<bool> {
+        let same = !matches!(packed, Packed::New(_));
+        match packed {
+            Packed::Given(grains) => self.taken -= grains,
+            Packed::Same(t) | Packed::New(t) => {
+                if !self.has_room(t.bytes()) {
+                    return Ok(false);
+                }
+                self.store.put(key, t)?;
             }
-            self.store.put(key, t)?;
         }
         self.counts.untouched += u64::from(same);
         self.counts.kept += u64::from(!same);
@@ -777,12 +806,16 @@ impl Living {
             .filter(|k| !self.awake.contains_key(k))
             .collect();
         self.rims.retain(|k, _| ring.contains(k));
-        for &key in &ring {
-            if !self.rims.contains_key(&key) {
-                let rim = self.rim(key, materials)?;
-                self.rims.insert(key, rim);
-            }
-        }
+        let new: Vec<TileKey> = ring
+            .iter()
+            .filter(|k| !self.rims.contains_key(k))
+            .copied()
+            .collect();
+        let rims: Vec<Rim> = new
+            .par_iter()
+            .map(|k| self.rim(*k, materials))
+            .collect::<Result<_>>()?;
+        self.rims.extend(new.into_iter().zip(rims));
         let all = || self.awake.keys().chain(&ring);
         let min = all().fold([i32::MAX; 2], |m, k| [m[0].min(k.x), m[1].min(k.z)]);
         let max = all().fold([i32::MIN; 2], |m, k| [m[0].max(k.x), m[1].max(k.z)]);
