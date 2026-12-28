@@ -21,7 +21,6 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
-use wgpu::util::DeviceExt;
 
 /// A closest-hit hierarchy over a scene, shared by every query of one policy.
 pub(crate) type SharedTrace = Arc<Mutex<SceneTrace>>;
@@ -920,23 +919,19 @@ fn appearance_buffer(
                 .map(|c| [c[0].to_bits(), c[1].to_bits(), c[2].to_bits(), 0]),
         );
     }
-    if words.is_empty() {
-        words.push([0; 4]);
-    }
-    let bytes = words.len() as u64 * SensorScene::APPEARANCE_WORD_BYTES;
+    let bytes = words.len().max(1) as u64 * SensorScene::APPEARANCE_WORD_BYTES;
     let limits = device.limits();
     if bytes > limits.max_storage_buffer_binding_size || bytes > limits.max_buffer_size {
         return Err(Error::Build(
             "sensor scene: textures exceed GPU buffer limits".into(),
         ));
     }
-    Ok(
-        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("molla::scene appearance"),
-            contents: bytemuck::cast_slice(&words),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        }),
-    )
+    Ok(crate::host_arrays::storage_buffer(
+        device,
+        "molla::scene appearance",
+        &words,
+        wgpu::BufferUsages::COPY_DST,
+    ))
 }
 
 fn uploaded<T: molla_storage::BufferElement>(engine: &Engine, values: Vec<T>) -> Result<Buffer<T>> {

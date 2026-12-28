@@ -10,7 +10,6 @@ use molla_kernels::{
 };
 use molla_sim::{INVALID_VERT, Model, State};
 use std::sync::Arc;
-use wgpu::util::DeviceExt;
 
 /// Shape ids the layer appends after the model shapes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,22 +41,8 @@ pub(crate) struct DeformableGeometry {
     particle_count: usize,
 }
 
-fn world_storage(device: &wgpu::Device, worlds: &[i32]) -> wgpu::Buffer {
-    let contents: &[i32] = if worlds.is_empty() { &[-1] } else { worlds };
-    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("molla::scene deformable worlds"),
-        contents: bytemuck::cast_slice(contents),
-        usage: wgpu::BufferUsages::STORAGE,
-    })
-}
-
-fn storage(device: &wgpu::Device, label: &str, words: &[[u32; 4]]) -> wgpu::Buffer {
-    let contents: &[[u32; 4]] = if words.is_empty() { &[[0; 4]] } else { words };
-    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some(label),
-        contents: bytemuck::cast_slice(contents),
-        usage: wgpu::BufferUsages::STORAGE,
-    })
+fn storage<T: bytemuck::Pod>(device: &wgpu::Device, label: &str, values: &[T]) -> wgpu::Buffer {
+    crate::host_arrays::storage_buffer(device, label, values, wgpu::BufferUsages::empty())
 }
 
 impl DeformableGeometry {
@@ -123,7 +108,7 @@ impl DeformableGeometry {
             sphere_count: u32::try_from(spheres.len()).map_err(too_many)?,
             tris: storage(device, "molla::scene deformable tris", &tris),
             spheres: storage(device, "molla::scene deformable spheres", &spheres),
-            worlds: world_storage(device, &worlds),
+            worlds: storage(device, "molla::scene deformable worlds", &worlds),
             particle_count: n,
         }))
     }
@@ -283,7 +268,7 @@ impl DeformableTrace {
             layer,
             bindings: BindingsCache::with_capacity(32),
             clouds,
-            empty: storage(device, "molla::scene particle cloud placeholder", &[]),
+            empty: storage::<[u32; 4]>(device, "molla::scene particle cloud placeholder", &[]),
         }))
     }
 
