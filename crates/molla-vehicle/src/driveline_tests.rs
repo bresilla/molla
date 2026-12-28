@@ -176,6 +176,31 @@ fn limited_slip_holds_the_torque_bias_ratio_when_one_wheel_spins() {
 }
 
 #[test]
+fn a_lock_fed_with_the_loads_of_the_last_step_keeps_a_held_and_a_free_wheel_together() {
+    let (dt, inertia, held) = (1e-3, 0.012, 3.0);
+    let run = |kind| {
+        let node = DiffNode::axle(kind, 0, 1);
+        let (mut speeds, mut loads) = ([held, held], [0.0; 2]);
+        for _ in 0..100 {
+            let wheels = [0, 1].map(|k| shaft(speeds[k], inertia, loads[k]));
+            let mut out = [0.0; 2];
+            node.distribute(8.0, &wheels, dt, &mut out);
+            assert!((out[0] + out[1] - 8.0).abs() < 1e-9);
+            // The ground holds the speed of the first wheel, the second hangs in the air.
+            loads = [-out[0], 0.0];
+            speeds[1] += dt * out[1] / inertia;
+        }
+        speeds[1] - speeds[0]
+    };
+    assert!(run(Differential::Locked).abs() < 1e-6);
+    let bias = 4.0;
+    let held_by_preload = Differential::LimitedSlip { preload: 4.0, bias };
+    assert!(run(held_by_preload).abs() < 1e-6);
+    let slips = Differential::LimitedSlip { preload: 0.0, bias };
+    assert!(run(slips) > 10.0 && run(Differential::Open) > 10.0);
+}
+
+#[test]
 fn centre_differential_share_reaches_each_axle() {
     let front = DiffNode::axle(Differential::Open, 0, 1);
     let rear = DiffNode::axle(Differential::Open, 2, 3);
