@@ -83,6 +83,11 @@ crack, for instance where the two sides of a silo's funnel meet. Two blocks
 pressed together by gravity kept 1.0 to 1.2 cells at both 1 cm and 5 mm cells,
 so smaller cells make the gap smaller but do not close it.
 
+A grain that lands alone on the bare floor of a collider stops up to about one cell inside it and
+stays there, because only the nodes inside the collider hold it. In `moon_dust`, with 15 mm cells,
+193 of 763,000 grains came to rest more than 10 mm deep in the bare tray, the deepest 17 mm. Grains
+that land on other grains do not. A few layers of grains on the floor keep the rest out of it.
+
 ## Sparse grid
 
 The grid stores only the 4x4x4 node blocks that particle stencils touch, so

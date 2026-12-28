@@ -919,6 +919,14 @@ an elastic half-space (Boussinesq 1885, Flamant 1892). The packed grains, their
 stress on waking, the held border and the rules for rest are Molla's own. It is
 an independent Rust implementation; no source code or figures were copied.
 
+### [53] Wheels in Moon dust
+
+**Nicholas C. Costes, John E. Farmer, and Edwin B. George. _Mobility Performance of the Lunar
+Roving Vehicle: Terrestrial Studies, Apollo 15 Results_. NASA TR R-401, 1972.**
+[NTRS 19730008090](https://ntrs.nasa.gov/citations/19730008090).
+Range of cohesion and friction angle of the ground, and its density at wheel depth, behind the
+numbers in `moon_dust`. Values only.
+
 ### [58] Rocket jets on dusty ground
 
 **Philip Metzger. _Erosion rate of lunar soil under a landing rocket_, part 1: _identifying the

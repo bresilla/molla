@@ -170,6 +170,7 @@ Each scene adds its own invariants:
 | `satellite_catch` | RigidWorld | total momentum and spin kept to rounding; handle within 2 mm/s of the hand at first touch; station and satellite end as one body, its drift and spin within 2 % of the shared momentum; handle creeps <= 1 mm in the pads; motors stay within their limits |
 | `debris_net` | CordNet + RigidWorld | momentum and spin of craft, net and stage kept to rounding; net opens to 80 % of its side; cords stretch <= 5 %; rim closes to 1.2 m; speed of the stage within 3 % and spin within 1 % of one body with the net's momentum; the weights swing like pendulums and die down with the published cord damping, motion left at the end <= 5 % of the shot |
 | `asteroid_bounce` | RigidWorld | flights within 10 mm of the parabola; spin constant in flight; first bounce within 1 % of the material's restitution; at least 4 hops, the highest >= 1 m; rests >= 8 m from the first touch |
+| `moon_dust` | GranularWorld | one wheel on a set path in two lanes, Moon and Earth, without air; free grains, with no other within three cells, fly the parabola (95 % within 0.5 %), top out at v²/2g (1 %) and land at v² sin(2a)/g (2 %); height at one speed 6.06 times as great on the Moon within 1 %; force on ground and wheel equals the weight within 1 %. A run with a slightly shifted start gave 404 free arcs on the Moon and only 19 on Earth, where the dust is down too soon to thin out; at least 240 and 11 are asked for |
 | `moon_landing` | RigidWorld + `molla_granular::jet` | the same erosion rule under a 7.5 t lander gives 14 t, within the published 11 to 26 t (Metzger 2024; an earlier estimate by Lane and Metzger 2015 is 2.6 t); dust dug = dust in the air + dust come down + dust gone, to rounding; the dust never takes more than the push the jet has (98 % at most); legs at rest carry the body within 1 % and the feet the weight within 0.5 %; tilt <= 2 deg. Each drawn grain stands for 6 g of dust, about 5 million real grains, and is drawn far larger than those. The angle of the sheet, 2.3 deg with some scatter, is an input. Of 3.7 t dug here, 2.3 t comes down again on the piece of ground. Half of what leaves is faster than 13 m/s, and with a fifth of the grains that and the masses change by less than 1 %. The fastest hundredth does depend on their number: from 55 m/s here, from 51 m/s with a fifth of them |
 | `apple_branch_break` | strands on the GPU | the tree holds its own weight; the limb snaps between 0.2 and 8 N; at least 90 % of the broken-off mass falls as one piece; free fall within 0.85 to 1.01 g, at least 0.97 g net of air drag; at the end the piece lies still on the floor and the tree swings at most 0.8 times as fast as after the snap. The video ends at 8 s; its last picture is held while the simulation runs on to 8.35 s for the checks on the end |
 | `orchard_wind` | RigidWorld + CylinderDrag | the trunks come to rest after the wind, with less than 1 % of their farthest bend left; landing speed of the apples that touched nothing within 1 % of a computed fall with air drag; no apple hangs past its stem strength; none falls before the wind |
@@ -395,6 +396,18 @@ The scene uses the 0.35 ms step, where the largest miss is 1.7 deg. At twice tha
 4.5 deg, over the 3 deg limit. The two higher marbles get closer to the theory at the finer step;
 the lowest one, close to it at the coarse step, moves 1.7 deg away. Against the angles with
 unlimited friction the scene would miss by 3.4 deg and fail the limit.
+
+## How the sand is drawn
+
+Each simulated grain is drawn as up to eight small ones that share its place in the bed. When it
+is thrown, they drift slightly apart in flight: each gets a velocity of its own on top, at most 10 %
+of the throwing speed, picked by its number. This is part of the drawing and not simulated. It keeps
+thin spray from showing as little groups. All values, curves and checks use the simulated grains.
+
+In `moon_dust` the floor of the tray is a collider that the solver holds at the nodes of its grid. A
+grain that lands alone on the bare floor stops up to one grid cell (15 mm) in it and stays there, and
+a wheel that digs close to the floor presses grains about 5 mm into it. So the bed is thick enough
+that the wheel stays in dust, and a thin layer covers the tray where the thrown dust comes down.
 
 ## How much sand the excavator's pit is missing
 

@@ -51,7 +51,7 @@ There are two kinds of example:
 | `actuators` | tendon_rig, muscle_arm |
 | `drones` | quadrotor, drone_payload, drone_swarm, [drone_flight](./drone_flight.md), apps [drone_orchard](./drone_orchard.md) and [ag_spray](./ag_spray.md) |
 | `trees` | apple_branch_break, apps [apple_tree](./apple_tree.md) and [leafy_tree](./leafy_tree.md) |
-| `space` | planetary_lander, solar_array, satellite_catch, debris_net, asteroid_bounce, moon_landing, apps space_docking and starship |
+| `space` | planetary_lander, solar_array, satellite_catch, debris_net, asteroid_bounce, moon_dust, moon_landing, apps space_docking and starship |
 
 Every new feature lands with an example here: a scene with verify checks and a video.
 
