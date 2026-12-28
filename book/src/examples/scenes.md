@@ -229,6 +229,20 @@ fully solved even at 60, where nodes are still up to 6600 m/s^2 out of balance, 
 shape is not known. Too few iterations slow a stiff sheet's fall as well: a high thread stiffness
 needs many more of them than a soft thread with a stretch cap.
 
+## Repeating a run
+
+On the processor, a scene of rigid bodies repeats bit for bit with the same
+program on the same machine. Another processor or compiler may round
+differently. Sand on the GPU does not repeat bit for bit, because its grains
+are summed in an order that changes from run to run.
+
+When bodies or contacts are ordered differently, results differ by rounding
+first, and motion over edges magnifies that. One wheel rolling over a stone
+was run four times with its list of contacts reversed: the positions came
+apart by at most 0.022 mm within 2 s. Shifting its start by 1e-15 m moved
+them by up to 60 mm. This was measured on that one wheel, not on a whole
+vehicle. Compare such runs by their checked numbers, not by positions.
+
 ## Long scenes
 
 `twisted_bar` takes about 17 minutes of CPU time for its 12 s and `soft_gripper` about 17 for
