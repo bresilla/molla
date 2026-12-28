@@ -408,14 +408,22 @@ pub(super) fn step_inner(
         })
         .transpose()?;
     if let Some(rigid) = rigid.as_deref_mut() {
-        rigid.detect(&next)?;
+        rigid.detect(&next, config.dt)?;
     }
     let iterations = config
         .coupled
         .map_or(config.iterations, |c| c.nonlinear_iterations);
     for iteration in 0..iterations {
         if config.coupled.is_some() {
-            super::coupled::project(&mut next, &mut lambdas, config.dt, grab, &mut grab_lambda)?;
+            let exact = rigid.as_deref_mut().filter(|r| r.exact);
+            super::coupled::project(
+                &mut next,
+                &mut lambdas,
+                config.dt,
+                grab,
+                &mut grab_lambda,
+                exact,
+            )?;
         } else {
             for group in &next.colors {
                 for &j in group {
