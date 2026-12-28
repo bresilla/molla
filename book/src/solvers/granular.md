@@ -118,6 +118,11 @@ A smooth plate at rest is the test that shows a faulty contact. With a friction 
 0.5 the grains stood still wherever they were and every force was right, while on a
 smooth plate they gathered against the face.
 
+Thin blades are not for long pushes yet. A blade pushed through dry sand at 1.4 m/s on
+the reference solver gathers sand in the first cell ahead of it: after 31 cells of
+travel the density there reaches 1.7 times that at the start, where a board four
+cells thick keeps 1.0 to 1.1. The cause is open.
+
 ### Volume drift and gaps
 
 The volume that the grains record drifts from the space they take where a tool stirs
