@@ -45,6 +45,11 @@ fn contacts(body: u32, shape: u32, weight: f32) -> Vec<SoftRigidContactGpu> {
     ]
 }
 
+/// Whether two unit normals agree within four units in the last place of 1.
+fn same_direction(a: &SoftRigidContactGpu, b: &SoftRigidContactGpu) -> bool {
+    (0..3).all(|k| (a.normal_gap[k] - b.normal_gap[k]).abs() <= 4.0 * f32::EPSILON)
+}
+
 fn expected_groups(contacts: &[SoftRigidContactGpu], rows: &[[f32; 8]]) -> Vec<[u32; 2]> {
     contacts
         .iter()
@@ -70,8 +75,8 @@ fn expected_groups(contacts: &[SoftRigidContactGpu], rows: &[[f32; 8]]) -> Vec<[
                 return [u32::MAX; 2];
             };
             if a == b
-                || contacts[a].normal_gap[..3] != edge.normal_gap[..3]
-                || contacts[b].normal_gap[..3] != edge.normal_gap[..3]
+                || !same_direction(&contacts[a], edge)
+                || !same_direction(&contacts[b], edge)
                 || rows[r][2] <= edge.weights[0] * rows[a][2] + edge.weights[1] * rows[b][2] + 1e-6
             {
                 return [u32::MAX; 2];
@@ -100,6 +105,9 @@ fn gpu_contact_blocks_cover_grouping_fallbacks_and_invalid_inputs() {
         "overlap",
         "missing",
         "normal",
+        "normal_rounded",
+        "normal_tilted",
+        "three_planes",
         "body",
         "shape",
         "unmixed",
@@ -141,6 +149,15 @@ fn gpu_contact_blocks_cover_grouping_fallbacks_and_invalid_inputs() {
                 cs.remove(1);
             }
             "normal" => cs[1].normal_gap[..3].copy_from_slice(&[0.0, 1.0, 0.0]),
+            "normal_rounded" => {
+                cs[0].normal_gap[0] += 2.0 * f32::EPSILON;
+                cs[1].normal_gap[1] -= 3.0 * f32::EPSILON;
+            }
+            "normal_tilted" => cs[1].normal_gap[..3].copy_from_slice(&[0.600008, 0.799994, 0.0]),
+            "three_planes" => {
+                cs[0].normal_gap[..3].copy_from_slice(&[1.0, 0.0, 0.0]);
+                cs[1].normal_gap[..3].copy_from_slice(&[0.0, 1.0, 0.0]);
+            }
             "body" => cs[1].ids[1] = 1,
             "shape" => cs[1].ids[2] = 1,
             "unmixed" => cs.iter_mut().for_each(|c| c.normal_gap[3] = -1e-5),
@@ -278,10 +295,13 @@ fn gpu_contact_blocks_cover_grouping_fallbacks_and_invalid_inputs() {
                     .map(|v| [v[0], v[1]])
                     .collect();
                 assert_eq!(actual, expected, "GPU group mismatch in {mode}");
-                eprintln!(
-                    "contact block mode={mode} groups={} status={status}",
-                    actual.iter().filter(|g| g[0] != u32::MAX).count()
-                );
+                let groups = actual.iter().filter(|g| g[0] != u32::MAX).count();
+                match mode {
+                    "normal_rounded" => assert_eq!(groups, 1, "{mode}"),
+                    "normal" | "normal_tilted" | "three_planes" => assert_eq!(groups, 0, "{mode}"),
+                    _ => (),
+                }
+                eprintln!("contact block mode={mode} groups={groups} status={status}");
                 if expected.iter().all(|g| g[0] == u32::MAX) {
                     assert_eq!(
                         reference.as_ref().unwrap(),

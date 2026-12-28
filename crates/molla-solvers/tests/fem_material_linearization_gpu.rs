@@ -3,7 +3,7 @@
 use molla_compute::Engine;
 use molla_core::WorldId;
 use molla_math::{Mat3, Quat, Vec3};
-use molla_sim::{TetMaterial, Model, ModelBuilder, State, TetViscosity};
+use molla_sim::{Model, ModelBuilder, State, TetMaterial, TetViscosity};
 use molla_solvers::VbdSolver;
 use wgpu::util::DeviceExt;
 
@@ -21,8 +21,11 @@ fn material_inverse_diagonal_matches_rest_state_derivatives() {
     let engine = Engine::new_gpu().unwrap();
     let device = engine.device().unwrap();
     let queue = engine.queue().unwrap();
-    for viscous in [false, true] {
+    // The second length compresses the distance spring to a fifth: its exact sideways stiffness
+    // outweighs the tetrahedron and the inertia.
+    for (viscous, length) in [(false, 0.021), (true, 0.021), (false, 0.1), (true, 0.1)] {
         let mut model = model(viscous, true);
+        model.spring_rest_length.host_mut().unwrap()[1] = length;
         let positions: [Vec3; 4] =
             std::array::from_fn(|i| projected(model.initial_particle_q.host().unwrap()[i]));
         let mut input = model.state().unwrap();
@@ -48,6 +51,8 @@ fn material_inverse_diagonal_matches_rest_state_derivatives() {
             .unwrap();
         queue.submit([encoder.finish()]);
         let inverse = readback::read::<[f32; 4]>(&engine, &action, 4);
+        let dropped = negative_spring_stiffness(&model, positions);
+        let mass = scalar(model.particle_inv_mass.host().unwrap()[3]);
         for node in 0..4 {
             for axis in 0..3 {
                 let mut plus = [Vec3::ZERO; 4];
@@ -57,12 +62,22 @@ fn material_inverse_diagonal_matches_rest_state_derivatives() {
                 minus[node][axis] = -epsilon;
                 let a = residual(&model, positions, [Vec3::ZERO; 4], plus, h)[node][axis];
                 let b = residual(&model, positions, [Vec3::ZERO; 4], minus, h)[node][axis];
-                let expected = 1.0 / ((a - b) / (2.0 * epsilon)).max(1.0);
+                let exact = (a - b) / (2.0 * epsilon);
+                if (node, axis, length) == (3, 0, 0.1) {
+                    assert!(exact < 0.0, "viscous={viscous} exact={exact}");
+                }
+                let inertia = if node == 0 { 0.0 } else { h * h * mass };
+                let diagonal = exact + inertia * dropped[node][axis];
+                assert!(diagonal > 1.0 - 1e-6, "diagonal={diagonal}");
+                let expected = 1.0 / diagonal.max(1.0);
                 let actual = inverse[node][axis] as f64;
                 assert!(
                     (actual - expected).abs() <= 2e-5 * expected,
-                    "viscous={viscous} node={node} axis={axis} actual={actual} expected={expected}"
+                    "viscous={viscous} length={length} node={node} axis={axis} actual={actual} expected={expected}"
                 );
+                if node == 3 {
+                    assert!(actual > 0.0 && actual < 1.0, "axis={axis} actual={actual}");
+                }
             }
         }
         assert_eq!(snapshot(&engine, &[&input, &output]), before);
@@ -120,6 +135,28 @@ fn model(viscous: bool, pinned: bool) -> Model {
     builder.add_tension_element(1, 2, 0.025, 2e5).unwrap();
     builder.add_distance_constraint(0, 3, 0.021, 1e-5, 1.0);
     builder.build().unwrap()
+}
+
+/// Diagonal of the sideways stiffness that compressed distance springs lose in the solver, as a
+/// positive number: `k (rest / length - 1) (1 - n²)` at both ends.
+fn negative_spring_stiffness(model: &Model, positions: [Vec3; 4]) -> [Vec3; 4] {
+    let mut stiffness = [Vec3::ZERO; 4];
+    for spring in 0..model.spring_count {
+        if model.spring_tension_only.host().unwrap()[spring] != 0 {
+            continue;
+        }
+        let a = model.spring_a.host().unwrap()[spring] as usize;
+        let b = model.spring_b.host().unwrap()[spring] as usize;
+        let offset = positions[a] - positions[b];
+        let direction = offset.normalize();
+        let rest = scalar(model.spring_rest_length.host().unwrap()[spring]);
+        let k = scalar(1.0 / model.spring_compliance.host().unwrap()[spring]);
+        let lost =
+            (Vec3::ONE - direction * direction) * (k * (rest / offset.length() - 1.0).max(0.0));
+        stiffness[a] += lost;
+        stiffness[b] += lost;
+    }
+    stiffness
 }
 
 fn residual(

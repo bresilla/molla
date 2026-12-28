@@ -44,6 +44,12 @@ fn find_contact_point(node: u32, contact: Contact) -> u32 {
     return 0xffffffffu;
 }
 
+// Whether two unit normals agree up to the rounding of their rotation: four units in the last
+// place of 1.
+fn same_direction(a: Contact, b: Contact) -> bool {
+    return all(abs(a.normal_gap.xyz - b.normal_gap.xyz) <= vec3<f32>(0x1p-21));
+}
+
 @compute @workgroup_size(64)
 fn group_contact_blocks(@builtin(global_invocation_id) gid: vec3<u32>) {
     let r = gid.x;
@@ -53,8 +59,7 @@ fn group_contact_blocks(@builtin(global_invocation_id) gid: vec3<u32>) {
     let a = find_contact_point(contact.ids.x, contact);
     let b = find_contact_point(contact.support.x, contact);
     if a == 0xffffffffu || b == 0xffffffffu || a == b { return; }
-    if any(contacts[a].normal_gap.xyz != contact.normal_gap.xyz)
-        || any(contacts[b].normal_gap.xyz != contact.normal_gap.xyz) { return; }
+    if !same_direction(contacts[a], contact) || !same_direction(contacts[b], contact) { return; }
     let weighted_target = dot(contact.weights.xy, vec2<f32>(rows[a].target_speed, rows[b].target_speed));
     if rows[r].target_speed <= weighted_target + 1e-6 { return; }
     active_rows[blocks_base()+2u*r] = a;
@@ -116,7 +121,7 @@ fn solve_contact_block(r: u32) -> bool {
     var matrix: array<vec3<f32>,3>;
     var rhs = vec3<f32>(0.0);
     for (var i = 0u; i < 3u; i += 1u) {
-        rhs[i] = rows[ids[i]].target_speed - block_relative(ids[i], contacts[r].normal_gap.xyz, 0u);
+        rhs[i] = rows[ids[i]].target_speed - block_relative(ids[i], contacts[ids[i]].normal_gap.xyz, 0u);
         for (var j = 0u; j < 3u; j += 1u) {
             matrix[i][j] = block_normal_mass(ids[i],ids[j]);
             rhs[i] += matrix[i][j]*rows[ids[j]].lambda.x;
@@ -148,7 +153,7 @@ fn solve_contact_block(r: u32) -> bool {
     }
     if !found { return false; }
     for (var i = 0u; i < 3u; i += 1u) {
-        block_delta(ids[i], contacts[r].normal_gap.xyz, 0u, normal[i]-rows[ids[i]].lambda.x);
+        block_delta(ids[i], contacts[ids[i]].normal_gap.xyz, 0u, normal[i]-rows[ids[i]].lambda.x);
         rows[ids[i]].lambda.x = normal[i];
     }
     for (var i = 0u; i < 3u; i += 1u) {

@@ -305,6 +305,8 @@ pub struct VbdClothKernel {
     /// 1-element placeholder buffers for any bind group whose model
     /// arrays may be empty (no springs / no shapes / no tets).
     dummy_u32: Buffer<u32>,
+    /// Cable map of a model without cables, one word: `cable_slot` needs more than `spring_count`.
+    no_cables: Buffer<u32>,
     dummy_real: Buffer<Real>,
     dummy_vec3: Buffer<Vec3>,
     dummy_i32: Buffer<i32>,
@@ -515,6 +517,7 @@ impl VbdClothKernel {
         );
 
         let mut dummy_u32 = Buffer::from_vec(vec![0u32; 2], BufferUsage::Storage);
+        let mut no_cables = Buffer::from_vec(vec![u32::MAX], BufferUsage::Storage);
         let mut dummy_real = Buffer::from_vec(vec![0.0_f64; 1], BufferUsage::Storage);
         let mut dummy_vec3 = Buffer::from_vec(vec![Vec3::ZERO; 1], BufferUsage::Storage);
         let mut dummy_i32 = Buffer::from_vec(vec![0i32; 1], BufferUsage::Storage);
@@ -526,6 +529,8 @@ impl VbdClothKernel {
         let mut dummy_real_rw = Buffer::from_vec(vec![0.0_f64; 1], BufferUsage::StorageReadWrite);
         let _ = dummy_u32.ensure_device(device);
         let _ = dummy_u32.upload(queue);
+        let _ = no_cables.ensure_device(device);
+        let _ = no_cables.upload(queue);
         let _ = dummy_real.ensure_device(device);
         let _ = dummy_real.upload(queue);
         let _ = dummy_vec3.ensure_device(device);
@@ -596,6 +601,7 @@ impl VbdClothKernel {
             air: ([0.0; 3], 0.0, 0.0),
             load_parity: 0,
             dummy_u32,
+            no_cables,
             dummy_real,
             dummy_vec3,
             dummy_i32,
@@ -1360,6 +1366,10 @@ impl VbdClothKernel {
             .dummy_u32
             .device_buffer()
             .ok_or_else(|| Error::Gpu("dummy_u32 missing".into()))?;
+        let no_cables_buf = self
+            .no_cables
+            .device_buffer()
+            .ok_or_else(|| Error::Gpu("no_cables missing".into()))?;
         let dummy_real_buf = self
             .dummy_real
             .device_buffer()
@@ -1799,7 +1809,7 @@ impl VbdClothKernel {
         };
         let cables = match self.cables.as_ref().and_then(|c| c.0.as_ref()) {
             Some(cables) => [&cables.map, &cables.state],
-            None => [dummy_u32_buf, dummy_mat3_rw_buf],
+            None => [no_cables_buf, dummy_mat3_rw_buf],
         };
         tet_group_entries.extend(
             caps.iter()
