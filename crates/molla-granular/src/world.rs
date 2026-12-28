@@ -313,6 +313,9 @@ pub struct GranularWorld {
     time: f64,
     substeps: u64,
     wrench_time: f32,
+    /// Upward impulse on every collider and body since the last look, N s, and
+    /// the time it took; `None` while nobody asks for it.
+    pushes: Option<(Vec<f32>, f32)>,
     backup: Option<(ParticleSet, u64)>,
     redone_steps: u32,
 }
@@ -540,6 +543,7 @@ impl GranularWorld {
             time: 0.0,
             substeps: 0,
             wrench_time: 0.0,
+            pushes: None,
             backup: None,
             redone_steps: 0,
         };
@@ -1119,7 +1123,7 @@ impl GranularWorld {
                 s.spans.clear();
             }
             if self.try_substeps(substep, n, &saved, stamps.as_deref_mut())? {
-                return Ok(());
+                return self.add_pushes();
             }
             self.restore(saved);
         }

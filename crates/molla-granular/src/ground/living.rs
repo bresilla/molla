@@ -82,6 +82,10 @@ pub trait GrainHost {
     fn activity(&mut self, owners: &Owners, look: Look) -> Result<Vec<(TileKey, Activity)>>;
     /// Grains that move, those of frozen ground left out.
     fn moving(&self) -> usize;
+    /// Most grains it holds, moving and frozen.
+    fn capacity(&self) -> usize {
+        usize::MAX
+    }
     /// Removes the grains of `tiles`, which are in order, and returns those of
     /// each. The solver alone says which tile a grain leaves with.
     fn take(&mut self, owners: &Owners, tiles: &[TileKey]) -> Result<Vec<Vec<Grain>>>;
@@ -187,6 +191,9 @@ pub struct GroundCounts {
     pub untouched: u64,
     /// Steps in which a disturber reached into a tile at rest.
     pub missed: u64,
+    /// Tiles that had to wake but found no room in the solver. One that still
+    /// has to in the next step counts again.
+    pub refused: u64,
 }
 
 /// Ground of any extent whose tiles are grains near disturbers and at rest elsewhere.
@@ -210,6 +217,8 @@ pub struct Living {
     /// Bytes the last tile that found no room needs, and whether that was said.
     short: Option<u64>,
     told: bool,
+    /// Whether it was said that the solver has no room for all tiles.
+    crowded: bool,
 }
 
 /// Cells of frozen ground kept beside and under the grains: the reach of a grid node.
@@ -300,6 +309,7 @@ impl Living {
             taken: 0,
             short: None,
             told: false,
+            crowded: false,
         })
     }
 
@@ -343,18 +353,20 @@ impl Living {
         self.config.wake_margin.max(radius - half)
     }
 
+    /// Distance over the ground between a tile and the box of `d`.
+    fn gap(&self, key: TileKey, d: &Disturber) -> f32 {
+        let [x, z] = self.corner(key);
+        let side = self.config.ground.side() as f32;
+        let along = |lo: f32, a: usize| (d.min[a] - lo - side).max(lo - d.max[a]).max(0.0);
+        along(x, 0).hypot(along(z, 2))
+    }
+
     /// Whether a tile lies farther than `rest_beyond` from every disturber.
     fn is_far(&self, key: TileKey, disturbers: &[Disturber]) -> bool {
         let Some(limit) = self.config.rest_beyond else {
             return false;
         };
-        let [x, z] = self.corner(key);
-        let side = self.config.ground.side() as f32;
-        let gap = |lo: f32, a: usize, d: &Disturber| (d.min[a] - lo - side).max(lo - d.max[a]);
-        !disturbers.is_empty()
-            && disturbers
-                .iter()
-                .all(|d| gap(x, 0, d).max(0.0).hypot(gap(z, 2, d).max(0.0)) > limit)
+        !disturbers.is_empty() && disturbers.iter().all(|d| self.gap(key, d) > limit)
     }
 
     /// Tiles within `margin` of the path of `d` over the look-ahead time.
@@ -404,6 +416,10 @@ impl Living {
         if want.is_empty() {
             return Ok(());
         }
+        let want = self.that_fit(want, disturbers, host.capacity());
+        if want.is_empty() {
+            return Ok(());
+        }
         let materials = host.materials().to_vec();
         let gravity = self.config.gravity;
         let mut next_id = self.next_id;
@@ -449,6 +465,70 @@ impl Living {
             self.awake.insert(key, tile);
         }
         self.update_border(host, &materials)
+    }
+
+    /// Those of the tiles `want` that the solver has room for with the frozen
+    /// grains around them, nearest to a disturber first. The rest is counted
+    /// and stays solid ground.
+    fn that_fit(
+        &mut self,
+        want: BTreeSet<TileKey>,
+        disturbers: &[Disturber],
+        capacity: usize,
+    ) -> BTreeSet<TileKey> {
+        let ground = &self.config.ground;
+        let columns = ground.columns as usize;
+        let layers = (REACH * self.config.cell / ground.spacing).ceil() as usize;
+        let tile = ground.grains_per_tile() + layers * columns * columns;
+        let side = layers * (columns + layers) * ground.grains as usize;
+        let mut taken: BTreeSet<TileKey> = self.awake.keys().copied().collect();
+        // sides of a tile with solid ground beyond them
+        let open = |taken: &BTreeSet<TileKey>, k: &TileKey| {
+            [(0, -1), (0, 1), (-1, 0), (1, 0)]
+                .iter()
+                .filter(|(z, x)| {
+                    !taken.contains(&TileKey {
+                        z: k.z + z,
+                        x: k.x + x,
+                    })
+                })
+                .count()
+        };
+        let mut edges: usize = taken.iter().map(|k| open(&taken, k)).sum();
+        let need = |tiles: usize, edges: usize| tiles * tile + edges * side;
+        // enough for all of them apart from each other
+        if need(taken.len() + want.len(), edges + 4 * want.len()) <= capacity {
+            return want;
+        }
+        let gap = |k: &TileKey| {
+            let gaps = disturbers.iter().map(|d| self.gap(*k, d));
+            gaps.fold(f32::INFINITY, f32::min)
+        };
+        let mut order: Vec<(f32, TileKey)> = want.iter().map(|k| (gap(k), *k)).collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut fit = BTreeSet::new();
+        for (_, k) in &order {
+            let beside = open(&taken, k);
+            let more = edges + beside - (4 - beside);
+            if need(taken.len() + 1, more) > capacity {
+                break;
+            }
+            edges = more;
+            taken.insert(*k);
+            fit.insert(*k);
+        }
+        let refused = order.len() - fit.len();
+        let grains = ground.grains_per_tile();
+        self.counts.refused += refused as u64;
+        if refused > 0 && !self.crowded {
+            self.crowded = true;
+            eprintln!(
+                "molla: living ground: no room for all ground that has to wake: {} tiles of {grains} grains wanted to, the nearest {} did, the others stay solid; GranularConfig::max_particles allows {capacity} grains",
+                order.len(),
+                fit.len()
+            );
+        }
+        fit
     }
 
     /// Puts quiet tiles away and marks tiles that moving grains have reached.
@@ -611,6 +691,11 @@ impl Living {
         }
         self.short = Some(more);
         false
+    }
+
+    /// Whether ground stayed solid because the solver had no room for its grains.
+    pub fn is_crowded(&self) -> bool {
+        self.crowded
     }
 
     /// Whether ground stays grains because the memory for ground at rest is full.

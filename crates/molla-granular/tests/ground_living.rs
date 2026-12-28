@@ -290,6 +290,38 @@ fn grains_that_move_at_a_side_or_spill_over_it_wake_the_neighbour() {
     assert_eq!(after((living, sim)), [own, next]);
 }
 
+/// More ground than the solver holds has to wake: the nearest tiles do, the
+/// rest is counted and stays solid, and the run goes on. With room again the
+/// others follow.
+#[test]
+fn a_full_solver_wakes_the_nearest_ground_first() {
+    let mut config = ground();
+    config.wake_margin = 0.26;
+    let mut living = Living::new(config, &[GranularMaterial::dry_sand()]).unwrap();
+    let mut sim = solver();
+    let all = 25;
+    sim.config.max_particles = 40_000;
+    let near = [tool(0.06, 0.06, 0.0)];
+    for _ in 0..3 {
+        living.wake(&mut sim, &near).unwrap();
+        sim.substep(DT, 0.0);
+        living.rest(&mut sim, &near, DT).unwrap();
+        assert!(sim.particles.len() <= 40_000, "{}", sim.particles.len());
+    }
+    let awake: Vec<_> = living.awake().collect();
+    println!("{} of {all} tiles wake, {:?}", awake.len(), living.counts());
+    assert!(living.is_crowded());
+    assert!(awake.len() >= 9 && awake.len() < all);
+    assert_eq!(living.counts().refused, 3 * (all - awake.len()) as u64);
+    // the block of nine around the tool goes first
+    for (z, x) in (-1..=1).flat_map(|z| (-1..=1).map(move |x| (z, x))) {
+        assert!(living.is_awake(TileKey { z, x }), "{z} {x}");
+    }
+    sim.config.max_particles = 1 << 20;
+    living.wake(&mut sim, &near).unwrap();
+    assert_eq!(living.awake().count(), all);
+}
+
 /// Creeping ground far from the disturber rests with `rest_beyond` and is
 /// counted; without it, or near the disturber, it stays grains.
 #[test]
