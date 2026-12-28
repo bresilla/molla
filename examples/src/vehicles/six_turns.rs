@@ -2,22 +2,26 @@
 
 use super::rover::machine::draw_linkage;
 use super::rover::small::{ARM_MASS, KINGPIN, Small, UPRIGHT_MASS, draw_axle};
+use crate::harness::follow::{Filmed, passing};
 use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
 use crate::harness::steering::{Castor, Pilot, Plan, Twist, ease, wrap};
 use crate::harness::tone;
+use crate::render::draw::Camera;
+use molla_core::{Pack, SavedState, Unpack};
 use molla_sim::JointTargetMode;
 use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_solvers::suspension::Corner;
 use rayon::prelude::*;
 use std::f64::consts::PI;
+use std::path::PathBuf;
 
 pub const SPEC: Spec = Spec {
     name: "six_turns",
     about: "Six small vehicles of equal weight drive out and come back, each with its own way of turning.",
     look_for: "the paths on the ground: a wide arc, a tight arc, a slide to the side without any turn, and a turn on the spot. The vehicle with fixed wheels must drag them sideways and needs by far the most energy.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 12.6, 1.27, 0.60)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], FAR[0], FAR[1], FAR[2])),
     seconds: 21.5,
     limits: Limits {
         budget: 900.0,
@@ -26,6 +30,14 @@ pub const SPEC: Spec = Spec {
     gpu: false,
     build,
 };
+
+/// Distance (m), yaw and pitch of the view over all tracks and of the one close to the turning wheels.
+const FAR: [f64; 3] = [12.6, 1.27, 0.60];
+const NEAR: [f64; 3] = [1.9, 0.80, 0.28];
+/// Times (s) at which the camera begins to go down, to pass from the skidding vehicle to the bending
+/// one, and to rise again; and how long each of these moves takes.
+const MOVES: [f64; 3] = [3.4, 8.5, 12.2];
+const TAKES: [f64; 3] = [3.0, 1.75, 3.0];
 
 const RATE: f64 = 480.0;
 const INNER: usize = 4;
@@ -227,6 +239,16 @@ struct Race {
     carts: Vec<(RigidWorld, Cart)>,
     time: f64,
     history: Vec<(f64, [f64; 6])>,
+    /// Folder named by `SIX_STATES` with one file per picture, and whether it holds all of them. A
+    /// complete folder is only drawn.
+    states: Option<PathBuf>,
+    drawn: bool,
+    path: Filmed,
+}
+
+/// File of picture `k` in `folder`.
+fn file(folder: &std::path::Path, k: usize) -> PathBuf {
+    folder.join(format!("{k:05}.state"))
 }
 
 fn pose(world: &RigidWorld, body: BodyHandle) -> Transform {
@@ -340,6 +362,20 @@ impl Cart {
             steady: [0.0; 2],
             home: None,
         })
+    }
+
+    /// Every number that the pictures and the checks show, apart from the world.
+    fn numbers(&mut self) -> Vec<&mut f64> {
+        let pilot = &mut self.pilot;
+        let mut out = vec![&mut pilot.clock, &mut pilot.lag, &mut pilot.most_lag];
+        out.extend([&mut self.bend, &mut self.power, &mut self.work]);
+        out.push(&mut self.wobble);
+        out.extend(self.legs.iter_mut().flatten());
+        out.extend(&mut self.steady);
+        for wheel in &mut self.wheels {
+            out.extend([&mut wheel.angle, &mut wheel.held]);
+        }
+        out
     }
 
     /// Point that follows the plan, and the heading: the middle; with front steering the rear
@@ -503,6 +539,50 @@ fn drag_per_angle() -> f64 {
     FRICTION * weight * REACH * (1.0 + (REACH / SIDE).powi(2)).sqrt()
 }
 
+impl Race {
+    /// Moves every vehicle on by `count` steps of `h`.
+    fn run(&mut self, count: usize, h: f64) -> Result<()> {
+        let missed = self.carts.par_iter_mut().find_map_any(|(world, cart)| {
+            for _ in 0..count {
+                if let Err(e) = cart.drive(world, h) {
+                    return Some(e.to_string());
+                }
+                if let Err(e) = world.step(h) {
+                    return Some(e.to_string());
+                }
+            }
+            None
+        });
+        missed.map_or(Ok(()), |e| Err(e.into()))
+    }
+
+    fn to_bytes(&mut self) -> Result<Vec<u8>> {
+        let mut state = SavedState::new();
+        for (k, (world, cart)) in self.carts.iter_mut().enumerate() {
+            let mut pack = Pack::new();
+            for value in cart.numbers() {
+                pack.reals(&[*value]);
+            }
+            state.put(&format!("cart {k}"), pack.finish());
+            state.put(&format!("world {k}"), world.save()?);
+        }
+        Ok(state.to_bytes())
+    }
+
+    fn take(&mut self, bytes: &[u8]) -> Result<()> {
+        let state = SavedState::from_bytes(bytes)?;
+        for (k, (world, cart)) in self.carts.iter_mut().enumerate() {
+            let mut numbers = Unpack::new(state.part(&format!("cart {k}"))?);
+            for value in cart.numbers() {
+                [*value] = numbers.reals()?;
+            }
+            numbers.end()?;
+            world.restore(state.part(&format!("world {k}"))?)?;
+        }
+        Ok(())
+    }
+}
+
 fn build() -> Result<Box<dyn Scene>> {
     let mut carts = Vec::new();
     for k in 0..FLEET.len() {
@@ -512,14 +592,44 @@ fn build() -> Result<Box<dyn Scene>> {
         let cart = Cart::build(&mut world, k)?;
         carts.push((world, cart));
     }
-    Ok(Box::new(Race {
+    let states = std::env::var_os("SIX_STATES").map(PathBuf::from);
+    let mut drawn = false;
+    if let Some(folder) = &states {
+        std::fs::create_dir_all(folder)?;
+        drawn = file(folder, (SPEC.seconds * 30.0).round() as usize - 1).exists();
+    }
+    let mut race = Race {
         carts,
         time: 0.0,
         history: Vec::new(),
-    }))
+        drawn,
+        path: Filmed::new(1.0 / 30.0),
+        states,
+    };
+    race.path.add(race.camera());
+    Ok(Box::new(race))
 }
 
 impl Race {
+    fn camera(&self) -> Camera {
+        let [down, pass, rise] =
+            std::array::from_fn(|k| passing((self.time - MOVES[k]) / TAKES[k]));
+        let close = down - rise;
+        let [skid, hinge] = [3, 4].map(|k| {
+            let (world, cart) = &self.carts[k];
+            cart.place(world).0.with_y(0.12)
+        });
+        let near = skid + (hinge - skid) * pass;
+        let far = Vec3::new(1.5, 0.0, 1.75);
+        let mix = |k: usize| FAR[k] + (NEAR[k] - FAR[k]) * close;
+        Camera {
+            yaw: mix(1),
+            pitch: mix(2),
+            distance: FAR[0] * (NEAR[0] / FAR[0]).powf(close),
+            target: far + (near - far) * close,
+        }
+    }
+
     fn panel(&self) -> Panel {
         let (width, height) = (560, 960);
         let mut sheet = Sheet::new(width, height).with_letters(21.0);
@@ -553,20 +663,17 @@ impl Race {
 impl Scene for Race {
     fn step(&mut self, dt: f64) -> Result<()> {
         let count = (dt * RATE).round().max(1.0);
-        let h = dt / count;
-        let missed = self.carts.par_iter_mut().find_map_any(|(world, cart)| {
-            for _ in 0..count as usize {
-                if let Err(e) = cart.drive(world, h) {
-                    return Some(e.to_string());
-                }
-                if let Err(e) = world.step(h) {
-                    return Some(e.to_string());
-                }
-            }
-            None
-        });
-        if let Some(e) = missed {
-            return Err(e.into());
+        let kept = self
+            .states
+            .as_ref()
+            .map(|f| file(f, self.history.len() + 1));
+        match kept.filter(|_| self.drawn) {
+            Some(kept) => self.take(&std::fs::read(kept)?)?,
+            None => self.run(count as usize, dt / count)?,
+        }
+        if let Some(folder) = self.states.clone().filter(|_| !self.drawn) {
+            let bytes = self.to_bytes()?;
+            std::fs::write(file(&folder, self.history.len() + 1), bytes)?;
         }
         self.time += dt;
         for (world, cart) in &mut self.carts {
@@ -585,6 +692,7 @@ impl Scene for Race {
         }
         let power = std::array::from_fn(|k| self.carts[k].1.power);
         self.history.push((self.time, power));
+        self.path.add(self.camera());
         Ok(())
     }
 
@@ -612,7 +720,7 @@ impl Scene for Race {
         if self.time > SPEC.seconds - 2.0 {
             let [skid, hinge] = [3, 4].map(|k| self.carts[k].1.work);
             canvas.text(format!(
-                "the same way: fixed wheels {skid:.0} J, bent in the middle {hinge:.0} J (measured only)"
+                "there and back: fixed wheels {skid:.0} J, bends in the middle {hinge:.0} J"
             ));
             let turn = self.carts[3].1.legs[1][1];
             let hand = PI * drag_per_angle();
@@ -620,7 +728,9 @@ impl Scene for Race {
                 "turn on fixed wheels: {turn:.0} J, by hand friction x load x way {hand:.0} J"
             ));
         }
-        canvas.focus = Some(Vec3::new(1.5, 0.0, 1.75));
+        let camera = self.camera();
+        canvas.focus = Some(camera.target);
+        canvas.camera = Some(camera);
     }
 
     fn rows(&self) -> Option<RowTotals> {
@@ -650,7 +760,7 @@ impl Scene for Race {
     }
 
     fn checks(&self) -> Vec<Check> {
-        let mut out = Vec::new();
+        let mut out = vec![self.path.check()];
         for ((world, cart), (kind, name, _)) in self.carts.iter().zip(FLEET) {
             let (at, yaw) = cart.place(world);
             let wanted = if kind == Kind::Slide { 0.0 } else { PI };
