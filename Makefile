@@ -1157,7 +1157,7 @@ clean:
 GRANULAR_ICD ?= /run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
 GRANULAR_RUN ?= $(if $(wildcard $(GRANULAR_ICD)),env VK_ICD_FILENAMES=$(GRANULAR_ICD) LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:/run/opengl-driver/lib,$(RUN_WITH))
 GRANULAR_VIDEO_DIR ?= target/granular
-.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-rest test-granular-sparse test-granular-field test-granular-agarwal test-granular-coupling test-granular-mirror test-granular-ground bench-granular capture-sand-mound capture-sand-stamp verify-granular-video
+.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-rest test-granular-sparse test-granular-field test-granular-agarwal test-granular-coupling test-granular-mirror test-granular-ground test-granular-ground-gpu bench-granular capture-sand-mound capture-sand-stamp verify-granular-video
 test-granular:
 	@$(CARGO) test -p molla-granular $(A)
 
@@ -1234,6 +1234,9 @@ test-granular-mirror:
 test-granular-ground:
 	@$(CARGO) test --release -p molla-granular --test ground_living -- --include-ignored --nocapture --test-threads=4 $(A)
 	@$(CARGO) test --release -p molla-granular --test ground_border -- --include-ignored --nocapture --test-threads=1 $(A)
+
+test-granular-ground-gpu:
+	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test ground_card -- --ignored --nocapture --test-threads=1 $(A)
 
 bench-granular:
 	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_bench -- $(A)
@@ -1483,7 +1486,7 @@ test-strands-rigid:
 test-strands-rigid-gpu:
 	@$(MAKE) test-gpu P=molla-solvers T=strands_rigid_gpu GPU_FEATURES=resource-counters RELEASE=1 A='--nocapture --test-threads=1'
 
-.PHONY: test-air-drag test-sph test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu test-sph-dfsph-gpu test-sph-strong-gpu test-sph-coupled-gpu test-fluids-gpu
+.PHONY: test-air-drag test-sph test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu test-sph-dfsph-gpu test-sph-strong-gpu test-sph-coupled-gpu test-sph-pinch-gpu test-fluids-gpu
 SPH_GPU = $(MAKE) test-gpu P=molla-solvers GPU_FEATURES=resource-counters RELEASE=1 A='--nocapture --test-threads=1'
 
 test-air-drag:
@@ -1513,7 +1516,10 @@ test-sph-strong-gpu:
 test-sph-coupled-gpu:
 	@$(SPH_GPU) T=sph_coupled_step_gpu
 
-test-fluids-gpu: test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu test-sph-dfsph-gpu test-sph-strong-gpu test-sph-coupled-gpu
+test-sph-pinch-gpu:
+	@$(SPH_GPU) T=sph_pinch_gpu
+
+test-fluids-gpu: test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu test-sph-dfsph-gpu test-sph-strong-gpu test-sph-coupled-gpu test-sph-pinch-gpu
 
 # --- G1 autograd ---
 AUTOGRAD_TESTS := semi_implicit_adjoint featherstone_adjoint trajopt_ilqr
@@ -1578,6 +1584,7 @@ PRIMITIVE_GPU_LANES += test-vehicles-gpu
 test-vehicles:
 	@$(MAKE) test APP_TARGET='-p molla-vehicle --lib'
 	@$(MAKE) test APP_TARGET='--release -p molla-combustion'
+	@$(MAKE) test APP_TARGET='--release -p molla-fuelcell'
 	@$(MAKE) test APP_TARGET='--release -p molla-vehicle --features combustion --lib combustion'
 	@$(MAKE) test APP_TARGET='-p molla-solvers --release --test vehicle --test wheel_forces --test track_forces --test tracked --test soil'
 

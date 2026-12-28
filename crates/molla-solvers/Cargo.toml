@@ -57,6 +57,7 @@ wgpu = { version = "30", optional = true, default-features = false, features = [
 
 [dev-dependencies]
 ash = "0.38"
+libc = "0.2"
 naga = { version = "30", features = ["wgsl-in", "spv-out"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 criterion = { version = "0.5", default-features = false, features = ["plotters", "cargo_bench_support"] }

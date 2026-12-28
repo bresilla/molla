@@ -735,6 +735,13 @@ impl RigidWorld {
                 devices
                     .borrow_mut()
                     .apply(scene, state, wrenches, sub_dt, acc.weight)?;
+                devices.borrow_mut().apply_springs(
+                    scene,
+                    &mut response,
+                    wrenches,
+                    sub_dt,
+                    acc.weight,
+                )?;
                 acc.substep += 1;
                 local_substep += 1;
                 acc.track_step

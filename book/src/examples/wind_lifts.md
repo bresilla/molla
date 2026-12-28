@@ -40,6 +40,10 @@ their best angle. The blades turn out of the wind when the rotor gets too fast o
 Three planted faults were each caught by the check meant for them: a battery that hears only 99 % of
 the winch, a winch 2 % stronger than booked, and a generator that never lets go.
 
+The film never fills the battery, so a test does: full battery, even wind of 9 m/s. The generator can
+then pass on only what the winch takes. The blades turn by 5.5 degrees and hold the rotor at 1.26 times
+its usual speed; without that it reaches 1.73 times.
+
 ## A prediction, and what it was worth
 
 Before the first run a rough calculation for an even wind gave the battery +36.1 kJ. The film gives

@@ -161,6 +161,8 @@ const CTRL_DIVERGENCE: usize = 14;
 /// Byte offsets of the indirect arguments over the body samples and the bodies.
 const ARGS_SAMPLES: u64 = 12;
 const ARGS_BODIES: u64 = 24;
+/// Workgroups clearing the bodies' diagonal shares and the overflow share.
+const SHARE_GROUPS: u32 = (MAX_BODIES as u32 + 1).div_ceil(WORKGROUP_SIZE);
 
 /// Pressure solver of an [`SphSimulation`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -220,7 +222,7 @@ pub struct DfsphStats {
 }
 
 /// What the coupled steps did since the scene was set.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CouplingStats {
     pub steps: u64,
     /// GPU-side rounds of the density solve.
@@ -248,6 +250,17 @@ pub struct CouplingStats {
     pub asks: u64,
     /// Waits for the bodies' loads from the GPU.
     pub reads: u64,
+    /// Density solves that went on after the GPU stopped them, `rigid`'s
+    /// twists for the final pressure off the ones the last iteration moved
+    /// the samples on by more than the tolerance.
+    pub resumes: u64,
+    /// Most such resumes in one step.
+    pub most_resumes: u64,
+    /// Steps whose density solve reached [`DfsphSettings::max_iterations`]
+    /// with those twists still off by more than the tolerance.
+    pub unsettled: u64,
+    /// Furthest a step's last twists were off those ones, over the tolerance.
+    pub most_off: f64,
 }
 
 /// Compute pipelines of the DFSPH passes.
@@ -260,6 +273,7 @@ struct DfsphPipelines {
     density_update: wgpu::ComputePipeline,
     divergence_update: wgpu::ComputePipeline,
     begin: wgpu::ComputePipeline,
+    resume: wgpu::ComputePipeline,
     check_density: wgpu::ComputePipeline,
     check_divergence: wgpu::ComputePipeline,
     reaction_density: wgpu::ComputePipeline,
@@ -274,6 +288,9 @@ struct DfsphPipelines {
     body_hold: wgpu::ComputePipeline,
     body_respond: wgpu::ComputePipeline,
     body_clear: wgpu::ComputePipeline,
+    body_share_clear: wgpu::ComputePipeline,
+    body_share: wgpu::ComputePipeline,
+    body_factor: wgpu::ComputePipeline,
 }
 
 /// Workgroup counts of one step.
@@ -384,9 +401,11 @@ impl SphSimulation {
         });
         // Group 3 without and with the control buffer, which is also the
         // indirect dispatch argument and is bound only for begin and check.
+        let mut dfsph_layout = storage_entries(7, false);
+        dfsph_layout.extend(storage_entries(9, false).pop());
         let layout_dfsph = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::sph dfsph"),
-            entries: &storage_entries(7, false),
+            entries: &dfsph_layout,
         });
         let layout_dfsph_ctrl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::sph dfsph control"),
@@ -428,6 +447,7 @@ impl SphSimulation {
             density_update: mk("dfsph_density_update"),
             divergence_update: mk("dfsph_divergence_update"),
             begin: mk_with("dfsph_begin", &pipeline_layout_ctrl),
+            resume: mk_with("dfsph_resume", &pipeline_layout_ctrl),
             check_density: mk_with("dfsph_check_density", &pipeline_layout_ctrl),
             check_divergence: mk_with("dfsph_check_divergence", &pipeline_layout_ctrl),
             reaction_density: mk("dfsph_reaction_density"),
@@ -442,6 +462,9 @@ impl SphSimulation {
             body_hold: mk("body_hold"),
             body_respond: mk("body_respond"),
             body_clear: mk("body_clear"),
+            body_share_clear: mk("body_share_clear"),
+            body_share: mk("dfsph_body_share"),
+            body_factor: mk("dfsph_body_factor"),
         };
         let pipe_reset = mk("reset_grid");
         let pipe_build = mk("build_grid");
@@ -512,6 +535,7 @@ impl SphSimulation {
         let body_bytes = (MAX_BODIES * std::mem::size_of::<GpuBody>()) as u64;
         let b_body = mk_buf("sph.b_body", body_bytes, storage);
         let b_local = mk_buf("sph.b_local", n * 16, storage);
+        let b_share = mk_buf("sph.b_share", ((MAX_BODIES + 1) * 4) as u64, storage);
         let dfsph_entries = [
             buffer_entry(0, &d_factor),
             buffer_entry(1, &d_rho_adv),
@@ -522,10 +546,12 @@ impl SphSimulation {
             buffer_entry(6, &b_local),
             buffer_entry(7, &d_ctrl),
         ];
+        let mut held_entries = dfsph_entries[..7].to_vec();
+        held_entries.push(buffer_entry(8, &b_share));
         let bg_dfsph = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("molla::sph dfsph bg"),
             layout: &layout_dfsph,
-            entries: &dfsph_entries[..7],
+            entries: &held_entries,
         });
         let bg_dfsph_ctrl = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("molla::sph dfsph control bg"),
@@ -790,6 +816,24 @@ impl SphSimulation {
         Ok(())
     }
 
+    /// Set the velocity of every fluid particle, in the order the scene placed them.
+    pub fn set_fluid_velocities(
+        &mut self,
+        queue: &wgpu::Queue,
+        velocities: &[[f32; 3]],
+    ) -> Result<()> {
+        if velocities.len() != self.n_fluid as usize {
+            return Err(Error::Gpu(format!(
+                "set_fluid_velocities: {} velocities for {} fluid particles",
+                velocities.len(),
+                self.n_fluid
+            )));
+        }
+        let vel: Vec<[f32; 4]> = velocities.iter().map(|v| [v[0], v[1], v[2], 0.0]).collect();
+        molla_core::gpu_write_buffer!(queue, &self.p_vel, 0, bytemuck::cast_slice(&vel));
+        Ok(())
+    }
+
     /// Number of coupled rigid bodies.
     pub fn body_count(&self) -> usize {
         self.bodies.len()
@@ -869,7 +913,13 @@ impl SphSimulation {
     /// Past the last round, keeping what that round taught the response,
     /// the solve starts again from its first pressure and, as with 0 rounds
     /// throughout, asks `rigid` every iteration, then once more for the
-    /// final pressure.
+    /// final pressure. In a round as in that solve, when a body's twist for
+    /// the final pressure is off the one the last
+    /// iteration moved its samples on by more than that tolerance, the
+    /// samples move on the new twists and the solve goes on, up to
+    /// [`DfsphSettings::max_iterations`] in all; [`CouplingStats::resumes`]
+    /// counts these, and [`CouplingStats::unsettled`] the steps that reach
+    /// the cap still off.
     /// Returns the fluid's mean wrench on each body over the step from the
     /// last call, and keeps the last twists as the bodies' velocities.
     pub fn step_coupled(
@@ -968,18 +1018,19 @@ impl SphSimulation {
             base: &base,
             gpu,
         };
-        let pressure = self.iterate_exact(step, rigid, exact, loads(&bodies), done, None)?;
+        let (pressure, end) = self.iterate_exact(step, rigid, exact, loads(&bodies), done)?;
         self.submit_final(step);
-        let total = impulse(&held, &pressure, step.dt);
-        let end = self.ask(rigid, &total)?;
-        Ok((total, end))
+        Ok((impulse(&held, &pressure, step.dt), end))
     }
 
     /// Density iterations from `pressure`, the load the current pressure
-    /// puts on each body, until the solve has converged: each asks `rigid`
-    /// for the twists for the held impulse plus the pressure's, or takes
-    /// `answer` for the first, and moves the samples by their change over
-    /// the base. Returns the converged pressure's loads.
+    /// puts on each body: each asks `rigid` for the twists for the held
+    /// impulse plus the pressure's and moves the samples by their change
+    /// over the base. Once the GPU stops the solve, the twists for the final
+    /// pressure end it when each is within the tolerance of the one the last
+    /// iteration moved the samples on; otherwise the samples move on them
+    /// and the solve resumes, up to `max_iterations` in all. Returns the
+    /// final pressure's loads and `rigid`'s twists for them.
     fn iterate_exact(
         &mut self,
         step: &Step<'_>,
@@ -987,24 +1038,43 @@ impl SphSimulation {
         mut exact: Exact<'_>,
         mut pressure: Vec<SpatialVector>,
         mut done: bool,
-        mut answer: Option<Vec<SpatialVector>>,
-    ) -> Result<Vec<SpatialVector>> {
-        let (device, queue, g) = (step.device, step.queue, step.g);
-        for _ in 0..=step.s.max_iterations {
-            if done {
-                break;
+    ) -> Result<(Vec<SpatialVector>, Vec<SpatialVector>)> {
+        let (device, queue, g, most) = (step.device, step.queue, step.g, step.s.max_iterations);
+        let tolerance = self.twist_tolerance(step);
+        let reach: Vec<f64> = self.bodies.iter().map(|b| self.reach(b)).collect();
+        let mut judged = exact.base.to_vec();
+        let (mut iterations, mut sweeps, mut resumes) = (0, 0, 0);
+        loop {
+            let twists = self.ask(rigid, &impulse(exact.held, &pressure, step.dt))?;
+            if done || sweeps > most {
+                let off = (0..twists.len())
+                    .map(|k| twist_miss(twists[k] - judged[k], reach[k]))
+                    .fold(0.0, f64::max);
+                let capped = iterations >= most || sweeps > most;
+                if off <= tolerance || capped {
+                    let stats = &mut self.coupling_stats;
+                    stats.iterations += u64::from(iterations);
+                    stats.resumes += resumes;
+                    stats.most_resumes = stats.most_resumes.max(resumes);
+                    stats.unsettled += u64::from(off > tolerance);
+                    stats.most_off = stats.most_off.max(off / tolerance);
+                    return Ok((pressure, twists));
+                }
+                resumes += 1;
             }
-            let twists = match answer.take() {
-                Some(twists) => twists,
-                None => self.ask(rigid, &impulse(exact.held, &pressure, step.dt))?,
-            };
             for ((b, t), o) in exact.gpu.iter_mut().zip(&twists).zip(exact.base) {
                 b.dv = vec4(t.linear - o.linear);
                 b.dw = vec4(t.angular - o.angular);
             }
             molla_core::gpu_write_buffer!(queue, &self.b_body, 0, bytemuck::cast_slice(&exact.gpu));
+            let resume = done;
             self.submit(device, queue, |sim, pass| {
                 let p = &sim.dfsph;
+                if resume {
+                    pass.set_bind_group(3, &sim.bg_dfsph_ctrl, &[]);
+                    run(pass, &p.resume, 1);
+                    pass.set_bind_group(3, &sim.bg_dfsph, &[]);
+                }
                 pass.set_pipeline(&p.body_sample_change);
                 pass.dispatch_workgroups_indirect(&sim.d_ctrl, ARGS_SAMPLES);
                 pass.set_pipeline(&p.density_update);
@@ -1014,14 +1084,18 @@ impl SphSimulation {
                 pass.set_bind_group(3, &sim.bg_dfsph, &[]);
                 sim.encode_pressure(pass, g);
             });
-            let (bodies, converged, iterations) = self.read_bodies(device, queue)?;
+            judged = twists;
+            sweeps += 1;
+            let (bodies, converged, count) = self.read_bodies(device, queue)?;
             pressure = loads(&bodies);
-            done = converged;
-            if done {
-                self.coupling_stats.iterations += u64::from(iterations);
-            }
+            (done, iterations) = (converged, count);
         }
-        Ok(pressure)
+    }
+
+    /// Twist change that changes the density next to a body by
+    /// [`DfsphSettings::max_density_error`] over the step, as a sample speed.
+    fn twist_tolerance(&self, step: &Step<'_>) -> f64 {
+        f64::from(step.s.max_density_error) * f64::from(self.cfg.h) / f64::from(step.dt)
     }
 
     /// The coupled step on the GPU-side prediction, in rounds; returns the
@@ -1032,9 +1106,8 @@ impl SphSimulation {
         rigid: &mut dyn FnMut(&[SpatialVector]) -> Result<Vec<SpatialVector>>,
     ) -> Result<(Vec<SpatialVector>, Vec<SpatialVector>)> {
         let (device, queue, g, s) = (step.device, step.queue, step.g, step.s);
-        let h = f64::from(self.cfg.h);
         let reach: Vec<f64> = self.bodies.iter().map(|b| self.reach(b)).collect();
-        let tolerance = f64::from(s.max_density_error) * h / f64::from(step.dt);
+        let tolerance = self.twist_tolerance(step);
         let limit = body_limit(self.cfg.h, step.dt);
         let mut response: Vec<Response> = self
             .bodies
@@ -1069,6 +1142,7 @@ impl SphSimulation {
         self.coupling_stats.rounds += 1;
         let mut round = 1;
         let mut encoded = chunk;
+        let (mut counted, mut resumes) = (0, 0);
         loop {
             let (bodies, done, iterations) = self.read_bodies(device, queue)?;
             if !done {
@@ -1083,7 +1157,8 @@ impl SphSimulation {
                 encoded += chunk;
                 continue;
             }
-            self.coupling_stats.iterations += u64::from(iterations);
+            self.coupling_stats.iterations += u64::from(iterations - counted);
+            counted = iterations;
             let held: Vec<SpatialVector> = bodies.iter().map(held_impulse).collect();
             let pressure = loads(&bodies);
             let total = impulse(&held, &pressure, step.dt);
@@ -1122,12 +1197,34 @@ impl SphSimulation {
             let missed: Vec<f64> = (0..total.len())
                 .map(|k| {
                     let miss = twists[k] - predict(anchor[k], answer[k], &response[k], total[k]);
-                    miss.linear.length() + miss.angular.length() * reach[k]
+                    twist_miss(miss, reach[k])
                 })
                 .map(|m| if tame { m } else { f64::INFINITY })
                 .collect();
             let off = missed.iter().copied().fold(0.0, f64::max);
             if off <= tolerance {
+                // The prediction holds for the final pressure; the density
+                // was judged on the last iteration's twists, and the round
+                // goes on where the final ones are off those.
+                let lag = (0..total.len())
+                    .map(|k| twist_miss(twists[k] - judged_twist(&bodies[k]), reach[k]))
+                    .fold(0.0, f64::max);
+                if lag > tolerance && iterations < s.max_iterations {
+                    resumes += 1;
+                    self.coupling_stats.resumes += 1;
+                    self.submit(device, queue, |sim, pass| {
+                        pass.set_bind_group(3, &sim.bg_dfsph_ctrl, &[]);
+                        run(pass, &sim.dfsph.resume, 1);
+                        pass.set_bind_group(3, &sim.bg_dfsph, &[]);
+                        sim.encode_round(pass, g, chunk, false);
+                    });
+                    encoded = iterations + chunk;
+                    continue;
+                }
+                let stats = &mut self.coupling_stats;
+                stats.most_resumes = stats.most_resumes.max(resumes);
+                stats.unsettled += u64::from(lag > tolerance);
+                stats.most_off = stats.most_off.max(lag / tolerance);
                 self.submit_final(step);
                 self.learn(&response);
                 return Ok((total, twists));
@@ -1174,12 +1271,10 @@ impl SphSimulation {
                     base: &base,
                     gpu: mirror,
                 };
-                let pressure =
-                    self.iterate_exact(step, rigid, exact, loads(&first), false, None)?;
+                let (pressure, end) =
+                    self.iterate_exact(step, rigid, exact, loads(&first), false)?;
                 self.submit_final(step);
-                let total = impulse(&held, &pressure, step.dt);
-                let end = self.ask(rigid, &total)?;
-                return Ok((total, end));
+                return Ok((impulse(&held, &pressure, step.dt), end));
             }
 
             // A stalled round starts again from the first pressure; otherwise
@@ -1208,6 +1303,7 @@ impl SphSimulation {
             self.coupling_stats.rounds += 1;
             round += 1;
             encoded = chunk;
+            counted = 0;
         }
     }
 
@@ -1263,6 +1359,9 @@ impl SphSimulation {
         run(pass, &self.pipe_forces, g.particles);
         run(pass, &p.body_sum, g.bodies);
         run(pass, &p.kick, g.fluid);
+        run(pass, &p.body_share_clear, SHARE_GROUPS);
+        run(pass, &p.body_share, g.fluid);
+        run(pass, &p.body_factor, g.fluid);
     }
 
     /// `iterations` density iterations, each body moving on its predicted
@@ -1832,6 +1931,16 @@ struct Exact<'a> {
     base: &'a [SpatialVector],
     /// The bodies as the GPU holds them, force cleared.
     gpu: Vec<GpuBody>,
+}
+
+/// The twist the last density iteration moved the body's samples on.
+fn judged_twist(b: &GpuBody) -> SpatialVector {
+    SpatialVector::new(vec3(b.vel) + vec3(b.dv), vec3(b.omega) + vec3(b.dw))
+}
+
+/// Size of a twist change as the fastest sample speed it gives within `reach`.
+fn twist_miss(miss: SpatialVector, reach: f64) -> f64 {
+    miss.linear.length() + miss.angular.length() * reach
 }
 
 /// Each body's summed load from the pressure, force and torque.

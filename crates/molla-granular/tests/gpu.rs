@@ -6,7 +6,7 @@ use molla_compute::Engine;
 use molla_granular::cpu::CpuGranular;
 use molla_granular::{
     Body, Collider, ColliderShape, Emitter, GranularConfig, GranularMaterial, GranularWorld,
-    MaterialId, Particle, SdfGrid,
+    Hardening, MaterialId, Particle, SdfGrid,
 };
 
 fn engine() -> Engine {
@@ -115,6 +115,16 @@ fn cohesive_gpu_matches_cpu_and_holds_together() {
         sw < 0.8 * sd,
         "cohesion did not hold the block together: {sw} vs dry {sd}"
     );
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn hardening_gpu_matches_cpu_through_impact() {
+    let sand = GranularMaterial {
+        hardening: Some(Hardening::klar()),
+        ..GranularMaterial::dry_sand()
+    };
+    impact_parity(&engine(), sand);
 }
 
 #[test]

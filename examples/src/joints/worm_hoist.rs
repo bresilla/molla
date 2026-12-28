@@ -23,8 +23,8 @@ pub const SPEC: Spec = Spec {
     build,
 };
 
-const WHEEL: usize = 30;
-const CUT: Spur = Spur {
+pub const WHEEL: usize = 30;
+pub const CUT: Spur = Spur {
     module: 0.012,
     pressure: 20.0 * PI / 180.0,
     slack: 0.0003,
@@ -32,11 +32,11 @@ const CUT: Spur = Spur {
     steps: [7, 3],
 };
 /// Pitch radius of the worms (m), and half the length of their threads (m).
-const WORM: f64 = 0.06;
-const HALF_LENGTH: f64 = 0.07;
+pub const WORM: f64 = 0.06;
+pub const HALF_LENGTH: f64 = 0.07;
 /// Radii of the root and the tip of the thread (m).
 const THREAD: [f64; 2] = [WORM - 1.25 * CUT.module, WORM + CUT.module];
-const FRICTION: f64 = 0.15;
+pub const FRICTION: f64 = 0.15;
 const WEIGHT: f64 = 10.0;
 /// Radius of the drums the ropes wind on (m).
 const DRUM: f64 = 0.1;
@@ -61,15 +61,15 @@ const SUBSTEPS: usize = 16;
 /// Video frames the shown values are averaged over: half a second.
 const SHOWN: usize = 15;
 
-struct Hoist {
-    name: &'static str,
-    starts: usize,
+pub struct Hoist {
+    pub name: &'static str,
+    pub starts: usize,
     /// Facets of one turn of thread, and slices along a wheel tooth.
-    facets: usize,
-    slices: usize,
-    x: f64,
-    worm: Color32,
-    wheel: Color32,
+    pub facets: usize,
+    pub slices: usize,
+    pub x: f64,
+    pub worm: Color32,
+    pub wheel: Color32,
 }
 
 const HOISTS: [Hoist; 2] = [
@@ -106,7 +106,7 @@ impl Hoist {
     }
 
     /// Turns of the worm for one turn of the wheel.
-    fn ratio(&self) -> f64 {
+    pub fn ratio(&self) -> f64 {
         WHEEL as f64 / self.starts as f64
     }
 
@@ -253,7 +253,7 @@ impl Hoist {
     }
 
     /// Convex pieces of the thread about Z, a ridge at the height 0 on the +Y side.
-    fn thread(&self) -> Vec<Vec<Vec3>> {
+    pub fn thread(&self) -> Vec<Vec<Vec3>> {
         let pitch = PI * CUT.module;
         let [root, tip] = THREAD;
         let thin = CUT.slack + self.thread_bulge();
@@ -279,7 +279,7 @@ impl Hoist {
     }
 
     /// Teeth of the wheel about Z, cut by the thread, a gap towards -Y.
-    fn wheel_teeth(&self) -> Vec<Vec<Vec3>> {
+    pub fn wheel_teeth(&self) -> Vec<Vec<Vec3>> {
         let thin = (CUT.slack + self.tooth_bulge()) / CUT.pitch(WHEEL);
         let faces: Vec<_> = (0..=self.slices)
             .map(|i| {
@@ -655,7 +655,7 @@ impl WormHoist {
 }
 
 /// One piece of thread between two sections of four corners.
-fn thread_piece(canvas: &mut Canvas, pose: Transform, points: &[Vec3], color: Color32) {
+pub fn thread_piece(canvas: &mut Canvas, pose: Transform, points: &[Vec3], color: Color32) {
     let p: Vec<Vec3> = points.iter().map(|&p| pose.transform_point(p)).collect();
     let inside = p.iter().copied().sum::<Vec3>() / p.len() as f64;
     for i in 1..4 {

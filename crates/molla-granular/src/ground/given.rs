@@ -135,6 +135,7 @@ pub fn fill_column(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::material::YieldSurface;
 
     #[test]
     fn weight_stress_balances_gravity_on_a_slope() {
@@ -158,13 +159,18 @@ mod tests {
 
     #[test]
     fn weight_stress_is_bearable_up_to_the_friction_angle() {
-        let m = GranularMaterial::dry_sand();
-        for degrees in [0.0f32, 10.0, 20.0, 30.0] {
-            let t = weight_stress(4700.0, [degrees.to_radians().tan(), 0.0], &m);
-            let s = svd3(stretch_of_stress(t, &m));
-            let cone = Cone::new(&m, m.friction_angle);
-            let p = project(s.sigma, 0.0, cone).plastic;
-            assert!(p < 1e-6, "{degrees}: plastic step {p}");
+        for yield_surface in [YieldSurface::DruckerPrager, YieldSurface::MohrCoulomb] {
+            let m = GranularMaterial {
+                yield_surface,
+                ..GranularMaterial::dry_sand()
+            };
+            for degrees in [0.0f32, 10.0, 20.0, 30.0] {
+                let t = weight_stress(4700.0, [degrees.to_radians().tan(), 0.0], &m);
+                let s = svd3(stretch_of_stress(t, &m));
+                let cone = Cone::new(&m, m.friction_angle);
+                let p = project(s.sigma, 0.0, cone).plastic;
+                assert!(p < 1e-6, "{yield_surface:?}, {degrees}: plastic step {p}");
+            }
         }
     }
 

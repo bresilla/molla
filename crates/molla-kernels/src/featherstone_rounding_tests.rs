@@ -988,6 +988,11 @@ fn articulation_comparison_with_program(
     rotation_reference: Option<FeatherstonePasses>,
     dynamics_program: Option<FeatherstonePasses>,
 ) {
+    if dynamics_program.is_some_and(FeatherstonePasses::uses_passthrough)
+        && !no_contraction_tests::passthrough_tools_given()
+    {
+        return;
+    }
     let zero_rotation = rotation_reference.is_some();
     let xyz_product = matches!(
         rotation_reference,

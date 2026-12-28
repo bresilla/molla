@@ -138,6 +138,15 @@ fn torque_and_thrust_are_those_of_an_independent_program() {
 }
 
 #[test]
+fn a_heavily_loaded_rotor_follows_the_corrected_momentum() {
+    // The same Python program at 120 turns a minute; without Buhl's correction 73.6 and 860.7.
+    let found = loads(5.0, 120.0 * std::f64::consts::TAU / 60.0, 0.0);
+    println!("{:.2} N m, {:.1} N", found.torque, found.thrust);
+    assert!((found.torque / 88.31 - 1.0).abs() < 0.005);
+    assert!((found.thrust / 920.34 - 1.0).abs() < 0.005);
+}
+
+#[test]
 fn no_rotor_takes_more_than_betz_allows() {
     let mut best: Real = 0.0;
     for wind in [3.0, 6.0, 9.0, 14.0, 25.0] {

@@ -296,6 +296,8 @@ impl Engine {
     }
 
     /// Compiler cache for pipelines created on this engine's device.
+    /// A clone keeps the device alive, with all its card memory, after the engine is dropped; keep
+    /// [`Self::pipeline_cache_data`] instead.
     pub fn pipeline_cache(&self) -> Option<&wgpu::PipelineCache> {
         self.pipeline_cache.as_ref()
     }
