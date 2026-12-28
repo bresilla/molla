@@ -43,6 +43,8 @@ pub struct TreeSim {
     start: f64,
     /// Longest time between two updates of the loads (s).
     update: f64,
+    /// Time over which the weight comes on (s).
+    ramp: f64,
     masses: Vec<f64>,
     /// Drag area of the foliage and of the bare wood of every cell (m^2).
     crown: Vec<f64>,
@@ -151,6 +153,7 @@ impl TreeSim {
             time: 0.0,
             start: 0.0,
             update: UPDATE,
+            ramp: RAMP,
             skin,
             state,
             engine,
@@ -265,8 +268,8 @@ impl TreeSim {
         if self.start == 0.0 {
             // The weight comes on smoothly over a slow swing, so that no twig is jerked.
             let masses = self.masses.clone();
-            while self.time < RAMP {
-                let u = (self.time / RAMP).min(1.0);
+            while self.time < self.ramp {
+                let u = (self.time / self.ramp).min(1.0);
                 let held = G * (1.0 - u * u * (3.0 - 2.0 * u));
                 let lifted =
                     |i: usize, s: &ExplicitState| push(i, s) + Vec3::Y * (held * masses[i]);
@@ -645,6 +648,71 @@ mod tests {
             "seed {seed} stands, fastest cell {:.4} m/s",
             sim.speeds()[0]
         );
+    }
+
+    /// The weight comes on over `TREE_RAMP` seconds and the tree then stands in still air. Tells
+    /// every tear and how far the tops swing past their place at rest.
+    #[test]
+    #[ignore = "requires a GPU; a quarter of an hour"]
+    fn storm_tree_takes_its_weight_slowly() {
+        let shape = crate::trees::big_tree_storm::SHAPE;
+        let number = |name: &str, or: f64| std::env::var(name).map_or(or, |s| s.parse().unwrap());
+        let config = crate::trees::big_tree_storm::config();
+        let mut sim = TreeSim::new(shape.grow(BEECH).unwrap(), config).unwrap();
+        sim.ramp = number("TREE_RAMP", 6.0);
+        let rest: Vec<f64> = sim
+            .state
+            .motions
+            .iter()
+            .map(|m| m.pose.position.y)
+            .collect();
+        let ends: Vec<usize> = sim
+            .tree
+            .strands
+            .iter()
+            .map(|s| *s.last().unwrap() as usize)
+            .collect();
+        let sag = |sim: &TreeSim| -> f64 {
+            let each = ends
+                .iter()
+                .map(|&i| rest[i] - sim.state.motions[i].pose.position.y);
+            each.sum::<f64>() / ends.len() as f64
+        };
+        let torn = |sim: &TreeSim| sim.state.damage.iter().filter(|d| **d >= 1.0).count();
+        sim.settle(0.0, 1.0, &|_, _| Vec3::ZERO).unwrap();
+        eprintln!(
+            "weight on after {:.1} s: {} bonds torn, tops {:.1} mm down",
+            sim.ramp,
+            torn(&sim),
+            1e3 * sag(&sim)
+        );
+        sim.update = 0.04;
+        let mut path = vec![sag(&sim)];
+        let seconds = number("TREE_CALM", 10.0);
+        while sim.time < seconds {
+            sim.step(0.04, &|_, _| Vec3::ZERO, &|_, _| Vec3::ZERO)
+                .unwrap();
+            path.push(sag(&sim));
+            if path.len() % 25 == 0 {
+                eprintln!(
+                    "calm {:.2} s: {} bonds torn, tops {:.1} mm down, fastest cell {:.4} m/s",
+                    sim.time,
+                    torn(&sim),
+                    1e3 * sag(&sim),
+                    sim.speeds()[0]
+                );
+            }
+        }
+        let last = &path[path.len() - 75..];
+        let place = last.iter().sum::<f64>() / last.len() as f64;
+        let past = path.iter().fold(0.0, |a: f64, s| a.max(s - place)) / place;
+        eprintln!(
+            "swing past the place at rest: {:.2} % of the sag of {:.1} mm",
+            100.0 * past,
+            1e3 * place
+        );
+        assert!(past < 0.05, "not calm: {past}");
+        assert_eq!(torn(&sim), 0);
     }
 
     /// Limbs whose axes come closer than their radii after they have parted.

@@ -53,7 +53,12 @@ fn explore_landing() {
         let mut saved = Saved::load(&Path::new(&folder).join(name)).unwrap();
         sim.restore(&mut saved).unwrap();
     };
-    for name in ["2.5", "3.0", "3.5", "4.0", "4.5", "5.0", "5.5"] {
+    let shown: &[&str] = if std::env::var_os("TREE_LEAVES").is_some() {
+        &["2.5", "3.0", "3.5", "4.0", "4.5", "5.0", "5.5"]
+    } else {
+        &[]
+    };
+    for name in shown {
         go_to(&mut sim, &format!("{name}.tree"));
         let speeds: Vec<f64> = sim
             .state
@@ -117,7 +122,7 @@ fn explore_landing() {
     let mut jumps = [(0usize, 0.0f64, 0.0f64); 4];
     let mut last_tear = vec![-1.0f64; cells.len()];
     let mut frame = 0;
-    while sim.time < 4.1 {
+    while sim.time < 4.05 {
         let before = sim.state.clone();
         let dt = if sim.time < 3.8 { 4e-3 } else { 1e-3 };
         sim.step(dt, &|_, _| Vec3::ZERO, &|_, _| Vec3::ZERO)
@@ -176,11 +181,13 @@ fn explore_landing() {
             let small: Vec<usize> = small.flat_map(|p| p.cells.iter().copied()).collect();
             let all: Vec<usize> = (0..cells.len()).collect();
             eprintln!(
-                "overlap {:.3} s: {:.2} mm at most, {} loose cells; fastest in any step so far {:.1} m/s",
+                "overlap {:.3} s: {:.2} mm at most, {} loose cells; fastest in any step so far {:.1} m/s; deepest missed contact {:.2} mm at {:.1} m/s",
                 sim.time,
                 1e3 * sim.overlap(&small, &all),
                 small.len(),
-                sim.state.fastest
+                sim.state.fastest,
+                1e3 * sim.state.missed[0],
+                sim.state.missed[1]
             );
         }
         if frame % 10 == 0 {

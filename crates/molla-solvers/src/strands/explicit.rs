@@ -160,6 +160,11 @@ pub(super) const CONTACT_DAMPING: Real = 0.12;
 const CROWD: Real = 2.0;
 /// Most neighbours without a bond that one cell keeps contact with.
 pub(super) const NEIGHBORS: usize = 48;
+/// How far beyond their reach the search sees two cells that move alike, in cell radii.
+const MARGIN: Real = 0.15;
+/// Share of the cells that may be faster than the speed that sets the time between searches. The
+/// search looks farther for them instead.
+const STRAYS: Real = 1e-3;
 
 /// Cell quantities the step reads; lengths are measured from the centre of mass.
 #[derive(Clone, Debug)]
@@ -343,6 +348,20 @@ impl Lattice {
             return Err(invalid("no stable explicit step"));
         }
         Ok(lattice)
+    }
+
+    /// Steps until cells of these speeds may have gone farther than the search sees. Of cells that
+    /// fall side by side one may stop at once, and the others then run into it.
+    pub fn unseen_steps(&self, speeds: impl Iterator<Item = Real>) -> usize {
+        let mut speeds: Vec<Real> = speeds.collect();
+        let strays = (STRAYS * speeds.len() as Real) as usize;
+        let (_, &mut fast, _) = speeds.select_nth_unstable_by(strays, |a, b| b.total_cmp(a));
+        let radius = self
+            .cells
+            .iter()
+            .map(|c| c.radius)
+            .fold(Real::INFINITY, Real::min);
+        ((MARGIN * radius / (fast * self.step)) as usize).max(1)
     }
 
     pub fn joined(&self, a: usize, b: usize) -> bool {
@@ -535,6 +554,9 @@ pub struct ExplicitStrands {
     stretch: Vec<Real>,
     time: Real,
     fastest: Real,
+    /// Cells that each cell was looked at with after the last search.
+    listed: Vec<Vec<usize>>,
+    missed: [Real; 2],
 }
 
 impl ExplicitStrands {
@@ -550,6 +572,8 @@ impl ExplicitStrands {
             config,
             time: 0.0,
             fastest: 0.0,
+            listed: Vec::new(),
+            missed: [0.0; 2],
         })
     }
 
@@ -560,6 +584,12 @@ impl ExplicitStrands {
 
     pub fn time(&self) -> Real {
         self.time
+    }
+
+    /// Deepest contact (m) that a search found without the search before having listed the two
+    /// cells, and the speed (m/s) between them.
+    pub fn missed(&self) -> [Real; 2] {
+        self.missed
     }
 
     /// Greatest speed any cell has had in any step (m/s).
@@ -609,18 +639,25 @@ impl ExplicitStrands {
         self.links.iter().map(|l| l.damage).collect()
     }
 
-    /// Take `steps` steps. Pairs of cells that may touch are searched once, at the start.
+    /// Take `steps` steps. Pairs of cells that may touch are searched at the start, and
+    /// again before any cell may have gone farther than the search looks.
     pub fn advance(&mut self, steps: usize) -> Result<()> {
-        let pairs = if self.config.contacts {
-            let horizon = steps as Real * self.lattice.step;
-            let (pairs, crowd) = self.neighbors(horizon).into_iter().unzip();
-            self.crowd = crowd;
-            pairs
-        } else {
-            vec![Vec::new(); self.states.len()]
-        };
-        for _ in 0..steps {
-            self.step(&pairs);
+        let mut left = steps;
+        while left > 0 {
+            let mut some = left;
+            let mut pairs = vec![Vec::new(); self.states.len()];
+            if self.config.contacts {
+                let speeds = self.states.iter().map(|s| s.velocity.length());
+                some = left.min(self.lattice.unseen_steps(speeds));
+                let found = self.neighbors(some as Real * self.lattice.step);
+                (pairs, self.crowd) = found.into_iter().unzip();
+                self.note_missed(&pairs);
+            }
+            for _ in 0..some {
+                self.step(&pairs);
+            }
+            left -= some;
+            self.listed = pairs;
         }
         self.time += steps as Real * self.lattice.step;
         if self
@@ -639,11 +676,28 @@ impl ExplicitStrands {
         let rim = |k: usize, c: &Cell| self.states[k].omega.length() * (c.half + c.radius);
         let slide = self.states[i].velocity.distance(self.states[j].velocity);
         let speed = slide + rim(i, a) + rim(j, b);
-        let reach = touching + 1.5 * speed * horizon + 0.15 * a.radius.min(b.radius);
+        let margin = MARGIN * a.radius.min(b.radius);
+        // Either cell may be stopped and the other goes on alone.
+        let alone = [i, j].map(|k| self.states[k].velocity.length());
+        let alone = (alone[0].max(alone[1]) * horizon - margin).max(0.0);
+        let reach = touching + 1.5 * speed * horizon + margin + alone;
         self.lattice.axis_gap(&self.states, i, j).length() < reach
     }
 
     /// Cells without a bond near each cell, and how many cells may press on it in all.
+    fn note_missed(&mut self, pairs: &[Vec<usize>]) {
+        for (i, (now, before)) in pairs.iter().zip(&self.listed).enumerate() {
+            for &j in now.iter().filter(|&&j| j > i && !before.contains(&j)) {
+                let reach = self.lattice.cells[i].reach + self.lattice.cells[j].reach;
+                let depth = reach - self.lattice.axis_gap(&self.states, i, j).length();
+                if depth > self.missed[0] {
+                    let speed = self.states[i].velocity.distance(self.states[j].velocity);
+                    self.missed = [depth, speed];
+                }
+            }
+        }
+    }
+
     fn neighbors(&self, horizon: Real) -> Vec<(Vec<usize>, usize)> {
         let grid = Grid::new(&self.states, self.lattice.span * 1.25);
         (0..self.states.len())

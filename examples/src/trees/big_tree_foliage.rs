@@ -37,6 +37,13 @@ fn folded(speed: f64) -> f64 {
     (streamlined(speed) / streamlined(0.0)).sqrt()
 }
 
+/// Wind that pushes an open leaf moving at `velocity` as hard as `wind` pushes the folded one. The
+/// leaf folds in the air that it feels, whether the air moves or the leaf.
+fn fold(wind: Vec3, velocity: Vec3) -> Vec3 {
+    let felt = wind - velocity;
+    velocity + felt * folded(felt.length())
+}
+
 pub struct Blade {
     pub leaf: Leaf,
     hold: Attachment,
@@ -222,9 +229,7 @@ impl Twig {
                 let config = Config {
                     dt,
                     wind: if blade.body.attached {
-                        // A leaf on its twig folds in the air that it feels, also when it moves.
-                        let felt = wind - blade.body.velocity;
-                        blade.body.velocity + felt * folded(felt.length())
+                        fold(wind, blade.body.velocity)
                     } else {
                         wind
                     },
@@ -486,13 +491,30 @@ mod tests {
     }
 
     #[test]
-    fn leaves_come_off_at_the_same_speed_of_wind_and_of_twig() {
-        for grip in [40.0, 80.0] {
-            for moves in [false, true] {
-                let shares = [0.6, 1.6].map(|share| holding(grip, share * grip, moves));
-                eprintln!("grip {grip} m/s, twig moves {moves}: {shares:.2?} hold");
-                assert!(shares[0] > 0.95 && shares[1] < 0.05, "{shares:?}");
+    fn a_leaf_feels_only_the_difference_between_wind_and_its_own_speed() {
+        for wind in [Vec3::ZERO, Vec3::new(3.0, 1.0, -2.0), Vec3::X * 35.0] {
+            for velocity in [Vec3::ZERO, Vec3::Y * -24.0, Vec3::new(-9.0, 4.0, 2.0)] {
+                let moving = fold(wind, velocity) - velocity;
+                let still = fold(wind - velocity, Vec3::ZERO);
+                assert!(moving.distance(still) < 1e-9, "{moving} and {still}");
             }
+        }
+    }
+
+    #[test]
+    fn half_the_leaves_are_off_at_the_same_speed_of_wind_and_of_twig() {
+        let shares = [0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 2.0, 2.5];
+        for grip in [40.0, 80.0] {
+            let half = [false, true].map(|moves| {
+                let hold = shares.map(|share| holding(grip, share * grip, moves));
+                eprintln!("grip {grip} m/s, twig moves {moves}: {hold:.2?} hold at {shares:?}");
+                let after = hold.iter().position(|&h| h < 0.5).unwrap();
+                assert!(after > 0);
+                let part = (hold[after - 1] - 0.5) / (hold[after - 1] - hold[after]);
+                grip * (shares[after - 1] + part * (shares[after] - shares[after - 1]))
+            });
+            eprintln!("grip {grip} m/s: half are off at {half:.1?} m/s of wind and of twig");
+            assert!((half[1] / half[0]).ln().abs() < 1.25_f64.ln(), "{half:?}");
         }
     }
 
