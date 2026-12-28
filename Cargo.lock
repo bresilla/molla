@@ -1731,6 +1731,7 @@ dependencies = [
  "molla-sim",
  "molla-solvers",
  "molla-vehicle",
+ "molla-wind",
  "pollster",
  "rayon",
  "serde_json",

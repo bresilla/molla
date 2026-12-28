@@ -81,6 +81,7 @@ pub const TOPICS: &[(&str, &[Entry])] = &[
     ("actuators", crate::actuators::EXAMPLES),
     ("drones", crate::drones::EXAMPLES),
     ("trees", crate::trees::EXAMPLES),
+    ("wind", crate::wind::EXAMPLES),
     ("space", crate::space::EXAMPLES),
 ];
 

@@ -33,3 +33,4 @@ molla-sensors = { path = "../crates/molla-sensors", features = ["gpu"] }
 molla-combustion = { path = "../crates/molla-combustion" }
 molla-vehicle = { path = "../crates/molla-vehicle", features = ["combustion"] }
 molla-granular = { path = "../crates/molla-granular", features = ["gpu"] }
+molla-wind = { path = "../crates/molla-wind" }
