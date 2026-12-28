@@ -44,6 +44,8 @@ pub struct CpuGranular {
     pub colliders: Vec<Collider>,
     /// Grids for [`ColliderShape::Grid`](crate::ColliderShape::Grid) colliders, by [`SdfId`](crate::SdfId).
     pub grids: Vec<SdfGrid>,
+    /// Trial: volume of a grain where it is not that of the configured spacing.
+    pub grain: Option<f32>,
     pub particles: Vec<CpuParticle>,
     /// Resting ground whose grid nodes stand still.
     pub held: Option<HeldGround>,
@@ -114,6 +116,7 @@ impl CpuGranular {
             materials: vec![material],
             colliders: Vec::new(),
             grids: Vec::new(),
+            grain: None,
             particles: Vec::new(),
         }
     }
@@ -172,7 +175,7 @@ impl CpuGranular {
         let dx = cfg.cell_size;
         let inv_dx = 1.0 / dx;
         let origin = Vec3::from(cfg.grid_origin());
-        let volume = cfg.particle_volume();
+        let volume = self.grain.unwrap_or(cfg.particle_volume());
         let dims = cfg.grid_dims().map(|n| n as usize);
         self.grid.clear();
         self.grid.resize(dims[0] * dims[1] * dims[2], [0.0; 4]);
