@@ -26,7 +26,7 @@ mod topology;
 
 pub use bundle::{BundleDesc, FiberBundle};
 pub use coupled::CoupledConfig;
-pub use cpu::{ConstraintRow, PointGrab, StepConfig, StepReport, bond_rows, step_cpu};
+pub use cpu::{ConstraintRow, Losses, PointGrab, StepConfig, StepReport, bond_rows, step_cpu};
 #[cfg(feature = "gpu")]
 pub use gpu::{CoupledDiagnostics, GpuStrandLimits, GpuStrands};
 pub use model::{Bond, BondMaterial, Fiber, Pin, StrandModel};

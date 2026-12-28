@@ -166,6 +166,7 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
         return;
     }
     let mut simulated = 0.0;
+    let began = scene.began();
     let mut ends = Vec::new();
     let mut shown: Option<(Vec<String>, Vec<super::panel::Panel>)> = None;
     'film: for i in 0..frames {
@@ -176,7 +177,7 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
                 (count, dt / scene.slowdown() / count as f64)
             }
         };
-        let mut clock = simulated;
+        let mut clock = began + simulated;
         let afterglow = scene.afterglow();
         if afterglow <= 0.0 || i % HELD == 0 {
             shown = None;
@@ -194,7 +195,7 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
                 simulated += dt;
             }
             if index == 0 {
-                clock = simulated;
+                clock = began + simulated;
             }
             let sample = match scene.sample() {
                 Ok(sample) => sample,

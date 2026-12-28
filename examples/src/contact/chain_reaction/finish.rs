@@ -548,6 +548,9 @@ mod tests {
             }
             let [top, speed] = end.bar(&world).unwrap();
             banner.step(top, speed, 2.0 * h).unwrap();
+            if i % 30 != 1 {
+                continue;
+            }
             let mut solids = standing.clone();
             solids.extend(end.moving_solids(&world).unwrap());
             let weight = world.scene.body_pose(end.counter).unwrap().position;

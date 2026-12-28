@@ -219,6 +219,20 @@ pub struct StepReport {
     pub elastic_energy: Real,
     /// Energy torn away by joints with a fracture energy (J).
     pub fracture_energy: Real,
+    /// Where the rest of the energy went; only summed by exact steps with rigid bodies.
+    pub losses: Losses,
+}
+
+/// Energy that leaves the motion and the bending in a step, each summed for itself (J). With the torn energy
+/// they account for what wood and bodies lose.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Losses {
+    /// Taken by the damping of the joints.
+    pub damping: Real,
+    /// Taken by contacts with bodies: friction, and pushes on parts that move apart.
+    pub contact: Real,
+    /// Taken by the time step itself: it is implicit, so a sudden change of speed or load is not elastic.
+    pub stepping: Real,
 }
 
 pub(super) fn rotate(fiber: &mut Fiber, delta: Vec3, center: Vec3) {
@@ -341,6 +355,12 @@ fn project_ground(fiber: &mut Fiber, height: Real, lambdas: &mut [Real]) -> Resu
         rotate(fiber, inertia * angular * dl, center);
     }
     Ok(())
+}
+
+/// Energy of a fiber that moves and turns with these velocities (J).
+fn kinetic(fiber: &Fiber, linear: Vec3, angular: Vec3) -> Real {
+    let turned = fiber.motion.pose.rotation.conjugate() * angular;
+    0.5 * (fiber.mass.mass * linear.length_squared() + turned.dot(fiber.mass.inertia * turned))
 }
 
 fn damp(row: ConstraintRow, a: &mut Fiber, b: &mut Fiber, factor: Real) -> Result<()> {
@@ -486,6 +506,7 @@ pub(super) fn step_inner(
             }
         }
     }
+    let motions = predicted.clone();
     for (fiber, (center, motion)) in next.fibers.iter_mut().zip(predicted) {
         if fiber.pin.is_some() {
             continue;
@@ -498,6 +519,17 @@ pub(super) fn step_inner(
         rigid.finish_positions(config.dt);
     }
     let mut report = StepReport::default();
+    let measured = rigid.as_deref().is_some_and(|r| r.exact);
+    if let Some(rigid) = rigid.as_deref().filter(|r| r.exact) {
+        report.losses = rigid.losses(&next, config.dt);
+        for (fiber, (center, motion)) in next.fibers.iter().zip(&motions) {
+            if fiber.pin.is_none() {
+                let push = (fiber.center() - *center) / config.dt;
+                let turn = fiber.motion.angular_velocity - motion.angular_velocity;
+                report.losses.stepping += kinetic(fiber, push, turn);
+            }
+        }
+    }
     for (j, bond) in next.bonds.iter_mut().enumerate() {
         if !bond.intact() {
             continue;
@@ -505,6 +537,15 @@ pub(super) fn step_inner(
         let [ai, bi] = bond.fibers.map(|id| next.indices[&id]);
         let (a, b) = pair_mut(&mut next.fibers, ai, bi);
         let rows = bond_rows(bond, a, b);
+        if measured {
+            let [a, b] = [ai, bi].map(|i| &model.fibers[i]);
+            let before = bond_rows(bond, a, b);
+            report.losses.stepping += rows
+                .iter()
+                .zip(before)
+                .map(|(r, b)| 0.5 * (r.value - b.value).powi(2) / r.compliance)
+                .sum::<Real>();
+        }
         report.elastic_energy += rows
             .iter()
             .map(|r| 0.5 * r.value * r.value / r.compliance)
@@ -525,6 +566,12 @@ pub(super) fn step_inner(
             continue;
         }
     }
+    let moving = |model: &StrandModel| {
+        let each = model.fibers.iter().filter(|f| f.pin.is_none());
+        each.map(|f| kinetic(f, f.motion.linear_velocity, f.motion.angular_velocity))
+            .sum::<Real>()
+    };
+    let undamped = if measured { moving(&next) } else { 0.0 };
     for group in &next.colors {
         for &j in group {
             let bond = &next.bonds[j];
@@ -538,6 +585,9 @@ pub(super) fn step_inner(
                 damp(row, a, b, factor)?;
             }
         }
+    }
+    if measured {
+        report.losses.damping = undamped - moving(&next);
     }
     for (fiber, lambdas) in next.fibers.iter_mut().zip(ground_lambdas) {
         if fiber.pin.is_some() || config.friction == 0.0 {

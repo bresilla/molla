@@ -3,12 +3,15 @@
 use super::Spec;
 use super::look::Canvas;
 use crate::render::draw::Camera;
+use molla_core::{Pack, Result, Unpack};
 use molla_math::Vec3;
 
 /// Usual lag of the camera behind a sudden move of its subject (s of video).
 const LAG: f64 = 0.5;
 /// Time the camera takes to pass from one subject to the next (s of video).
 const PASS: f64 = 0.8;
+/// Time in which the aim's speed on the previous subject dies away (s of video).
+const COAST: f64 = 0.3;
 /// Time a film camera takes to pass from one view to the next (s of video).
 const TAKE: f64 = 2.5;
 
@@ -42,9 +45,11 @@ pub struct Follow {
     drift_change: Vec3,
     frames: u64,
     goal: Vec3,
+    /// How fast the goal moved in the last step.
+    speed: Vec3,
     subject: u32,
-    /// Goal held from the previous subject and the time since the change (s).
-    held: Option<(Vec3, f64)>,
+    /// Goal left by the previous subject, its speed then, and the time since the change (s).
+    held: Option<(Vec3, Vec3, f64)>,
 }
 
 impl Default for Follow {
@@ -57,6 +62,7 @@ impl Default for Follow {
             drift_change: Vec3::ZERO,
             frames: 0,
             goal: Vec3::ZERO,
+            speed: Vec3::ZERO,
             subject: 0,
             held: None,
         }
@@ -64,6 +70,49 @@ impl Default for Follow {
 }
 
 impl Follow {
+    /// Everything that [`Self::step`] changes, for [`Self::restore`].
+    fn save(&self, pack: &mut Pack) {
+        pack.flag(self.at.is_some());
+        let at = self.at.unwrap_or(Vec3::ZERO);
+        for v in [
+            at,
+            self.velocity,
+            self.drift,
+            self.drift_change,
+            self.goal,
+            self.speed,
+        ] {
+            pack.reals(&v.to_array());
+        }
+        pack.whole(self.frames);
+        pack.whole(self.subject.into());
+        pack.flag(self.held.is_some());
+        let (from, speed, since) = self.held.unwrap_or((Vec3::ZERO, Vec3::ZERO, 0.0));
+        pack.reals(&from.to_array());
+        pack.reals(&speed.to_array());
+        pack.reals(&[since]);
+    }
+
+    fn restore(&mut self, saved: &mut Unpack<'_>) -> Result<()> {
+        let known = saved.flag()?;
+        let mut vec = || saved.reals::<3>().map(Vec3::from_array);
+        let at = vec()?;
+        self.at = known.then_some(at);
+        self.velocity = vec()?;
+        self.drift = vec()?;
+        self.drift_change = vec()?;
+        self.goal = vec()?;
+        self.speed = vec()?;
+        self.frames = saved.whole()?;
+        self.subject = saved.whole()? as u32;
+        let passes = saved.flag()?;
+        let from = Vec3::from_array(saved.reals()?);
+        let speed = Vec3::from_array(saved.reals()?);
+        let [since] = saved.reals()?;
+        self.held = passes.then_some((from, speed, since));
+        Ok(())
+    }
+
     /// Next position after `dt`. A new `subject` number passes the aim over to it smoothly.
     pub fn step(&mut self, subject: u32, target: Vec3, lag: f64, dt: f64) -> Vec3 {
         let Some(at) = self.at else {
@@ -75,15 +124,16 @@ impl Follow {
         }
         if subject != self.subject {
             self.subject = subject;
-            self.held = Some((self.goal, 0.0));
+            self.held = Some((self.goal, self.speed, 0.0));
         }
         let mut goal = target;
-        if let Some((from, since)) = &mut self.held {
+        if let Some((from, speed, since)) = &mut self.held {
             *since += dt;
-            goal = from.lerp(target, passing(*since / self.pass));
+            let coasted = *from + *speed * COAST * (1.0 - (-*since / COAST).exp());
+            goal = coasted.lerp(target, passing(*since / self.pass));
         }
         let moved = (goal - self.goal) / dt;
-        self.goal = goal;
+        (self.goal, self.speed) = (goal, moved);
         self.frames += 1;
         if self.frames == 1 {
             (self.velocity, self.drift, self.at) = (moved, moved, Some(goal));
@@ -133,18 +183,38 @@ pub struct Film {
 
 impl Default for Film {
     fn default() -> Self {
-        let slow = || Follow {
-            pass: TAKE,
-            ..Follow::default()
-        };
-        Self {
-            aim: slow(),
-            view: slow(),
-        }
+        Self::passing_in(TAKE)
     }
 }
 
 impl Film {
+    /// Film whose camera takes `pass` seconds of video from one view to the next.
+    pub fn passing_in(pass: f64) -> Self {
+        let quick = || Follow {
+            pass,
+            ..Follow::default()
+        };
+        Self {
+            aim: quick(),
+            view: quick(),
+        }
+    }
+
+    /// Place and motion of the camera, so that a film that goes on from a saved state has no jump.
+    pub fn save(&self) -> Vec<u8> {
+        let mut pack = Pack::new();
+        self.aim.save(&mut pack);
+        self.view.save(&mut pack);
+        pack.finish()
+    }
+
+    pub fn restore(&mut self, saved: &[u8]) -> Result<()> {
+        let mut saved = Unpack::new(saved);
+        self.aim.restore(&mut saved)?;
+        self.view.restore(&mut saved)?;
+        saved.end()
+    }
+
     /// Camera after `dt`, on its way to `wanted`, the camera of the view `number`.
     pub fn step(&mut self, number: u32, wanted: Camera, dt: f64) -> Camera {
         let view = Vec3::new(wanted.yaw, wanted.pitch, wanted.distance.ln());

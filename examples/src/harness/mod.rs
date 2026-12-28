@@ -114,6 +114,11 @@ pub const fn camera(target: [f64; 3], distance: f64, yaw: f64, pitch: f64) -> Ca
 pub trait Scene {
     /// Advance the simulation by `dt` seconds: one video frame divided by [`Scene::slowdown`].
     fn step(&mut self, dt: f64) -> Result<()>;
+    /// Time that the clock in the picture shows at the first frame (s): not zero for a scene that goes on
+    /// from a saved state.
+    fn began(&self) -> f64 {
+        0.0
+    }
     /// How many times slower than real time the next video frame runs.
     fn slowdown(&self) -> f64 {
         1.0

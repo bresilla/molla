@@ -5,6 +5,7 @@ pub mod brick_wall;
 #[allow(dead_code)]
 pub mod collision_pour;
 pub mod chain_reaction;
+mod great_chain;
 pub mod convex_pile;
 pub mod domino_run;
 pub mod friction_race;
@@ -28,6 +29,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&marble_run::SPEC),
     Entry::Scene(&convex_pile::SPEC),
     Entry::Scene(&chain_reaction::SPEC),
+    Entry::Scene(&great_chain::SPEC),
     Entry::Scene(&soft_press::SPEC),
     Entry::Scene(&pea_thresher::SPEC),
     Entry::Scene(&pea_belts::SPEC),
