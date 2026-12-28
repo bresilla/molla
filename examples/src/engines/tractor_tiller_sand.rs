@@ -11,7 +11,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 pub const SPEC: Spec = Spec {
     name: "tractor_tiller_sand",
     about: "A diesel tractor drives a rotary tiller over its power take-off.",
-    look_for: "the shaft from the tractor, the gearbox and the chain turn the discs with the red blades; they cut the firm soil bite by bite and throw it back. Most of the engine's power goes over the shaft, not over the wheels.",
+    look_for: "the shaft from the tractor, the gearbox and the chain turn the discs with the red blades; they cut the firm soil bite by bite and throw it back. Most of the engine's power goes over the shaft, not over the wheels. The loosened soil lies higher here than in a real field: a loose layer 25 cm deep came to rest 25 mm too high in a test.",
     view: View::Fixed(camera([0.0; 3], 10.0, -0.80, 0.38)),
     seconds: 23.0,
     limits: Limits {
@@ -51,6 +51,19 @@ fn stand(time: f64) -> Stand {
     let aim = std::array::from_fn(|k| mix(a.1[k], b.1[k]));
     let distance = a.2 * (b.2 / a.2).powf(share);
     Stand(time, aim, distance, mix(a.3, b.3), mix(a.4, b.4))
+}
+
+/// The stand for a picture. `VIEWS` takes the pictures in turn from the places it lists: moments
+/// of the camera's path in s, `low` beside the tilled soil, `under` below the tractor.
+fn view(time: f64, picture: usize) -> Stand {
+    let views = std::env::var("VIEWS").unwrap_or_default();
+    let views: Vec<_> = views.split(',').filter(|v| !v.is_empty()).collect();
+    match views.get(picture % views.len().max(1)) {
+        None => stand(time),
+        Some(&"low") => Stand(time, [-3.2, 0.1, 0.0], 4.2, -0.30, 0.09),
+        Some(&"under") => Stand(time, [1.4, 0.1, 0.0], 4.6, 0.15, 0.07),
+        Some(moment) => stand(moment.parse().unwrap_or(time)),
+    }
 }
 
 const DEPTH: f64 = 0.15;
@@ -164,6 +177,16 @@ fn rotor() -> SdfGrid {
     })
 }
 
+/// Distance ahead of the circle of the blades' tips, which presses on the firm soil.
+fn ahead(p: Vec3) -> f64 {
+    let q = p + Vec3::Y * 0.3;
+    if q.x > 0.0 && q.z.abs() < 0.5 * WIDTH - 0.05 {
+        q.x.hypot(q.y) - RADIUS
+    } else {
+        f64::INFINITY
+    }
+}
+
 /// Depth of the tips after the tractor has gone `way`, m.
 fn depth(way: f64) -> f64 {
     if std::env::var_os("LIFTED").is_some() {
@@ -243,6 +266,7 @@ fn build() -> Result<Box<dyn Scene>> {
             parts: vec![rotor_body],
             foot: Vec3::Y * (-0.3 - RADIUS),
             last: -RADIUS,
+            ahead,
             raised: RAISED,
         })
     })?;
@@ -539,11 +563,8 @@ impl Scene for TractorTillerSand {
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::VEHICLE);
-        let time = match std::env::var("TOUR") {
-            Ok(_) if self.field.time > 5.4 => 9.0 + (self.field.time - 5.4) * 3.5,
-            _ => self.field.time,
-        };
-        let Stand(_, [ahead, up, side], distance, yaw, pitch) = stand(time);
+        let Stand(_, [ahead, up, side], distance, yaw, pitch) =
+            view(self.field.time, self.field.looks);
         let aim = Vec3::new(self.field.axle() + ahead, self.field.level + up, side);
         canvas.focus = Some(aim);
         canvas.locked = true;

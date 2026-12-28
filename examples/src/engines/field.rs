@@ -100,6 +100,9 @@ pub struct Implement {
     pub foot: Vec3,
     /// Last cutting edge from the foot, along the way, m.
     pub last: f64,
+    /// Distance of a point in the frame of `body` ahead of the faces that press on firm soil;
+    /// beside and behind them there is none.
+    pub ahead: fn(Vec3) -> f64,
     /// Height of the foot above the soil when the tool was put in, m.
     pub raised: f64,
 }
@@ -182,7 +185,7 @@ pub struct Field {
     usual: usize,
     idle: std::time::Instant,
     settle: super::settle::Settle,
-    looks: usize,
+    pub looks: usize,
 }
 
 /// Distance to a tyre with slanting lugs, the axle along Z.
@@ -489,6 +492,9 @@ impl Field {
         }
         self.hold_on()?;
         self.looks += 1;
+        if self.looks == 20 || self.looks.is_multiple_of(30) {
+            self.dense(cell())?;
+        }
         if self.looks.is_multiple_of(5) && std::env::var_os("SETTLE").is_some() {
             let tool = self.world.scene.body_pose(self.tool.body)?;
             let edge = tool.transform_point(self.tool.foot).x + self.tool.last;
@@ -498,16 +504,23 @@ impl Field {
             }
         }
         if std::env::var_os("STRETCH").is_some() {
+            let clock = std::time::Instant::now();
             let tool = self.world.scene.body_pose(self.tool.body)?;
             let edge = tool.transform_point(self.tool.foot).x + self.tool.last;
             let x = [self.watched.start, self.watched.end];
-            if self.looks.is_multiple_of(15) && (0.0..10.0).contains(&(edge - x[1])) {
-                super::record::record(&self.soil, self.time, edge, x, "")?;
+            // The followed stretch, and another one farther on whose grains have no start place.
+            for (x, end) in [(x, ""), (x.map(|x| x + 4.0), ".far")] {
+                if self.looks.is_multiple_of(15) && (0.0..10.0).contains(&(edge - x[1])) {
+                    super::record::record(&self.soil, self.time, edge, x, end)?;
+                }
             }
             // From before the tool until 0.6 s after it, picture by picture, on a short piece.
             let short = [x[1] - 0.3, x[1]];
             if (-0.45..0.65).contains(&(edge - x[1] + 0.15)) {
                 super::record::record(&self.soil, self.time, edge, short, ".early")?;
+            }
+            if clock.elapsed().as_secs_f64() > 0.01 {
+                eprintln!("TIME recorders: {:.1?}", clock.elapsed());
             }
         }
         let sunk = self.sunk()?;

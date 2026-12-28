@@ -102,6 +102,21 @@ fn share(p: Vec3) -> f64 {
     board.min(plate)
 }
 
+/// Distance ahead of the boards and edges of the shares.
+fn ahead(p: Vec3) -> f64 {
+    let of = |tip: &Vec3| {
+        let q = p - *tip;
+        let front = q.x + SWEEP * q.z.max(0.0) + back(q.y.clamp(0.0, HIGH), q.z) > 0.0;
+        let across = (0.0..WIDTH).contains(&q.z);
+        if front && across {
+            share(q)
+        } else {
+            f64::INFINITY
+        }
+    };
+    SHARES.iter().map(of).fold(f64::INFINITY, f64::min)
+}
+
 /// Depth of the shares after the tractor has gone `way`, m.
 fn depth(way: f64) -> f64 {
     (depth_set() + RAISED) * smooth(((way - DOWN[0]) / DOWN[1]).clamp(0.0, 1.0)) - RAISED
@@ -165,6 +180,7 @@ fn build() -> Result<Box<dyn Scene>> {
             parts: Vec::new(),
             foot: Vec3::new(0.0, SHARES[0].y, 0.0),
             last: SHARES[1].x,
+            ahead,
             raised: RAISED,
         })
     })?;

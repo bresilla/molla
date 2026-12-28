@@ -2,6 +2,7 @@
 
 pub mod battery_to_wheels;
 pub mod cutaway;
+mod dense;
 pub mod diesel_pto;
 pub mod engine_cycle;
 pub mod engine_layouts;
@@ -13,9 +14,9 @@ pub mod hydrogen_cell;
 pub mod motor_cut;
 pub mod motor_field;
 pub mod pace;
-pub mod sound;
 mod record;
 mod settle;
+pub mod sound;
 pub mod strip;
 pub mod tractor_hydrogen;
 pub mod tractor_plough;
