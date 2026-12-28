@@ -246,6 +246,7 @@ impl Felling {
         let [ratio, aside] = self.fall.unwrap_or([f64::NAN; 2]);
         saved.put(ratio);
         saved.put(aside);
+        saved.put_film(&self.film.borrow(), self.clock);
         saved.store(path)
     }
 
@@ -271,6 +272,7 @@ impl Felling {
             .partition(|&i| self.sim.state.damage[i] >= 1.0);
         self.sim.mark_sawn(&gone);
         self.sim.sever(&last)?;
+        self.clock = saved.take_film(self.film.get_mut(), self.clock);
         Ok(())
     }
 
