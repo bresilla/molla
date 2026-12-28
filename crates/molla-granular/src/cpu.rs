@@ -52,6 +52,8 @@ pub struct CpuGranular {
     pub turns: Vec<Vec3>,
     /// Grains put back on the face of a thin blade in all substeps so far.
     pub returned: u64,
+    /// Trial: the way a grain is put back counts as compression of its own layer.
+    pub record: bool,
     /// Impulse the medium gave the resting ground in the last substep, N s.
     pub held_impulse: Vec3,
     grid: Vec<[f32; 4]>,
@@ -111,6 +113,7 @@ impl CpuGranular {
             impulses: Vec::new(),
             turns: Vec::new(),
             returned: 0,
+            record: false,
             held_impulse: Vec3::ZERO,
             config,
             materials: vec![material],
@@ -320,12 +323,22 @@ impl CpuGranular {
             }
             let c = bm * (4.0 * inv_dx * inv_dx);
             let mut x = p.x + dt * vel;
+            let mut squeeze = Mat3::IDENTITY;
             for (b, after) in blades.iter().zip(&moved_blades) {
                 let Some(side) = p.sides.of(b.index) else {
                     continue;
                 };
                 if let Some(face) = b.put_back(after, side, p.x, x) {
                     self.turns[b.index] -= mass * (face - x).cross(vel);
+                    if self.record {
+                        // a layer of grains one spacing thick loses the way its outer side was moved
+                        let n = after.normal(side);
+                        let lost = ((face - x).dot(n) / cfg.particle_spacing()).clamp(0.0, 0.2);
+                        let along = n * lost;
+                        squeeze = (Mat3::IDENTITY
+                            - Mat3::from_cols(along * n.x, along * n.y, along * n.z))
+                            * squeeze;
+                    }
                     x = face;
                     self.returned += 1;
                 }
@@ -340,7 +353,7 @@ impl CpuGranular {
                     vel[a] = vel[a].min(0.0);
                 }
             }
-            let f_trial = (Mat3::IDENTITY + dt * c) * p.f;
+            let f_trial = squeeze * (Mat3::IDENTITY + dt * c) * p.f;
             let m = self.materials[p.material as usize];
             let (mu, lambda) = m.lame();
             let phi = m
