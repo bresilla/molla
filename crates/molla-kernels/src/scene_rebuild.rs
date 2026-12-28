@@ -4,7 +4,10 @@ use wgpu::util::DeviceExt;
 
 #[path = "scene_quality.rs"]
 mod quality;
+#[path = "scene_split.rs"]
+mod split;
 use quality::SceneQualityKernel;
+use split::SceneSplitKernel;
 
 pub struct SceneRebuildKernel {
     morton: wgpu::ComputePipeline,
@@ -21,6 +24,7 @@ pub struct SceneRebuildKernel {
     leaves: u32,
     payload_bytes: u64,
     quality: Option<SceneQualityKernel>,
+    split: Option<SceneSplitKernel>,
 }
 
 fn storage(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -44,7 +48,25 @@ impl SceneRebuildKernel {
         slots: &[u32],
         root: u32,
     ) -> Self {
-        Self::new_with_quality(device, inputs, slots, root, None)
+        Self::with_tree(device, inputs, slots, root, None, None)
+    }
+
+    /// A tree cut where the sorted keys first differ, over leaves in key order. `bounds` are the
+    /// lower and upper bounds that [`Self::encode_split_bounds`] joins; `levels` are the node
+    /// ranges of the present tree, leaves first.
+    pub fn new_split(
+        device: &wgpu::Device,
+        inputs: [&wgpu::Buffer; 4],
+        leaves: u32,
+        levels: &[(u32, u32)],
+    ) -> Self {
+        let slots: Vec<u32> = (0..leaves).collect();
+        Self::with_tree(device, inputs, &slots, 2 * leaves - 2, None, Some(levels))
+    }
+
+    /// Device bytes that [`Self::new_split`] takes on top of [`Self::new`].
+    pub fn split_bytes(leaves: u32) -> u64 {
+        SceneSplitKernel::bytes(leaves)
     }
 
     /// Optional threshold is a percentage of the best normalized internal area since rebuilding.
@@ -54,6 +76,17 @@ impl SceneRebuildKernel {
         slots: &[u32],
         root: u32,
         ratio_percent: Option<u32>,
+    ) -> Self {
+        Self::with_tree(device, inputs, slots, root, ratio_percent, None)
+    }
+
+    fn with_tree(
+        device: &wgpu::Device,
+        inputs: [&wgpu::Buffer; 4],
+        slots: &[u32],
+        root: u32,
+        ratio_percent: Option<u32>,
+        split_levels: Option<&[(u32, u32)]>,
     ) -> Self {
         let n = slots.len() as u32;
         let alloc = |label, size| {
@@ -210,7 +243,12 @@ impl SceneRebuildKernel {
                 ratio,
             )
         });
-        let payload_bytes = payload_bytes + quality.as_ref().map_or(0, |q| q.device_bytes);
+        let split = split_levels.map(|levels| {
+            SceneSplitKernel::new(device, [&keys, inputs[3], inputs[0], inputs[1]], n, levels)
+        });
+        let payload_bytes = payload_bytes
+            + quality.as_ref().map_or(0, |q| q.device_bytes)
+            + split.as_ref().map_or(0, |s| s.device_bytes);
         Self {
             morton: pipeline(&spatial_pipeline_layout, &spatial_shader, "morton"),
             reorder: pipeline(&spatial_pipeline_layout, &spatial_shader, "reorder"),
@@ -218,7 +256,7 @@ impl SceneRebuildKernel {
             scan: pipeline(&radix_pipeline_layout, &radix_shader, "scan_global_bins"),
             scatter: pipeline(&radix_pipeline_layout, &radix_shader, "scatter"),
             spatial,
-            spatial_params: parameters([n, root, 0, 0]),
+            spatial_params: parameters([n, root, u32::from(split.is_some()), 0]),
             radix,
             radix_params: std::array::from_fn(|i| {
                 parameters([n, i as u32 * 8, n.div_ceil(256), 0])
@@ -228,6 +266,7 @@ impl SceneRebuildKernel {
             leaves: n,
             payload_bytes,
             quality,
+            split,
         }
     }
 
@@ -317,6 +356,16 @@ impl SceneRebuildKernel {
             0,
             u64::from(self.leaves) * 80,
         );
-        14
+        14 + self.split.as_ref().map_or(0, |s| s.encode_build(encoder))
+    }
+
+    pub fn is_split(&self) -> bool {
+        self.split.is_some()
+    }
+
+    /// Join the bounds of the inner nodes of a split tree from its leaf bounds. Returns the
+    /// dispatches, none for other trees.
+    pub fn encode_split_bounds(&self, encoder: &mut wgpu::CommandEncoder) -> u64 {
+        self.split.as_ref().map_or(0, |s| s.encode_bounds(encoder))
     }
 }

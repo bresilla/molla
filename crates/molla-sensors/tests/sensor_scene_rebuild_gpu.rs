@@ -204,6 +204,7 @@ fn periodic_rebuilds_cancel_safely_preserve_leases_and_reject_policy_changes_tra
                 SceneRebuildStorage::for_leaves(65).unwrap().device_bytes
             },
             quality_ratio_percent,
+            ..Default::default()
         };
         query.set_scene_rebuild_policy(policy).unwrap();
         let mut pool = query.output_pool(&engine, pool_config(3)).unwrap();
@@ -360,6 +361,7 @@ fn rebuild_budget_preflight_covers_ray_lidar_camera_and_independent_camera_group
             min_leaves: 2,
             max_device_bytes: 0,
             quality_ratio_percent,
+            ..Default::default()
         };
         let mut query = Raycaster::new(&engine, 1).unwrap();
         query.set_scene_rebuild_policy(too_small).unwrap();

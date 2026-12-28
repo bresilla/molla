@@ -115,6 +115,8 @@ pub struct SceneAcceleration {
     body_count: usize,
     storage: SceneAccelerationStorage,
     nodes: Vec<SceneBvhNode>,
+    /// Node ranges of the first tree by height, leaves first.
+    levels: Vec<(u32, u32)>,
     planes: Vec<u32>,
     instances: wgpu::Buffer,
     topology: wgpu::Buffer,
@@ -260,6 +262,7 @@ impl SceneAcceleration {
             body_count: model.body_count,
             storage,
             nodes,
+            levels,
             planes,
             instances: instance_buffer,
             topology: topology_buffer,
@@ -304,6 +307,20 @@ impl SceneAcceleration {
             &slots,
             self.storage.nodes - 1,
             quality,
+        ))
+    }
+
+    pub(crate) fn split_rebuild_kernel(&self) -> Result<SceneRebuildKernel> {
+        Ok(SceneRebuildKernel::new_split(
+            &self.device,
+            [
+                self.lower.device_buffer()?,
+                self.upper.device_buffer()?,
+                &self.instances,
+                &self.topology,
+            ],
+            self.storage.leaves,
+            &self.levels,
         ))
     }
 
@@ -382,6 +399,16 @@ impl SceneAcceleration {
         encoder: &mut wgpu::CommandEncoder,
         state: &State,
     ) -> Result<()> {
+        self.encode_with(encoder, state, None)
+    }
+
+    /// Refit; the lists of `rebuild` order the inner nodes if it cuts the tree at gaps.
+    pub(crate) fn encode_with(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        state: &State,
+        rebuild: Option<&SceneRebuildKernel>,
+    ) -> Result<()> {
         if self.storage.leaves != 0 {
             let bodies = if self.body_count == 0 {
                 self.fallback.device_buffer()?
@@ -402,7 +429,12 @@ impl SceneAcceleration {
                 || self.kernel.prepare(&self.device, buffers),
             );
             self.stats.binding_preparations += u64::from(prepared);
-            self.stats.kernel_dispatches += self.kernel.encode(encoder, binding);
+            self.stats.kernel_dispatches += match rebuild.filter(|r| r.is_split()) {
+                Some(split) => {
+                    self.kernel.encode_leaves(encoder, binding) + split.encode_split_bounds(encoder)
+                }
+                None => self.kernel.encode(encoder, binding),
+            };
             self.lower.mark_device_dirty();
             self.upper.mark_device_dirty();
             self.world_poses.mark_device_dirty();

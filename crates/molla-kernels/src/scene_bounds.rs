@@ -125,7 +125,25 @@ impl SceneBoundsKernel {
         encoder: &mut wgpu::CommandEncoder,
         bindings: &SceneBoundsBindings,
     ) -> u64 {
-        for (i, (group, workgroups)) in self.levels.iter().enumerate() {
+        self.encode_levels(encoder, bindings, self.levels.len())
+    }
+
+    /// Encode the bounds, poses and status of the leaves alone.
+    pub fn encode_leaves(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        bindings: &SceneBoundsBindings,
+    ) -> u64 {
+        self.encode_levels(encoder, bindings, 1)
+    }
+
+    fn encode_levels(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        bindings: &SceneBoundsBindings,
+        levels: usize,
+    ) -> u64 {
+        for (i, (group, workgroups)) in self.levels.iter().enumerate().take(levels) {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("molla::scene bounds refit"),
                 timestamp_writes: None,
@@ -135,6 +153,6 @@ impl SceneBoundsKernel {
             pass.set_bind_group(1, group, &[]);
             pass.dispatch_workgroups(*workgroups, 1, 1);
         }
-        self.levels.len() as u64
+        levels.min(self.levels.len()) as u64
     }
 }

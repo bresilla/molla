@@ -45,3 +45,10 @@ fn lidar_shader_parses_and_validates() {
         include_str!("../shaders/texture_sample.wgsl")
     ));
 }
+
+#[test]
+fn scene_tree_shaders_parse_and_validate() {
+    validate(include_str!("../shaders/scene_bounds.wgsl"));
+    validate(include_str!("../shaders/scene_rebuild.wgsl"));
+    validate(include_str!("../shaders/scene_split.wgsl"));
+}

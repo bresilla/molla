@@ -2,6 +2,17 @@
 
 use molla_core::{Error, Result};
 
+/// How a rebuild cuts the sorted boxes into a tree.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SceneTree {
+    /// Halves by count: the edges of the first tree stay and only its leaves are reordered.
+    #[default]
+    Halves,
+    /// Cut where the keys first differ, so that boxes with a gap between them part (Karras 2012).
+    /// The tree changes with every rebuild; it cannot be combined with a quality ratio.
+    Gaps,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SceneRebuildPolicy {
     /// Reorder or check quality every N encoded queries, starting with the first; zero disables it.
@@ -12,6 +23,7 @@ pub struct SceneRebuildPolicy {
     pub min_leaves: u32,
     /// Additional fixed GPU payload; excludes the base hierarchy, host data and pipelines.
     pub max_device_bytes: u64,
+    pub tree: SceneTree,
 }
 
 impl Default for SceneRebuildPolicy {
@@ -21,6 +33,7 @@ impl Default for SceneRebuildPolicy {
             quality_ratio_percent: None,
             min_leaves: 64,
             max_device_bytes: 128 << 20,
+            tree: SceneTree::Halves,
         }
     }
 }
@@ -30,6 +43,11 @@ impl SceneRebuildPolicy {
         if self.quality_ratio_percent.is_some_and(|ratio| ratio <= 100) {
             return Err(Error::Build(
                 "scene quality ratio must exceed 100 percent".into(),
+            ));
+        }
+        if self.tree == SceneTree::Gaps && self.quality_ratio_percent.is_some() {
+            return Err(Error::Build(
+                "a scene tree cut at gaps cannot be rebuilt by quality".into(),
             ));
         }
         if self.min_leaves < 2 {
@@ -49,6 +67,8 @@ impl SceneRebuildPolicy {
         let count = if self.enabled(leaves) { leaves } else { 0 };
         let storage = if self.quality_ratio_percent.is_some() {
             SceneRebuildStorage::for_quality_leaves(count)?
+        } else if self.tree == SceneTree::Gaps {
+            SceneRebuildStorage::for_gap_leaves(count)?
         } else {
             SceneRebuildStorage::for_leaves(count)?
         };
@@ -88,6 +108,15 @@ impl SceneRebuildStorage {
         Ok(storage)
     }
 
+    /// Periodic storage plus the links and level lists of a tree cut at gaps.
+    pub fn for_gap_leaves(leaves: u32) -> Result<Self> {
+        let mut storage = Self::for_leaves(leaves)?;
+        if leaves >= 2 {
+            storage.device_bytes += molla_kernels::SceneRebuildKernel::split_bytes(leaves);
+        }
+        Ok(storage)
+    }
+
     /// Additional scatter, sorting, permutation and immutable uniform buffers; zero below two leaves.
     pub fn for_leaves(leaves: u32) -> Result<Self> {
         if leaves < 2 {
@@ -118,6 +147,17 @@ mod tests {
     #[test]
     fn quality_storage_and_policy_validate_before_allocation() {
         let limits = wgpu::Limits::default();
+        let mixed = SceneRebuildPolicy {
+            tree: SceneTree::Gaps,
+            quality_ratio_percent: Some(125),
+            ..Default::default()
+        };
+        assert!(mixed.validate().is_err());
+        let gaps = SceneRebuildPolicy {
+            tree: SceneTree::Gaps,
+            ..Default::default()
+        };
+        assert!(gaps.check(10_000, &limits).unwrap().device_bytes > 0);
         for n in [0, 1, 2, 64, 257, 258, 10_000] {
             let periodic = SceneRebuildStorage::for_leaves(n).unwrap();
             let quality = SceneRebuildStorage::for_quality_leaves(n).unwrap();
@@ -132,6 +172,7 @@ mod tests {
                 min_leaves: 2,
                 quality_ratio_percent: Some(125),
                 max_device_bytes: quality.device_bytes,
+                ..Default::default()
             };
             assert_eq!(
                 policy.check(n, &limits).unwrap().device_bytes,

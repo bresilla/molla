@@ -135,7 +135,7 @@ pub use scene_acceleration::{
     SceneAccelerationView, SceneBvhNode,
 };
 #[cfg(feature = "gpu")]
-pub use scene_rebuild::{SceneRebuildPolicy, SceneRebuildStorage};
+pub use scene_rebuild::{SceneRebuildPolicy, SceneRebuildStorage, SceneTree};
 pub mod scheduler;
 pub mod texture;
 pub use texture::{

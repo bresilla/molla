@@ -472,6 +472,22 @@ raycaster.set_scene_rebuild_policy(SceneRebuildPolicy {
 })?;
 ```
 
+### A tree cut at gaps
+
+`SceneRebuildPolicy { tree: SceneTree::Gaps, .. }` changes how a rebuild cuts the sorted leaves. The
+default, `SceneTree::Halves`, keeps the edges of the first tree and cuts every range in the middle,
+also across a gap. `Gaps` cuts where the keys first differ (Karras 2012, *Maximizing Parallelism in the
+Construction of BVHs, Octrees, and k-d Trees*) and makes the keys with one scale for all axes, so that
+flat ground does not spend a third of the key bits on its height. Equal keys are told apart by their
+place in the sorted list, so a path from the root has at most 30 inner nodes for the key bits and one
+per bit of the leaf count. Rays follow escape links and need no stack.
+
+The paper joins the bounds in one dispatch with a counter per node. WGSL does not order plain memory
+between workgroups of one dispatch, so the rebuild lists the inner nodes by level instead, and every
+refit joins one list per dispatch. Hits are the same bit for bit as with `Halves`, including equal
+distances. A quality ratio is refused with this tree; `SceneRebuildStorage::for_gap_leaves` gives its
+device bytes.
+
 `Raycaster`, `LidarBatch` and `TiledCamera` expose the same policy getter/setter;
 `CameraBatch` takes a group index so heterogeneous groups retain independent policies.
 Changing a policy discards the cached hierarchy and applies it on the next query.

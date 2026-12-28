@@ -1,6 +1,6 @@
 struct Transform { position: vec4<f32>, rotation: vec4<f32> }
 struct Instance { lo: vec4<f32>, hi: vec4<f32>, pose: Transform, ids: vec4<i32> }
-struct Params { count: u32, root: u32, pad0: u32, pad1: u32 }
+struct Params { count: u32, root: u32, even: u32, pad: u32 }
 @group(0) @binding(0) var<storage, read> lower: array<vec4<f32>>;
 @group(0) @binding(1) var<storage, read> upper: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read> instances: array<Instance>;
@@ -25,7 +25,9 @@ fn morton(@builtin(global_invocation_id) gid: vec3<u32>) {
     if i >= params.count { return; }
     let center = lower[i].xyz*0.5 + upper[i].xyz*0.5;
     let lo = lower[params.root].xyz*0.5;
-    let span = upper[params.root].xyz*0.5 - lo;
+    var span = upper[params.root].xyz*0.5 - lo;
+    // One scale for all axes keeps the cells of the keys cubes.
+    if params.even != 0u { span = vec3<f32>(max(span.x, max(span.y, span.z))); }
     var cell = vec3<u32>(0u);
     for (var axis = 0u; axis < 3u; axis++) {
         if span[axis] > 1e-30 {

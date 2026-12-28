@@ -1,8 +1,8 @@
 //! Reusable shared-command scene refits and closest-hit traversal.
 
 use crate::{
-    SceneAcceleration, SceneRebuildPolicy, SceneStamp, SensorScene, dispatch::BindingsCache,
-    scene_deformable::DeformableTrace,
+    SceneAcceleration, SceneRebuildPolicy, SceneStamp, SceneTree, SensorScene,
+    dispatch::BindingsCache, scene_deformable::DeformableTrace,
 };
 use molla_compute::Engine;
 use molla_core::Result;
@@ -47,7 +47,12 @@ impl SceneTrace {
             &engine.device().expect("checked engine").limits(),
         )?;
         let rebuild = if storage.device_bytes != 0 {
-            Some(acceleration.query_rebuild_kernel(policy.quality_ratio_percent)?)
+            Some(match policy.tree {
+                SceneTree::Halves => {
+                    acceleration.query_rebuild_kernel(policy.quality_ratio_percent)?
+                }
+                SceneTree::Gaps => acceleration.split_rebuild_kernel()?,
+            })
         } else {
             None
         };
@@ -93,7 +98,8 @@ impl SceneTrace {
         self.acceleration.preflight(engine, scene, state)?;
         let before = self.acceleration.stats();
         if refresh_bounds {
-            self.acceleration.encode(encoder, state)?;
+            self.acceleration
+                .encode_with(encoder, state, self.rebuild.as_ref())?;
         }
         let mut rebuilt = false;
         let mut quality_checked = false;
@@ -101,7 +107,8 @@ impl SceneTrace {
         if let Some(rebuild) = &self.rebuild {
             if *until_rebuild == 0 {
                 rebuild_dispatches += rebuild.encode(encoder);
-                self.acceleration.encode(encoder, state)?;
+                self.acceleration
+                    .encode_with(encoder, state, self.rebuild.as_ref())?;
                 rebuild_dispatches += rebuild.finish_quality(encoder);
                 *until_rebuild = self.interval - 1;
                 quality_checked = rebuild.quality_state().is_some();
