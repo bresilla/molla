@@ -280,6 +280,12 @@ impl Living {
             config.still,
         ];
         let whole = |v: f64| (v - v.round()).abs() < 1e-3 && v.round() >= 1.0;
+        if config.cell > 0.0 && (per_cell < 0.999 || !whole(cells)) {
+            return Err(Error::Build(format!(
+                "living ground: {} grains {} m apart make a tile {cells:.3} cells of {} m wide, {per_cell:.3} grains to a cell's side; a tile must be a whole number of cells and a cell hold a grain",
+                config.ground.columns, config.ground.spacing, config.cell
+            )));
+        }
         if positive.iter().any(|v| !(*v > 0.0 && v.is_finite()))
             || config.rest_margin < 0.0
             || config.look_ahead < 0.0
@@ -290,7 +296,6 @@ impl Living {
             || config
                 .rest_beyond
                 .is_some_and(|v| !(v >= config.wake_margin + config.rest_margin))
-            || !whole(f64::from(per_cell))
             || !whole(cells)
             || cells < 4.5
         {
