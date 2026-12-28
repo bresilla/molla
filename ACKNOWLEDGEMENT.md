@@ -888,6 +888,17 @@ Clay at its liquid limit holds about 1 to 3 kPa. The clay of `mud_stuck` has
 5 kPa, stiffer than that and well inside what is called very soft; the value is
 chosen, not measured.
 
+**Schjønning, P. (1991). _Soil mechanical properties of seven Danish soils_
+(Jordmekaniske egenskaber for syv danske jorde). Tidsskrift for Planteavls
+Specialserie, Beretning S 2176, Statens Planteavlsforsøg.**
+[Report](https://dcapub.au.dk/pub/S_beretning_2176_1991.pdf).
+Its field measurements give 9.7 to 16.8 kPa of cohesion in the plough layer; the
+firm soil of the board and share checks has 12 kPa.
+
+**ASABE D497. _Agricultural Machinery Management Data_.**
+Its draft formula for ploughs, good to 40 %, is what the pull of the shares is
+compared with.
+
 ### [48] Drawing water from particles
 
 **Yongning Zhu and Robert Bridson (2005). _Animating Sand as a Fluid_. ACM
