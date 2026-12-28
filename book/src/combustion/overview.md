@@ -74,6 +74,17 @@ With its feature `combustion`, `molla-vehicle` accepts a `CombustionEngine` as t
 `Driveline`. Clutch, gearbox, PTO and wheels then load the crankshaft. For pistons and cranks
 that are rigid bodies, pass the gas force through `RigidWorld::step_with_forces`.
 
+## Idling
+
+With the throttle closed, a petrol engine holds its idle speed by opening the throttle a little
+further the slower it turns. The filling of the intake follows late, so the speed swings before it
+settles. Let go at 150 rad/s without a load, a four-cylinder engine of 2.0 l is within 5 rad/s of a
+steady 96 rad/s after 8 s, while a six-cylinder engine of 3.0 l still swings between about 77 and
+112 rad/s. In an engine of 0.5 l with a light flywheel of 0.026 kg m² the swings go on at 95 to
+110 rad/s. With `throttle.gain` lowered from 0.2 to 0.05 they shrink to 125 to 130 rad/s: calmer,
+but faster, unless `throttle.idle` is lowered as well. The diesel has a governor of its own and
+stays between 87 and 94 rad/s.
+
 ## Waves in the exhaust
 
 By default an exhaust pipe is one volume with one pressure. `with_waves` resolves it along its
