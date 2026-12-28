@@ -5,6 +5,7 @@ use molla_core::Result;
 
 use super::living::{Disturber, Living, LivingConfig};
 use super::load::LoadTrend;
+use super::outline::{Outline, Sweep};
 use crate::config::GranularConfig;
 use crate::material::GranularMaterial;
 use crate::world::GranularWorld;
@@ -22,6 +23,8 @@ pub struct LivingGround {
     world: GranularWorld,
     /// Upward force of the medium on every disturber.
     loads: Vec<LoadTrend>,
+    /// Surface of every shape seen.
+    outlines: Vec<Outline>,
     started: f64,
 }
 
@@ -54,6 +57,7 @@ impl LivingGround {
             living,
             world,
             loads: Vec::new(),
+            outlines: Vec::new(),
             started: 0.0,
         })
     }
@@ -97,10 +101,40 @@ impl LivingGround {
             .collect()
     }
 
+    /// Way of the surface of every disturber over the next `time` seconds.
+    fn sweeps(&mut self, time: f32) -> Vec<Sweep> {
+        // TEMPORARY for the comparison
+        if std::env::var_os("MOLLA_BOX_WAKE").is_some() {
+            return Vec::new();
+        }
+        let sdfs = self.world.sdfs();
+        let shapes = self.world.colliders().iter();
+        let cell = self.living.config().cell;
+        let mut out = Vec::new();
+        for c in shapes.chain(self.world.bodies().iter().map(|b| &b.collider)) {
+            let known = self.outlines.iter().position(|o| o.shape == c.shape);
+            let i = known.unwrap_or(self.outlines.len());
+            if known.is_none() {
+                let Some(outline) = Outline::new(c.shape, sdfs, cell) else {
+                    continue;
+                };
+                self.outlines.push(outline);
+            }
+            out.push(self.outlines[i].sweep(c, cell, time));
+        }
+        out
+    }
+
     /// Turns the ground near colliders and bodies into grains.
     pub fn wake(&mut self) -> Result<()> {
+        self.wake_for(self.living.config().look_ahead)
+    }
+
+    /// Turns into grains what colliders and bodies come close to within `time` seconds.
+    fn wake_for(&mut self, time: f32) -> Result<()> {
         let near = self.disturbers();
-        self.living.wake(&mut self.world, &near)?;
+        let sweeps = self.sweeps(time);
+        self.living.wake_near(&mut self.world, &near, &sweeps)?;
         self.started = self.world.time();
         Ok(())
     }
@@ -115,12 +149,13 @@ impl LivingGround {
             }
         }
         let near = self.disturbers();
-        self.living.rest(&mut self.world, &near, dt)
+        let sweeps = self.sweeps(self.living.config().look_ahead);
+        self.living.rest_away(&mut self.world, &near, &sweeps, dt)
     }
 
     /// Wakes, advances by `dt` and puts to rest; returns the substeps taken.
     pub fn step(&mut self, dt: f32) -> Result<u32> {
-        self.wake()?;
+        self.wake_for(self.living.config().look_ahead.max(dt))?;
         let n = self.world.step(dt)?;
         self.rest()?;
         Ok(n)

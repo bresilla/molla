@@ -11,6 +11,7 @@ pub mod living;
 #[cfg(feature = "gpu")]
 pub mod living_world;
 pub mod load;
+pub mod outline;
 pub mod store;
 pub mod surface;
 
@@ -23,5 +24,6 @@ pub use living::{
 #[cfg(feature = "gpu")]
 pub use living_world::LivingGround;
 pub use load::{line_load_radius, load_radius};
+pub use outline::{Outline, Sweep};
 pub use store::{KeptTile, TileKey, TileStore};
 pub use surface::{GivenGround, GivenSurface, GroundLayer};

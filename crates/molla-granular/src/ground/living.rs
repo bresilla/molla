@@ -10,6 +10,7 @@ use rayon::prelude::*;
 use super::grain::Grain;
 use super::held::HeldGround;
 use super::load::load_radius;
+use super::outline::Sweep;
 use super::store::{KeptTile, TileKey, TileStore, shifted};
 use super::surface::GivenGround;
 use crate::material::GranularMaterial;
@@ -485,11 +486,15 @@ impl Living {
     /// Distance around `d` that must be grains: the wake margin, or the reach of
     /// the load it will have after the look-ahead time.
     pub fn margin(&self, d: &Disturber) -> f32 {
+        let half = 0.5 * (d.max[0] - d.min[0]).min(d.max[2] - d.min[2]);
+        self.config.wake_margin.max(self.load_reach(d) - half)
+    }
+
+    /// Reach of the load that `d` will have after the look-ahead time, from its middle, m.
+    fn load_reach(&self, d: &Disturber) -> f32 {
         let load = d.load + d.load_rate.max(0.0) * self.config.look_ahead;
         let depth = self.config.ground.spacing * self.config.ground.grains as f32;
-        let radius = load_radius(load, self.unit_weight, depth, self.config.load_share);
-        let half = 0.5 * (d.max[0] - d.min[0]).min(d.max[2] - d.min[2]);
-        self.config.wake_margin.max(radius - half)
+        load_radius(load, self.unit_weight, depth, self.config.load_share)
     }
 
     /// Distance over the ground between a tile and the box of `d`.
@@ -545,11 +550,107 @@ impl Living {
             .fold(f32::NEG_INFINITY, f32::max)
     }
 
+    /// Tiles that `d` wakes with `more` added to its margins. Without a `sweep` everything
+    /// within the margin of its box; with one, what its surface comes close to within the wake
+    /// margin and what its load reaches from its footprint.
+    fn disturbed(&self, d: &Disturber, sweep: Option<&Sweep>, more: f32) -> Vec<TileKey> {
+        let points = sweep.map_or(&[][..], |s| &s.points);
+        let Some(first) = points.first() else {
+            return self.reached(d, self.margin(d) + more);
+        };
+        // a part of the surface may be this far from the nearest point
+        let margin = self.config.wake_margin + more + 1.5 * self.config.cell;
+        let load = self.load_reach(d) + more;
+        // everything that can come into question
+        let (low, high) = points
+            .iter()
+            .fold((*first, *first), |(a, b), p| (a.min(*p), b.max(*p)));
+        let path = Disturber {
+            min: low.to_array(),
+            max: high.to_array(),
+            velocity: [0.0; 3],
+            ..*d
+        };
+        let all = self.reached(&path, margin.max(load));
+        let Some(first) = all.first() else {
+            return all;
+        };
+        let (z0, z1) = (first.z, all.last().unwrap_or(first).z);
+        let x0 = all.iter().map(|k| k.x).min().unwrap_or(first.x);
+        let x1 = all.iter().map(|k| k.x).max().unwrap_or(first.x);
+        let wide = (x1 - x0 + 1) as usize;
+        let at = |k: &TileKey| (k.z - z0) as usize * wide + (k.x - x0) as usize;
+        let mut tops = vec![f32::NEG_INFINITY; wide * (z1 - z0 + 1) as usize];
+        for k in &all {
+            tops[at(k)] = self.highest(*k);
+        }
+        let highest = tops.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let side = self.config.ground.side() as f32;
+        let mut woken = vec![false; tops.len()];
+        // box of what is in the ground, or its lowest point if nothing is
+        let mut foot = [[f32::INFINITY; 2], [f32::NEG_INFINITY; 2]];
+        let mut lowest = points[0];
+        for p in points {
+            if p.y < lowest.y {
+                lowest = *p;
+            }
+            if p.y > highest + margin {
+                continue;
+            }
+            let key = self.config.ground.tile_of(f64::from(p.x), f64::from(p.z));
+            let inside = (x0..=x1).contains(&key.x) && (z0..=z1).contains(&key.z);
+            if inside && p.y <= tops[at(&key)] {
+                foot[0] = [foot[0][0].min(p.x), foot[0][1].min(p.z)];
+                foot[1] = [foot[1][0].max(p.x), foot[1][1].max(p.z)];
+            }
+            let tile = |v: f32| (v / side).floor() as i32;
+            for z in tile(p.z - margin).max(z0)..=tile(p.z + margin).min(z1) {
+                for x in tile(p.x - margin).max(x0)..=tile(p.x + margin).min(x1) {
+                    let k = TileKey { z, x };
+                    let i = at(&k);
+                    if woken[i] {
+                        continue;
+                    }
+                    let [cx, cz] = [x, z].map(|v| v as f32 * side);
+                    let gap = Vec3::new(
+                        (cx - p.x).max(p.x - cx - side).max(0.0),
+                        (p.y - tops[i]).max(0.0),
+                        (cz - p.z).max(p.z - cz - side).max(0.0),
+                    );
+                    woken[i] = gap.length_squared() <= margin * margin;
+                }
+            }
+        }
+        if foot[0][0] > foot[1][0] {
+            foot = [[lowest.x, lowest.z]; 2];
+        }
+        let half = 0.5 * (foot[1][0] - foot[0][0]).min(foot[1][1] - foot[0][1]);
+        let press = Disturber {
+            min: [foot[0][0], low.y, foot[0][1]],
+            max: [foot[1][0], high.y, foot[1][1]],
+            ..path
+        };
+        all.into_iter()
+            .filter(|k| woken[at(k)] || (d.load > 0.0 && self.gap(*k, &press) <= load - half))
+            .collect()
+    }
+
     /// Turns the ground near `disturbers` into grains. Call before every step.
     pub fn wake(&mut self, host: &mut impl GrainHost, disturbers: &[Disturber]) -> Result<()> {
+        self.wake_near(host, disturbers, &[])
+    }
+
+    /// The same with the way of the surface of every disturber, in the same order: only what it
+    /// comes close to wakes, not all that is near the box.
+    pub fn wake_near(
+        &mut self,
+        host: &mut impl GrainHost,
+        disturbers: &[Disturber],
+        sweeps: &[Sweep],
+    ) -> Result<()> {
         let mut want = std::mem::take(&mut self.pending);
-        for d in disturbers {
-            want.extend(self.reached(d, self.margin(d)));
+        for (i, d) in disturbers.iter().enumerate() {
+            want.extend(self.disturbed(d, sweeps.get(i), 0.0));
         }
         want.retain(|k| !self.awake.contains_key(k));
         if want.is_empty() {
@@ -719,6 +820,17 @@ impl Living {
         disturbers: &[Disturber],
         dt: f32,
     ) -> Result<()> {
+        self.rest_away(host, disturbers, &[], dt)
+    }
+
+    /// The same with the way of the surface of every disturber, as in [`wake_near`](Self::wake_near).
+    pub fn rest_away(
+        &mut self,
+        host: &mut impl GrainHost,
+        disturbers: &[Disturber],
+        sweeps: &[Sweep],
+        dt: f32,
+    ) -> Result<()> {
         let owners = Owners {
             side: self.config.ground.side(),
             slack: 0.5 * self.config.cell,
@@ -797,10 +909,10 @@ impl Living {
             }
         }
         let mut near = BTreeSet::new();
-        for d in disturbers {
-            let margin = self.margin(d) + self.config.rest_margin;
-            near.extend(self.reached(d, margin));
-            if self.touches_rest(d) {
+        for (i, d) in disturbers.iter().enumerate() {
+            let sweep = sweeps.get(i);
+            near.extend(self.disturbed(d, sweep, self.config.rest_margin));
+            if self.touches_rest(d, sweep) {
                 self.counts.missed += 1;
             }
         }
@@ -961,8 +1073,14 @@ impl Living {
     }
 
     /// Whether the box of `d` reaches below the surface of a tile at rest.
-    fn touches_rest(&self, d: &Disturber) -> bool {
+    fn touches_rest(&self, d: &Disturber, sweep: Option<&Sweep>) -> bool {
         let ground = &self.config.ground;
+        if let Some(s) = sweep.filter(|s| s.now > 0) {
+            return s.points[..s.now].iter().any(|p| {
+                let key = ground.tile_of(f64::from(p.x), f64::from(p.z));
+                !self.awake.contains_key(&key) && p.y <= self.highest(key) - self.config.cell
+            });
+        }
         let first = ground.tile_of(f64::from(d.min[0]), f64::from(d.min[2]));
         let last = ground.tile_of(f64::from(d.max[0]), f64::from(d.max[2]));
         (first.z..=last.z).any(|z| {

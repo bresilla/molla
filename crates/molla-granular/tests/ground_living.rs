@@ -3,14 +3,16 @@
 //!
 //! Run with `make test-granular-ground`.
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use molla_core::Result;
 use molla_granular::cpu::CpuGranular;
 use molla_granular::ground::{
     Activity, Disturber, GivenGround, GivenSurface, Grain, GrainHost, GroundLayer, HeldGround,
-    Living, LivingConfig, Look, Owners, TileKey,
+    Living, LivingConfig, Look, Outline, Owners, Sweep, TileKey,
 };
-use molla_granular::{GranularConfig, GranularMaterial, MaterialId};
+use molla_granular::{
+    Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId, SdfGrid, SdfId,
+};
 
 const CELL: f32 = 0.02;
 const DT: f32 = 4.0e-4;
@@ -154,6 +156,195 @@ fn a_tool_that_speeds_up_or_turns_meets_only_grains() {
     thrown.min[1] = -0.05;
     living.rest(&mut sim, &[thrown], frame).unwrap();
     assert_eq!(living.counts().missed, 1);
+}
+
+/// Points on the surface of a box, `gap` apart.
+fn box_surface(half: Vec3, gap: f32) -> Vec<Vec3> {
+    let mut out = Vec::new();
+    for a in 0..3 {
+        let (b, c) = ((a + 1) % 3, (a + 2) % 3);
+        let n = |h: f32| (2.0 * h / gap).ceil() as usize;
+        for i in 0..=n(half[b]) {
+            for j in 0..=n(half[c]) {
+                for side in [-1.0, 1.0] {
+                    let mut p = Vec3::ZERO;
+                    p[a] = side * half[a];
+                    p[b] = half[b] * (2.0 * i as f32 / n(half[b]) as f32 - 1.0);
+                    p[c] = half[c] * (2.0 * j as f32 / n(half[c]) as f32 - 1.0);
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Points on the surface of a ball.
+fn ball_surface(radius: f32, count: usize) -> Vec<Vec3> {
+    (0..count)
+        .map(|i| {
+            let y = 1.0 - 2.0 * (i as f32 + 0.5) / count as f32;
+            let r = (1.0 - y * y).sqrt();
+            let turn = 2.399_963 * i as f32;
+            radius * Vec3::new(r * turn.cos(), y, r * turn.sin())
+        })
+        .collect()
+}
+
+/// Wakes the ground for `body` over `time` seconds with a wake margin of `margin`, and checks
+/// it against `surface`, a dense cover of the same body followed in 400 steps: every tile that
+/// comes within the margin is awake, and none farther than four cells beyond it. Returns how
+/// many of the close tiles the box of the body alone, with its velocity, leaves at rest.
+fn wakes_all_it_comes_close_to(
+    name: &str,
+    body: Collider,
+    grids: &[SdfGrid],
+    surface: &[Vec3],
+    [margin, time]: [f32; 2],
+) -> usize {
+    let outline = Outline::new(body.shape, grids, CELL).unwrap();
+    let still = Collider::new(body.shape, [0.0; 3]);
+    let own = outline.sweep(&still, CELL, 0.0).points;
+    let apart = |p: &Vec3| {
+        own.iter()
+            .map(|q| p.distance(*q))
+            .fold(f32::INFINITY, f32::min)
+    };
+    let widest = surface.iter().step_by(7).map(apart).fold(0.0, f32::max);
+    assert!(widest <= 1.001 * CELL, "{name}: {} cells", widest / CELL);
+
+    let mut config = ground();
+    config.wake_margin = margin;
+    config.look_ahead = time;
+    let mut living = Living::new(config.clone(), &[GranularMaterial::dry_sand()]).unwrap();
+    let mut boxed = Living::new(config, &[GranularMaterial::dry_sand()]).unwrap();
+    let (low, high) = body.bounds(grids).unwrap();
+    let near = Disturber {
+        min: low.to_array(),
+        max: high.to_array(),
+        velocity: body.linear_velocity,
+        load: 0.0,
+        load_rate: 0.0,
+    };
+    let sweep = outline.sweep(&body, CELL, time);
+    living.wake_near(&mut solver(), &[near], &[sweep]).unwrap();
+    boxed.wake(&mut solver(), &[near]).unwrap();
+
+    let side = living.config().ground.side() as f32;
+    let mut closest = std::collections::BTreeMap::new();
+    for i in 0..=400 {
+        let t = time * i as f32 / 400.0;
+        let turn = Quat::from_scaled_axis(Vec3::from(body.angular_velocity) * t)
+            * Quat::from_array(body.rotation);
+        let at = Vec3::from(body.position) + Vec3::from(body.linear_velocity) * t;
+        for p in surface.iter().map(|p| at + turn * *p) {
+            let near = margin + 4.0 * CELL;
+            if p.y > near {
+                continue;
+            }
+            let tile = |v: f32| (v / side).floor() as i32;
+            for z in tile(p.z - near)..=tile(p.z + near) {
+                for x in tile(p.x - near)..=tile(p.x + near) {
+                    let out = |v: f32, k: i32| {
+                        (k as f32 * side - v)
+                            .max(v - (k + 1) as f32 * side)
+                            .max(0.0)
+                    };
+                    let gap = Vec3::new(out(p.x, x), p.y.max(0.0), out(p.z, z)).length();
+                    let best = closest.entry(TileKey { z, x }).or_insert(f32::INFINITY);
+                    *best = gap.min(*best);
+                }
+            }
+        }
+    }
+    let close = closest.iter().filter(|(_, gap)| **gap <= margin);
+    let late: Vec<_> = close
+        .clone()
+        .filter(|(k, _)| !living.is_awake(**k))
+        .collect();
+    let early = living
+        .awake()
+        .filter(|k| closest.get(k).is_none_or(|gap| *gap > margin + 4.0 * CELL));
+    assert!(close.clone().count() > 0, "{name} comes close to nothing");
+    let missed = close.clone().filter(|(k, _)| !boxed.is_awake(**k)).count();
+    println!(
+        "{name}: surface at most {:.2} cells from a point; {} tiles close, {} awake; the box alone wakes {} and misses {missed}",
+        widest / CELL,
+        close.count(),
+        living.awake().count(),
+        boxed.awake().count()
+    );
+    assert!(late.is_empty(), "{name}: still at rest {late:?}");
+    assert_eq!(early.count(), 0, "{name}");
+    missed
+}
+
+#[test]
+fn no_tile_slips_between_the_points_of_a_thin_or_a_fast_body() {
+    let blade = Vec3::new(0.12, 0.002, 0.03);
+    let blade_surface = box_surface(blade, 0.004);
+    let shape = ColliderShape::Box {
+        half_extents: blade.to_array(),
+    };
+    let share = Vec3::new(0.15, 0.012, 0.05);
+    let grid = SdfGrid::from_fn([-0.2, -0.05, -0.1], [0.2, 0.05, 0.1], 0.01, |p| {
+        let q = p.abs() - share;
+        q.max(Vec3::ZERO).length() + q.max_element().min(0.0)
+    });
+    let sampled = ColliderShape::Grid { sdf: SdfId(0) };
+    let tilt = Quat::from_euler(glam::EulerRot::ZYX, 0.6, 0.4, 0.3).to_array();
+    let small = ColliderShape::Sphere { radius: 0.02 };
+    for margin in [0.01 * CELL, CELL, 5.0 * CELL] {
+        // a blade on a shaft turns through more than a radian, its box says nothing of that
+        let turning = Collider::new(shape, [0.03, 0.10, 0.05])
+            .with_velocity([0.5, 0.0, 0.0], [0.0, 0.0, -28.0]);
+        let missed =
+            wakes_all_it_comes_close_to("blade", turning, &[], &blade_surface, [margin, 0.05]);
+        // a box with a small margin does not see the blade swing down
+        assert!(margin > CELL || missed > 0);
+        let drawn = Collider::new(sampled, [-0.3, 0.02, 0.05])
+            .with_rotation(tilt)
+            .with_velocity([1.75, 0.0, 0.0], [0.0; 3]);
+        let cover = box_surface(share, 0.006);
+        wakes_all_it_comes_close_to("share", drawn, &[grid.clone()], &cover, [margin, 0.05]);
+        // eight tiles and more within the time
+        let fast =
+            Collider::new(small, [-0.55, 0.019, -0.31]).with_velocity([20.0, 0.0, 7.0], [0.0; 3]);
+        let cover = ball_surface(0.02, 400);
+        wakes_all_it_comes_close_to("ball", fast, &[], &cover, [margin, 0.05]);
+    }
+}
+
+#[test]
+fn a_ball_wakes_what_it_comes_close_to_and_not_all_under_its_box() {
+    let radius = 0.4f32;
+    let ball = Collider::new(ColliderShape::Sphere { radius }, [0.06, radius, 0.06]);
+    let (low, high) = ball.bounds(&[]).unwrap();
+    let outline = Outline::new(ball.shape, &[], CELL).unwrap();
+    let tiles = |sweeps: &[Sweep], load: f32| {
+        let mut living = Living::new(ground(), &[GranularMaterial::dry_sand()]).unwrap();
+        let ball = Disturber {
+            min: low.to_array(),
+            max: high.to_array(),
+            velocity: [0.0; 3],
+            load,
+            load_rate: 0.0,
+        };
+        living.wake_near(&mut solver(), &[ball], sweeps).unwrap();
+        living.awake().count()
+    };
+    let sweep = [outline.sweep(&ball, CELL, 0.0)];
+    let (boxed, close, loaded) = (tiles(&[], 0.0), tiles(&sweep, 0.0), tiles(&sweep, 2000.0));
+    println!("{boxed} tiles under the box, {close} close, {loaded} under load");
+    assert!(2 * close < boxed);
+    assert!(loaded > close);
+    wakes_all_it_comes_close_to(
+        "ball",
+        ball,
+        &[],
+        &ball_surface(radius, 40_000),
+        [CELL, 0.0],
+    );
 }
 
 #[test]
