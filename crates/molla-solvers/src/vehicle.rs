@@ -15,6 +15,10 @@ use molla_vehicle::{
     Abs, Driveline, DrivelineState, Gear, PtoDrive, ShaftLine, StageState, WheelShaft, ackermann,
 };
 
+mod spec;
+
+pub use spec::{Axle, AxleHandle, AxleKind, AxleSteer, DriveSide, Ride, Tyre, VehicleSpec};
+
 /// Wheel spin speed at which a brake reaches its full torque (rad/s).
 pub const BRAKE_SLIP_SPEED: Real = 0.02;
 
@@ -78,6 +82,7 @@ pub struct WheelReadout {
     pub drive_torque: Real,
     pub brake_torque: Real,
     pub abs_pressure: Real,
+    /// Commanded angle; on a rack that of the bicycle model.
     pub steer_angle: Real,
 }
 
@@ -109,6 +114,11 @@ pub struct Vehicle {
     pto_impulse: Real,
     /// Shafts between the PTO and the driven body, and what they did last.
     pto_line: Option<(ShaftLine, Vec<StageState>)>,
+    chassis: Option<BodyHandle>,
+    axles: Vec<AxleHandle>,
+    racks: Vec<spec::RackSteer>,
+    /// Body that takes the drive reaction of each wheel in place of its carrier.
+    reactions: Vec<Option<BodyHandle>>,
 }
 
 /// Spin shaft of one wheel resolved to model body indices.
@@ -116,6 +126,8 @@ pub struct Vehicle {
 struct Shaft {
     body: usize,
     parent: Option<usize>,
+    /// Body that holds the driveline in place of the parent.
+    reaction: Option<usize>,
     /// Spin axle in the wheel frame, positive rolling forward.
     local_axle: Vec3,
     inertia: Real,
@@ -148,6 +160,10 @@ impl Vehicle {
             pto_engagement: 0.0,
             pto_impulse: 0.0,
             pto_line: None,
+            chassis: None,
+            axles: Vec::new(),
+            racks: Vec::new(),
+            reactions: Vec::new(),
         }
     }
 
@@ -203,6 +219,16 @@ impl Vehicle {
         self.pto_line.as_ref().map(|(_, state)| state.as_slice())
     }
 
+    /// Body on the suspensions of a vehicle made by [`Vehicle::build`].
+    pub fn chassis(&self) -> Option<BodyHandle> {
+        self.chassis
+    }
+
+    /// Axles of a vehicle made by [`Vehicle::build`].
+    pub fn axles(&self) -> &[AxleHandle] {
+        &self.axles
+    }
+
     pub fn readout(&self) -> &[WheelReadout] {
         &self.readout
     }
@@ -241,6 +267,18 @@ impl Vehicle {
             .map(|w| wheel_kinematics(world, w.body))
             .collect::<Result<Vec<_>>>()?;
         self.shafts = kinematics.iter().map(|k| k.shaft).collect();
+        for (shaft, body) in self.shafts.iter_mut().zip(&self.reactions) {
+            shaft.reaction = match *body {
+                Some(body) => Some(
+                    world
+                        .scene
+                        .body_index(body)
+                        .ok_or_else(|| Error::Build("vehicle body is not in the scene".into()))?
+                        .index(),
+                ),
+                None => None,
+            };
+        }
         self.throttle = input.throttle;
         self.drive_impulse.fill(0.0);
         self.drive_time = 0.0;
@@ -256,6 +294,10 @@ impl Vehicle {
         let steer = input
             .steer
             .clamp(-self.steering.max_angle, self.steering.max_angle);
+        for steer_rack in &self.racks {
+            let travel = steer_rack.travel(steer);
+            steer_rack.rack.set_position(world, travel)?;
+        }
         let pedal = input.brake.clamp(0.0, 1.0);
         for (i, (wheel, k)) in self.wheels.iter().zip(&kinematics).enumerate() {
             let desc = world
@@ -288,6 +330,9 @@ impl Vehicle {
                 .scene
                 .set_joint_motor(spin_joint, JointAxis::AngX, motor)?;
             let mut steer_angle = 0.0;
+            if self.racks.iter().any(|r| r.wheel == i || r.wheel + 1 == i) {
+                steer_angle = steer;
+            }
             if let Some(s) = wheel.steer {
                 steer_angle = ackermann(steer, self.wheelbase, s.along, s.lateral);
                 world.scene.set_joint_motor(
@@ -339,12 +384,13 @@ impl Vehicle {
         let poses = state.body_q.host()?;
         let twists = state.body_qd.host()?;
         let bodies = poses.len().min(twists.len()).min(wrenches.len());
-        if self
-            .shafts
-            .iter()
-            .chain(&self.pto_shaft)
-            .any(|s| s.body >= bodies || s.parent.is_some_and(|p| p >= bodies))
-        {
+        if self.shafts.iter().chain(&self.pto_shaft).any(|s| {
+            s.body >= bodies
+                || [s.parent, s.reaction]
+                    .iter()
+                    .flatten()
+                    .any(|&p| p >= bodies)
+        }) {
             return Err(Error::Solver(
                 "vehicle shaft outside the world state".into(),
             ));
@@ -363,7 +409,11 @@ impl Vehicle {
                 let carrier = s.parent.map_or(Vec3::ZERO, |p| twists[p].angular);
                 let speed = (twists[s.body].angular - carrier).dot(axle);
                 let load = wrenches[s.body].angular.dot(axle);
-                braked_shaft(speed, s.inertia, load, readout.brake_torque, dt)
+                let mut shaft = braked_shaft(speed, s.inertia, load, readout.brake_torque, dt);
+                if let Some(r) = s.reaction {
+                    shaft.speed = (twists[s.body].angular - twists[r].angular).dot(axle);
+                }
+                shaft
             })
             .collect();
         let pto_axle = self
@@ -408,7 +458,7 @@ impl Vehicle {
         }
         for (i, (s, &axle)) in self.shafts.iter().zip(&axles).enumerate() {
             wrenches[s.body].angular += axle * torques[i];
-            if let Some(p) = s.parent {
+            if let Some(p) = s.reaction.or(s.parent) {
                 wrenches[p].angular -= axle * torques[i];
             }
             self.drive_impulse[i] += torques[i] * dt;
@@ -467,6 +517,7 @@ fn joint_shaft(world: &RigidWorld, joint: JointHandle, sign: Real) -> Result<Sha
     Ok(Shaft {
         body,
         parent,
+        reaction: None,
         local_axle,
         inertia: local_axle.dot(model.body_inertia.host()?[body] * local_axle),
     })

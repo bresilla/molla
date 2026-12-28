@@ -19,6 +19,32 @@ follow from them; none of them is a parameter.
 the wheel. `Corner::reading` gives travel, camber, toe, forces, energies and the
 largest opening of the loop; `Corner::points` gives the points to draw.
 
+## Other kinds
+
+| Kind | Built from |
+|------|------------|
+| `Strut` | A lower arm and a sliding tube to the body that also guides the wheel |
+| `TrailingArm` | One arm on an axis across the car; the wheel does not lean against the body |
+| `SolidAxle` | One body for both wheels on four rods, with a coil at each side |
+| `AntiRollBar` | Two halves joined by a torsion spring, with a drop link to each side |
+
+## Vehicles
+
+`Vehicle::build` makes a vehicle from a `VehicleSpec`: a chassis and its axles,
+each with its suspension, ride frequency and damping, tyre, steering and drive.
+The wheels come front axle first, right before left.
+
+- `AxleSteer::Rack` moves the rack by a table from the bicycle-model angle to
+  rack travel, taken from the hard points. They also set how the inner and the
+  outer wheel differ.
+- `DriveSide` names the body the drive torque pushes against. Half shafts push
+  against the chassis, hub motors against the upright. With the pivot of a
+  trailing arm `e` above the wheel centre and `x` ahead of it, the arm carries
+  `F e / x` of the load moved by a launch with half shafts, and `F (e + R) / x`
+  with hub motors.
+
+`Vehicle::new` takes wheels that were built by hand.
+
 ## Geometry
 
 `Linkage::at(travel)` places the linkage by geometry alone, without a world.
@@ -36,7 +62,9 @@ of Vehicle Dynamics*.
 
 A substep limits damping to `1 / (h w)`, where `w` is the speed a unit impulse
 gives the spring ends in the joint tree. Any damper is therefore stable, and
-below that limit the damper keeps its full value. The spring and the stops need
+below that limit the damper keeps its full value. `CornerReading::limited` tells how
+much of the last step was limited, `full_damping_substep` the longest substep
+without it. The spring and the stops need
 `h sqrt(k w) < 2`.
 
 Worlds with springs do not sleep.
@@ -52,6 +80,15 @@ mass:
 | Camber of a loaded wheel in the world | 2e-6 rad |
 | Motion ratio, roll centre height | 1e-5, 0.1 mm |
 | Wheel rate in the world | 0.5 % |
-| Ride frequency and damping ratio | 1 %, 3 % |
+| Ride frequency and damping ratio | 1 %, 1 % |
 | Energy of spring, damper and stops after a hard drop | 1 % of what they took |
 | Opening of the loop in that drop | 0.05 mm |
+
+`tests/suspension_kinds.rs` does the same for the other kinds, and
+`tests/vehicle_suspension.rs` for whole cars:
+
+| Quantity | Limit |
+|----------|-------|
+| Lean of a solid axle under a side load, with the loads on the leaned axle | 0.5 % |
+| Curvature of a slow turn on the rack | 3 % of the bicycle model |
+| Rear squat of a launch, half shafts and hub motors | 1 mm |
