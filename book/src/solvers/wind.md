@@ -89,6 +89,61 @@ That checks how the table is used, not the table.
 inertia of the body, or an ellipsoid with drag, lift and added mass. Both take the wind at the
 centre of the shape. The formulas are those the articulated bodies of Molla already use.
 
+## Scenes
+
+### `wind_meadow`: grass in the wind
+
+18 000 blades are computed, each drawn as ten: the drawn ones stand up to 12 cm from the computed
+one, have their own length, width, direction, twist and green, and bend by the same angle. Close to
+either of the two camera places they stand twice as dense; beyond 8 m there are fewer, and wider in proportion.
+
+A computed blade is a flat strip, clamped at the foot, with 0.2 kg/m² and a width that tapers to a
+point. Wind, spring and weight act on one bending shape, that of a cantilever under an even load.
+The pressure on each of seven pieces follows the air across its flat side, so a blade that stands
+edge-on to a gust stays up and one that lies over catches less. Longer blades are softer: their own
+swing falls with the square of the length.
+
+Left out:
+
+- Bending over the edge. A strip 6 mm wide and 0.3 mm thick is 400 times stiffer that way.
+- The wind twisting a blade about its length.
+- Blades touching and holding each other.
+- Different air along one blade: each takes the wind at one point, at 60 % of its length.
+
+Each flag takes the wind at its middle. The gusts travel at 7 m/s and the eddies with the mean wind at
+10 m, 5 m/s, so a gust meets other eddies at every flag and no two flags feel the same. The scene
+checks the time between the moments at which the first gust has brought half of its wind to the first
+and to the last flag: 6.4 m at 7 m/s, 0.91 s, within 0.3 s.
+
+An earlier version had gusts only 3 m long. Air must rise where the wind ahead is slower, and over so
+short a way it had to rise at up to 10 m/s at the height of a flag. The wind speed then had two peaks,
+one on each side of the gust, the same at every flag. With gusts 8 m long the fastest rise, 3.8 m/s, is a third
+of the strongest wind along the ground.
+
+The drawing follows two ideas from Eric Wohllaib's talk on the grass in Ghost of Tsushima
+(GDC 2021), known from a description by Cain Rademan, not from the talk itself: one curved strip for
+each blade, and normals that lean outwards so that the flat strip looks slightly round.
+
+### `wind_drones`: a prediction that missed
+
+The lean of the red drone was calculated before the first run from the balance of forces at rest:
+4.5 degrees in the mean wind and 10.8 at the peak of a gust of 2.3 s, with a limit of 2.5 degrees
+on the difference. The scene reached 14.0 degrees, 3.2 more. An eddy had raised the wind from the
+12.9 m/s of the calculation to 14.4, which accounts for 1.7 degrees. That left 1.5 degrees.
+
+The rest was put down to the drone holding its place: pushed back, it leans further to return. The
+test `drone_wind` took this apart in a short gust without eddies. Without holding the place 12.5
+degrees were predicted and 12.5 calculated; with it the drone leaned by 15.3.
+
+The scene then got a longer gust and a new prediction, fixed before the run: the balance at rest,
+taken from the mean of the last second of the wind that arrives, with the same limit. The drone
+leans by 11.9 degrees against 10.1 predicted, 1.8 more; before the gust the mean lean is 0.2 degrees
+off. The scene does not show how much of the 1.8 degrees comes from holding the place.
+
+The blue drone holds its height but not its place. The wind carries it 20.8 m away in the 9 s of the
+scene, and it never comes lower than 2.18 m. In an earlier version it only kept level. Nothing then
+replaced the lift the wind took, and it sank to the ground.
+
 ## Limits
 
 - A single seed is not the average. With 128 waves the variance of one seed over a long time
