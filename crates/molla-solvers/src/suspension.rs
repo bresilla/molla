@@ -19,13 +19,21 @@ use crate::rigid_world::RigidWorld;
 
 pub use crate::devices::Coil;
 
+mod bar;
 mod corner;
 mod geometry;
 mod parts;
+mod solid;
+mod strut;
+mod trailing;
 mod wishbone;
 
+pub use bar::{AntiRollBar, BarHandle, BarReading};
 pub use corner::{Corner, CornerPoints, CornerReading};
 pub use geometry::{Linkage, Stance};
+pub use solid::SolidAxle;
+pub use strut::Strut;
+pub use trailing::TrailingArm;
 pub use wishbone::DoubleWishbone;
 
 use parts::*;
@@ -182,5 +190,24 @@ impl Rack {
     /// Moves the rack toward `position` (m), positive to the right.
     pub fn set_position(&self, world: &mut RigidWorld, position: Real) -> Result<()> {
         retarget(world, self.joint, JointAxis::LinX, position)
+    }
+}
+
+impl Arm {
+    fn moved(self, by: Vec3) -> Self {
+        Self {
+            pivot: self.pivot + by,
+            joint: self.joint + by,
+            ..self
+        }
+    }
+}
+
+impl WheelBody {
+    fn moved(self, by: Vec3) -> Self {
+        Self {
+            centre: self.centre + by,
+            ..self
+        }
     }
 }

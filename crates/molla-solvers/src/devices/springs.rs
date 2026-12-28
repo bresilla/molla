@@ -82,6 +82,16 @@ impl Coil {
         [spring, -share * damping * speed, stop]
     }
 
+    /// Largest damping at `length`, with that of a stop that touches.
+    fn damping(&self, length: Real) -> Real {
+        let stop = if self.stop_force(length) != 0.0 {
+            self.stop_damping
+        } else {
+            0.0
+        };
+        self.bump.max(self.rebound) + stop
+    }
+
     /// Force of the stops without their damping.
     fn stop_force(&self, length: Real) -> Real {
         let [low, high] = self.lengths;
@@ -123,6 +133,10 @@ pub struct SpringReading {
     /// Energy lost in the damper and in the stops (J).
     pub damper_loss: Real,
     pub stop_loss: Real,
+    /// Part of the last step in which the step size limited the damping, 0 to 1.
+    pub limited: Real,
+    /// Longest substep (s) at which the damper and a touching stop keep their full damping.
+    pub full_damping_substep: Real,
 }
 
 impl SpringReading {
@@ -225,6 +239,7 @@ impl Springs {
             spring.reading = SpringReading {
                 damper_loss: spring.reading.damper_loss,
                 stop_loss: spring.reading.stop_loss,
+                full_damping_substep: Real::INFINITY,
                 ..SpringReading::default()
             };
         }
@@ -262,6 +277,12 @@ impl Springs {
             } else {
                 Real::INFINITY
             };
+            let damping = spec.coil.damping(length);
+            if damping > limit {
+                reading.limited += weight;
+            }
+            reading.full_damping_substep =
+                reading.full_damping_substep.min(limit * sub_dt / damping);
             let [spring, damper, stop] = spec.coil.limited(length, speed, limit);
             let force = spring + damper + stop;
             for (body, wrench) in unit {

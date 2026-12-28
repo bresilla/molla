@@ -14,6 +14,7 @@ pub struct Corner {
     pub chassis: BodyHandle,
     /// Arms from the lowest up.
     pub arms: Vec<BodyHandle>,
+    pub(super) parts: Vec<BodyHandle>,
     /// Body between the arms. A kingpin motor turns the wheel against it.
     pub carrier: BodyHandle,
     /// Body that holds the wheel; the carrier itself without a kingpin motor.
@@ -69,6 +70,10 @@ pub struct CornerReading {
     pub stop_loss: Real,
     /// Largest opening of a closed loop or error of a rod's length (m).
     pub gap: Real,
+    /// Part of the last step in which the step size limited the damping, and the
+    /// longest substep (s) without that limit.
+    pub limited: Real,
+    pub full_damping_substep: Real,
 }
 
 /// World points of a [`Corner`] for drawing.
@@ -128,15 +133,9 @@ impl Corner {
         }
     }
 
-    /// Every body the suspension added.
-    pub fn bodies(&self) -> Vec<BodyHandle> {
-        let mut bodies = self.arms.clone();
-        bodies.push(self.carrier);
-        if self.upright != self.carrier {
-            bodies.push(self.upright);
-        }
-        bodies.push(self.wheel);
-        bodies
+    /// Every body added with this wheel; a solid axle comes with its right wheel.
+    pub fn bodies(&self) -> &[BodyHandle] {
+        &self.parts
     }
 
     pub fn reading(&self, world: &RigidWorld) -> Result<CornerReading> {
@@ -187,6 +186,8 @@ impl Corner {
             damper_loss: spring.damper_loss,
             stop_loss: spring.stop_loss,
             gap,
+            limited: spring.limited,
+            full_damping_substep: spring.full_damping_substep,
         })
     }
 
