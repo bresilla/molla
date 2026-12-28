@@ -33,4 +33,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&pea_thresher::SPEC),
     Entry::Scene(&pea_belts::SPEC),
     Entry::Scene(&great_chain::bench::SPEC),
+    Entry::Scene(&great_chain::look::SPEC),
+    Entry::Scene(&great_chain::look::LAMP),
+    Entry::Scene(&great_chain::look::SWITCH),
 ];

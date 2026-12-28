@@ -286,8 +286,8 @@ mod tests {
         }
     }
 
-    /// Energy of the ball that the chain drops on the switch, J.
-    const FALL: f64 = 0.3 * 9.81 * 0.19;
+    /// Energy of the ball at the switch, J, from a run of stage 17.
+    const FALL: f64 = 0.16;
 
     /// What the stage before may do a little differently.
     #[derive(Clone, Copy)]
@@ -296,7 +296,8 @@ mod tests {
         late: usize,
         aside: Vec3,
         speed: f64,
-        /// A strange hand for a tenth of a second: push on the car, lift on the switch, N.
+        /// A strange hand for a tenth of a second: push on the car, and on the switch, which it lifts
+        /// while it draws the catch aside, N.
         hand: [f64; 2],
         /// Place of the car off the plan, m.
         car: Vec3,
@@ -363,13 +364,19 @@ mod tests {
             } else {
                 [0.0; 2]
             };
-            let held = [(car.car, Vec3::X * hand[0]), (fan.arm, Vec3::Y * hand[1])];
-            for (body, force) in held {
-                add_wrench(&mut world, body, force, Vec3::ZERO).unwrap();
+            // The catch has to be out of the way before the arm can rise.
+            let lift = if i < 310 { 0.0 } else { hand[1] };
+            let held = [
+                (car.car, Vec3::X * hand[0], 0.0),
+                (fan.switch.arm, Vec3::Y * lift, -0.1 * lift),
+                (fan.switch.catch, Vec3::X * hand[1], 0.0),
+            ];
+            for (body, force, twist) in held {
+                add_wrench(&mut world, body, force, Vec3::Z * twist).unwrap();
             }
             world.step(H).unwrap();
-            for (body, force) in held {
-                add_wrench(&mut world, body, -force, Vec3::ZERO).unwrap();
+            for (body, force, twist) in held {
+                add_wrench(&mut world, body, -force, -Vec3::Z * twist).unwrap();
             }
             car.unload(&mut world).unwrap();
             fan.unload(&mut world, H).unwrap();
@@ -426,7 +433,7 @@ mod tests {
     #[test]
     fn a_strange_hand_on_car_or_switch_is_noticed() {
         for hand in [[2.0, 0.0], [0.0, 30.0]] {
-            let r = run_from(Start { hand, ..PLAN }, Some(0.51), 0.8, 1.0, 1.5);
+            let r = run_from(Start { hand, ..PLAN }, Some(FALL), 0.8, 1.0, 1.5);
             println!(
                 "HAND {hand:?}: {} changes, {:.2} mJ",
                 r.changes,
@@ -460,7 +467,7 @@ mod tests {
             ("weak", weak, 0.9),
             ("strong", strong, 1.1),
         ] {
-            let r = run_from(start, Some(0.51), 0.8, part, 9.0);
+            let r = run_from(start, Some(FALL), 0.8, part, 9.0);
             println!(
                 "START {name}: {} changes, covered {:.3} s at {:.2} m/s, reserve {:.1}, {:.2} mJ not from the air",
                 r.changes,
@@ -476,14 +483,14 @@ mod tests {
 
     #[test]
     fn a_ball_with_less_than_two_thirds_of_its_fall_closes_the_switch() {
-        // The ball of stage 17 brings 0.51 J.
-        for energy in [0.34, 0.2, 0.1, 0.05] {
+        // Two thirds of what the ball brings, and less.
+        for energy in [FALL / 1.5, 0.06, 0.04, 0.025] {
             let found = run(Some(energy), 0.8, 1.0, 1.5);
             println!(
                 "{energy} J: closed {}, {} changes",
                 found.closed, found.changes
             );
-            assert!(found.once() || energy < 0.34, "{energy} J");
+            assert!(found.once() || energy < 0.1, "{energy} J");
         }
     }
 
@@ -510,9 +517,9 @@ mod tests {
             "wheel grip",
             "floor grip",
         ];
-        // The ball of stage 17 brings 0.51 J; the crane needs 0.05 s of darkness.
+        // The crane needs 0.05 s of darkness.
         let found = vary(&names, || {
-            run(Some(tried("ball energy", 0.51)), 0.8, 1.0, 9.0)
+            run(Some(tried("ball energy", FALL)), 0.8, 1.0, 9.0)
         });
         let mut failed = Vec::new();
         for (name, times, r) in &found {
@@ -531,13 +538,13 @@ mod tests {
             }
         }
         // The switch once more, with two thirds of the ball's energy.
-        for (name, times, r) in vary(&names[..3], || run(Some(0.34), 0.8, 1.0, 1.5)) {
+        for (name, times, r) in vary(&names[..3], || run(Some(FALL / 1.5), 0.8, 1.0, 1.5)) {
             println!(
-                "TABLE 0.34 J, {name} x{times}: closed {}, {} changes",
+                "TABLE two thirds, {name} x{times}: closed {}, {} changes",
                 r.closed, r.changes
             );
             if !r.once() {
-                failed.push((&"0.34 J", &1.0));
+                failed.push((&"two thirds", &1.0));
             }
         }
         assert!(failed.is_empty(), "{failed:?}");
@@ -627,26 +634,26 @@ mod tests {
             } else {
                 0.0
             };
-            let arm = body_state(&world, fan.arm).unwrap();
+            let arm = body_state(&world, fan.switch.arm).unwrap();
             let place = Vec3::new(0.0, arm.com().y, 0.55);
             let load = -Vec3::Y * press;
             let twist = (place - arm.com()).cross(load);
             fan.load(&mut world, H).unwrap();
-            add_wrench(&mut world, fan.arm, load, twist).unwrap();
+            add_wrench(&mut world, fan.switch.arm, load, twist).unwrap();
             world.step(H).unwrap();
-            add_wrench(&mut world, fan.arm, -load, -twist).unwrap();
+            add_wrench(&mut world, fan.switch.arm, -load, -twist).unwrap();
             fan.unload(&mut world, H).unwrap();
             if fan.closed && needed.is_nan() {
                 needed = press;
             }
             if i > 1950 {
                 assert!(fan.closed, "open again at step {i}");
-                let y = body_state(&world, fan.arm).unwrap().com().y;
+                let y = arm.pose.transform_point(Vec3::NEG_X * 0.01).y;
                 lowest = [lowest[0].min(y), lowest[1].max(y)];
             }
         }
-        // The middle of the arm is 0.06 m from the hinge, the ball 0.08 m.
-        let give = 1e3 * (lowest[1] - lowest[0]) * 0.08 / 0.06;
+        // At the place of the ball.
+        let give = 1e3 * (lowest[1] - lowest[0]);
         println!("the switch closes at {needed:.2} N and gives {give:.2} mm under 12 N");
         assert!(give < 2.0);
         assert!(needed < 3.0 && fan.closed);

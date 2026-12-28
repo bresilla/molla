@@ -2,29 +2,17 @@
 //! grid.
 
 use super::ribbon::Ribbon;
+use super::switch::{self, Switch};
 use super::{Loads, strip, tried};
 use crate::harness::prelude::*;
 use molla_core::{Pack, Unpack};
 use molla_electric::{
     Battery, Cell, DriveState, ElectricDrive, FluxMap, Inverter, Iron, Motor, MotorHeat, Table,
 };
-use molla_sim::joint_control::JointAxis;
-use molla_sim::runtime::{ColliderDesc, ColliderHandle};
 use molla_solvers::airflow::{AirConfig, AirForces, AirState, Grid, RotorDisk};
 use molla_solvers::coupling::body_state;
 use molla_wind::propeller::{Coefficients, Propeller};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
-
-/// Hinge of the switch's arm, which points along -X. The weight falls on it 0.08 m from there.
-const HINGE: Vec3 = Vec3::new(0.08, 0.5, 0.55);
-const ARM: Vec3 = Vec3::new(0.06, 0.006, 0.04);
-const ARM_MASS: f64 = 0.03;
-/// Angle of the arm above the level when open and below it when closed.
-const TILT: f64 = 0.15;
-/// The spring that pulls the arm away from the level: its place on the arm and behind the hinge,
-/// its length without load, m, and its stiffness, N/m.
-const SPRING: [f64; 4] = [0.04, 0.03, 0.04, 1250.0];
-const CONTACT: Vec3 = Vec3::new(0.012, 0.01, 0.02);
 
 /// Middle and radius of the fan, which blows along +X, and its inertia about the shaft.
 pub const FAN: Vec3 = Vec3::new(0.45, 0.35, 1.0);
@@ -86,9 +74,8 @@ fn inverter() -> Inverter {
 
 pub struct Fan {
     at: Vec3,
-    pub arm: BodyHandle,
+    pub switch: Switch,
     pub rotor: BodyHandle,
-    sides: [ColliderHandle; 2],
     pub closed: bool,
     pub drive: ElectricDrive,
     pub power: DriveState,
@@ -120,30 +107,9 @@ fn ties(at: Vec3) -> [Vec3; 4] {
         .map(|a: f64| at + FAN + Vec3::new(GUARD, 0.8 * RADIUS * a.sin(), 0.8 * RADIUS * a.cos()))
 }
 
-/// Pose of the contact under the arm.
-fn contact(at: Vec3) -> Transform {
-    let turn = Quat::from_rotation_z(TILT);
-    let below = Vec3::new(-0.1, -ARM.y - CONTACT.y, 0.0);
-    Transform::new(at + HINGE + turn * below, turn)
-}
-
 /// Switch, battery, motor and fan of the machine whose third row starts at `at`.
 pub fn add(world: &mut RigidWorld, at: Vec3, charge: f64) -> Result<Fan> {
-    let lean = Quat::from_rotation_z(-TILT);
-    let pose = Transform::new(at + HINGE - lean * (Vec3::X * ARM.x), lean);
-    let arm = rigid::body(world, pose, ARM_MASS, rigid::box_inertia(ARM_MASS, ARM))?;
-    let hinge = rigid::joint(world, None, arm, JointType::Revolute, at + HINGE, Vec3::Z)?;
-    world
-        .scene
-        .set_joint_limits(hinge, JointAxis::AngX, Some([0.0, 2.0 * TILT + 0.1]))?;
-    let post = rigid::fixed(world, contact(at))?;
-    let mut side = |body, half_extents| {
-        let mut desc = ColliderDesc::new(ColliderGeometry::Cuboid { half_extents });
-        desc.parent = Some(body);
-        desc.friction = tried("switch friction", 0.4);
-        world.scene.insert_collider(desc)
-    };
-    let sides = [side(arm, ARM)?, side(post, CONTACT)?];
+    let switch = switch::add(world, at)?;
 
     let motor = motor();
     let turning = tried("fan inertia", INERTIA) + motor.inertia;
@@ -167,9 +133,8 @@ pub fn add(world: &mut RigidWorld, at: Vec3, charge: f64) -> Result<Fan> {
     let air = air(at)?;
     Ok(Fan {
         at,
-        arm,
+        switch,
         rotor,
-        sides,
         closed: false,
         power: drive.resting(charge, 293.15),
         drive,
@@ -187,25 +152,10 @@ pub fn add(world: &mut RigidWorld, at: Vec3, charge: f64) -> Result<Fan> {
 }
 
 impl Fan {
-    pub(super) fn touches(&self, world: &RigidWorld) -> bool {
-        let [a, b] = self.sides;
-        world.contact_pairs().iter().any(|p| {
-            (p.colliders == [a, b] || p.colliders == [b, a])
-                && p.points.iter().any(|p| p.normal_force > 0.0)
-        })
-    }
-
     /// Puts the loads of spring, motor and air for a step of `h` on the bodies.
     pub fn load(&mut self, world: &mut RigidWorld, h: f64) -> Result<()> {
-        self.closed = self.touches(world);
-        let arm = body_state(world, self.arm)?;
-        let [along, behind, free, own] = SPRING;
-        let stiffness = tried("switch spring", own);
-        let pin = arm.pose.transform_point(Vec3::X * (ARM.x - along));
-        let line = self.at + HINGE + Vec3::X * behind - pin;
-        let pull = line.normalize() * (stiffness * (line.length() - free));
-        let twist = (pin - arm.com()).cross(pull);
-        self.loads.put(world, self.arm, pull, twist)?;
+        self.closed = self.switch.closed(world);
+        self.switch.load(world, &mut self.loads)?;
 
         let speed = body_state(world, self.rotor)?.angular_velocity.x;
         let driven = if self.closed {
@@ -296,31 +246,12 @@ impl Fan {
     pub fn draw(&self, world: &RigidWorld, canvas: &mut Canvas) {
         let pose = |body| world.scene.body_pose(body).unwrap_or(Transform::IDENTITY);
         let at = self.at;
-        canvas.cuboid(pose(self.arm), ARM, palette::CORAL);
+        self.switch.draw(world, canvas, self.closed);
         let live = if self.closed {
             palette::LIME
         } else {
             palette::GRAPHITE
         };
-        canvas.cuboid(contact(at), CONTACT, live);
-        let hinge = at + HINGE;
-        for z in [-0.05, 0.05] {
-            let side = Vec3::Z * z;
-            canvas.cylinder(
-                (hinge + side).with_y(at.y),
-                hinge + side,
-                0.008,
-                palette::STEEL,
-            );
-        }
-        canvas.cylinder(
-            hinge - Vec3::Z * 0.05,
-            hinge + Vec3::Z * 0.05,
-            0.006,
-            palette::STEEL,
-        );
-        let foot = contact(at).position;
-        canvas.cylinder(foot.with_y(at.y), foot, 0.007, palette::STEEL);
 
         for i in 0..4 {
             let z = 0.024 * (f64::from(i) - 1.5);
@@ -340,7 +271,7 @@ impl Fan {
             }
         };
         let low = 0.006;
-        let from = foot - at;
+        let from = self.switch.foot() - at;
         wire(
             canvas,
             &[

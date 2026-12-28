@@ -4,8 +4,10 @@ pub mod bench;
 pub mod clockwork;
 pub mod fan;
 pub mod lamp;
+pub mod look;
 pub mod ribbon;
 pub mod sail_car;
+pub mod switch;
 #[cfg(test)]
 mod switch_run;
 pub mod table_chain;
@@ -64,6 +66,22 @@ pub use varied::{tried, vary};
 
 #[cfg(test)]
 mod varied;
+
+/// Deepest overlap of two colliders at the start, m, and their bodies, from a step of a
+/// microsecond. Pairs of fixed bodies and pairs that the solver leaves out are not seen.
+#[cfg(test)]
+pub fn overlap(world: &mut RigidWorld) -> Result<(f64, [Option<BodyHandle>; 2])> {
+    world.step(1e-6)?;
+    let mut worst = (0.0, [None; 2]);
+    for pair in world.contact_pairs() {
+        for point in &pair.points {
+            if point.penetration > worst.0 {
+                worst = (point.penetration, pair.bodies);
+            }
+        }
+    }
+    Ok(worst)
+}
 
 /// Triangles of a strip whose points alternate between its two edges, all turned the same way.
 pub fn strip(points: usize) -> Vec<[usize; 3]> {

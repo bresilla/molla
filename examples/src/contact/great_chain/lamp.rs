@@ -1,7 +1,7 @@
 //! Stage 26: a generator on the engine's shaft lights a lamp, a light sensor sees it, and the
 //! current that it lets through pulls a bolt.
 
-use super::Loads;
+use super::{Loads, tried};
 use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_core::{Pack, Unpack};
@@ -31,6 +31,9 @@ const CELL: f64 = 7.0e-6;
 const YIELD: f64 = 0.5;
 const DAYLIGHT: f64 = 1.0;
 pub const THRESHOLD: f64 = 20.0e-6;
+/// Current under which it lets the coil go again (A): lower, because the lamp gets dimmer as soon
+/// as the coil takes its part.
+pub const RELEASE: f64 = 10.0e-6;
 
 /// Coil: resistance (ohm), pull with the bolt all the way in for one ampere (N), and the gap at
 /// which it is a quarter of that (m).
@@ -94,15 +97,17 @@ pub struct Lamp {
 /// the voltage of the bridge, as for car alternators.
 fn current(speed: f64, load: f64) -> f64 {
     let turning = PAIRS * speed.abs();
-    let source = FLUX * turning;
-    if source <= FRAC_2_PI * DIODES {
+    let (diodes, resistance) = (tried("diodes", DIODES), tried("phase", RESISTANCE));
+    let source = tried("magnets", FLUX) * turning;
+    let reactance = turning * tried("inductance", INDUCTANCE);
+    if source <= FRAC_2_PI * diodes {
         return 0.0;
     }
-    let (mut low, mut high) = (0.0, 1.01 * source / (turning * INDUCTANCE));
+    let (mut low, mut high) = (0.0, 1.01 * source / reactance);
     for _ in 0..50 {
         let i = 0.5 * (low + high);
-        let along = FRAC_2_PI * (3.0 / PI * i * load + DIODES) + RESISTANCE * i;
-        let across = turning * INDUCTANCE * i;
+        let along = FRAC_2_PI * (3.0 / PI * i * load + diodes) + resistance * i;
+        let across = reactance * i;
         if along.hypot(across) > source {
             high = i;
         } else {
@@ -114,7 +119,7 @@ fn current(speed: f64, load: f64) -> f64 {
 
 /// Resistance of the filament, ohm.
 fn filament(temperature: f64) -> f64 {
-    FILAMENT * (temperature / HOT).powf(1.2)
+    tried("filament", FILAMENT) * (temperature / HOT).powf(1.2)
 }
 
 /// Share of the light of a glowing body between 400 and 1000 nm, which silicon sees.
@@ -133,12 +138,13 @@ fn seen(temperature: f64) -> f64 {
 /// The stage of the machine whose third row starts at `at`, on the engine's `shaft` along X.
 pub fn add(world: &mut RigidWorld, at: Vec3, shaft: BodyHandle) -> Result<Lamp> {
     let pose = Transform::from_translation(at + BOLT);
-    let inertia = rigid::box_inertia(BOLT_MASS, BOLT_HALF);
-    let bolt = rigid::body(world, pose, BOLT_MASS, inertia)?;
+    let mass = tried("bolt mass", BOLT_MASS);
+    let inertia = rigid::box_inertia(mass, BOLT_HALF);
+    let bolt = rigid::body(world, pose, mass, inertia)?;
     let shape = ColliderGeometry::Cuboid {
         half_extents: BOLT_HALF,
     };
-    rigid::collider(world, bolt, shape, 0.3, 0.0)?;
+    rigid::collider(world, bolt, shape, tried("bolt friction", 0.3), 0.0)?;
     let slide = rigid::joint(world, None, bolt, JointType::Prismatic, at + BOLT, Vec3::Y)?;
     world
         .scene
@@ -177,36 +183,45 @@ impl Lamp {
         } else {
             0.0
         };
-        Ok(CELL * YIELD * (light + DAYLIGHT))
+        let around = tried("daylight", DAYLIGHT);
+        Ok(tried("cell", CELL) * YIELD * (light + around))
     }
 
     pub fn load(&mut self, world: &mut RigidWorld, h: f64) -> Result<()> {
         const PARTS: usize = 8;
         let speed = body_state(world, self.shaft)?.angular_velocity.x;
         self.seen = self.look(world)?;
-        let on = self.seen > THRESHOLD;
+        let limit = if self.coil > 0.0 {
+            tried("release", RELEASE)
+        } else {
+            tried("threshold", THRESHOLD)
+        };
+        let on = self.seen > limit;
+        let (coil, rated) = (tried("coil", COIL), tried("lamp power", POWER));
+        let (diodes, resistance) = (tried("diodes", DIODES), tried("phase", RESISTANCE));
         let part = h / PARTS as f64;
         let (mut taken, mut lit) = (0.0, 0.0);
         for _ in 0..PARTS {
             let lamp = filament(self.temperature);
             let load = if on {
-                lamp * COIL / (lamp + COIL)
+                lamp * coil / (lamp + coil)
             } else {
                 lamp
             };
             let direct = current(speed, load);
             self.voltage = direct * load;
             let heat = self.voltage * self.voltage / lamp;
-            let glow = |t: f64| POWER * (t / HOT).powi(4);
+            let glow = |t: f64| rated * (t / HOT).powi(4);
             let gain = heat - glow(self.temperature) + glow(ROOM);
-            self.temperature = (self.temperature + part * gain / HEAT).max(ROOM);
+            let heated = part * gain / tried("filament heat", HEAT);
+            self.temperature = (self.temperature + heated).max(ROOM);
             let phase = PI / 3.0 * direct;
-            let turned = direct * (self.voltage + DIODES) + 1.5 * RESISTANCE * phase * phase;
+            let turned = direct * (self.voltage + diodes) + 1.5 * resistance * phase * phase;
             taken += turned / PARTS as f64;
             lit += glow(self.temperature) / PARTS as f64;
         }
         self.power = lit;
-        self.coil = if on { self.voltage / COIL } else { 0.0 };
+        self.coil = if on { self.voltage / coil } else { 0.0 };
         self.torque = if speed.abs() > 1.0 {
             taken / speed
         } else {
@@ -217,9 +232,10 @@ impl Lamp {
 
         let way = self.pulled(world)?;
         let gap = (STROKE - way).max(0.0);
-        self.pull = self.strength * PULL * (self.coil * REACH / (REACH + gap)).powi(2);
-        let back = SPRING[0] + SPRING[1] * way;
-        let own = BOLT_MASS * 9.81;
+        let most = self.strength * tried("pull", PULL);
+        self.pull = most * (self.coil * REACH / (REACH + gap)).powi(2);
+        let back = tried("bolt spring", SPRING[0] + SPRING[1] * way);
+        let own = tried("bolt mass", BOLT_MASS) * 9.81;
         self.loads.put(
             world,
             self.bolt,
@@ -292,7 +308,11 @@ impl Lamp {
         wire(canvas, &behind, 0.005, powered);
         let seen = on.then_some(palette::TEAL);
         let eye = SENSOR + Vec3::X * 0.012;
-        wire(canvas, &[eye, eye.with_y(low), foot[2]], 0.0025, seen);
+        // Past the post that carries the upper end of the ramp.
+        let front = Vec3::Z * 0.04;
+        let ends = [eye.with_y(low), foot[2]];
+        let path = [eye, ends[0], ends[0] + front, ends[1] + front, ends[1]];
+        wire(canvas, &path, 0.0025, seen);
         wire(canvas, &[foot[2], coil], 0.005, on.then_some(palette::LIME));
         let switch = Transform::from_translation(at + coil.with_y(0.015));
         canvas.cuboid(switch, Vec3::new(0.022, 0.015, 0.022), palette::GRAPHITE);
@@ -402,6 +422,7 @@ impl Lamp {
 
 #[cfg(test)]
 mod tests {
+    use super::super::vary;
     use super::*;
     use molla_solvers::coupling::add_wrench;
 
@@ -421,23 +442,34 @@ mod tests {
 
     /// Torque that the idling engine of stage 25 has to spare, N m, from its own runs.
     fn spare(speed: f64) -> f64 {
-        const RUNS: [[f64; 2]; 5] = [
-            [60.0, 11.0],
-            [70.0, 7.0],
-            [80.0, 3.6],
-            [89.0, 1.0],
-            [92.0, 0.0],
+        const RUNS: [[f64; 2]; 6] = [
+            [60.0, 10.96],
+            [70.0, 6.94],
+            [80.0, 3.70],
+            [89.0, 1.42],
+            [100.0, -0.77],
+            [120.0, -3.55],
         ];
         let below = RUNS.windows(2).find(|w| speed < w[1][0]);
-        below.map_or(-1.0, |w| {
+        below.map_or(-3.55, |w| {
             let along = ((speed - w[0][0]) / (w[1][0] - w[0][0])).max(0.0);
             w[0][1] + along * (w[1][1] - w[0][1])
         })
     }
 
+    /// How the engine comes up: seconds at 25 rad/s on its starter, torque of the race, N m, its
+    /// top speed, rad/s, and the speed it idles at over the planned one.
+    type Start = [f64; 4];
+    const PLAN: Start = [0.0, 11.0, 210.0, 1.0];
+
+    fn run(turns: bool, covered: bool, part: f64, against: f64) -> Run {
+        run_from(PLAN, turns, covered, part, against)
+    }
+
     /// A shaft with the inertia of the engine, which races to 210 rad/s at its start and then
     /// idles. `against` holds the bolt back until it has moved 15 mm, as the car on the ramp does.
-    fn run(turns: bool, covered: bool, part: f64, against: f64) -> Run {
+    fn run_from(start: Start, turns: bool, covered: bool, part: f64, against: f64) -> Run {
+        let [crank, torque, top, idle] = start;
         let mut world = RigidWorld::new().unwrap();
         world.solver.substeps = 4;
         let at = Vec3::new(8.2, 0.3, 1.0);
@@ -457,11 +489,13 @@ mod tests {
         let (mut reserve, mut most): (f64, f64) = (f64::INFINITY, 0.0);
         for i in 0..2400 {
             let speed = body_state(&world, shaft).unwrap().angular_velocity.x;
-            raced |= speed > 210.0;
+            raced |= speed > top;
+            let starter = f64::from(i) * H < crank;
             let drive = match (turns, raced) {
                 (false, _) => 0.0,
-                (true, false) => 11.0,
-                (true, true) => spare(speed),
+                (true, false) if starter => (25.0 - speed).clamp(0.0, 10.0),
+                (true, false) => torque,
+                (true, true) => spare(speed / (idle * tried("engine speed", 1.0))),
             };
             lamp.load(&mut world, H).unwrap();
             let way = lamp.pulled(&world).unwrap();
@@ -475,7 +509,8 @@ mod tests {
                 switched += 1;
             }
             if on && way < 1e-3 {
-                reserve = reserve.min(lamp.pull / (SPRING[0] + CAR));
+                let spring = tried("bolt spring", SPRING[0]);
+                reserve = reserve.min(lamp.pull / (spring + against));
             }
             most = most.max(lamp.torque);
             add_wrench(&mut world, shaft, Vec3::ZERO, Vec3::X * drive).unwrap();
@@ -508,23 +543,169 @@ mod tests {
         }
     }
 
+    /// Current of the sensor at the end if the coil stayed off, A. A hundredth of the light never
+    /// switches it; the light of the room is not divided.
+    fn without_coil(start: Start) -> f64 {
+        const LITTLE: f64 = 0.01;
+        let faint = run_from(start, true, false, LITTLE, CAR);
+        let room = run_from(start, true, true, 1.0, CAR).lamp.seen;
+        assert_eq!(faint.switched, 0);
+        room + (faint.lamp.seen - room) / LITTLE
+    }
+
     #[test]
     fn the_shaft_lights_the_lamp_and_the_light_pulls_the_bolt() {
         // Then with two thirds of the light and one and a half times the load.
         for (part, against) in [(1.0, CAR), (1.0 / 1.5, 1.5 * CAR)] {
             let found = run(true, false, part, against);
-            let light = found.lamp.seen / THRESHOLD;
+            // What is left with the coil on, over what lets it go.
+            let light = found.lamp.seen / RELEASE;
             println!(
                 "{part:.2} of the light: {:.1} rad/s, light {light:.2} and pull {:.2} times what is needed, switched {} times, at most {:.2} N m",
                 found.speed, found.reserve, found.switched, found.most
             );
             assert!(found.pulled > 0.015, "{}", found.pulled);
             assert_eq!(found.switched, 1);
+            // An own number: under 1 N m was promised, and the engine has 1.42 to spare at 89 rad/s.
             assert!(found.most < 0.6);
             assert!(found.speed > 80.0, "{}", found.speed);
             if part == 1.0 {
+                let first = without_coil(PLAN) / THRESHOLD;
+                println!("light before switching {first:.2} times the threshold");
+                assert!(first > 1.5, "{first}");
                 assert!(light > 1.5 && found.reserve > 1.5);
             }
+        }
+    }
+
+    #[test]
+    fn three_starts_all_pull_the_bolt() {
+        // Scatter of the engine assumed, not measured: 10 % of torque, top and idle speed, and a
+        // third of a second or a whole one on the starter.
+        let weak = [1.0, 9.9, 189.0, 0.9];
+        let strong = [0.33, 12.1, 231.0, 1.1];
+        let mut worked = 0;
+        for (name, start) in [("plan", PLAN), ("weak", weak), ("strong", strong)] {
+            let r = run_from(start, true, false, 1.0, CAR);
+            let light = r.lamp.seen / RELEASE;
+            let first = without_coil(start) / THRESHOLD;
+            println!(
+                "START {name}: pulled {:.1} mm, light {first:.2} before and {light:.2} after switching, pull {:.2}, switched {}, {:.2} N m, {:.1} rad/s",
+                1e3 * r.pulled,
+                r.reserve,
+                r.switched,
+                r.most,
+                r.speed
+            );
+            let kept = first > 1.5 && light > 1.5 && r.reserve > 1.5 && r.most < 0.6;
+            worked += usize::from(r.pulled > 0.015 && r.switched == 1 && kept);
+        }
+        assert_eq!(worked, 3);
+    }
+
+    #[test]
+    #[ignore = "takes a while; every free value 0.8 and 1.25 times as large"]
+    fn free_values_of_lamp_and_bolt() {
+        let names = [
+            "magnets",
+            "inductance",
+            "phase",
+            "diodes",
+            "engine speed",
+            "lamp power",
+            "filament",
+            "filament heat",
+            "cell",
+            "daylight",
+            "threshold",
+            "release",
+            "coil",
+            "pull",
+            "bolt spring",
+            "bolt mass",
+            "car push",
+        ];
+        let found = vary(&names, || {
+            let load = tried("car push", CAR);
+            let lit = run(true, false, 1.0, load);
+            let light = lit.lamp.seen / tried("release", RELEASE);
+            // Without light the sensor has to stay below what lets the coil go.
+            let dark = run(true, true, 1.0, load);
+            let quiet = tried("release", RELEASE) / dark.lamp.seen;
+            // And with the light divided by 1.25 all of it has to work as well.
+            let dim = run(true, false, 1.0 / 1.25, load);
+            let dim = dim.pulled > 0.015 && dim.switched == 1;
+            let first = without_coil(PLAN) / tried("threshold", THRESHOLD);
+            (lit, [first, light], dark, quiet, dim)
+        });
+        let mut failed = Vec::new();
+        for (name, times, (lit, [first, light], dark, quiet, dim)) in &found {
+            println!(
+                "TABLE {name} x{times}: pulled {:.1} mm, light {first:.2} before and {light:.2} after switching, pull {:.2}, {:.2} N m, switched {}, {:.1} rad/s; covered: bolt {:.1} mm, {quiet:.1}; less light: {dim}",
+                1e3 * lit.pulled,
+                lit.reserve,
+                lit.most,
+                lit.switched,
+                lit.speed,
+                1e3 * dark.pulled
+            );
+            let once = lit.switched == 1 && dark.switched == 0;
+            let works = lit.pulled > 0.015 && once && dark.pulled.abs() < 1e-4;
+            // A quarter has to be left on top of the change.
+            let kept = *dim
+                && *first > 1.25
+                && *light > 1.25
+                && lit.reserve > 1.25
+                && lit.most < 0.6
+                && *quiet > 1.25;
+            if !(works && kept) {
+                println!("TABLE   below the reserve, still works: {works}");
+                failed.push((name, times));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    #[test]
+    fn the_coil_lets_go_when_the_light_goes_out() {
+        // Also with more and with less light in the room.
+        let found = vary(&["daylight"], || {
+            let mut world = RigidWorld::new().unwrap();
+            world.solver.substeps = 4;
+            let at = Vec3::new(8.2, 0.3, 1.0);
+            let pose = Transform::from_translation(at);
+            let shaft = rigid::body(&mut world, pose, 5.0, Vec3::splat(0.026)).unwrap();
+            rigid::joint(&mut world, None, shaft, JointType::Revolute, at, Vec3::X).unwrap();
+            let mut lamp = add(&mut world, Vec3::ZERO, shaft).unwrap();
+            let mut pulled = [0.0; 2];
+            let mut switched = [0; 2];
+            for i in 0..900 {
+                // The shaft turns on, but from two seconds on no light of the lamp arrives.
+                lamp.part = if i < 600 { 1.0 } else { 0.0 };
+                let speed = body_state(&world, shaft).unwrap().angular_velocity.x;
+                let drive = Vec3::X * (95.0 - speed).clamp(0.0, 10.0);
+                let on = lamp.coil > 0.0;
+                lamp.load(&mut world, H).unwrap();
+                switched[usize::from(i >= 600)] += usize::from((lamp.coil > 0.0) != on);
+                add_wrench(&mut world, shaft, Vec3::ZERO, drive).unwrap();
+                world.step(H).unwrap();
+                add_wrench(&mut world, shaft, Vec3::ZERO, -drive).unwrap();
+                lamp.unload(&mut world).unwrap();
+                let out = usize::from(i >= 600);
+                pulled[out] = lamp.pulled(&world).unwrap();
+            }
+            (pulled, switched, lamp.seen, lamp.coil)
+        });
+        for (name, times, (pulled, switched, seen, coil)) in found {
+            println!(
+                "TABLE light out, {name} x{times}: bolt {:.1} then {:.2} mm, sensor {:.1} uA",
+                1e3 * pulled[0],
+                1e3 * pulled[1],
+                1e6 * seen
+            );
+            assert!(pulled[0] > 0.015 && pulled[1] < 1e-3 && coil == 0.0);
+            assert_eq!(switched, [1, 1]);
+            assert!(seen < RELEASE / 1.5);
         }
     }
 
@@ -534,6 +715,7 @@ mod tests {
             let found = run(turns, covered, 1.0, CAR);
             assert!(found.pulled.abs() < 1e-4, "{}", found.pulled);
             assert!(found.lamp.seen < THRESHOLD && found.lamp.coil == 0.0);
+            assert_eq!(found.switched, 0);
             assert_eq!(found.lamp.power > 25.0, turns);
         }
     }
