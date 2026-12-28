@@ -1878,6 +1878,7 @@ dependencies = [
  "molla-sim",
  "molla-storage",
  "molla-vehicle",
+ "molla-wind",
  "naga 30.0.0",
  "rayon",
  "serde_json",

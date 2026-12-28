@@ -315,7 +315,7 @@ impl Devices {
         self.space_env.before_step(scene)?;
         self.rockets.before_step(scene, dt)?;
         self.rocket_aero.before_step(dt);
-        self.aero.before_step();
+        self.aero.before_step(dt);
         Ok(())
     }
 
@@ -331,7 +331,9 @@ impl Devices {
     ) -> Result<()> {
         let aero = &self.aero;
         self.propellers
-            .apply(scene, state, wrenches, weight, &|body| aero.wind_at(body))?;
+            .apply(scene, state, wrenches, weight, &|body, point| {
+                aero.wind_at(body, point)
+            })?;
         self.aero.apply(scene, state, wrenches, weight)?;
         self.thrusters.apply(scene, state, wrenches, weight)?;
         self.reaction_wheels

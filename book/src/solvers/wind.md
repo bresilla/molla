@@ -25,6 +25,10 @@ let air = wind.at(Vec3::new(3.0, 1.0, 0.0), 2.5);
 
 `Wind::from(velocity)` is the same air everywhere.
 
+In a `RigidWorld`, `devices.aero.set_wind(wind)` gives it to every body with drag and every
+propeller. Drag takes it at its centre of pressure and each rotor at its own place, at the start
+of the step. A wind that is the same everywhere gives the same bits as before.
+
 ## What the field is made of
 
 - **Mean wind.** `ln(1 + z / z0)` over the ground, equal to `mean` at `reference_height`.
@@ -54,8 +58,7 @@ let air = wind.at(Vec3::new(3.0, 1.0, 0.0), 2.5);
   standard.
 - The field does not know about obstacles: there is no lee behind a wall or a car.
 - Nothing in the scene acts back on the field.
-- The solvers of bodies, rotors, rockets and cloth do not take the field yet; they feel one wind
-  that is the same everywhere.
+- Rockets and cloth do not take the field yet; they feel one wind that is the same everywhere.
 
 ## On the GPU
 
