@@ -31,10 +31,10 @@ impl CoupledPatch {
         material: [&wgpu::BindGroupLayout; 6],
     ) -> Result<Self> {
         if device.limits().max_bind_groups < 7
-            || device.limits().max_storage_buffers_per_shader_stage < 51
+            || device.limits().max_storage_buffers_per_shader_stage < 52
         {
             return Err(Error::Build(
-                "coupled material patch requires 7 bind groups and 51 storage buffers".into(),
+                "coupled material patch requires 7 bind groups and 52 storage buffers".into(),
             ));
         }
         let layout_for = |label, writable: &[bool]| {

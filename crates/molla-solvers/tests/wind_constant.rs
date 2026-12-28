@@ -193,3 +193,42 @@ const EXPECTED: [u64; 5] = [
     0x218eed286fcb3f43, // cloth
     0x9bc69f589be2bb9f, // shell
 ];
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_constant_wind_changes_no_bit_on_the_card() {
+    use molla_compute::Engine;
+    let engine = Engine::new_gpu().unwrap();
+    let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+    let run = || {
+        let mut model = flap();
+        model.upload_to_device(device, queue).unwrap();
+        let (mut a, mut b) = (model.state().unwrap(), model.state().unwrap());
+        let mut control = model.control();
+        let contacts = Contacts::with_capacity(1);
+        a.upload_to_device(device, queue).unwrap();
+        b.upload_to_device(device, queue).unwrap();
+        control.upload_to_device(device, queue).unwrap();
+        let mut solver = VbdSolver::new_gpu(&engine, &model)
+            .unwrap()
+            .with_iterations(10)
+            .with_substeps(4)
+            .with_air(Air::new(WIND));
+        for _ in 0..40 {
+            solver
+                .step(&model, &a, &control, &contacts, 1.0 / 120.0, &mut b)
+                .unwrap();
+            std::mem::swap(&mut a, &mut b);
+        }
+        a.particle_q.download(device, queue).unwrap();
+        fingerprint(a.particle_q.host().unwrap().iter().copied())
+    };
+    let (first, again) = (run(), run());
+    println!("    0x{first:016x}, // cloth on the card");
+    assert_eq!(first, again, "cloth on the card does not repeat");
+    assert_eq!(first, ON_THE_CARD);
+}
+
+#[cfg(feature = "gpu")]
+const ON_THE_CARD: u64 = 0xc5ef934f77e73501;

@@ -8,8 +8,8 @@
 //! ```
 //!
 //! whose negative gradient is the drag `-½ρA (C_n |u_n| u_n n + C_t |u_t| u_t)`. The step adds
-//! `h³·D((c(x) − c₀)/h − wind)` to the incremental potential, with the normal, the area and the
-//! centroid `c₀` taken at the start of the step; it is convex in `x`.
+//! `h³·D((c(x) − c₀)/h − wind)` to the incremental potential, with the normal, the area, the
+//! centroid `c₀` and the wind there taken at the start of the step; it is convex in `x`.
 
 use super::*;
 
@@ -21,14 +21,16 @@ pub(super) struct AirFace {
     n: Vec3,
     /// Centroid at the start of the step.
     start: Vec3,
+    /// Wind at the centroid.
+    wind: Vec3,
     /// `½ρA`.
     scale: Real,
 }
 
 impl AirFace {
-    fn velocity(&self, x: &[Vec3], h: Real, wind: Vec3) -> Vec3 {
+    fn velocity(&self, x: &[Vec3], h: Real) -> Vec3 {
         let [a, b, c] = self.ids.map(|i| x[i as usize]);
-        ((a + b + c) / 3.0 - self.start) / h - wind
+        ((a + b + c) / 3.0 - self.start) / h - self.wind
     }
 
     /// Symmetric derivative of the drag by the relative velocity, `∂²D/∂u²`, applied to `d`.
@@ -64,10 +66,12 @@ impl BarrierShell {
             let cross = (b - a).cross(c - a);
             let twice_area = cross.length();
             if twice_area > 0.0 {
+                let start = (a + b + c) / 3.0;
                 self.air_faces.push(AirFace {
                     ids,
                     n: cross / twice_area,
-                    start: (a + b + c) / 3.0,
+                    start,
+                    wind: self.air.wind.at(start, self.air.time),
                     scale: 0.25 * self.air.density * twice_area,
                 });
             }
@@ -78,7 +82,7 @@ impl BarrierShell {
         self.air_faces
             .iter()
             .map(|face| {
-                let u = face.velocity(x, h, self.air.wind);
+                let u = face.velocity(x, h);
                 let un = u.dot(face.n);
                 let ut = (u - face.n * un).length();
                 let cubes =
@@ -90,7 +94,7 @@ impl BarrierShell {
 
     pub(super) fn air_gradient(&self, x: &[Vec3], h: Real, out: &mut [Vec3]) {
         for face in &self.air_faces {
-            let u = face.velocity(x, h, self.air.wind);
+            let u = face.velocity(x, h);
             let un = u.dot(face.n);
             let ut = u - face.n * un;
             let drag = (face.n * (self.air.normal_drag * un.abs() * un)
@@ -110,7 +114,7 @@ impl BarrierShell {
         give: &mut impl FnMut(u32, u32, &dyn Fn() -> Mat3),
     ) {
         for face in &self.air_faces {
-            let u = face.velocity(x, h, self.air.wind);
+            let u = face.velocity(x, h);
             let column = |axis: Vec3| face.rate(&self.air, u, axis) * (h / 9.0);
             let block = Mat3::from_cols(column(Vec3::X), column(Vec3::Y), column(Vec3::Z));
             for r in face.ids {

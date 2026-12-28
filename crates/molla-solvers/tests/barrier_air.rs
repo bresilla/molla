@@ -72,7 +72,7 @@ fn flat_sheet_falls_by_the_implicit_step_to_its_terminal_speed() {
     let (model, _) = sheet(density, Vec3::X, (4, 5), Vec3::NEG_Y * GRAVITY);
     let rate = 0.5 * air.density * air.normal_drag / density;
     let (mut exact, mut worst, mut last) = (0.0, 0.0, 0.0);
-    run(&model, air, h, 90, |_, s| {
+    run(&model, air.clone(), h, 90, |_, s| {
         let start: Real = exact + GRAVITY * h;
         exact = ((1.0 + 4.0 * rate * h * start).sqrt() - 1.0) / (2.0 * rate * h);
         last = -mean_velocity(s).y;
@@ -119,7 +119,7 @@ fn sheet_edge_on_to_the_wind_gains_speed_by_skin_friction() {
     let rate = 0.5 * air.density * air.skin_friction / density;
     let mut slip: Real = wind;
     let mut speed = 0.0;
-    run(&model, air, h, steps, |_, s| {
+    run(&model, air.clone(), h, steps, |_, s| {
         slip = ((1.0 + 4.0 * rate * h * slip).sqrt() - 1.0) / (2.0 * rate * h);
         speed = mean_velocity(s).z;
     });
@@ -139,7 +139,7 @@ fn flap_in_a_steady_wind_hangs_where_drag_carries_its_weight() {
         let top = grid.particle(grid.nx / 2, 0) as usize;
         let bottom = grid.particle(grid.nx / 2, grid.ny - 1) as usize;
         let (mut sum, mut count) = (0.0, 0.0);
-        run(&model, air, 1.0 / 60.0, 300, |step, s| {
+        run(&model, air.clone(), 1.0 / 60.0, 300, |step, s| {
             if step > 180 {
                 let q = s.particle_q.host().unwrap();
                 let d = q[bottom] - q[top];

@@ -708,7 +708,7 @@ impl BarrierSolver {
         let shell = self.shell.as_mut().expect("shell built above");
         shell.params = self.params;
         shell.gravity = gravity;
-        shell.air = self.air;
+        shell.air = self.air.clone();
 
         // Stream state in (positions may have been edited externally,
         // e.g. viewer reset — the topology is what the shell owns).
@@ -936,6 +936,9 @@ impl Solver for BarrierSolver {
             self.built_key.clone(),
         );
         let result = self.step_inner(model, state_in, dt, state_out, &key);
+        if result.is_ok() {
+            self.air.time += dt;
+        }
         if result.is_err() {
             (
                 self.shell,

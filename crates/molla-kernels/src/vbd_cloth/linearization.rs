@@ -25,12 +25,12 @@ impl MaterialLinearization {
     ) -> Result<Self> {
         let cache_bytes = u64::from(tets.max(1)) * 432;
         if device.limits().max_bind_groups < 7
-            || device.limits().max_storage_buffers_per_shader_stage < 47
+            || device.limits().max_storage_buffers_per_shader_stage < 48
             || cache_bytes > device.limits().max_storage_buffer_binding_size
             || cache_bytes > device.limits().max_buffer_size
         {
             return Err(Error::Build(
-                "material linearization requires 7 groups, 47 storage buffers and tangent capacity"
+                "material linearization requires 7 groups, 48 storage buffers and tangent capacity"
                     .into(),
             ));
         }

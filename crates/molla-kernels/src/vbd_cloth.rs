@@ -47,7 +47,9 @@ struct Uniforms {
     air_normal: f32,
     /// Air density times the friction drag coefficient (kg/m³).
     air_friction: f32,
-    _pad: [f32; 3],
+    /// One when every particle has its own wind.
+    wind_varies: f32,
+    _pad: [f32; 2],
 }
 
 const WORKGROUP_SIZE: u32 = 64;
@@ -299,6 +301,8 @@ pub struct VbdClothKernel {
     stretch_limit_sweeps: u32,
     /// Wind and the density-weighted pressure and friction drag coefficients of the air.
     air: ([f32; 3], f32, f32),
+    /// Wind at every particle, in place of the one of `air`.
+    particle_wind: Option<wgpu::Buffer>,
     /// Friction-load table read by the next substep; flips after every substep.
     load_parity: u32,
 
@@ -348,10 +352,10 @@ impl VbdClothKernel {
             ),
         });
 
-        // State group: 7 read-only inputs.
+        // State group: 8 read-only inputs.
         let layout_state = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::vbd_cloth state"),
-            entries: &storage_entries(7, true),
+            entries: &storage_entries(8, true),
         });
         // Topology group: 9 read-only inputs.
         let layout_topo = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -660,6 +664,7 @@ impl VbdClothKernel {
             friction_epsilon: 0.0,
             stretch_limit_sweeps: 0,
             air: ([0.0; 3], 0.0, 0.0),
+            particle_wind: None,
             load_parity: 0,
             dummy_u32,
             dummy_real,
@@ -705,6 +710,11 @@ impl VbdClothKernel {
     /// of the drag on cloth triangles.
     pub fn set_air(&mut self, wind: [f32; 3], normal: f32, friction: f32) {
         self.air = (wind, normal, friction);
+    }
+
+    /// Sets a buffer of four floats a particle with the wind at each, or the uniform wind.
+    pub fn set_particle_wind(&mut self, wind: Option<wgpu::Buffer>) {
+        self.particle_wind = wind;
     }
 
     /// Push a fresh per-spring stiffness table (host-side) and re-upload
@@ -1418,6 +1428,12 @@ impl VbdClothKernel {
                     buffer_entry(4, model.particle_world.device_buffer())?,
                     buffer_entry(5, model.gravity.device_buffer())?,
                     buffer_entry(6, model.initial_particle_q.device_buffer())?,
+                    buffer_entry(
+                        7,
+                        self.particle_wind
+                            .as_ref()
+                            .or_else(|| self.dummy_vec3.device_buffer()),
+                    )?,
                 ],
             },
         );
@@ -1928,6 +1944,7 @@ impl VbdClothKernel {
         let (contact_damping, friction_epsilon) = (self.contact_damping, self.friction_epsilon);
         let stretch_sweeps = self.stretch_limit_sweeps;
         let air = self.air;
+        let wind_varies = f32::from(u8::from(self.particle_wind.is_some()));
         let load_parity = self.load_parity;
         if !matches!(
             mode,
@@ -1970,7 +1987,8 @@ impl VbdClothKernel {
             wind: air.0,
             air_normal: air.1,
             air_friction: air.2,
-            _pad: [0.0; 3],
+            wind_varies,
+            _pad: [0.0; 2],
         };
 
         // Predict, the seed force pass, and the seed start, flagged when the seed ran.

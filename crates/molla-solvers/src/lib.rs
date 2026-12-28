@@ -121,6 +121,8 @@ pub mod vbd_soft_contact;
 mod vbd_soft_pairs;
 pub mod vehicle;
 pub mod wheel_forces;
+#[cfg(feature = "gpu")]
+mod wind_samples;
 pub mod world_reset;
 mod xpbd;
 
