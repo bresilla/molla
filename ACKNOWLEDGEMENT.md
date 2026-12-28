@@ -790,6 +790,11 @@ Mixed-Combinatorial Optimization_. arXiv:2605.29021, 2026.**
 [Preprint](https://arxiv.org/abs/2605.29021).
 Axial damping ratio of 0.106 of the net threads in `debris_net`.
 
+**Kubota Corporation. _Kubota Super Mini Series, Z482, Z602, D722 and D902_. Brochure.**
+[Copy](https://uploads-ssl.webflow.com/61f74fe65e7cb96f632103aa/62393c6328b4e0845634689c_Super%20Mini%20Series_Z482_Z602_D722_D902.pdf).
+Starter of 12 V and 0.7 kW for a two-cylinder engine of 0.479 litres, used for the petrol engine of
+0.475 litres in `great_chain`. The engine of the brochure is a diesel, which is harder to turn.
+
 **Frank Scholten et al. _The descent and bouncing path of the Hayabusa2 lander MASCOT at
 asteroid (162173) Ryugu_. Astronomy & Astrophysics 632, L3, 2019.**
 [Abstract](https://ui.adsabs.harvard.edu/abs/2019A&A...632L...3S/abstract).
