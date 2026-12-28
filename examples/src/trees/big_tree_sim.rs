@@ -374,6 +374,12 @@ impl TreeSim {
 
     /// Deepest that a cell of `a` presses into one of `b` beyond their distance at rest (m).
     pub fn overlap(&self, a: &[usize], b: &[usize]) -> f64 {
+        let found = self.overlaps(a, b).into_iter();
+        found.map(|(depth, _)| depth).fold(0.0, f64::max)
+    }
+
+    /// Depth (m) of every overlap that these cells did not have at rest, and the two cells.
+    pub fn overlaps(&self, a: &[usize], b: &[usize]) -> Vec<(f64, [usize; 2])> {
         let cells = self.tree.model.fibers();
         let round = |i: usize| {
             let v = cells[i].shape.vertices();
@@ -396,21 +402,23 @@ impl TreeSim {
         for &j in b {
             grid.entry(slot(at(j))).or_default().push(j);
         }
-        let mut worst = 0.0_f64;
+        let mut found = Vec::new();
         for &i in a {
             let [x, y, z] = slot(at(i));
             for k in 0..27 {
                 let near = [x + k % 3 - 1, y + k / 3 % 3 - 1, z + k / 9 - 1];
                 for &j in grid.get(&near).into_iter().flatten() {
                     let now = depth(i, j, [i, j].map(|c| self.state.motions[c].pose));
-                    if now > worst {
+                    if now > 0.0 {
                         let rest = depth(i, j, [i, j].map(|c| cells[c].rest));
-                        worst = worst.max(now - rest.max(0.0));
+                        if now > rest.max(0.0) {
+                            found.push((now - rest.max(0.0), [i, j]));
+                        }
                     }
                 }
             }
         }
-        worst
+        found
     }
 
     /// Lowest point of the rounded cells (m).

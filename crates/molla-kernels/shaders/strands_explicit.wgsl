@@ -5,7 +5,7 @@ struct Params {
     relax: vec4<f32>,    // branch ratio, decay per step, bond damping time, contacts on
     contact: vec4<f32>,  // stiffness and damping per effective mass, grid spacing, search horizon
     counts: vec4<u32>,   // cells, links, hash mask, neighbours per cell
-    more: vec4<f32>,     // one over the fastest rebound or zero, on after a first search
+    more: vec4<f32>,     // one over the fastest rebound or zero, on after a first search, speed any cell may get
 }
 struct Cell {
     inverse0: vec4<f32>, // w: inverse mass
@@ -317,16 +317,18 @@ fn rim_speed(i: u32) -> f32 {
     return length(states[i].omega.xyz) * (cells[i].inverse2.w + cells[i].inverse1.w);
 }
 
-// Whether two cells may come to touch before the next search.
-fn near(i: u32, other: u32, touching: f32, u: vec3<f32>) -> bool {
+// 0 for two cells that cannot touch before the next search, 1 for two that may, 2 for two so close
+// that they count as a crowd.
+fn near(i: u32, other: u32, touching: f32, u: vec3<f32>) -> u32 {
     let speed = distance(states[i].velocity.xyz, states[other].velocity.xyz) + rim_speed(i) + rim_speed(other);
     let margin = 0.15 * min(cells[i].inverse1.w, cells[other].inverse1.w);
-    // Either cell may be stopped and the other goes on alone.
-    let alone = max(length(states[i].velocity.xyz), length(states[other].velocity.xyz));
-    let reach = touching + 1.5 * speed * params.contact.w + margin
-        + max(alone * params.contact.w - margin, 0.0);
+    // One cell may be stopped while the other goes on, or be hit and then move like the fast.
+    let alone = max(max(length(states[i].velocity.xyz), length(states[other].velocity.xyz)), params.more.z);
+    let reach = touching + 1.5 * speed * params.contact.w + margin;
+    let far = reach + max(alone * params.contact.w - margin, 0.0);
     let gap = between(i, other); let v = half_axis(other); let st = closest(gap, u, v);
-    return length(gap + v * st.y - u * st.x) < reach;
+    let distance = length(gap + v * st.y - u * st.x);
+    return select(select(0u, 1u, distance < far), 2u, distance < reach);
 }
 
 // Note a contact deeper than any before that the last search did not list: micrometres in the high
@@ -347,7 +349,7 @@ fn find_pairs(@builtin(global_invocation_id) id: vec3<u32>) {
     if i >= params.counts.x { return; }
     let most = params.counts.w; let slot = i * (most + 1u);
     let home = box_of(states[i].center.xyz); let u = half_axis(i);
-    var found: array<u32, 48>; var count = 0u; var seen = 0u;
+    var found: array<u32, 48>; var count = 0u; var listed = 0u; var seen = 0u;
     for (var n = 0; n < 27; n++) {
         let place = home + vec3<i32>(n % 3 - 1, (n / 3) % 3 - 1, n / 9 - 1);
         var j = atomicLoad(&grid[bucket(place)]);
@@ -355,20 +357,21 @@ fn find_pairs(@builtin(global_invocation_id) id: vec3<u32>) {
             let other = j; j = atomicLoad(&grid[params.counts.z + 1u + j]);
             if other == i || inverse_mass(i) + inverse_mass(other) == 0.0
                 || any(box_of(states[other].center.xyz) != place) { continue; }
-            if !near(i, other, cells[i].more.x + cells[other].more.x, u) || joined(i, other) { continue; }
+            let close = near(i, other, cells[i].more.x + cells[other].more.x, u);
+            if close == 0u || joined(i, other) { continue; }
             if params.more.y > 0.0 && i < other { note_missed(i, other, cells[i].more.x + cells[other].more.x, u); }
-            seen++;
+            seen += close / 2u; listed++;
             var at = min(count, most - 1u);
             if count == most && found[at] < other { continue; }
             while at > 0u && found[at - 1u] > other { found[at] = found[at - 1u]; at--; }
             found[at] = other; count = min(count + 1u, most);
         }
     }
-    atomicMax(&status[1], seen);
+    atomicMax(&status[1], listed);
     for (var k = edges[i]; k < edges[i + 1u]; k++) {
         let edge = edges[params.counts.x + 1u + k]; let link = links[edge / 2u];
         let other = select(link.cells.x, link.cells.y, edge % 2u == 0u);
-        if link_states[edge / 2u].slip.w >= 1.0 && near(i, other, link.anchor1.w, u) { seen++; }
+        if link_states[edge / 2u].slip.w >= 1.0 && near(i, other, link.anchor1.w, u) == 2u { seen++; }
     }
     pairs[slot] = count + (seen << 8u);
     for (var k = 0u; k < count; k++) { pairs[slot + 1u + k] = found[k]; }

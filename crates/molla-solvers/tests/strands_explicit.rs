@@ -879,6 +879,63 @@ fn a_stray_pair_among_many_slow_cells_misses_no_contact() {
 }
 
 #[test]
+fn a_hit_that_runs_through_resting_sticks_is_seen_at_every_one() {
+    let inner = 0.03 * 0.75_f64.sqrt();
+    let point = |position: Vec3| StrandPoint {
+        position,
+        corner: Vec3::Y,
+        radius: 0.03,
+        joint: false,
+        carried: 0.0,
+    };
+    // Every second stick lies across, each 7 mm from the next.
+    let paths = (0..5).map(|k| {
+        let middle = Vec3::X * (f64::from(k) * (2.0 * inner + 0.007));
+        let half = if k % 2 == 0 { Vec3::Y } else { Vec3::Z } * 0.1;
+        // The sticks meet in the middle of the first of their two cells.
+        vec![point(middle - half * 0.5), point(middle + half * 1.5)]
+    });
+    let weave = WeaveDesc {
+        paths: paths.collect(),
+        cell_length: 0.3,
+        grain: beech(),
+        pin_below: None,
+        seed: 3,
+    }
+    .build()
+    .unwrap();
+    let mut model = weave.model.clone();
+    for &i in &weave.strands[0] {
+        let mut motion = model.fiber(i).unwrap().motion;
+        motion.linear_velocity = Vec3::X * 40.0;
+        model.set_motion(i, motion).unwrap();
+    }
+    let run = |batch: usize| {
+        let mut solver = ExplicitStrands::new(&model, free(ExplicitConfig::default())).unwrap();
+        for _ in 0..600 / batch {
+            solver.advance(batch).unwrap();
+        }
+        let speeds: Vec<f64> = weave
+            .strands
+            .iter()
+            .map(|s| solver.motions()[s[0] as usize].linear_velocity.x)
+            .collect();
+        let [depth, _] = solver.missed();
+        eprintln!(
+            "{batch} steps a call: {speeds:.2?} m/s, missed {:.3} mm",
+            1e3 * depth
+        );
+        assert_eq!(depth, 0.0);
+        speeds
+    };
+    let (each, many) = (run(1), run(600));
+    assert!(each[4] > 1.0, "the hit does not get through: {each:?}");
+    for (a, b) in each.iter().zip(&many) {
+        assert!((a - b).abs() < 1e-6, "{each:?} {many:?}");
+    }
+}
+
+#[test]
 fn resting_sticks_gain_nothing_from_a_rebound() {
     let (weave, _) = crossed(0.0);
     let config = ExplicitConfig {

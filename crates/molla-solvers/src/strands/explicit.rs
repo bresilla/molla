@@ -162,6 +162,8 @@ const CROWD: Real = 2.0;
 pub(super) const NEIGHBORS: usize = 48;
 /// How far beyond their reach the search sees two cells that move alike, in cell radii.
 const MARGIN: Real = 0.15;
+/// Way of the fast cells from one search to the next, in radii of a usual cell.
+const WAY: Real = 0.5;
 /// Share of the cells that may be faster than the speed that sets the time between searches. The
 /// search looks farther for them instead.
 const STRAYS: Real = 1e-3;
@@ -211,6 +213,8 @@ pub(super) struct Lattice {
     pub starts: Vec<u32>,
     /// Longest distance between touching cell centres.
     pub span: Real,
+    /// Middle radius of the cells.
+    pub usual: Real,
     pub step: Real,
 }
 
@@ -334,12 +338,16 @@ impl Lattice {
             starts.push(edges.len() as u32);
         }
         let span = 2.0 * cells.iter().map(|c| c.half + c.radius).fold(0.0, Real::max);
+        let mut radii: Vec<Real> = cells.iter().map(|c| c.radius).collect();
+        let middle = radii.len() / 2;
+        let usual = *radii.select_nth_unstable_by(middle, Real::total_cmp).1;
         let mut lattice = Self {
             cells,
             links,
             edges,
             starts,
             span,
+            usual,
             step: 0.0,
         };
         lattice.clear_rest_overlap(model);
@@ -350,18 +358,14 @@ impl Lattice {
         Ok(lattice)
     }
 
-    /// Steps until cells of these speeds may have gone farther than the search sees. Of cells that
-    /// fall side by side one may stop at once, and the others then run into it.
-    pub fn unseen_steps(&self, speeds: impl Iterator<Item = Real>) -> usize {
+    /// Steps from one search to the next and the speed (m/s) that any cell may be given meanwhile,
+    /// for cells that now move at these speeds.
+    pub fn pace(&self, speeds: impl Iterator<Item = Real>) -> (usize, Real) {
         let mut speeds: Vec<Real> = speeds.collect();
         let strays = (STRAYS * speeds.len() as Real) as usize;
         let (_, &mut fast, _) = speeds.select_nth_unstable_by(strays, |a, b| b.total_cmp(a));
-        let radius = self
-            .cells
-            .iter()
-            .map(|c| c.radius)
-            .fold(Real::INFINITY, Real::min);
-        ((MARGIN * radius / (fast * self.step)) as usize).max(1)
+        let steps = (WAY * self.usual / (fast * self.step)) as usize;
+        (steps.max(1), fast)
     }
 
     pub fn joined(&self, a: usize, b: usize) -> bool {
@@ -557,6 +561,8 @@ pub struct ExplicitStrands {
     /// Cells that each cell was looked at with after the last search.
     listed: Vec<Vec<usize>>,
     missed: [Real; 2],
+    /// Speed that any cell may be given before the next search.
+    fast: Real,
 }
 
 impl ExplicitStrands {
@@ -574,6 +580,7 @@ impl ExplicitStrands {
             fastest: 0.0,
             listed: Vec::new(),
             missed: [0.0; 2],
+            fast: 0.0,
         })
     }
 
@@ -648,7 +655,8 @@ impl ExplicitStrands {
             let mut pairs = vec![Vec::new(); self.states.len()];
             if self.config.contacts {
                 let speeds = self.states.iter().map(|s| s.velocity.length());
-                some = left.min(self.lattice.unseen_steps(speeds));
+                let (steps, fast) = self.lattice.pace(speeds);
+                (some, self.fast) = (left.min(steps), fast);
                 let found = self.neighbors(some as Real * self.lattice.step);
                 (pairs, self.crowd) = found.into_iter().unzip();
                 self.note_missed(&pairs);
@@ -670,18 +678,20 @@ impl ExplicitStrands {
         Ok(())
     }
 
-    /// Whether two cells may come to touch within `horizon`.
-    fn near(&self, i: usize, j: usize, touching: Real, horizon: Real) -> bool {
+    /// Whether two cells are to be looked at until the next search, and whether they press on each
+    /// other so soon that they count as a crowd.
+    fn near(&self, i: usize, j: usize, touching: Real, horizon: Real) -> [bool; 2] {
         let (a, b) = (&self.lattice.cells[i], &self.lattice.cells[j]);
         let rim = |k: usize, c: &Cell| self.states[k].omega.length() * (c.half + c.radius);
         let slide = self.states[i].velocity.distance(self.states[j].velocity);
         let speed = slide + rim(i, a) + rim(j, b);
         let margin = MARGIN * a.radius.min(b.radius);
-        // Either cell may be stopped and the other goes on alone.
-        let alone = [i, j].map(|k| self.states[k].velocity.length());
-        let alone = (alone[0].max(alone[1]) * horizon - margin).max(0.0);
-        let reach = touching + 1.5 * speed * horizon + margin + alone;
-        self.lattice.axis_gap(&self.states, i, j).length() < reach
+        // One cell may be stopped while the other goes on, or be hit and then move like the fast.
+        let [a, b] = [i, j].map(|k| self.states[k].velocity.length());
+        let alone = (a.max(b).max(self.fast) * horizon - margin).max(0.0);
+        let reach = touching + 1.5 * speed * horizon + margin;
+        let gap = self.lattice.axis_gap(&self.states, i, j).length();
+        [gap < reach + alone, gap < reach]
     }
 
     /// Cells without a bond near each cell, and how many cells may press on it in all.
@@ -704,16 +714,17 @@ impl ExplicitStrands {
             .into_par_iter()
             .map(|i| {
                 let mut found = Vec::new();
+                let mut crowd = 0;
                 let cell = &self.lattice.cells[i];
                 grid.visit(self.states[i].center, |j| {
                     let other = &self.lattice.cells[j];
                     if i == j || cell.inverse_mass + other.inverse_mass == 0.0 {
                         return;
                     }
-                    if self.near(i, j, cell.reach + other.reach, horizon)
-                        && !self.lattice.joined(i, j)
-                    {
+                    let [listed, close] = self.near(i, j, cell.reach + other.reach, horizon);
+                    if listed && !self.lattice.joined(i, j) {
                         found.push(j);
+                        crowd += usize::from(close);
                     }
                 });
                 found.sort_unstable();
@@ -722,9 +733,9 @@ impl ExplicitStrands {
                     let k = edge as usize / 2;
                     let link = &self.lattice.links[k];
                     let other = link.cells[1 - edge as usize % 2];
-                    self.links[k].damage >= 1.0 && self.near(i, other, link.touch, horizon)
+                    self.links[k].damage >= 1.0 && self.near(i, other, link.touch, horizon)[1]
                 });
-                let crowd = found.len() + torn.count();
+                crowd += torn.count();
                 found.truncate(NEIGHBORS);
                 (found, crowd)
             })

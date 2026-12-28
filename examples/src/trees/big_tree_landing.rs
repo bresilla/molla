@@ -1,5 +1,5 @@
 //! Where the energy of a falling tree goes when it lands, measured from saved states.
-use super::big_tree_model::BEECH;
+use super::big_tree_model::{BEECH, rebound};
 use super::big_tree_saves::Saved;
 use super::big_tree_sim::{G, TreeSim};
 use super::trunk_snap::{SHAPE, config};
@@ -44,8 +44,8 @@ fn loose_leaves(sim: &TreeSim) -> String {
 fn explore_landing() {
     let folder = std::env::var("TREE_STATES").unwrap();
     let mut config = config();
-    if std::env::var_os("TREE_ELASTIC").is_some() {
-        config.rebound = None;
+    if std::env::var_os("TREE_REBOUND").is_some() {
+        config.rebound = Some(rebound());
     }
     eprintln!("rebound {:?} m/s", config.rebound);
     let mut sim = TreeSim::new(SHAPE.grow(BEECH).unwrap(), config).unwrap();
@@ -225,5 +225,136 @@ fn explore_landing() {
             "jumps with {kind}: {count}, up to {fastest:.1} m/s, {:.2} kJ gained",
             gain / 1e3
         );
+    }
+}
+
+/// Motion with spin, height and strain energy of the whole tree (kJ).
+fn energies(sim: &TreeSim, bonds: &[Bond]) -> [f64; 3] {
+    let cells = sim.tree.model.fibers();
+    let (mut moving, mut lifted) = (0.0, 0.0);
+    for (cell, m) in cells.iter().zip(&sim.state.motions) {
+        if cell.pin.is_none() {
+            let along = m.pose.rotation.conjugate() * m.angular_velocity;
+            moving += 0.5 * cell.mass.mass * m.linear_velocity.length_squared()
+                + 0.5 * along.dot(cell.mass.inertia * along);
+            lifted += cell.mass.mass * G * m.pose.position.y;
+        }
+    }
+    let held = bonds.iter().zip(&sim.state.damage).map(|(b, &d)| {
+        let poses = b.fibers.map(|i| sim.state.motions[i as usize].pose);
+        strain(b, poses, d)
+    });
+    [moving, lifted, held.sum::<f64>()].map(|e| e / 1e3)
+}
+
+/// The landing stepped as in the film: energy, top speed, missed contacts and the deepest overlaps.
+#[test]
+#[ignore = "requires a GPU and a saved state; a few minutes"]
+fn explore_contacts() {
+    let state = std::env::var("TREE_STATE").unwrap();
+    let mut config = config();
+    if std::env::var_os("TREE_REBOUND").is_some() {
+        config.rebound = Some(rebound());
+    }
+    let end: f64 = std::env::var("TREE_END").map_or(4.3, |s| s.parse().unwrap());
+    let mut sim = TreeSim::new(SHAPE.grow(BEECH).unwrap(), config).unwrap();
+    sim.restore(&mut Saved::load(Path::new(&state)).unwrap())
+        .unwrap();
+    let cells = sim.tree.model.fibers().to_vec();
+    let bonds = sim.tree.model.bonds().to_vec();
+    let all: Vec<usize> = (0..cells.len()).collect();
+    let begun = sim.time;
+    let start = std::time::Instant::now();
+    let limit: f64 = std::env::var("TREE_LIMIT").map_or(600.0, |s| s.parse().unwrap());
+    let keep = std::env::var_os("TREE_KEEP").map(std::path::PathBuf::from);
+    let (mut frame, mut pause) = (0, 12);
+    let (mut before, mut gained) = (f64::INFINITY, 0.0);
+    loop {
+        // Look closer where the crown meets the ground.
+        let close = (3.86..3.96).contains(&sim.time);
+        if frame == 5 {
+            let spent = start.elapsed().as_secs_f64();
+            let whole = spent / (sim.time - begun) * (end - begun);
+            if whole > limit {
+                pause = 30;
+            }
+            eprintln!(
+                "{spent:.0} s for the first 20 ms, about {whole:.0} s for all, a look every {pause} steps"
+            );
+        }
+        if frame % if close { 4 } else { pause } == 0 {
+            let looked = std::time::Instant::now();
+            let [moving, lifted, _] = energies(&sim, &bonds);
+            let mut deep = sim.overlaps(&all, &all);
+            let mut touching = vec![0; cells.len()];
+            deep.iter().for_each(|(_, [i, _])| touching[*i] += 1);
+            eprintln!(
+                "  most cells touching one: {}",
+                touching.iter().max().unwrap()
+            );
+            deep.retain(|(depth, [i, j])| i < j && *depth > 1e-3);
+            deep.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let over = |x: f64| deep.iter().filter(|d| d.0 > x).count();
+            eprintln!(
+                "at {:.3} s ({:.0} s): motion {:.1} height {:.1} kJ, fastest {:.1} m/s so far, missed {:.2} mm at {:.1} m/s, fullest {}, {:.0} s of work a second; overlaps over 1 mm {}, 2 mm {}, 4.5 mm {}, 9 mm {}",
+                sim.time,
+                start.elapsed().as_secs_f64(),
+                moving,
+                lifted,
+                sim.state.fastest,
+                1e3 * sim.state.missed[0],
+                sim.state.missed[1],
+                sim.state.fullest,
+                start.elapsed().as_secs_f64() / (sim.time - begun).max(1e-9),
+                over(1e-3),
+                over(2e-3),
+                over(4.5e-3),
+                over(9e-3)
+            );
+            for (depth, pair) in deep.iter().take(5) {
+                let joint = bonds
+                    .iter()
+                    .position(|b| pair.iter().all(|&i| b.fibers.contains(&(i as u64))));
+                let [a, b] = pair.map(|i| {
+                    let m = &sim.state.motions[i];
+                    format!(
+                        "{:.1} g at {:.2} going {:.1}",
+                        1e3 * cells[i].mass.mass,
+                        m.pose.position,
+                        m.linear_velocity
+                    )
+                });
+                eprintln!(
+                    "  {:.1} mm {pair:?}: {a} | {b} | bond {:?} | apart at rest {:.3} m",
+                    1e3 * depth,
+                    joint.map(|k| (k < sim.tree.end_bonds, sim.state.damage[k])),
+                    cells[pair[0]]
+                        .rest
+                        .position
+                        .distance(cells[pair[1]].rest.position)
+                );
+            }
+            if let Some(folder) = &keep {
+                let state = sim.save().unwrap();
+                state
+                    .store(&folder.join(format!("{:.3}.tree", sim.time)))
+                    .unwrap();
+            }
+            eprintln!("  looked for {:.1} s", looked.elapsed().as_secs_f64());
+        }
+        if sim.time > end {
+            break;
+        }
+        sim.step(4e-3, &|_, _| Vec3::ZERO, &|_, _| Vec3::ZERO)
+            .unwrap();
+        let [moving, lifted, held] = energies(&sim, &bonds);
+        let sum = moving + lifted;
+        gained += (sum - before).max(0.0);
+        before = sum;
+        eprintln!(
+            "energy {:.3} s: motion {moving:.2} height {lifted:.2} sum {sum:.2} strain {held:.2} kJ, all rises of the sum {gained:.3} kJ, fastest {:.1} m/s",
+            sim.time, sim.state.fastest
+        );
+        frame += 1;
     }
 }

@@ -25,6 +25,7 @@ pub const BEECH: Grain = Grain {
 const CRUSHING: f64 = 3.7e6;
 
 /// Speed (m/s) at which crushed wood springs back.
+#[allow(dead_code)]
 pub fn rebound() -> f64 {
     CRUSHING / (BEECH.young_across * BEECH.density).sqrt()
 }

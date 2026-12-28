@@ -1,4 +1,4 @@
-use super::big_tree_model::{BEECH, FellingCut, TreeShape, rebound};
+use super::big_tree_model::{BEECH, FellingCut, TreeShape};
 use super::big_tree_saves::{Next, Saved, Saves};
 use super::big_tree_sim::{G, TreeSim};
 use crate::harness::follow::Film;
@@ -124,7 +124,6 @@ struct Felling {
 
 fn build() -> Result<Box<dyn Scene>> {
     let config = ExplicitConfig {
-        rebound: Some(rebound()),
         gravity: Vec3::new(0.0, -G, 0.0),
         relaxation: Relaxation {
             ratio: 0.12,
