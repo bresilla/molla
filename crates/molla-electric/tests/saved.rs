@@ -28,23 +28,24 @@ fn a_restored_drive_goes_on_bit_for_bit() {
     let mut torques = Vec::new();
     for i in 0..STEPS {
         if i % 300 == 17 {
-            saved.push((i, state.save()));
+            saved.push((i, state.clone()));
         }
         let (pedal, speed) = way(i);
         let torque = drive.advance(&mut state, pedal, speed, DT).torque;
         torques.push(torque.to_bits());
     }
     assert_eq!(saved.len(), 5);
-    let end = state.save();
-    for (from, bytes) in saved {
-        let mut state = drive.restore(&bytes).unwrap();
-        assert_eq!(state.save(), bytes);
+    let end = state;
+    for (from, kept) in saved {
+        // The states themselves: a value that neither side of the saving knows is missed otherwise.
+        let mut state = drive.restore(&kept.save()).unwrap();
+        assert_eq!(state, kept, "saved at {from}");
         for (i, torque) in torques.iter().enumerate().skip(from) {
             let (pedal, speed) = way(i);
             let found = drive.advance(&mut state, pedal, speed, DT).torque;
             assert_eq!(found.to_bits(), *torque, "saved at {from}, step {i}");
         }
-        assert_eq!(state.save(), end, "saved at {from}");
+        assert_eq!(state, end, "saved at {from}");
     }
 }
 
@@ -63,13 +64,13 @@ fn a_restored_line_and_machine_go_on_bit_for_bit() {
         };
     let (mut state, mut own) = (line.resting(0.6, 298.15), machine.resting(298.15));
     run(&mut state, &mut own, 0..600);
-    let bytes = (state.save(), own.save());
+    let kept = (state.clone(), own);
     run(&mut state, &mut own, 600..STEPS);
-    let mut again = line.restore(&bytes.0).unwrap();
-    let mut its = machine.restore(&bytes.1).unwrap();
-    assert_eq!((again.save(), its.save()), bytes);
+    let mut again = line.restore(&kept.0.save()).unwrap();
+    let mut its = machine.restore(&kept.1.save()).unwrap();
+    assert_eq!((again.clone(), its), kept);
     run(&mut again, &mut its, 600..STEPS);
-    assert_eq!((again.save(), its.save()), (state.save(), own.save()));
+    assert_eq!((again, its), (state, own));
 }
 
 #[test]
