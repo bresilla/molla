@@ -478,11 +478,7 @@ impl DiffNode {
         [ta + lock, tb - lock]
     }
 
-    /// Adds the torque of each wheel for `torque` on the carrier to `out`, over a step `dt`.
-    ///
-    /// For wheels without a driveline of their own. [`WheelShaft::load`] has to hold the torque of
-    /// the ground in this step; from the step before, a locked pair stays together up to its change.
-    pub fn distribute(&self, torque: Real, wheels: &[WheelShaft], dt: Real, out: &mut [Real]) {
+    fn distribute(&self, torque: Real, wheels: &[WheelShaft], dt: Real, out: &mut [Real]) {
         let [ta, tb] = self.split(torque, wheels, dt);
         self.a.distribute(ta, wheels, dt, out);
         self.b.distribute(tb, wheels, dt, out);
