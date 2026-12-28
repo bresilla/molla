@@ -295,6 +295,65 @@ fn clip_against(incident: Feature, reference: Feature, reference_normal: vec3<f3
     }
 }
 
+// Radius of the round side of a framed cylinder core, 0 for other cores.
+fn side_radius(c: Core) -> f32 {
+    return select(0.0, c.data.y, c.kind == KIND_CYLINDER);
+}
+
+// Ends of the overlap of two segments lying on round sides, or one on a round side and one
+// straight. `bend` is the sum of the side radii; the sides curve apart from each other by
+// the square of the sideways distance between the segments. Returns the place on the side of
+// A where the sides come nearest along `n`, and the sum of the depths, -1 without an overlap.
+fn round_side_ends(fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32, bend: f32, max_dist: f32) -> vec4<f32> {
+    let a0 = fa.p[0];
+    let b0 = fb.p[0];
+    let da = fa.p[1] - a0;
+    let db = fb.p[1] - b0;
+    let length_b = dot(db, db);
+    if (!(dot(da, da) > 0.0 && length_b > 0.0)) { return vec4<f32>(a0, -1.0); }
+    let first = dot(a0 - b0, db) / length_b;
+    let slope = dot(da, db) / length_b;
+    var lo = 0.0;
+    var hi = 1.0;
+    if (abs(slope) > 1e-20) {
+        let t0 = -first / slope;
+        let t1 = (1.0 - first) / slope;
+        lo = max(min(t0, t1), lo);
+        hi = min(max(t0, t1), hi);
+    }
+    if (!(hi - lo > 1e-6)) { return vec4<f32>(a0, -1.0); }
+    let reach = ra + rb + bend;
+    var held = 0.0;
+    for (var k = 0u; k < 2u; k += 1u) {
+        let t = select(lo, hi, k == 1u);
+        let qa = a0 + da * t;
+        let offset = b0 + db * clamp(first + slope * t, 0.0, 1.0) - qa;
+        let along = dot(offset, n);
+        let aside = offset - n * along;
+        let square = dot(aside, aside);
+        if (square > reach * reach) { continue; }
+        let sag = square / (reach + sqrt(reach * reach - square));
+        let separation = along - ra - rb + sag;
+        if (separation <= max_dist) {
+            push_contact(qa + n * ra, n, separation);
+            held += max(-separation, 0.0);
+        }
+    }
+    let start = b0 + db * first - a0;
+    let change = db * slope - da;
+    let aside = start - n * dot(start, n);
+    let turn = change - n * dot(change, n);
+    var t = 0.5 * (lo + hi);
+    if (dot(turn, turn) > 1e-20) {
+        t = clamp(-(reach * dot(change, n) + dot(aside, turn)) / dot(turn, turn), lo, hi);
+    } else if (dot(change, n) != 0.0) {
+        t = select(lo, hi, dot(change, n) < 0.0);
+    }
+    return vec4<f32>(a0 + da * t + n * ra, held);
+}
+
+// Ends of the overlap of two near-parallel segments, where they pass within reach of each
+// other.
 fn parallel_segments(fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32, max_dist: f32) {
     let a0 = fa.p[0];
     let b0 = fb.p[0];
@@ -329,11 +388,24 @@ fn parallel_segments(fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32, m
 // and the clipping is not exact: the features are segments or, with
 // `curved`, approximations of curved surfaces, or the reference face
 // separates the cores `ca` and `cb` by less than the witness normal does,
-// beyond FACE_TIE of the smaller shape. Coordinates are framed.
+// beyond FACE_TIE of the smaller shape. Beside the ends of a round side the
+// witness takes only the depth by which it exceeds theirs together.
+// Coordinates are framed.
 fn feature_contacts(fa: Feature, fb: Feature, ca: Core, cb: Core, n: vec3<f32>, ra: f32, rb: f32, max_dist: f32,
     witness_a: vec3<f32>, witness_sep: f32, curved: bool, deep_a: vec3<f32>, deep_b: vec3<f32>) {
     var exact = false;
-    if (fa.count == 2u && fb.count == 2u) {
+    let bend = side_radius(ca) + side_radius(cb);
+    if (fa.count == 2u && fb.count == 2u && bend > 0.0) {
+        let lowest = round_side_ends(fa, fb, n, ra, rb, bend, max_dist);
+        if (lowest.w >= 0.0) {
+            let left = witness_sep + lowest.w;
+            if (raw_count == 0u || (lowest.w > 0.0 && left < 0.0)
+                || (lowest.w == 0.0 && witness_sep < deepest_raw() - MANIFOLD_EPS)) {
+                push_contact(lowest.xyz, n, left);
+            }
+            return;
+        }
+    } else if (fa.count == 2u && fb.count == 2u) {
         parallel_segments(fa, fb, n, ra, rb, max_dist);
     } else if ((fa.count >= 3u && fb.count >= 2u) || (fb.count >= 3u && fa.count >= 2u)) {
         let normal_a = polygon_normal(fa, n);

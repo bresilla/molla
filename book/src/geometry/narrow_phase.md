@@ -147,11 +147,30 @@ same convex-pair contract.
 
 `pair_contact` pushes 0..N `ContactManifold` entries onto `out`,
 where `N ≤ MAX_MANIFOLD_POINTS = 4`. Box–box and box–plane can
-produce 4; cylinder–plane / capsule–plane up to 2; everything else
-0 or 1. The material fields (`friction`, `rolling_friction`,
+produce 4; cylinder–plane / capsule–plane up to 2; two round sides up
+to 3; everything else 0 or 1. The material fields (`friction`, `rolling_friction`,
 `torsional_friction`, `restitution`) are stamped on every emitted
 manifold by the post-loop at `narrow_phase.rs:368-374` — the
 geometry routines themselves don't touch them.
+
+### Contact along a round side
+
+A cylinder lying on a cylinder, or a capsule on a cylinder, touches along a
+line. `round_side_ends` (`manifold.rs`) reports both ends of the stretch where
+the two sides overlap. The sides curve apart from each other, so an end that
+lies sideways by `s` is higher by about `s² / 2R`, with `R` the sum of the
+radii.
+
+When the axes turn apart, both ends rise and fade out. A third point at the
+lowest place of the line then takes over, with only the depth by which it
+exceeds the two ends together. The sum of the depths passes from twice the
+overlap for parallel axes to once the overlap for crossed ones, without a
+jump. Beside the ends, the depth of the middle point is therefore its share
+and not the full overlap.
+`contacts_on_a_roller_fade_without_a_jump_as_the_axes_turn_apart` turns a
+wheel and a capsule in small steps and checks the sum of the depths and their
+moment. `a_wheel_on_a_roller_keeps_both_ends_through_tiny_turns_on_device`
+checks the ends on the GPU.
 
 ### Depth of a clipped manifold
 

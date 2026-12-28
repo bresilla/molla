@@ -1331,6 +1331,61 @@ fn injected_crossing_box_ridges_match_cpu() {
     injected.assert_device_matches(builder, 4e-5);
 }
 
+/// A wheel lying on a roller 0.1 mm deep, turned out of parallel by up to where one of its
+/// ends lifts off, with the contact injected at one point between the ends: in both orders
+/// the device reports both ends of the wheel, each as deep as the two circles there overlap.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn a_wheel_on_a_roller_keeps_both_ends_through_tiny_turns_on_device() {
+    use molla_geometry::{ContactPoint, EPA_STATUS_OK, ShapePair};
+    use molla_math::Quat;
+    let (wheel, half_width, roller, depth) = (0.35, 0.1, 0.6, 1e-4);
+    let middle = Vec3::new(0.0, wheel + roller - depth, 0.8);
+    let mut builder = ModelBuilder::new();
+    let mut add = |half_height, radius, at, turn: Quat| {
+        let lying = turn * Quat::from_rotation_x(0.5 * std::f64::consts::PI);
+        let body = builder.add_body(BodyParams::new().with_pose(Transform::new(at, lying)));
+        (builder.add_shape_cylinder(body, half_height, radius, Transform::IDENTITY)).unwrap()
+    };
+    let below = add(2.0, roller, Vec3::ZERO, Quat::IDENTITY);
+    let (mut pairs, mut contacts, mut ends) = (Vec::new(), Vec::new(), Vec::new());
+    for angle in [0.0, 1e-7, 1e-6, 1e-5, 1e-4, 5e-4, 9e-4] {
+        for axis in [Vec3::X, Vec3::Y, Vec3::new(0.6, 0.8, 0.0)] {
+            let turn = Quat::from_axis_angle(axis, angle);
+            let above = add(half_width, wheel, middle, turn);
+            let point = on_device(Vec3::new(0.0, roller, 0.7619));
+            let contact = ContactPoint {
+                point_a: point,
+                point_b: on_device(point - Vec3::Y * depth),
+                normal: Vec3::Y,
+                separation: -depth,
+            };
+            pairs.extend(
+                [(below, above), (above, below)].map(|(a, b)| ShapePair { a: a.0, b: b.0 }),
+            );
+            contacts.extend([contact, contact.flipped()].map(|c| (c, EPA_STATUS_OK)));
+            let expected = [1.0, -1.0].map(|side| {
+                let centre = middle + turn * Vec3::Z * half_width * side;
+                (centre.z, wheel + roller - centre.x.hypot(centre.y))
+            });
+            ends.extend([(angle, axis, expected); 2]);
+        }
+    }
+    let mut model = builder.build().unwrap();
+    let device = device_manifolds(&mut model, &pairs, Some(&contacts));
+    assert_eq!(device.len(), ends.len());
+    let mut wrong = Vec::new();
+    for (points, (angle, axis, expected)) in device.iter().zip(ends) {
+        let held = expected.iter().all(|&(z, depth)| {
+            (points.iter()).any(|p| (p.0.z - z).abs() < 1e-3 && (p.2 - depth).abs() < 4e-6)
+        });
+        if !held || points.len() > 3 {
+            wrong.push(format!("{angle:e} {axis}: {points:?} not at {expected:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
+}
+
 /// Two 2 m box ridges crossing at 0.1 rad, 1 mm deep, their overlap
 /// starting in the middle of both, and two at 7e-3 rad, 8 mm deep, with
 /// EPA's contact replaced by the box face along which they overlap least.
