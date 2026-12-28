@@ -449,7 +449,7 @@ impl CordNet {
             world.apply_body_impulse(obstacle.body, moving.impulse)?;
         }
         for (tie, held) in self.ties.iter_mut().zip(&held) {
-            tie.load = tie.load / substeps as Real;
+            tie.load /= substeps as Real;
             let [end, _] = tie.anchor.place(held.as_ref(), dt);
             let stretch = (self.points[tie.node].distance(end) - tie.rest).max(0.0);
             tie.stored = 0.5 * tie.stiffness * stretch * stretch;
