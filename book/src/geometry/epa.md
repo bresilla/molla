@@ -103,6 +103,12 @@ mix the per-shape support points by the same weights to get
 is the face's outward normal; the depth is the plane distance from
 the origin.
 
+Several triangles can share the plane of the nearest face, as the two on the
+top of a box do. The weights are taken from the triangle that holds the
+projected origin. With the other one the point was pushed to their common
+edge: a roller on a floor 120 m wide was touched up to 48 m beside it
+(`witnesses_of_the_depth_search_face_each_other`).
+
 This is the same pattern as GJK's disjoint-case closest-point
 recovery — preserving the per-shape support data in
 `SupportPoint::a` / `SupportPoint::b` is what makes it possible.
