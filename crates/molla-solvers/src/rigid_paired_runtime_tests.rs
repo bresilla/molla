@@ -13,6 +13,19 @@ fn paired_runtime_rejects_unsupported_scene_before_gpu_work() {
     assert!(validate_paired(&scene, true).is_err());
     scene.set_body_kind(body, BodyKind::Kinematic).unwrap();
     assert!(validate_paired(&scene, false).is_err());
+    let mut held = RigidScene::new().unwrap();
+    let child = held.insert_body(BodyDesc::default()).unwrap();
+    held.insert_joint(JointDesc {
+        parent: None,
+        child,
+        kind: JointType::Fixed,
+        axis: Vec3::X,
+        frame_parent: Transform::IDENTITY,
+        frame_child: Transform::IDENTITY,
+    })
+    .unwrap();
+    let error = validate_paired(&held, false).unwrap_err().to_string();
+    assert!(error.contains("held by fixed joints"), "{error}");
 }
 
 #[test]

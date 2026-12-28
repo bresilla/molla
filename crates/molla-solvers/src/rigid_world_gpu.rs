@@ -259,6 +259,11 @@ fn validate(scene: &RigidScene) -> Result<()> {
 
 fn validate_paired(scene: &RigidScene, capture: bool) -> Result<()> {
     let model = scene.model();
+    if model.body_count != 0 && model.joint_dof_total == 0 {
+        return Err(unsupported(
+            "paired rates for bodies that are all held by fixed joints",
+        ));
+    }
     if capture
         || scene.colliders().next().is_some()
         || scene.loop_joints().next().is_some()
