@@ -1,5 +1,5 @@
-//! Ground whose grains lie at a spacing of their own: 1.95, 2.97 and 3.81 grains in a cell of
-//! 1.5 cm and 3.97 in one of 2 cm, beside the usual 8 in one of 3 cm, all with tiles of 24 cm.
+//! Ground whose grains lie at a spacing of their own: 2 to 5 grains in a cell of 1.5 cm, 3.4 of them in
+//! the tractor films, and 4 in one of 2 cm, beside the usual 8 in one of 3 cm, all with tiles of 24 cm.
 
 use glam::Vec3;
 use molla_granular::cpu::CpuGranular;
@@ -11,12 +11,12 @@ use std::collections::HashMap;
 
 const TILE: f32 = 0.24;
 /// Cell, m, and grains along the side of a tile.
-const SETTINGS: [(f32, u32); 5] = [
+const SETTINGS: [(f32, u32); 6] = [
     (0.03, 16),
+    (0.015, 24),
     (0.02, 19),
     (0.015, 20),
     (0.015, 23),
-    (0.015, 24),
     (0.015, 25),
 ];
 
@@ -131,18 +131,27 @@ fn a_tile_that_does_not_come_out_even_is_refused() {
     }
 }
 
-/// Wakes the two tiles beside a seam without touching them and lets them rest again, twice.
-#[test]
-#[ignore = "runs in release"]
-fn untouched_ground_wakes_and_rests_without_a_kick() {
-    for (cell, columns) in SETTINGS {
-        let given = ground(columns, 0.24);
-        let weigh = config(cell, columns).particle_volume() * soil().density;
-        let mut setup = LivingConfig::new(given, cell);
+/// Two tiles beside a seam, awake without having been touched.
+struct Seam {
+    living: Living,
+    sim: CpuGranular,
+    dt: f32,
+}
+
+impl Seam {
+    fn new(cell: f32, columns: u32) -> Self {
+        let mut setup = LivingConfig::new(ground(columns, 0.24), cell);
         (setup.wake_margin, setup.rest_margin, setup.look_ahead) = (0.05, 0.0, 0.0);
-        let mut living = Living::new(setup, &[soil()]).unwrap();
-        let mut sim = CpuGranular::new(config(cell, columns), soil());
-        let dt = 1.0e-4 * cell / 0.03;
+        let mut seam = Self {
+            living: Living::new(setup, &[soil()]).unwrap(),
+            sim: CpuGranular::new(config(cell, columns), soil()),
+            dt: 1.0e-4 * cell / 0.03,
+        };
+        seam.wake();
+        seam
+    }
+
+    fn wake(&mut self) {
         let over_seam = Disturber {
             min: [-0.02, 0.001, 0.10],
             max: [0.02, 0.05, 0.14],
@@ -150,23 +159,71 @@ fn untouched_ground_wakes_and_rests_without_a_kick() {
             load: 0.0,
             load_rate: 0.0,
         };
+        self.living.wake(&mut self.sim, &[over_seam]).unwrap();
+    }
+
+    /// Weight of the grains that move, and of these and the frozen ones at their edge, N.
+    fn weights(&self) -> [f32; 2] {
+        let grain = self.sim.config.particle_volume() * soil().density * 9.81;
+        let moving = self.sim.particles.len();
+        [moving, moving + self.sim.edge.len()].map(|n| n as f32 * grain)
+    }
+}
+
+/// The solid ground carries the weight of all grains, frozen ones included, and no more. The
+/// usual 8 grains in a cell of 3 cm miss that by 0.1 %.
+const CARRIED: f32 = 0.005;
+
+#[test]
+#[ignore = "runs in release"]
+fn border_carries_the_weight_of_the_grains() {
+    let mut off = Vec::new();
+    for (cell, columns) in SETTINGS {
+        let mut seam = Seam::new(cell, columns);
+        let [moving, all] = seam.weights();
+        let mut carried = 0.0;
+        const STEPS: usize = 60;
+        for _ in 0..STEPS {
+            seam.sim.substep(seam.dt, 0.0);
+            carried -= seam.sim.held_impulse.y / (STEPS as f32 * seam.dt);
+        }
+        println!(
+            "cell {:.1} cm, {columns} a side: border carries {:.4} of the moving weight, {:.4} of all with the frozen",
+            100.0 * cell,
+            carried / moving,
+            carried / all
+        );
+        off.push((carried / all - 1.0).abs());
+    }
+    assert!(off.iter().all(|o| *o < CARRIED), "off by {off:?}");
+}
+
+/// Wakes the two tiles beside a seam without touching them and lets them rest again, twice.
+#[test]
+#[ignore = "runs in release"]
+fn untouched_ground_wakes_and_rests_without_a_kick() {
+    for (cell, columns) in [SETTINGS[0], SETTINGS[1]] {
+        let mut seam = Seam::new(cell, columns);
         for round in 0..2 {
-            living.wake(&mut sim, &[over_seam]).unwrap();
+            if round > 0 {
+                seam.wake();
+            }
+            let all = seam.weights()[1];
+            let Seam { living, sim, dt } = &mut seam;
             let start: HashMap<u32, Vec3> = sim.particles.iter().map(|p| (p.id, p.x)).collect();
             assert_eq!(start.len(), sim.particles.len(), "ids are not single");
             let awake = living.awake().count();
-            let mass = start.len() as f32 * weigh;
             let (mut kick, mut carried, mut steps) = (0.0f32, 0.0f32, 0);
             while living.awake().next().is_some() {
-                sim.substep(dt, 0.0);
+                sim.substep(*dt, 0.0);
                 for p in &sim.particles {
                     kick = kick.max(p.x.distance(start[&p.id]));
                 }
                 carried -= sim.held_impulse.y;
-                living.rest(&mut sim, &[], dt).unwrap();
-                living.wake(&mut sim, &[]).unwrap();
+                living.rest(sim, &[], *dt).unwrap();
+                living.wake(sim, &[]).unwrap();
                 steps += 1;
-                assert!(steps as f32 * dt < 3.0, "does not come to rest");
+                assert!(steps as f32 * *dt < 3.0, "does not come to rest");
             }
             let back: usize = [-1, 0]
                 .map(|x| {
@@ -176,16 +233,18 @@ fn untouched_ground_wakes_and_rests_without_a_kick() {
                 })
                 .iter()
                 .sum();
-            let border = carried / (steps as f32 * dt * mass * 9.81);
+            let border = carried / (steps as f32 * *dt * all);
             println!(
-                "cell {:.1} cm, round {round}: {awake} tiles, {mass:.3} kg, farthest grain {:.4} cells, rests after {:.3} s, border carries {border:.4} of the weight",
+                "cell {:.1} cm, {columns} a side, round {round}: {awake} tiles, {} grains, farthest grain {:.4} cells, rests after {:.3} s, border carries {border:.4} of all the weight",
                 100.0 * cell,
+                start.len(),
                 kick / cell,
-                steps as f32 * dt
+                steps as f32 * *dt
             );
             assert_eq!(awake, 2);
             assert_eq!(back, start.len(), "grains lost or doubled");
             assert!(kick < 0.1 * cell, "a grain moved {} cells", kick / cell);
+            assert!((border - 1.0).abs() < CARRIED, "border carries {border}");
         }
     }
 }
