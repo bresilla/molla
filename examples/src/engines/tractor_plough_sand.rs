@@ -38,6 +38,8 @@ fn depth_set() -> f64 {
 
 /// Way of the tractor before the plough goes down, and over which it does, m.
 const DOWN: [f64; 2] = [1.6, 1.0];
+/// Slip at which the drive is given up, %.
+const STUCK: f64 = 30.0;
 const RAISED: f64 = 0.10;
 const MASS: f64 = 900.0;
 /// Centre of the plough and the hitch, from the point on the soil below the rear axle.
@@ -119,6 +121,8 @@ struct TractorPloughSand {
     /// Time, pull of the plough and that of the standard in kN, engine speed in rpm, slip in % and
     /// depth in cm.
     log: Vec<[f64; 6]>,
+    /// Place at which slip and depth of the treads are printed next, m.
+    next: f64,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -167,6 +171,7 @@ fn build() -> Result<Box<dyn Scene>> {
         sound: Track::default(),
         power: [0.0; 6],
         log: Vec::new(),
+        next: 5.0,
     }))
 }
 
@@ -214,7 +219,7 @@ impl TractorPloughSand {
                 lines: vec![line(&self.log, 3, 4.0, palette::LIME)],
             },
         ];
-        panel(&BARS, &self.power, charts, SPEC.seconds)
+        panel(&BARS, &self.power, charts, self.field.time)
     }
 
     fn draw_share(canvas: &mut Canvas, pose: &Transform) {
@@ -345,6 +350,24 @@ impl Scene for TractorPloughSand {
             100.0 * field.slip(),
             100.0 * field.depth(),
         ]);
+        let recent = self.log.iter().rev().take(15);
+        if field.time > 2.0 && recent.clone().all(|p| p[4] > STUCK) {
+            return Err(format!(
+                "the wheels slip by more than {STUCK} % at {:.1} m",
+                field.axle()
+            )
+            .into());
+        }
+        let way = field.axle();
+        if way >= self.next {
+            let slip = recent.map(|p| p[4]).sum::<f64>() / 15.0;
+            let sunk = field.sunk()?.map(|d| 100.0 * d);
+            println!(
+                "== at {way:.0} m: slip {slip:.1} %, rear treads {:.1} and {:.1} cm, {} tiles awake",
+                sunk[2], sunk[3], field.soil.awake[1]
+            );
+            self.next += 5.0;
+        }
         if self.log.len().is_multiple_of(12) {
             let on = field.loads;
             let sunk = field.sunk()?.map(|d| 100.0 * d);

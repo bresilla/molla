@@ -12,10 +12,10 @@ pub const SPEC: Spec = Spec {
     name: "tractor_tiller_sand",
     about: "A diesel tractor drives a rotary tiller over its power take-off.",
     look_for: "the shaft from the tractor, the gearbox and the chain turn the discs with the red blades; they cut the firm soil bite by bite and throw it back. Most of the engine's power goes over the shaft, not over the wheels.",
-    view: View::Fixed(camera([0.0; 3], DISTANCE, YAW, PITCH)),
-    seconds: 5.5,
+    view: View::Fixed(camera([0.0; 3], DISTANCE, YAW[0], PITCH[0])),
+    seconds: 56.0,
     limits: Limits {
-        budget: 6000.0,
+        budget: 30000.0,
         ..Limits::DEFAULT
     },
     gpu: true,
@@ -23,11 +23,12 @@ pub const SPEC: Spec = Spec {
 };
 
 const DISTANCE: f64 = 10.0;
-const YAW: f64 = -0.80;
-const PITCH: f64 = 0.38;
-/// Distance of the camera close to the chain, m, and when it begins to move there and arrives, s.
-const NEAR: f64 = 2.7;
-const MOVE: [f64; 2] = [2.0, 3.6];
+/// Direction of the camera far away and close by: turned from the side to the back, and up.
+const YAW: [f64; 2] = [-0.80, -0.50];
+const PITCH: [f64; 2] = [0.38, 0.68];
+/// Distance of the camera close to the shaft, m, and when it goes there and back again, s.
+const NEAR: f64 = 3.4;
+const MOVE: [[f64; 2]; 2] = [[2.0, 3.6], [49.0, 51.5]];
 
 const DEPTH: f64 = 0.15;
 const RAISED: f64 = 0.12;
@@ -320,7 +321,7 @@ impl TractorTillerSand {
             },
             Chart {
                 heading: "torque in the shaft from the tractor, N m",
-                range: [-200.0, 1400.0],
+                range: [-600.0, 1800.0],
                 marks: &[0.0, 500.0, 1000.0],
                 lines: vec![line(&self.twist, 1, 2.0, palette::VIOLET)],
             },
@@ -331,7 +332,7 @@ impl TractorTillerSand {
                 lines: vec![line(&self.log, 4, 4.0, palette::CORAL)],
             },
         ];
-        panel(&BARS, &self.power, charts, SPEC.seconds)
+        panel(&BARS, &self.power, charts, self.field.time)
     }
 
     fn draw_wheel(canvas: &mut Canvas, hub: Transform, teeth: usize, colour: Color32) {
@@ -510,19 +511,21 @@ impl Scene for TractorTillerSand {
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::VEHICLE);
-        let near = smooth((self.field.time - MOVE[0]) / (MOVE[1] - MOVE[0]));
+        let gone = MOVE.map(|[from, to]| smooth((self.field.time - from) / (to - from)));
+        let near = gone[0] - gone[1];
+        let [yaw, pitch] = [YAW, PITCH].map(|a| a[0] + (a[1] - a[0]) * near);
         let far = Vec3::new(self.field.axle() - 1.0, 0.85, 0.0);
-        let chain = Vec3::new(self.field.axle() - 1.42, self.field.level + 0.30, 0.60);
+        let chain = Vec3::new(self.field.axle() - 1.25, self.field.level + 0.35, 0.25);
         let aim = far.lerp(chain, near);
         canvas.focus = Some(aim);
         canvas.locked = true;
         canvas.side = Some(0.36);
         let distance = DISTANCE * (NEAR / DISTANCE).powf(near);
-        canvas.camera = Some(camera([0.0; 3], distance, YAW, PITCH));
+        canvas.camera = Some(camera([0.0; 3], distance, yaw, pitch));
         let eye = Vec3::new(
-            YAW.sin() * PITCH.cos(),
-            PITCH.sin(),
-            YAW.cos() * PITCH.cos(),
+            yaw.sin() * pitch.cos(),
+            pitch.sin(),
+            yaw.cos() * pitch.cos(),
         );
         canvas.hero(|canvas| {
             let drawn = self.field.draw(canvas, aim + eye * distance, eye);

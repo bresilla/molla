@@ -56,6 +56,16 @@ degrees and 12 kPa in cells of 30 mm:
 | cohesion left under the wheels, 3 to 12 cm deep | 64 to 71 % | 11 to 25 % |
 | pull of the plough | 11.9 kN | 11.5 kN |
 
+Those were boards that only lean back. Boards that hang over the slice turn it: 92 % of the soil they move from 12 to 19
+cm deep lies higher afterwards, and 53 % of the top 3 cm beside the furrow comes from below. They need 15.3 kN, 29 %
+more; 5 to 15 % had been predicted. That is 91 % above the medium soil of ASAE D497.5.
+
+A rotary tiller in the same soil, 1.8 m wide, 14 cm deep, 220 turns a minute at 1.08 m/s: the soil takes 40.6 kW, or
+149 kJ for each cubic metre, and the tiller pushes the tractor on with 3.7 kN, so the wheels slip 2 %. 95 to 130 kJ had
+been predicted. The likely cause is the blades, which has not been tested: they are 4 cm thick here, more than one cell,
+and a real one is about 1 cm. The number stands for this soil and these cells only, until one disc has been compared with
+a measured one.
+
 `YieldSurface::MohrCoulomb` returns onto the Mohr-Coulomb pyramid instead,
 with the face and edge returns of de Souza Neto, Peric and Owen
 (Computational Methods for Plasticity, 2008, ch. 8) at zero dilatancy. A

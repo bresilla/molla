@@ -186,7 +186,7 @@ impl Field {
         let level = SURFACE;
 
         let mut world = RigidWorld::new()?;
-        let axle = Vec3::new(START, level + 0.012, 0.0);
+        let axle = Vec3::new(START, level + 0.001, 0.0);
         let mut spec = spec();
         spec.chassis_mass += setup.ballast;
         let mut tractor = car::build(&mut world, spec, axle)?;
@@ -346,7 +346,9 @@ impl Field {
         self.loads = [Vec3::ZERO; 5];
         let full = -wanted(f64::MAX);
         let bodies: Vec<BodyHandle> = self.coupling.links().iter().map(|l| l.body).collect();
+        let clock = std::time::Instant::now();
         self.soil.ground.wake()?;
+        let woke = clock.elapsed();
         for _ in 0..steps as usize {
             let depth = wanted(self.axle() - START);
             self.set_lift(h, depth)?;
@@ -405,8 +407,20 @@ impl Field {
         {
             p.state.gear = Gear::Forward(1);
         }
+        let stepped = clock.elapsed();
         self.soil.ground.rest()?;
+        let rested = clock.elapsed();
         self.soil.read()?;
+        if self.time < 0.5 {
+            let y = self.loads.map(|l| (1e-3 * l.y).round());
+            eprintln!(
+                "TIME {:.3}: wake {woke:.1?}, steps to {stepped:.1?}, rest to {rested:.1?}, read to {:.1?}; {} tiles, {} grains, loads {y:?}",
+                self.time,
+                clock.elapsed(),
+                self.soil.awake[1],
+                self.soil.grains.len()
+            );
+        }
         let sunk = self.sunk()?;
         if self.time > 0.5 {
             for (sum, x) in self.rut.iter_mut().zip([sunk[2], sunk[3], 1.0]) {
@@ -699,8 +713,11 @@ pub struct Chart<'a> {
     pub lines: Vec<Line>,
 }
 
-/// Bars of the power now in W, above plots over time.
-pub fn panel(bars: &[(&str, Color32)], power: &[f64], charts: Vec<Chart>, seconds: f64) -> Panel {
+/// Length of time that the plots show, s.
+const SHOWN: f64 = 8.0;
+
+/// Bars of the power now in W, above plots of the last seconds before the time `now`.
+pub fn panel(bars: &[(&str, Color32)], power: &[f64], charts: Vec<Chart>, now: f64) -> Panel {
     const HIGH: usize = 1370;
     let mut sheet = Sheet::new(916, HIGH);
     let area = Area(330, 50, 552, 14 + 44 * bars.len());
@@ -724,18 +741,20 @@ pub fn panel(bars: &[(&str, Color32)], power: &[f64], charts: Vec<Chart>, second
     }
     let first = area.1 + area.3 + 100;
     let each = (HIGH - first) / charts.len();
-    let marks: Vec<f64> = (0..=seconds as usize).map(|s| s as f64).collect();
+    let from = (now - SHOWN).max(0.0);
+    let to = from + SHOWN;
+    let marks: Vec<f64> = (from.ceil() as usize..=to as usize).map(|s| s as f64).collect();
     for (k, chart) in charts.into_iter().enumerate() {
         let area = Area(110, first + each * k, 772, each - 100);
         let axes = Axes {
-            x: (0.0, seconds),
+            x: (from, to),
             y: (chart.range[0], chart.range[1]),
             x_ticks: &marks,
             y_ticks: &[],
         };
         let map = sheet.axes(area, &axes);
         for &mark in chart.marks {
-            let y = map(0.0, mark).1;
+            let y = map(from, mark).1;
             let (left, right) = (area.0 as f64, (area.0 + area.2) as f64);
             sheet.line(area, (left, y), (right, y), 1.0, tone::GRID);
             let words = format!("{mark:.0}");
@@ -746,7 +765,8 @@ pub fn panel(bars: &[(&str, Color32)], power: &[f64], charts: Vec<Chart>, second
                 tone::INK,
             );
         }
-        for (line, width, colour) in chart.lines {
+        for (mut line, width, colour) in chart.lines {
+            line.retain(|p| p.0 >= from);
             sheet.curve(area, &map, line, width, colour);
         }
         sheet.text(area.0, area.1 - 36, chart.heading, tone::INK);

@@ -384,7 +384,7 @@ pub(super) fn threads() -> usize {
 
 /// Run `work` on equal shares of `items`, of `least` items or more, side by side and join what they
 /// give in order.
-pub(super) fn in_parts<T: Sync, R: Send>(
+pub fn in_parts<T: Sync, R: Send>(
     items: &[T],
     least: usize,
     work: impl Fn(&[T], &mut Vec<R>) + Sync,
