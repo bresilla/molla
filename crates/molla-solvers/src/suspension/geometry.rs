@@ -7,8 +7,8 @@ const STEP: Real = 1e-5;
 const WIDE_STEP: Real = 1e-3;
 
 /// Stiffness and damping of a travel stop over those of its spring and damper.
-const STOP_RATE: Real = 20.0;
-const STOP_DAMPING: Real = 4.0;
+pub(super) const STOP_RATE: Real = 20.0;
+pub(super) const STOP_DAMPING: Real = 4.0;
 
 /// A linkage at one wheel travel, in the chassis frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
