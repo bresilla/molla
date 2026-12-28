@@ -638,7 +638,7 @@ pub fn record(
         }
         let camera = shutter.camera(&canvas, || {
             let camera = operator.camera(spec, &canvas, time, zoom_out);
-            path_seen.add(&camera);
+            path_seen.add_zoomed(&camera, canvas.zoom.unwrap_or(1.0));
             camera
         });
         let setup = *studio.get_or_insert_with(|| setup(spec, &canvas, seconds));

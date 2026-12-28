@@ -38,7 +38,7 @@ fn light_position(p: vec3<f32>) -> vec3<f32> {
 @vertex fn shadow_vertex(v: Vertex) -> @builtin(position) vec4<f32> { return vec4<f32>(light_position(v.position),1.0); }
 fn clip_position(world: vec3<f32>) -> vec4<f32> {
     let delta = world-camera.eye.xyz; let depth = -dot(delta,camera.forward.xyz);
-    return vec4<f32>(dot(delta,camera.right.xyz)*camera.projection.x,dot(delta,camera.up.xyz)*2.5,
+    return vec4<f32>(dot(delta,camera.right.xyz)*camera.projection.x,dot(delta,camera.up.xyz)*camera.projection.z,
         (100.0*depth-5.0)/99.95,depth);
 }
 @vertex fn depth_vertex(v: Vertex) -> @builtin(position) vec4<f32> { return clip_position(v.position); }
@@ -290,7 +290,7 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
     return Backdrop(vec4<f32>(ndc,1.0,1.0),ndc);
 }
 @fragment fn backdrop_fragment(v: Backdrop) -> @location(0) vec4<f32> {
-    let ray = normalize(camera.right.xyz*(v.ndc.x/camera.projection.x)+camera.up.xyz*(v.ndc.y/2.5)-camera.forward.xyz);
+    let ray = normalize(camera.right.xyz*(v.ndc.x/camera.projection.x)+camera.up.xyz*(v.ndc.y/camera.projection.z)-camera.forward.xyz);
     let noise = (dither(v.position.xy)-0.5)/255.0;
     let behind = mix(backdrop(ray),FOG,1.0-exp(-100.0*camera.fog.w));
     return vec4<f32>(pow(behind,vec3<f32>(1.0/2.2))+noise,1.0);
