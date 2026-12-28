@@ -5,7 +5,8 @@ use super::{Loads, tried};
 use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_core::{Pack, Unpack};
-use molla_sim::joint_control::JointAxis;
+use molla_sim::JointTargetMode;
+use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_solvers::coupling::body_state;
 use std::f64::consts::{FRAC_2_PI, PI, TAU};
 
@@ -35,15 +36,19 @@ pub const THRESHOLD: f64 = 20.0e-6;
 /// as the coil takes its part.
 pub const RELEASE: f64 = 10.0e-6;
 
-/// Coil: resistance (ohm), pull with the bolt all the way in for one ampere (N), and the gap at
-/// which it is a quarter of that (m).
+/// Coil, 90 mm wide and 100 mm high: resistance (ohm), pull with the bolt all the way in for one
+/// ampere (N), and the gap at which it is a quarter of that (m).
 const COIL: f64 = 12.0;
-const PULL: f64 = 40.0;
+const PULL: f64 = 54.0;
 const REACH: f64 = 0.01;
-/// Way of the bolt (m), its mass (kg), and the spring that holds it out: force (N), stiffness (N/m).
+/// Way of the bolt (m), its mass with an iron core of 28 mm (kg), and the spring that holds it out:
+/// force beyond its weight (N), stiffness (N/m).
 pub const STROKE: f64 = 0.016;
-const BOLT_MASS: f64 = 0.04;
-const SPRING: [f64; 2] = [0.9, 10.0];
+const BOLT_MASS: f64 = 0.25;
+pub(super) const SPRING: [f64; 2] = [0.7, 10.0];
+/// Friction of the bolt in its guide of bronze, and what the two ends of the guide bear together
+/// for a push of one from the side: it acts 45 mm above a guide of 90 mm.
+pub(super) const GUIDE: [f64; 2] = [0.1, 2.0];
 
 /// Generator, lamp, sensor and bolt in the machine.
 const GENERATOR: Vec3 = Vec3::new(8.56, 0.30, 1.0);
@@ -77,6 +82,7 @@ pub struct Lamp {
     at: Vec3,
     shaft: BodyHandle,
     pub bolt: BodyHandle,
+    slide: JointHandle,
     pub temperature: f64,
     /// Voltage at the lamp (V), its power (W), current of the sensor and of the coil (A).
     pub voltage: f64,
@@ -86,6 +92,8 @@ pub struct Lamp {
     /// Torque that the generator takes (N m), and pull on the bolt (N).
     pub torque: f64,
     pub pull: f64,
+    /// Push on the bolt from the side in the last step, N.
+    pub side: f64,
     /// Share of the lamp's light that reaches the sensor; less than one tries the reserve.
     pub part: f64,
     /// Share of the coil's pull; less than one tries the reserve.
@@ -153,6 +161,7 @@ pub fn add(world: &mut RigidWorld, at: Vec3, shaft: BodyHandle) -> Result<Lamp> 
         at,
         shaft,
         bolt,
+        slide,
         temperature: ROOM,
         voltage: 0.0,
         power: 0.0,
@@ -160,6 +169,7 @@ pub fn add(world: &mut RigidWorld, at: Vec3, shaft: BodyHandle) -> Result<Lamp> 
         coil: 0.0,
         torque: 0.0,
         pull: 0.0,
+        side: 0.0,
         part: 1.0,
         strength: 1.0,
         loads: Loads::default(),
@@ -235,6 +245,16 @@ impl Lamp {
         let most = self.strength * tried("pull", PULL);
         self.pull = most * (self.coil * REACH / (REACH + gap)).powi(2);
         let back = tried("bolt spring", SPRING[0] + SPRING[1] * way);
+        // The guide holds back with its friction, whichever way the bolt goes.
+        let motor = JointMotor {
+            mode: JointTargetMode::Velocity,
+            damping: 2000.0,
+            max_force: tried("guide friction", GUIDE[0]) * GUIDE[1] * self.side,
+            ..Default::default()
+        };
+        world
+            .scene
+            .set_joint_motor(self.slide, JointAxis::LinX, motor)?;
         let own = tried("bolt mass", BOLT_MASS) * 9.81;
         self.loads.put(
             world,
@@ -245,6 +265,12 @@ impl Lamp {
     }
 
     pub fn unload(&mut self, world: &mut RigidWorld) -> Result<()> {
+        let pairs = world.contact_pairs();
+        let on_bolt = pairs.iter().filter(|p| p.bodies.contains(&Some(self.bolt)));
+        self.side = on_bolt
+            .flat_map(|p| &p.points)
+            .map(|p| p.normal_force)
+            .sum();
         self.loads.take_off(world)
     }
 
@@ -253,7 +279,7 @@ impl Lamp {
     pub fn save(&self) -> Vec<u8> {
         let mut pack = Pack::new();
         pack.reals(&[self.temperature, self.voltage, self.power, self.seen]);
-        pack.reals(&[self.coil, self.torque, self.pull]);
+        pack.reals(&[self.coil, self.torque, self.pull, self.side]);
         pack.finish()
     }
 
@@ -261,7 +287,7 @@ impl Lamp {
     pub fn restore(&mut self, saved: &[u8]) -> Result<()> {
         let mut from = Unpack::new(saved);
         [self.temperature, self.voltage, self.power, self.seen] = from.reals()?;
-        [self.coil, self.torque, self.pull] = from.reals()?;
+        [self.coil, self.torque, self.pull, self.side] = from.reals()?;
         Ok(from.end()?)
     }
 
@@ -297,7 +323,7 @@ impl Lamp {
         // The supply runs behind lamp and sensor to the coil's switch; the sensor works that
         // switch over a thin wire of its own.
         let low = 0.006;
-        let coil = BOLT - Vec3::Y * 0.075;
+        let coil = BOLT - Vec3::Y * 0.09;
         let powered = (self.voltage > 1.0).then_some(palette::LIME);
         let on = self.coil > 0.0;
         let from = GENERATOR - Vec3::Y * 0.09;
@@ -317,8 +343,8 @@ impl Lamp {
         let switch = Transform::from_translation(at + coil.with_y(0.015));
         canvas.cuboid(switch, Vec3::new(0.022, 0.015, 0.022), palette::GRAPHITE);
 
-        let half = Vec3::Y * 0.035;
-        canvas.cylinder(at + coil - half, at + coil + half, 0.028, palette::VIOLET);
+        let half = Vec3::Y * 0.05;
+        canvas.cylinder(at + coil - half, at + coil + half, 0.045, palette::VIOLET);
         let bolt = world.scene.body_pose(self.bolt);
         canvas.cuboid(
             bolt.unwrap_or(Transform::IDENTITY),
@@ -427,8 +453,9 @@ mod tests {
     use molla_solvers::coupling::add_wrench;
 
     const H: f64 = 1.0 / 300.0;
-    /// Friction of the car on the bolt: 2.29 N from the side, coefficient 0.3.
-    const CAR: f64 = 0.69;
+    /// Friction of car and guide on the bolt: 2.29 N from the side, 0.69 N from the car, 0.46 N from
+    /// the guide.
+    const CAR: f64 = 1.15;
 
     struct Run {
         lamp: Lamp,

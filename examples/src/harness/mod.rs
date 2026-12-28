@@ -17,6 +17,7 @@ pub mod buggy;
 pub mod car;
 pub mod checks;
 pub mod cloud;
+pub mod emblem;
 pub mod follow;
 pub mod framing;
 pub mod gpu;
@@ -31,6 +32,8 @@ pub mod sand;
 pub mod sheet;
 pub mod soft;
 pub mod tone;
+#[allow(dead_code)]
+pub mod touches;
 pub mod tracked;
 pub mod water;
 
@@ -150,6 +153,8 @@ pub mod prelude {
     pub use super::look::{Canvas, palette, reading, tile};
     pub use super::panel::{self, Panel};
     pub use super::rigid;
+    #[allow(unused_imports)]
+    pub use super::touches::{Link, Touches};
     pub use super::{Limits, Result, Scene, Spec, View, camera};
     pub use eframe::egui::Color32;
     pub use molla_math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};

@@ -1,9 +1,17 @@
 //! Stages of the great chain reaction, each with its own tests.
 
+pub mod engine;
 pub mod fan;
+pub mod flag;
+pub mod hoist;
 pub mod lamp;
+pub mod links;
 pub mod ribbon;
 pub mod sail_car;
+#[cfg(test)]
+mod ramp;
+#[cfg(test)]
+mod spark_run;
 
 use crate::harness::prelude::*;
 use molla_solvers::coupling::add_wrench;
