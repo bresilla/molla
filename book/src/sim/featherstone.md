@@ -458,6 +458,39 @@ energy error still grows secularly:
 
 Do not use it in place of the implicit solve.
 
+### Bodies that spin freely for long
+
+A free body that spins near its middle axis turns over again and again,
+and the time between two flips depends strongly on its energy. A small
+drift in energy therefore changes the number of flips over many turns.
+A `RigidWorld` as it comes has such a drift. Set its integrator for a
+long free spin:
+
+```rust
+world.solver.integrator = Integrator::SymplecticEuler;
+```
+
+The measurement is one wing nut with principal moments 1 : 3.45 : 4.01.
+It spins at 3.1 turns a second, 5° off its middle axis, and by the exact
+formula turns over 38 times in 24 s. The errors are the largest ones over
+the run.
+
+| Runtime | Integrator | Steps a second | Flips | Energy | Angular momentum |
+|---|---|---|---|---|---|
+| `RigidWorld`, as it comes | Euler | 960, 8 substeps | 70 | 11 % | 9e-14 |
+| `RigidWorld`, as it comes | Euler | 1920, 8 substeps | 60 | 6.5 % | 3e-13 |
+| `RigidWorld`, as it comes | Euler | 3840, 8 substeps | 51 | 3.3 % | 3e-13 |
+| `RigidWorld` | SymplecticEuler | 960, 8 substeps | 38 | 1.8e-7 | 4e-14 |
+| `FeatherstoneSolver` | SymplecticEuler | 960 | 38 | 1.2e-5 | 3e-14 |
+| `FeatherstoneSolver` | RK4 | 960 | 38 | 2.9e-5 | 2.9e-5 |
+
+- Euler in a `RigidWorld` keeps the angular momentum to rounding, but its
+  energy error only halves with half the step.
+- After 24 s the nut is 2e-5 of a flip off in a `RigidWorld` with
+  SymplecticEuler, 1.6e-3 in the bare solver with it and 1.5e-2 with RK4.
+- The error shows for spins near the middle axis over many turns. How much
+  it matters elsewhere has not been measured.
+
 ### The SymplecticEuler scheme
 
 It is the variational integrator of the left-point discrete Lagrangian
