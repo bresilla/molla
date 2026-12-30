@@ -914,6 +914,15 @@ impl GranularWorld {
                 "granular body needs positive mass and inertia".into(),
             ));
         }
+        if let Some((min, max)) = body.collider.bounds(&self.sdfs)
+            && let Some(where_) = body.beyond(&self.config, min, max)
+        {
+            tracing::warn!(
+                "granular body {} sticks out of the domain box and is pushed back into it: {where_}; \
+                 make the box larger or the body unconfined",
+                self.bodies.len()
+            );
+        }
         self.bodies.push(body);
         self.body_loads.push(Wrench::default());
         self.warn_thin();

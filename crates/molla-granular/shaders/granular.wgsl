@@ -810,7 +810,7 @@ fn body_update(@builtin(global_invocation_id) gid: vec3<u32>) {
             if lo < 0.0 {
                 x[a] -= lo;
                 v = mix(v, friction_project(v, n, face_friction(u32(a), 0u)), free);
-            } else if hi > 0.0 {
+            } else if hi > 0.0 && (a != 1 || face_mirror(1u, 1u)) {
                 x[a] -= hi;
                 v = mix(v, friction_project(v, -n, face_friction(u32(a), 1u)), free);
             }
