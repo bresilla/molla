@@ -87,6 +87,8 @@ pub struct BarrierSolver {
     pub stalled_steps: usize,
     /// Newton settings of the GPU backend.
     pub gpu_newton: GpuNewton,
+    /// Self-contact search of the GPU backend; a change rebuilds its buffers at the next step.
+    pub gpu_pairs: GpuPairs,
     /// CPU steps since construction or [`Self::reset`] covered by halved steps because a
     /// Newton solve stopped unconverged.
     pub split_steps: usize,
@@ -142,6 +144,27 @@ impl Default for GpuNewton {
     }
 }
 
+/// Self-contact search of the GPU backend.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct GpuPairs {
+    /// Search with a bounding volume tree once a step instead of a hash grid at every Newton
+    /// iterate. Its boxes widen by `dhat` for each iteration of [`GpuNewton::max_iters`].
+    pub use_lbvh: bool,
+    /// Pairs the buffers hold for each vertex and each mesh edge; a step that finds more is
+    /// refused. At 32 a cloth grid takes 21 MB per 1,000 vertices, 23 MB with the tree, in
+    /// proportion to this number.
+    pub pairs_per_primitive: usize,
+}
+
+impl Default for GpuPairs {
+    fn default() -> Self {
+        Self {
+            use_lbvh: false,
+            pairs_per_primitive: 32,
+        }
+    }
+}
+
 impl BarrierSolver {
     pub fn new() -> Self {
         Self {
@@ -159,6 +182,7 @@ impl BarrierSolver {
             unconverged_steps: 0,
             stalled_steps: 0,
             gpu_newton: GpuNewton::default(),
+            gpu_pairs: GpuPairs::default(),
             split_steps: 0,
             floor_steps: 0,
             last_floor_reach: 0.0,
@@ -250,6 +274,8 @@ impl BarrierSolver {
             newton_tol: self.gpu_newton.tol as f32,
             max_newton_iters: self.gpu_newton.max_iters,
             settle_energy: self.gpu_newton.settle_energy as f32,
+            use_lbvh: self.gpu_pairs.use_lbvh,
+            pairs_per_primitive: self.gpu_pairs.pairs_per_primitive,
             ..Default::default()
         }
     }
@@ -680,11 +706,15 @@ impl BarrierSolver {
         #[cfg(feature = "gpu")]
         if self.gpu.is_some() {
             let input_key = lifecycle::motion_key(state_in);
+            let pairs = self.gpu_pairs;
             let stale = changed
-                || self
-                    .gpu
-                    .as_ref()
-                    .is_some_and(|g| g.sim.is_none() || g.continuation != Some(input_key));
+                || self.gpu.as_ref().is_some_and(|g| {
+                    g.continuation != Some(input_key)
+                        || g.sim.as_ref().is_none_or(|sim| {
+                            sim.params.use_lbvh != pairs.use_lbvh
+                                || sim.params.pairs_per_primitive != pairs.pairs_per_primitive
+                        })
+                });
             let mut replacement = if stale {
                 Some(self.build_gpu(model, state_in)?)
             } else {

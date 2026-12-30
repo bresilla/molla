@@ -130,7 +130,7 @@ pub use arm_control::{
     apply_gravity_compensation_articulation, coriolis_gravity_torques,
     gravity_compensation_torques,
 };
-pub use barrier_solver::{BarrierSolver, GpuNewton};
+pub use barrier_solver::{BarrierSolver, GpuNewton, GpuPairs};
 pub use convex_constraints::{ConvexConstraintSolver, ConvexSolverConfig};
 pub use crba::{mass_matrix, response_mass_matrix};
 pub use featherstone::{
