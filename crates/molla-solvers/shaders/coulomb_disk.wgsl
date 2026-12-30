@@ -29,6 +29,9 @@ const POLISH_OVERSIZED: u32 = 3u;
 const POLISH_SLOTS: u32 = 32u;
 const POLISH_FLOOR: f32 = 1e-12;
 const POLISH_TURNS: u32 = 2u;
+// Words of `skipped`: the island needs no further solve, or its fixed inputs passed the checks.
+const SETTLED: u32 = 1u;
+const CHECKED: u32 = 2u;
 
 fn block_kind(slot: u32) -> u32 {
     if (u.kinds == 0u) { return 0u; }
@@ -898,14 +901,48 @@ fn polish_solve(island: u32, n: u32, physical: u32, source: u32, caps: u32, basi
     return rank;
 }
 
+// Relative Gram magnitude of an island, kept from its first solve for the repeated ones.
+fn gram_scale_word(island: u32) -> u32 { return (island + 1u) * u.scratch_stride - 1u; }
+
+struct Scaled { objective: f32, lipschitz: f32, fault: bool }
+
+// Writes the solve matrix in impulses over `impulse_scale`, divided by the objective scale,
+// and bounds its largest eigenvalue by the row sums.
+fn scale_matrix(island: u32, n: u32, matrix: u32, impulse_scale: f32) -> Scaled {
+    let stride = 2u * u.contacts;
+    var result = Scaled(0.0, 0.0, false);
+    for (var i = 0u; i < n; i += 1u) {
+        result.objective = max(result.objective, abs(free_velocity[island * stride + i]));
+        for (var j = 0u; j < n; j += 1u) {
+            let original = solve_entry(island,stride,i,j);
+            let value = original * impulse_scale;
+            if (!finite(value) || (original != 0.0 && impulse_scale > 0.0 && value == 0.0)) { result.fault = true; return result; }
+            swrite(matrix + i * stride + j, value);
+            result.objective = max(result.objective, abs(value));
+        }
+    }
+    if (result.objective == 0.0) { return result; }
+    for (var i = 0u; i < n; i += 1u) {
+        var sum = 0.0;
+        for (var j = 0u; j < n; j += 1u) {
+            swrite(matrix + i * stride + j, sread(matrix + i * stride + j) / result.objective);
+            sum += abs(sread(matrix + i * stride + j));
+        }
+        result.lipschitz = max(result.lipschitz, sum);
+    }
+    return result;
+}
+
 @compute @workgroup_size(64)
 fn solve_disks(@builtin(global_invocation_id) gid: vec3<u32>) {
     let island = gid.x;
     if (island >= u.islands) { return; }
-    // A skipped island keeps its previous solution and diagnostics.
-    if (u.gated != 0u && skipped[island] != 0u) { return; }
+    // A settled island keeps its previous solution and diagnostics; a checked one repeats a
+    // solve whose Gram, free velocity and block kinds are unchanged.
+    if (u.gated != 0u && skipped[island] == SETTLED) { return; }
+    let repeated = u.gated != 0u && skipped[island] == CHECKED;
     var empty: Solution;
-    for (var c = 0u; c < u.contacts; c += 1u) {
+    for (var c = 0u; c < select(u.contacts, min(contact_counts[island], u.contacts), repeated); c += 1u) {
         store_solution(island*u.contacts+c,empty,vec2<f32>(0.0));
         swrite(residue_base(island)+2u*c,0.0);swrite(residue_base(island)+2u*c+1u,0.0);
     }
@@ -929,17 +966,22 @@ fn solve_disks(@builtin(global_invocation_id) gid: vec3<u32>) {
     var gram_scale = 0.0;
     var has_scalar = false;
     for (var c=0u;c<count;c++) { has_scalar=has_scalar || block_kind(island*u.contacts+c)!=0u; }
-    for (var i = 0u; i < n; i += 1u) {
-        if (!finite(free_velocity[island * stride + i])) { fault(island, NONFINITE); return; }
-        for (var j = 0u; j < n; j += 1u) {
+    if repeated {
+        gram_scale = sread(gram_scale_word(island));
+    } else {
+        for (var i = 0u; i < n; i += 1u) {
+            if (!finite(free_velocity[island * stride + i])) { fault(island, NONFINITE); return; }
+            for (var j = 0u; j < n; j += 1u) {
                 let value = grams[island * stride * stride + i * stride + j];
-            if (!finite(value)) { fault(island, NONFINITE); return; }
-            gram_scale = max(gram_scale, abs(value));
-            if ((i % 2u == 1u && block_kind(island*u.contacts+i/2u) != 0u)
-                || (j % 2u == 1u && block_kind(island*u.contacts+j/2u) != 0u)) {
-                if (value != 0.0) { fault(island, INPUT); return; }
+                if (!finite(value)) { fault(island, NONFINITE); return; }
+                gram_scale = max(gram_scale, abs(value));
+                if ((i % 2u == 1u && block_kind(island*u.contacts+i/2u) != 0u)
+                    || (j % 2u == 1u && block_kind(island*u.contacts+j/2u) != 0u)) {
+                    if (value != 0.0) { fault(island, INPUT); return; }
+                }
             }
         }
+        swrite(gram_scale_word(island), gram_scale);
     }
     for (var c = 0u; c < count; c += 1u) {
         let data = contact_data[island * u.contacts + c];
@@ -960,7 +1002,7 @@ fn solve_disks(@builtin(global_invocation_id) gid: vec3<u32>) {
         if kind != 0u && free_velocity[island*stride+2u*c+1u] != 0.0 { fault(island,INPUT); return; }
         swrite(modes + c, select(0.0, 1.0, kind == 0u && norm2(data.zw) > CAPTURE));
     }
-    if (gram_scale > 0.0 && (u.tolerance < 1e-3 || count <= 16u)) {
+    if (!repeated && gram_scale > 0.0 && (u.tolerance < 1e-3 || count <= 16u)) {
         if !positive_semidefinite(island,stride,n,gram_scale,factor) { return; }
     }
     for (var c = 0u; c < count; c += 1u) {
@@ -996,31 +1038,11 @@ fn solve_disks(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if (cap > 0.0 && cap / impulse_scale == 0.0) { fault(island, NONFINITE); return; }
             }
         }
-        var objective_scale = 0.0;
         for (var i = 0u; i < n; i += 1u) {
             var initial = 0.0;
             if i%2u == 0u && impulse_scale > 0.0 { initial = reference_impulse(island*u.contacts+i/2u)/impulse_scale; }
             swrite(x + i, initial);
             swrite(y + i, initial);
-            objective_scale = max(objective_scale, abs(free_velocity[island * stride + i]));
-            for (var j = 0u; j < n; j += 1u) {
-                let original = solve_entry(island,stride,i,j);
-                let value = original * impulse_scale;
-                if (!finite(value) || (original != 0.0 && impulse_scale > 0.0 && value == 0.0)) { fault(island, NONFINITE); return; }
-                swrite(matrix + i * stride + j, value);
-                objective_scale = max(objective_scale, abs(value));
-            }
-        }
-        var lipschitz = 0.0;
-        if (objective_scale > 0.0) {
-            for (var i = 0u; i < n; i += 1u) {
-                var sum = 0.0;
-                for (var j = 0u; j < n; j += 1u) {
-                    swrite(matrix + i * stride + j, sread(matrix + i * stride + j) / (objective_scale));
-                    sum += abs(sread(matrix + i * stride + j));
-                }
-                lipschitz = max(lipschitz, sum);
-            }
         }
         var residual = kkt(island, count, x, caps, gradient, impulse_scale);
         if (atomicLoad(&status) != 0u) { return; }
@@ -1104,6 +1126,11 @@ fn solve_disks(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
             }
         }
+        var scaled: Scaled;
+        if (residual > 0.999999 * u.tolerance) {
+            scaled = scale_matrix(island, n, matrix, impulse_scale);
+            if (scaled.fault) { fault(island, NONFINITE); return; }
+        }
         var momentum = 1.0;
         for (var iteration = 0u; iteration < u.iterations && residual > 0.999999 * u.tolerance; iteration += 1u) {
             iterations += 1u;
@@ -1112,7 +1139,7 @@ fn solve_disks(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let kind = block_kind(island*u.contacts+c);
                 var candidate: vec2<f32>;
                 var boundary = 0.0;
-                if (lipschitz == 0.0) {
+                if (scaled.lipschitz == 0.0) {
                     let free = vec2<f32>(free_velocity[island * stride + r], free_velocity[island * stride + r + 1u]);
                     candidate = vec2<f32>(0.0);
                     if kind == 3u {
@@ -1127,9 +1154,9 @@ fn solve_disks(@builtin(global_invocation_id) gid: vec3<u32>) {
                         candidate = -unit2(free) * (sread(caps + c) / impulse_scale); boundary = 1.0;
                     }
                 } else {
-                    let g = vec2<f32>(product(matrix, stride, n, r, y) + free_velocity[island * stride + r] / objective_scale,
-                        product(matrix, stride, n, r + 1u, y) + free_velocity[island * stride + r + 1u] / objective_scale);
-                    candidate = vec2<f32>(sread(y + r), sread(y + r + 1u)) - g / lipschitz;
+                    let g = vec2<f32>(product(matrix, stride, n, r, y) + free_velocity[island * stride + r] / scaled.objective,
+                        product(matrix, stride, n, r + 1u, y) + free_velocity[island * stride + r + 1u] / scaled.objective);
+                    candidate = vec2<f32>(sread(y + r), sread(y + r + 1u)) - g / scaled.lipschitz;
                     if (kind != 0u) {
                         candidate.y = 0.0;
                         candidate.x = scalar_project(island*u.contacts+c,candidate.x,impulse_scale);

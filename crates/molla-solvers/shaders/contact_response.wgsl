@@ -53,6 +53,9 @@ const SMALLEST_NORMAL: f32 = 1.17549435e-38;
 const CAPTURE: f32 = 1e-4;
 const BIND: f32 = 1e-6;
 const EPSILON: f32 = 1.1920929e-7;
+// Words of `skipped`: the island needs no further solve, or its fixed inputs passed the checks.
+const SETTLED: u32 = 1u;
+const CHECKED: u32 = 2u;
 
 fn width() -> u32 { return select(2u, 3u, u.impact != 0u); }
 // Friction islands flag the normal slot of a contact; its disk slot follows it.
@@ -328,10 +331,10 @@ fn disk_sliding(slot: u32) -> bool {
 }
 // Recaps the disks of an island from its last normal impulses. The first round caps
 // every disk; later rounds recap only while a binding disk's cap moves by more than
-// the island's rounding floor n ε relative, and otherwise mark the island skipped for
-// the remaining solves.
+// the island's rounding floor n ε relative, and otherwise mark the island settled for
+// the remaining solves. A recapped island is marked checked: only its caps change.
 fn recap_island(island: u32, first: bool) {
-    if (u.impact != 0u || atomicLoad(&status) != 0u || island >= island_count[0] || skipped[island] != 0u) { return; }
+    if (u.impact != 0u || atomicLoad(&status) != 0u || island >= island_count[0] || skipped[island] == SETTLED) { return; }
     let base = island * u.contacts;
     var stale = first; var friction = false;
     let settle = f32(2u * counts[island]) * EPSILON;
@@ -350,7 +353,8 @@ fn recap_island(island: u32, first: bool) {
         stale = stale || (binds && abs(next - used) > settle * max(used, next));
     }
     if (atomicLoad(&status) != 0u) { return; }
-    if (!stale || (first && !friction)) { skipped[island] = 1u; return; }
+    if (!stale || (first && !friction)) { skipped[island] = SETTLED; return; }
+    skipped[island] = CHECKED;
     for (var c = 1u; c < counts[island]; c += 1u) {
         let slot = base + c; let index = indices[slot];
         if (index >= u.rows) { continue; }
