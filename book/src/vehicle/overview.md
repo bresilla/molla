@@ -17,6 +17,10 @@ on `molla-math` and is re-exported through the facade as `molla::vehicle`.
 | `terrain` | `FlatTerrain`, `HeightfieldTerrain`, SDF and triangle-mesh terrain queries; granular soil is `molla-granular` |
 | `soil_state` | World-tile coordinates and bounded soil residency metadata |
 
+Turning gears lose a share of the power that passes, in either direction. Below 2 rad/s at their
+input the loss fades, and gears that stand still pass on the full torque. A real gearbox can hold
+back a little torque at standstill through friction between its teeth; molla leaves that out.
+
 ## On RigidWorld (`molla-solvers`)
 
 | Module | What it does |

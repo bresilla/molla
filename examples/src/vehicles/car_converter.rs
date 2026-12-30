@@ -21,6 +21,10 @@ pub const SPEC: Spec = Spec {
 const SUBSTEPS: usize = 4;
 const STALL: [f64; 2] = [0.5, 3.0];
 const STALL_RATIO: f64 = 2.1;
+/// Share of the power that turning gears pass on; gears that stand still lose nothing.
+const GEARS: f64 = 0.95;
+/// Start of the steady drive in which that share is measured (s).
+const STEADY: f64 = 11.0;
 const C0: f64 = 4.2e-3;
 const LOCKUP: [f64; 2] = [250.0, 320.0];
 
@@ -56,6 +60,8 @@ struct Converter {
     time: f64,
     stall_speed: f64,
     stall: [f64; 2],
+    /// Torque behind the gears and geared torque ahead of them over the steady drive (N m s).
+    geared: [f64; 2],
     speed_ratio: f64,
     turbine: f64,
     start: Vec3,
@@ -96,6 +102,7 @@ fn build() -> Result<Box<dyn Scene>> {
         time: 0.0,
         stall_speed: 0.5 * (lo + hi),
         stall: [0.0; 2],
+        geared: [0.0; 2],
         speed_ratio: 0.0,
         turbine: 0.0,
         start,
@@ -120,14 +127,15 @@ impl Converter {
         }
     }
 
-    /// Engine speed, gearbox input speed and the driveline readout.
+    /// Engine speed, gearbox input speed, impeller torque and what reaches the wheels of it, over the
+    /// gear ratio.
     fn shafts(&self) -> Option<(f64, f64, f64, f64)> {
         let p = self.car.vehicle.powertrain.as_ref()?;
         let r = self.car.vehicle.readout();
         let ratio = p.driveline.gearbox.ratio(p.state.gear);
         let turbine = ratio * 0.5 * (r[2].spin + r[3].spin);
         let drive = r[2].drive_torque + r[3].drive_torque;
-        let multiplied = drive / (ratio * p.driveline.gearbox.efficiency * p.state.clutch_torque);
+        let multiplied = drive / (ratio * p.state.clutch_torque);
         Some((
             p.state.engine_speed,
             turbine,
@@ -146,9 +154,14 @@ impl Scene for Converter {
             self.car.track_forces(&self.world, h);
             self.time += h;
         }
-        if let Some((engine, turbine, _, multiplied)) = self.shafts() {
+        if let Some((engine, turbine, impeller, multiplied)) = self.shafts() {
             if self.time < STALL[1] {
                 self.stall = [engine, multiplied];
+            }
+            // The lock-up clutch is closed by then: what the engine gives reaches the gears.
+            if self.time > STEADY {
+                self.geared[0] += dt * multiplied * impeller;
+                self.geared[1] += dt * impeller;
             }
             self.speed_ratio = turbine / engine.max(1e-9);
             self.turbine = turbine;
@@ -191,7 +204,8 @@ impl Scene for Converter {
                 ));
             } else {
                 canvas.text(format!(
-                    "torque into the gears {multiplied:4.2} x the engine's"
+                    "torque into the gears {:4.2} x the engine's",
+                    multiplied / GEARS
                 ));
                 canvas.text(format!(
                     "engine {:4.0} rpm, converter output {:3.0} % of it",
@@ -228,6 +242,12 @@ impl Scene for Converter {
                 "stall wheel torque / TR(0) impeller (upper)",
                 multiplied,
                 1.01,
+                "",
+            ),
+            Check::within(
+                "torque behind the turning gears / 0.95",
+                self.geared[0] / self.geared[1] / GEARS - 1.0,
+                0.01,
                 "",
             ),
             Check::at_least("turbine speed at the end", self.turbine, LOCKUP[1], "rad/s"),
