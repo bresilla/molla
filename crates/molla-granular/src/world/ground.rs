@@ -318,6 +318,21 @@ impl GranularWorld {
     }
 }
 
+/// The `grains` of tiles that lie one after the other, `counts` in each, tile by tile
+/// and in the order of their numbers. No tile holds room for more than its own grains.
+fn grains_by_tile(grains: &[Grain], counts: impl Iterator<Item = usize>) -> Vec<Vec<Grain>> {
+    let mut left = grains;
+    counts
+        .map(|n| {
+            let (now, later) = left.split_at(n.min(left.len()));
+            left = later;
+            let mut tile = now.to_vec();
+            tile.sort_unstable_by_key(|g| g.id);
+            tile
+        })
+        .collect()
+}
+
 impl GrainHost for GranularWorld {
     fn capacity(&self) -> usize {
         self.config.max_particles as usize
@@ -396,22 +411,17 @@ impl GrainHost for GranularWorld {
         let bytes = (window * TILE_WORDS * 4) as u64;
         let raw = self.read_range(&self.ground.tiles, 0, bytes)?;
         let counts: &[u32] = bytemuck::cast_slice(&raw);
-        let mut grains = self.read_grains(range)?;
-        let mut out = Vec::with_capacity(tiles.len());
-        for k in tiles {
+        let grains = self.read_grains(range)?;
+        let count = |k: &TileKey| {
             let (i, j) = (k.x - first[0], k.z - first[1]);
             let inside = i >= 0 && j >= 0 && (i as usize) < size[0] && (j as usize) < size[1];
-            let n = if inside && !grains.is_empty() {
+            if inside {
                 counts[TILE_WORDS * (j as usize * size[0] + i as usize)] as usize
             } else {
                 0
-            };
-            let later = grains.split_off(n.min(grains.len()));
-            let mut tile = std::mem::replace(&mut grains, later);
-            tile.sort_unstable_by_key(|g| g.id);
-            out.push(tile);
-        }
-        Ok(out)
+            }
+        };
+        Ok(grains_by_tile(&grains, tiles.iter().map(count)))
     }
 
     fn set_border(&mut self, solid: HeldGround, edge: &[Grain]) -> Result<()> {
@@ -424,5 +434,45 @@ impl GrainHost for GranularWorld {
         self.append_grains(edge, true)?;
         self.ground.frozen = edge.len() as u32;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Mat3;
+
+    /// Hundreds of tiles rest at once when a machine stops.
+    #[test]
+    fn tiles_that_rest_together_take_room_for_their_grains_only() {
+        let counts: Vec<usize> = (0..400)
+            .map(|t| if t % 7 == 0 { 0 } else { 50 + t })
+            .collect();
+        let all: usize = counts.iter().sum();
+        let grain = |i: usize| Grain {
+            position: Vec3::new(i as f32, 0.5, -0.25),
+            stress: Mat3::from_diagonal(Vec3::splat(-(i as f32))),
+            volume_gain: 1e-3 * i as f32,
+            plastic: 0.5,
+            material: (i % 3) as u32,
+            tag: 1,
+            // out of order within every tile
+            id: (i as u32) ^ 5,
+        };
+        let grains: Vec<Grain> = (0..all).map(grain).collect();
+        let tiles = grains_by_tile(&grains, counts.iter().copied());
+        let room: usize = tiles.iter().map(Vec::capacity).sum();
+        assert!(
+            room <= all + all / 10,
+            "room for {room} grains, {all} there"
+        );
+        let mut from = 0;
+        for (tile, n) in tiles.iter().zip(&counts) {
+            let mut same = grains[from..from + n].to_vec();
+            same.sort_by_key(|g| g.id);
+            assert_eq!(*tile, same);
+            from += n;
+        }
+        assert_eq!((tiles.len(), from), (counts.len(), all));
     }
 }
