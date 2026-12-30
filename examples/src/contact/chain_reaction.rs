@@ -908,6 +908,7 @@ impl Scene for Machine {
             clear: &[],
             detail: 1,
             mirror: false,
+            apart: &[],
         };
         self.sand.draw_grains(canvas, view);
         let water = &self.fluid.water;
