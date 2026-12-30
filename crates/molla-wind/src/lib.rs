@@ -19,6 +19,7 @@ mod field;
 mod gpu;
 mod gust;
 mod mann;
+pub mod propeller;
 pub mod rotor;
 mod wave;
 

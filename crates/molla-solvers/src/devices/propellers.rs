@@ -7,6 +7,7 @@ use molla_core::{Error, Result};
 use molla_math::{Real, SpatialVector, Transform, Vec3};
 use molla_sim::State;
 use molla_sim::runtime::{BodyHandle, BodyKind, RigidScene};
+use molla_wind::propeller::Propeller;
 
 use super::{MotorCommand, MotorController, MotorLimits, RotorAir};
 
@@ -52,7 +53,7 @@ pub struct PropellerReading {
 }
 
 #[derive(Clone)]
-struct Propeller {
+struct Mounted {
     spec: PropellerSpec,
     controller: MotorController,
     reading: PropellerReading,
@@ -62,7 +63,7 @@ struct Propeller {
 #[derive(Clone, Default)]
 pub struct Propellers {
     next: u64,
-    propellers: BTreeMap<PropellerId, Propeller>,
+    propellers: BTreeMap<PropellerId, Mounted>,
 }
 
 impl Propellers {
@@ -95,7 +96,7 @@ impl Propellers {
         let id = PropellerId(self.next);
         self.propellers.insert(
             id,
-            Propeller {
+            Mounted {
                 spec,
                 controller: MotorController::new(spec.limits),
                 reading: PropellerReading::default(),
@@ -183,9 +184,12 @@ impl Propellers {
                 - wind(spec.body, shaft.position);
             let advance = air.dot(axis);
             let spin = omega.abs();
-            let thrust = spec.thrust[0] * spin * omega - spec.thrust[1] * spin * advance;
-            let torque = (spec.torque[0] * spin * omega - spec.torque[1] * spin * advance)
-                .clamp(-spec.max_torque, spec.max_torque);
+            let law = Propeller {
+                thrust: spec.thrust,
+                torque: spec.torque,
+            };
+            let [thrust, torque] = law.loads(omega, advance);
+            let torque = torque.clamp(-spec.max_torque, spec.max_torque);
             let still = axis * thrust;
             let (mut thrust, mut torque) = (thrust, torque);
             let (mut force, mut moment) = (still, Vec3::ZERO);

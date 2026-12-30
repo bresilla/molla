@@ -1088,6 +1088,14 @@ Lift and drag beyond the measured angles.
 `molla_wind::rotor` is an independent Rust implementation; no source code or figures were
 copied.
 
+### [57] Propellers
+
+**Brandt, J. B., Deters, R. W., Ananda, G. K., Dantsker, O. D. and Selig, M. S. _UIUC Propeller
+Data Site_, volume 1. University of Illinois at Urbana-Champaign.**
+[Data](https://m-selig.ae.illinois.edu/props/propDB.html).
+Thrust and power of a propeller of 19 by 12 inches, standing and in a wind tunnel. Source of
+`Coefficients::PITCH_12_OF_19` in `molla_wind::propeller` and of the values its tests compare with.
+
 ### [58] Rocket jets on dusty ground
 
 **Philip Metzger. _Erosion rate of lunar soil under a landing rocket_, part 1: _identifying the
