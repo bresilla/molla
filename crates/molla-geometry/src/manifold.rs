@@ -32,6 +32,11 @@ const FACE_TIE: Real = 1e-3;
 /// Depth, as a fraction of the pair's size, that a face axis must save over
 /// the current normal to replace it.
 const FACE_PASS: Real = 1e-9;
+/// Distance, as a fraction of the pair's size, that the closest points of the shifted shapes may lie
+/// off the depth along the normal.
+const WITNESS_OFF: Real = 1e-6;
+/// Clearances, in those of the first try, at which a point too far off is read again.
+const REREAD: [Real; 4] = [1.0, 10.0, 100.0, 0.1];
 /// Most edges of one supporting feature loop paired with the other's for
 /// separating axes; a box face has four.
 const FEATURE_EDGES: usize = 8;
@@ -566,16 +571,22 @@ fn witness_along<A: SupportMap, B: SupportMap>(
 }
 
 /// Direction of least penetration near `normal`: shift B clear along the
-/// current direction, take the direction of the closest points, repeat.
+/// current direction, take the direction of the closest points, repeat. The
+/// point must belong to the shapes where they stand, else it is read again
+/// along the direction found.
 fn refine<A: SupportMap, B: SupportMap>(
     a: &A,
     b: &B,
     mut normal: Vec3,
-    mut witness: Vec3,
+    witness: Vec3,
     scale: Real,
 ) -> (Vec3, Real, Vec3) {
     let depth_along = |n: Vec3| (a.support(n) - b.support(-n)).dot(n);
     let mut best = (normal, depth_along(normal), witness);
+    let mut off = Real::INFINITY;
+    let aside = |d: &GjkDistance, shift: Vec3, touch: Vec3| {
+        (d.point_a - d.point_b + shift - touch).length()
+    };
     let clearance = 1e-3 * scale;
     for _ in 0..REFINE_ITERS {
         let depth = depth_along(normal);
@@ -595,13 +606,26 @@ fn refine<A: SupportMap, B: SupportMap>(
         }
         let step = (next - normal).length();
         normal = next;
-        witness = d.point_a;
         let next_depth = depth_along(normal);
         if next_depth <= best.1 {
-            best = (normal, next_depth, witness);
+            best = (normal, next_depth, d.point_a);
+            off = aside(&d, shifted.shift, normal * next_depth);
         }
         if step < 1e-13 {
             break;
+        }
+    }
+    let (normal, depth, _) = best;
+    for wide in REREAD {
+        if off <= WITNESS_OFF * scale {
+            break;
+        }
+        let shift = normal * (depth.max(0.0) + wide * clearance);
+        if let GjkResult::Disjoint(d) = gjk_maps(a, &Shifted { inner: b, shift }) {
+            let now = aside(&d, shift, normal * depth);
+            if now < off {
+                (off, best.2) = (now, d.point_a);
+            }
         }
     }
     best
