@@ -703,6 +703,7 @@ const TITLES: &[(&str, &str)] = &[
     ("vbd_cable", "Swinging cable"),
     ("vehicle_terrain", "Buggy on rolling ground"),
     ("water_pour", "Pouring water"),
+    ("wave_spiral", "A weightless wave machine"),
     ("wheeled_balancer", "One push too many"),
 ];
 
