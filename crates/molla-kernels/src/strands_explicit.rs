@@ -86,7 +86,7 @@ pub struct LinkStateRecord {
     /// Relaxing rotation and plastic shortening.
     pub turn: [f32; 4],
     /// Lasting strains of the points of a joint that can be crushed.
-    pub crushed: [[f32; 4]; 4],
+    pub crushed: [[f32; 4]; 5],
 }
 /// Bytes of one `LinkLoad`.
 pub const LINK_LOAD_BYTES: u64 = 48;

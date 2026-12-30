@@ -32,7 +32,7 @@ struct State {
     momentum: vec4<f32>, omega: vec4<f32>, slip: vec4<f32>, // omega.w: cells touching
 }
 // w: damage, plastic shortening; then the lasting strains of the points of a joint.
-struct LinkState { slip: vec4<f32>, turn: vec4<f32>, crushed: array<vec4<f32>, 4> }
+struct LinkState { slip: vec4<f32>, turn: vec4<f32>, crushed: array<vec4<f32>, 5> }
 struct LinkLoad { force: vec4<f32>, torque0: vec4<f32>, torque1: vec4<f32> } // w: strain, on for joints, on when touching
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -132,27 +132,26 @@ fn touch(a: u32, b: u32, reach: f32, slip: vec3<f32>, spring: bool) -> Touch {
 }
 
 const MOMENT: f32 = 5.0 / 24.0; // of the six-sided section over its area and its corner radius squared
-const RINGS: vec2<f32> = vec2<f32>(0.8, 0.6); // distances of the points in corner radii
-const RIM: f32 = MOMENT / 3.0; // share of the area of each
+const RINGS: vec3<f32> = vec3<f32>(0.8, 0.72, 0.302655); // distances of the points in corner radii
 
 // Crush the points of a joint under the strain of its middle and those that turning about X and Y
-// gives its corners. Returns the even stress, the moments as elastic tilts and the stress of the
-// corner that is stretched most.
-fn squeeze(even: f32, tilt: vec2<f32>, crushed: ptr<function, array<vec4<f32>, 4>>) -> vec4<f32> {
+// gives its corners. Returns the even stress, the moments as elastic tilts and the stress at
+// the rim where it is stretched most.
+fn squeeze(even: f32, tilt: vec2<f32>, crushed: ptr<function, array<vec4<f32>, 5>>) -> vec4<f32> {
     var sum = vec4<f32>(0.0, 0.0, 0.0, -1e30);
     var side = vec2<f32>(1.0, 0.0); let turn60 = 0.8660254;
-    for (var k = 0u; k < 13u; k++) {
-        // The middle, six points on the way to the corners and six on the way to the flat sides.
-        if k == 7u { side = vec2<f32>(0.0, 1.0); } else if k > 0u { side = vec2<f32>(0.5 * side.x - turn60 * side.y, turn60 * side.x + 0.5 * side.y); }
-        let far = select(select(RINGS.y, RINGS.x, k < 7u), 0.0, k == 0u);
-        let share = select(RIM, 1.0 - 12.0 * RIM, k == 0u);
+    for (var k = 0u; k < 18u; k++) {
+        // Six points on the way to the corners, six on the way to the flat sides, six close to the middle.
+        if k == 6u { side = vec2<f32>(0.8660254, 0.5); } else if k == 12u { side = vec2<f32>(1.0, 0.0); }
+        let far = select(select(RINGS.z, RINGS.y, k < 12u), RINGS.x, k < 6u);
         let slope = tilt.x * side.y - tilt.y * side.x;
         let strain = even + far * slope;
         var stress = strain - (*crushed)[k / 4u][k % 4u];
         if stress < -1.0 { (*crushed)[k / 4u][k % 4u] = strain + 1.0; stress = -1.0; }
-        let part = share * stress * far / MOMENT;
-        sum += vec4<f32>(share * stress, part * side.y, -part * side.x, 0.0);
-        if k > 0u && k < 7u { sum.w = max(sum.w, even + slope - (*crushed)[k / 4u][k % 4u]); }
+        let part = stress * far / (18.0 * MOMENT);
+        sum += vec4<f32>(stress / 18.0, part * side.y, -part * side.x, 0.0);
+        if k < 12u { sum.w = max(sum.w, even + slope - (*crushed)[k / 4u][k % 4u]); }
+        side = vec2<f32>(0.5 * side.x - turn60 * side.y, turn60 * side.x + 0.5 * side.y);
     }
     return sum;
 }

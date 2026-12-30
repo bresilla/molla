@@ -225,8 +225,9 @@ impl Link {
     }
 }
 
-/// Six-sided section of a joint as thirteen points: the middle, six on the way to the corners and six
-/// on the way to the flat sides. Stresses count in crushing strengths, strains in those at which crushing begins.
+/// Six-sided section of a joint as eighteen points of equal area in three rings: on the way to the
+/// corners, on the way to the flat sides, and close to the middle. Stresses count in crushing strengths,
+/// strains in those at which crushing begins.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Section {
     /// Push along the grain under which the whole joint is crushed (N).
@@ -239,12 +240,11 @@ pub(super) struct Section {
     pub edge: Real,
 }
 
-/// Distances of the outer points in corner radii, and the share of the area of each and of the middle.
-const RINGS: [Real; 2] = [0.8, 0.6];
-const RIM: Real = MOMENT / (3.0 * (RINGS[0] * RINGS[0] + RINGS[1] * RINGS[1]));
-const MIDDLE: Real = 1.0 - 12.0 * RIM;
-/// Number of these points.
-const POINTS: usize = 13;
+/// Distances of the points of each ring in corner radii; their squares add up to six times MOMENT.
+const RINGS: [Real; 3] = [0.8, 0.72, 0.302_655];
+const POINTS: usize = 18;
+/// Share of the area of each point.
+const SHARE: Real = 1.0 / 18.0;
 /// Second moment of the section over its area and its corner radius squared.
 const MOMENT: Real = 5.0 / 24.0;
 
@@ -252,7 +252,7 @@ const MOMENT: Real = 5.0 / 24.0;
 const MOST_BENDING: Real = 3.3;
 
 /// Resultants of a section: the even part, the moments about X and Y as elastic tilts, and the stress
-/// of the corner that is stretched most.
+/// at the rim where it is stretched most.
 struct Squeezed {
     even: Real,
     tilt: [Real; 2],
@@ -304,14 +304,10 @@ impl Section {
             edge: Real::NEG_INFINITY,
         };
         for (k, crushed) in crushed.iter_mut().enumerate() {
-            // Points 7 to 12 lie between the corners.
-            let turned = if k < 7 { 0.0 } else { 0.5 };
+            // The second ring lies between the corners.
+            let turned = if k / 6 == 1 { 0.5 } else { 0.0 };
             let (sin, cos) = ((k as Real + turned) * std::f64::consts::FRAC_PI_3).sin_cos();
-            let (out, share) = match k {
-                0 => (0.0, MIDDLE),
-                1..7 => (RINGS[0], RIM),
-                _ => (RINGS[1], RIM),
-            };
+            let out = RINGS[k / 6];
             let slope = tilt[0] * sin - tilt[1] * cos;
             let strain = even + out * slope;
             let mut stress = strain - *crushed;
@@ -319,10 +315,10 @@ impl Section {
                 *crushed = strain + 1.0;
                 stress = -1.0;
             }
-            sum.even += share * stress;
-            sum.tilt[0] += share * stress * out * sin / MOMENT;
-            sum.tilt[1] -= share * stress * out * cos / MOMENT;
-            if (1..7).contains(&k) {
+            sum.even += SHARE * stress;
+            sum.tilt[0] += SHARE * stress * out * sin / MOMENT;
+            sum.tilt[1] -= SHARE * stress * out * cos / MOMENT;
+            if k < 12 {
                 sum.edge = sum.edge.max(even + slope - *crushed);
             }
         }
@@ -1317,10 +1313,11 @@ mod section_tests {
     }
 
     fn used() -> Points {
-        let mut points = vec![[0.0, 0.0, MIDDLE]];
-        points.extend(ring(RINGS[0], 0.0, RIM));
-        points.extend(ring(RINGS[1], std::f64::consts::FRAC_PI_6, RIM));
-        points
+        [0.0, std::f64::consts::FRAC_PI_6, 0.0]
+            .into_iter()
+            .zip(RINGS)
+            .flat_map(|(turned, far)| ring(far, turned, SHARE))
+            .collect()
     }
 
     fn fine() -> Points {

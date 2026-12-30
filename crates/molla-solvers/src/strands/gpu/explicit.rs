@@ -136,7 +136,7 @@ impl GpuExplicitStrands {
             .map(|l| LinkStateRecord {
                 slip: [0.0, 0.0, 0.0, l.damage as f32],
                 turn: [0.0; 4],
-                crushed: [[0.0; 4]; 4],
+                crushed: [[0.0; 4]; 5],
             })
             .collect();
         finite(bytemuck::cast_slice(&cells))?;
@@ -152,7 +152,7 @@ impl GpuExplicitStrands {
             .collect();
         let count = cells.len();
         let table = (2 * count).next_power_of_two().max(64) as u32;
-        let program = engine.cached_gpu_program("strands-explicit-v9", ExplicitProgram::new)?;
+        let program = engine.cached_gpu_program("strands-explicit-v10", ExplicitProgram::new)?;
         engine.checked_gpu_setup(|device| {
             let storage = wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_SRC
@@ -287,7 +287,7 @@ impl GpuExplicitStrands {
         let broken = LinkStateRecord {
             slip: [0.0, 0.0, 0.0, 1.0],
             turn: [0.0; 4],
-            crushed: [[0.0; 4]; 4],
+            crushed: [[0.0; 4]; 5],
         };
         for &i in bonds {
             let at = (i * std::mem::size_of::<LinkStateRecord>()) as u64;
