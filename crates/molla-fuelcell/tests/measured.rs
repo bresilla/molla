@@ -227,6 +227,8 @@ fn the_road_cell_follows_the_curve_it_was_fitted_to() {
         1e3 * off
     );
     assert!(off < 0.025, "{off}");
+    // Not a comparison: only a guard for the 11.7 mV reached so far.
+    assert!(off < 0.0125, "{off}");
 }
 
 /// Not a comparison: only a guard for the 27.2 mV reached so far.
