@@ -3,6 +3,7 @@
 use bytemuck::Zeroable;
 use glam::{Mat3, Vec3};
 use molla_core::{Error, Result};
+use rayon::prelude::*;
 
 use super::{GranularWorld, MAX_COLLIDERS, SORT_BUCKET, WG, dispatch_groups, storage};
 use crate::ground::{
@@ -123,7 +124,6 @@ impl GranularWorld {
         let hi = Vec3::from(self.config.domain_max);
         let mut x = Vec::with_capacity(n);
         let mut v = Vec::with_capacity(n);
-        let mut f = Vec::with_capacity(n);
         let mut s = Vec::with_capacity(n);
         let mut ids = Vec::with_capacity(n);
         for g in grains {
@@ -133,15 +133,16 @@ impl GranularWorld {
                     "grain at {p} lies outside the granular domain"
                 )));
             }
-            let material = self
-                .materials
-                .get(g.material as usize)
-                .ok_or_else(|| Error::Build(format!("grain of unknown material {}", g.material)))?;
+            if g.material as usize >= self.materials.len() {
+                return Err(Error::Build(format!(
+                    "grain of unknown material {}",
+                    g.material
+                )));
+            }
             let t = g.stress;
             let plastic = if frozen { -1.0 - g.plastic } else { g.plastic };
             x.push([p.x, p.y, p.z, g.tag as f32]);
             v.push([0.0, 0.0, 0.0, g.volume_gain]);
-            f.push(columns(stretch_of_stress(t, material)));
             s.push([
                 t.x_axis.x,
                 t.y_axis.y,
@@ -154,6 +155,11 @@ impl GranularWorld {
             ]);
             ids.push(g.id);
         }
+        let materials = &self.materials;
+        let f: Vec<[f32; 12]> = grains
+            .par_iter()
+            .map(|g| columns(stretch_of_stress(g.stress, &materials[g.material as usize])))
+            .collect();
         let c = vec![<[f32; 12]>::zeroed(); n];
         let set = &self.sets[self.current];
         let at = u64::from(self.count);
