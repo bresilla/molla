@@ -705,6 +705,15 @@ impl Solver for VbdSolver {
         // driver can re-borrow `self` (scratch state + substep helper).
         #[cfg(feature = "gpu")]
         if matches!(self.backend, VbdBackend::Gpu(_)) {
+            if state_in
+                .particle_f
+                .host()
+                .is_ok_and(|f| f.iter().any(|f| *f != Vec3::ZERO))
+            {
+                return Err(Error::Solver(
+                    "VBD GPU: particle forces run on the CPU backend only".into(),
+                ));
+            }
             if tet_materials(model)?
                 .iter()
                 .any(|m| m.model != ElasticModel::StableNeoHookean)
@@ -787,12 +796,16 @@ impl Solver for VbdSolver {
                 let rings = self.soft_rings(model)?;
                 let inv_mass = model.particle_inv_mass.host()?.to_vec();
                 let about_mean = model.shape_count == 0 && inv_mass.iter().all(|&w| w > 0.0);
+                let forces = state_in.particle_f.host()?;
                 for _ in 0..n_sub {
-                    let air: Vec<Vec3> = super::vbd_air::velocity_change(
+                    let external: Vec<Vec3> = super::vbd_air::velocity_change(
                         model, &self.air, &p_in, &v_in, &inv_mass, dt_sub,
                     )?
                     .into_iter()
-                    .map(|dv| dv / dt_sub)
+                    .enumerate()
+                    .map(|(i, dv)| {
+                        dv / dt_sub + forces.get(i).copied().unwrap_or(Vec3::ZERO) * inv_mass[i]
+                    })
                     .collect();
                     let bvh = self
                         .soft_bvh
@@ -839,7 +852,7 @@ impl Solver for VbdSolver {
                         &mut self.seed_accel,
                         &mut self.cable_stretch,
                         &mut self.stretch_cap,
-                        &air,
+                        &external,
                         &fp,
                         dt_sub,
                         self.iterations,
