@@ -107,8 +107,8 @@ impl ResidentCoulombDisks {
         )
     }
 
-    /// Scalar block kinds per slot, and islands whose nonzero `skipped` word keeps
-    /// their previous solution.
+    /// Scalar block kinds per slot, and islands whose `skipped` word is 1 to keep
+    /// their previous solution, or 2 to repeat a solve with only the disk caps changed.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn with_block_kinds(
         device: &wgpu::Device,
@@ -129,7 +129,7 @@ impl ResidentCoulombDisks {
         let scratch_stride = rows
             .checked_mul(rows)
             .and_then(|n| n.checked_mul(2))
-            .and_then(|n| n.checked_add(6 * rows))
+            .and_then(|n| n.checked_add(6 * rows + 1))
             .ok_or_else(invalid)?;
         let scratch_words = scratch_stride.checked_mul(islands).ok_or_else(invalid)?;
         if rows == 0

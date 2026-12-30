@@ -570,3 +570,78 @@ fn polish_solves_a_sticking_pad_against_the_turned_slides() {
         assert!((l[0].hypot(l[1]) - caps[c] as f64).abs() <= 2.0 * EPSILON * caps[c] as f64);
     }
 }
+
+/// Four pads whose first slot is a soft contact normal: a gated solve with first caps,
+/// then its repeat with other caps, against a first solve with those caps.
+#[test]
+#[ignore = "requires GPU; run via make test-primitives-friction-gpu"]
+fn repeated_solve_matches_a_first_one_bit_for_bit() {
+    let engine = Engine::new_gpu().unwrap();
+    let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+    let (mut gram, mut free, _) = four_pads([-0.6, -0.3, 0.4, 0.2, 0.5, -0.1]);
+    for i in 0..8 {
+        gram[8 + i] = 0.0;
+        gram[8 * i + 1] = 0.0;
+    }
+    free[1] = 0.0;
+    // The largest entry lies on the second tangent axis of a disk.
+    for i in 0..8 {
+        gram[24 + i] *= 1.5;
+        gram[8 * i + 3] *= 1.5;
+    }
+    free[3] *= 1.5;
+    let caps = |cap: f32| {
+        let mut data = [CoulombDiskInput::default(); 4];
+        for (c, disk) in data.iter_mut().enumerate().skip(1) {
+            disk.static_cap = cap * c as f32;
+            disk.dynamic_cap = 0.8 * disk.static_cap;
+        }
+        data
+    };
+    for iterations in [1, 2, ITERATIONS] {
+        let run = |first: Option<[CoulombDiskInput; 4]>, last: [CoulombDiskInput; 4]| {
+            let data = buffer(device, queue, bytemuck::cast_slice(&first.unwrap_or(last)));
+            let status = buffer(device, queue, &[0; 4]);
+            let skipped = buffer(device, queue, &[0; 4]);
+            let solver = ResidentCoulombDisks::with_block_kinds(
+                device,
+                &buffer(device, queue, bytemuck::cast_slice(&gram)),
+                &buffer(device, queue, bytemuck::cast_slice(&free)),
+                &data,
+                &buffer(device, queue, bytemuck::bytes_of(&4_u32)),
+                &buffer(device, queue, bytemuck::bytes_of(&1_u32)),
+                &status,
+                Some(&buffer(
+                    device,
+                    queue,
+                    bytemuck::cast_slice(&[4_u32, 0, 0, 0]),
+                )),
+                Some(&skipped),
+                CoulombDiskConfig {
+                    island_capacity: 1,
+                    contacts_per_island: 4,
+                    max_iterations: iterations,
+                    velocity_tolerance: TOLERANCE,
+                },
+            )
+            .unwrap();
+            let solve = || {
+                let mut encoder = device.create_command_encoder(&Default::default());
+                solver.encode(&mut encoder);
+                queue.submit([encoder.finish()]);
+                read(device, queue, solver.solution_buffer())
+            };
+            let mut rows = solve();
+            if first.is_some() {
+                molla_core::gpu_write_buffer!(queue, &data, 0, bytemuck::cast_slice(&last));
+                molla_core::gpu_write_buffer!(queue, &skipped, 0, bytemuck::bytes_of(&2_u32));
+                rows = solve();
+            }
+            (rows, read(device, queue, &status))
+        };
+        let repeated = run(Some(caps(0.3)), caps(0.05));
+        let first = run(None, caps(0.05));
+        assert_ne!(first.0, run(None, caps(0.3)).0, "{iterations}");
+        assert_eq!(repeated, first, "{iterations}");
+    }
+}
