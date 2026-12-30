@@ -18,7 +18,7 @@ pub use given::weight_stress;
 pub use grain::{Grain, KeptGrain, KeptScale, stress_of_stretch, stretch_of_stress};
 pub use held::HeldGround;
 pub use living::{
-    Activity, Disturber, GrainHost, GroundCounts, Living, LivingConfig, Look, Owners,
+    Activity, BLOCK, Disturber, GrainHost, GroundCounts, Living, LivingConfig, Look, Owners, Unrest,
 };
 #[cfg(feature = "gpu")]
 pub use living_world::LivingGround;

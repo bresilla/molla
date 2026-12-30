@@ -252,6 +252,7 @@ struct Pipelines {
     body: wgpu::ComputePipeline,
     keys: wgpu::ComputePipeline,
     permute: wgpu::ComputePipeline,
+    tops: wgpu::ComputePipeline,
     activity: wgpu::ComputePipeline,
     leaving: wgpu::ComputePipeline,
 }
@@ -417,6 +418,7 @@ impl GranularWorld {
             body: pipeline("body_update"),
             keys: pipeline("sort_keys"),
             permute: pipeline("permute"),
+            tops: pipeline("column_tops"),
             activity: pipeline("tile_activity"),
             leaving: pipeline("leaving_keys"),
         };

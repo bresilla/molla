@@ -290,6 +290,45 @@ fn grains_that_move_at_a_side_or_spill_over_it_wake_the_neighbour() {
     assert_eq!(after((living, sim)), [own, next]);
 }
 
+/// All grains of a tile creep together, far slower than one of them may move: it
+/// stays grains, also when it is only its top. Swinging to and fro ten times as fast, or creeping a tenth as
+/// fast, it rests.
+#[test]
+fn creep_of_a_whole_tile_keeps_it_awake_and_swing_does_not() {
+    let run = |deep: f32, way: &dyn Fn(f32) -> Vec3| {
+        let mut config = ground();
+        config.rest_time = 0.25;
+        let mut living = Living::new(config, &[GranularMaterial::dry_sand()]).unwrap();
+        let mut sim = solver();
+        living.wake(&mut sim, &[tool(0.06, 0.06, 0.0)]).unwrap();
+        let look = 1.0 / 60.0;
+        let mut last = Vec3::ZERO;
+        for i in 1..=90 {
+            let now = way(i as f32 * look) * CELL;
+            for p in sim.particles.iter_mut().filter(|p| p.x.y > -deep) {
+                p.x += now - last;
+            }
+            last = now;
+            living.rest(&mut sim, &[], look).unwrap();
+            living.wake(&mut sim, &[]).unwrap();
+            if living.awake().next().is_none() {
+                return Some(i as f32 * look);
+            }
+        }
+        None
+    };
+    let creep = |speed: f32| move |t: f32| Vec3::new(0.8, -0.6, 0.0) * speed * t;
+    let (slow, fast) = (run(1.0, &creep(0.002)), run(1.0, &creep(0.05)));
+    let top = run(2.0 * CELL, &creep(0.05));
+    let swing = |t: f32| Vec3::X * 0.02 * (t * std::f32::consts::TAU * 6.0).sin();
+    let swing = run(1.0, &swing);
+    println!(
+        "rests after {slow:?} s creeping slowly, {fast:?} faster, {top:?} when only the top does, {swing:?} swinging"
+    );
+    assert!(slow.is_some_and(|t| t < 0.4) && swing.is_some_and(|t| t < 0.8));
+    assert_eq!((fast, top), (None, None));
+}
+
 /// More ground than the solver holds has to wake: the nearest tiles do, the
 /// rest is counted and stays solid, and the run goes on. With room again the
 /// others follow.
@@ -320,6 +359,252 @@ fn a_full_solver_wakes_the_nearest_ground_first() {
     sim.config.max_particles = 1 << 20;
     living.wake(&mut sim, &near).unwrap();
     assert_eq!(living.awake().count(), all);
+}
+
+/// A grain thrown far over ground at rest wakes nothing on its way, even when
+/// the tile it came from rests meanwhile; where it lands it wakes the ground.
+#[test]
+fn a_thrown_grain_wakes_only_the_ground_it_lands_on() {
+    let mut living = Living::new(ground(), &[GranularMaterial::dry_sand()]).unwrap();
+    let mut sim = solver();
+    let own = TileKey { z: 0, x: 0 };
+    living.wake(&mut sim, &[tool(0.06, 0.06, 0.0)]).unwrap();
+    let all = sim.particles.len();
+    let p = &mut sim.particles[0];
+    let id = p.id;
+    (p.x, p.v) = (Vec3::new(0.06, 0.05, 0.06), Vec3::new(2.2, 1.4, 0.0));
+    let (mut woken, mut rested, mut landed) = (Vec::new(), false, None);
+    for step in 0..1500 {
+        living.wake(&mut sim, &[]).unwrap();
+        sim.substep(DT, 0.0);
+        let at = sim.particles.iter().find(|p| p.id == id).map(|p| p.x);
+        living.rest(&mut sim, &[], DT).unwrap();
+        // two cells before it touches the ground there wakes
+        let flies = at.is_some_and(|x| x.y > 4.2 * CELL);
+        rested |= flies && living.awake().next().is_none();
+        for k in living.awake().filter(|k| *k != own) {
+            assert!(!flies, "{k:?} wakes under a grain at {at:?}");
+            if !woken.contains(&k) {
+                woken.push(k);
+            }
+        }
+        if let Some(x) = at.filter(|_| !flies && step > 100) {
+            landed.get_or_insert(x);
+            assert!(x.y > -2.0 * CELL, "fell into ground at rest: {x}");
+        }
+    }
+    let landed = landed.unwrap();
+    println!("lands at {landed}, wakes {woken:?}; the first tile rests meanwhile: {rested}");
+    assert!(rested && landed.x > 0.5);
+    let near = (landed.x / (12.0 * 0.5 * CELL)).floor() as i32;
+    assert!(!woken.is_empty() && woken.iter().all(|k| (k.x - near).abs() <= 2));
+    let materials = [GranularMaterial::dry_sand()];
+    let resting = woken.iter().chain([&own]).filter(|k| !living.is_awake(**k));
+    let resting: usize = resting
+        .map(|k| living.resting_grains(*k, &materials).len())
+        .sum();
+    assert_eq!(sim.particles.len() + resting, (woken.len() + 1) * all);
+}
+
+/// A grain that skims one cell above ground at rest touches it.
+#[test]
+fn a_skimming_grain_wakes_the_ground_under_it() {
+    let mut living = Living::new(ground(), &[GranularMaterial::dry_sand()]).unwrap();
+    let mut sim = solver();
+    living.wake(&mut sim, &[tool(0.06, 0.06, 0.0)]).unwrap();
+    sim.particles[0].x = Vec3::new(0.3, CELL, 0.06);
+    living.rest(&mut sim, &[], DT).unwrap();
+    living.wake(&mut sim, &[]).unwrap();
+    assert!(living.is_awake(TileKey { z: 0, x: 2 }));
+}
+
+/// A clod that falls from a metre onto ground at rest, looked at once in 40
+/// steps, sinks in as deep and dents the ground as much as on grains alone.
+#[test]
+fn a_falling_clod_hits_grains_not_solid_ground() {
+    let run = |always: bool, rests: bool| {
+        let mut config = ground();
+        config.look_ahead = 0.0;
+        if !rests {
+            config.rest_time = f32::INFINITY;
+        }
+        let mut living = Living::new(config, &[GranularMaterial::dry_sand()]).unwrap();
+        let mut sim = solver();
+        let mut wide = tool(0.42, 0.06, 0.0);
+        if always {
+            (wide.min[0], wide.max[0]) = (0.2, 0.64);
+            (wide.min[2], wide.max[2]) = (-0.16, 0.28);
+        } else {
+            wide = tool(-0.3, 0.06, 0.0);
+        }
+        living.wake(&mut sim, &[wide]).unwrap();
+        let spare = sim.particles[0];
+        for i in 0..512u32 {
+            let at = [i % 8, i / 8 % 8, i / 64].map(|v| (v as f32 + 0.5) * 0.5 * CELL);
+            let mut p = spare;
+            p.x = Vec3::new(0.38, 0.15, 0.02) + Vec3::from(at);
+            p.v = Vec3::new(0.0, -4.4, 0.0);
+            (p.f, p.tau) = (glam::Mat3::IDENTITY, glam::Mat3::ZERO);
+            (p.id, p.plastic, p.volume_correction, p.place) = (1 << 24 | i, 0.0, 0.0, None);
+            sim.particles.push(p);
+        }
+        // momentum of the grains a rest takes, and what the solver has less
+        let momentum = |sim: &CpuGranular| -> std::collections::BTreeMap<u32, Vec3> {
+            sim.particles.iter().map(|p| (p.id, p.v)).collect()
+        };
+        let (mut taken, mut lost, mut gone) = (Vec3::ZERO, Vec3::ZERO, 0);
+        let look = 40;
+        let mut mean = 0.0;
+        for step in 0..400 {
+            let held = if always { vec![wide] } else { vec![] };
+            if step % look == 0 {
+                living.wake(&mut sim, &held).unwrap();
+            }
+            sim.substep(DT, 0.0);
+            if step % look == look - 1 {
+                mean += 0.1 * living.awake().count() as f32;
+                let before = momentum(&sim);
+                living.rest(&mut sim, &held, DT * look as f32).unwrap();
+                let after = momentum(&sim);
+                lost += before.values().sum::<Vec3>() - after.values().sum::<Vec3>();
+                let left = before.iter().filter(|(id, _)| !after.contains_key(id));
+                for (_, v) in left.filter(|(id, _)| **id >= 1 << 24) {
+                    taken += *v;
+                    gone += 1;
+                }
+            }
+        }
+        let mut all: Vec<Grain> = sim.particles.iter().map(|p| p.grain()).collect();
+        let moving = all.iter().filter(|g| g.id >= 1 << 24).count();
+        for (key, _) in living.store().iter() {
+            all.extend(living.resting_grains(key, sim.materials()));
+        }
+        let own: Vec<_> = all.iter().filter(|g| g.id >= 1 << 24).collect();
+        assert_eq!(own.len(), 512);
+        let low = own.iter().map(|g| g.position.y).sum::<f32>() / 512.0;
+        let seen = |p: &&Grain| sim.particles.iter().any(|q| q.id == p.id);
+        let part = own
+            .iter()
+            .filter(|g| seen(g))
+            .map(|g| g.position.y)
+            .sum::<f32>()
+            / 512.0;
+        let missing = own
+            .iter()
+            .filter(|g| !seen(g))
+            .map(|g| g.position.y)
+            .sum::<f32>()
+            / 512.0;
+        println!(
+            "rests {rests}: {gone} clod grains taken with a velocity sum of {taken:.4} m/s, all tiles taken {lost:.4}; mean height {:.2} mm in the solver + {:.2} at rest = {:.2}",
+            1e3 * part,
+            1e3 * missing,
+            1e3 * low
+        );
+        let under: Vec<f32> = all
+            .iter()
+            .filter(|g| g.id < 1 << 24 && g.position.distance(Vec3::new(0.42, -0.05, 0.06)) < 0.04)
+            .map(|g| g.plastic)
+            .collect();
+        let worked = under.iter().sum::<f32>() / under.len().max(1) as f32;
+        println!(
+            "always {always}, rests {rests}: clod at {:.2} mm, {moving} of its grains still in the solver, {} grains under it sheared {worked:.4}; {} tiles awake, {mean:.1} on average, {:?}",
+            1e3 * low,
+            under.len(),
+            living.awake().count(),
+            living.counts()
+        );
+        (low, worked)
+    };
+    let (grains, living, awake) = (run(true, true), run(false, true), run(false, false));
+    for living in [living, awake] {
+        assert!((grains.0 - living.0).abs() < 0.1 * CELL);
+        assert!(living.1 > 0.0 && (living.1 / grains.1 - 1.0).abs() < 0.15);
+    }
+}
+
+/// One tile in the middle of settled ground comes to rest while the tiles beside
+/// it stay awake, and wakes again later: neither moves the ground beside it.
+#[test]
+#[ignore = "runs in release"]
+fn one_tile_rests_and_wakes_without_a_jolt() {
+    let mut config = ground();
+    config.rest_time = 0.1;
+    let limit = config.still;
+    let mut living = Living::new(config, &[GranularMaterial::dry_sand()]).unwrap();
+    let mut sim = solver();
+    let side = 0.12;
+    let middle = TileKey { z: 0, x: 0 };
+    let block = |x: [f32; 2], z: [f32; 2]| {
+        let mut d = tool(0.0, 0.0, 0.0);
+        (d.min[0], d.max[0]) = (x[0] + 0.03, x[1] - 0.03);
+        (d.min[2], d.max[2]) = (z[0] + 0.03, z[1] - 0.03);
+        d
+    };
+    // five tiles square, first all of them, then all but the middle one
+    let all = [block([-2.0 * side, 3.0 * side], [-2.0 * side, 3.0 * side])];
+    let around = [
+        block([-2.0 * side, 0.0], [-2.0 * side, 3.0 * side]),
+        block([side, 3.0 * side], [-2.0 * side, 3.0 * side]),
+        block([0.0, side], [-2.0 * side, 0.0]),
+        block([0.0, side], [side, 3.0 * side]),
+    ];
+    let run = |living: &mut Living, sim: &mut CpuGranular, near: &[Disturber], n: u32| {
+        for _ in 0..n {
+            living.wake(sim, near).unwrap();
+            sim.substep(DT, 0.0);
+            living.rest(sim, near, DT).unwrap();
+        }
+    };
+    run(&mut living, &mut sim, &all, 1500);
+    assert_eq!(living.awake().count(), 25);
+    let state = |sim: &CpuGranular| -> std::collections::BTreeMap<u32, (Vec3, f32)> {
+        let all = sim.particles.iter();
+        all.map(|p| (p.id, (p.x, -p.tau.y_axis.y))).collect()
+    };
+    // grains within three cells of the middle tile, those in it left out
+    let beside = |p: Vec3| {
+        let out = (p.x - 0.5 * side).abs().max((p.z - 0.5 * side).abs()) - 0.5 * side;
+        (0.0..3.0 * CELL).contains(&out)
+    };
+    let mut worst = 0.0f32;
+    for (what, near) in [
+        ("stays", &all[..]),
+        ("rests", &around[..]),
+        ("wakes", &all[..]),
+    ] {
+        let start = state(&sim);
+        let mut done = 0;
+        for steps in [1, 10, 50, 125, 250, 500, 750] {
+            run(&mut living, &mut sim, near, steps - done);
+            done = steps;
+            let now = state(&sim);
+            let mut ways: Vec<f32> = Vec::new();
+            let mut pressure = [0.0f64; 2];
+            for (id, (p, t)) in start.iter().filter(|(_, (p, _))| beside(*p)) {
+                let Some((q, u)) = now.get(id) else { continue };
+                ways.push(q.distance(*p) / CELL);
+                pressure = [pressure[0] + f64::from(*t), pressure[1] + f64::from(*u)];
+            }
+            ways.sort_by(f32::total_cmp);
+            let fastest = sim.particles.iter().filter(|p| beside(p.x));
+            let fastest = fastest.map(|p| p.v.length()).fold(0.0, f32::max);
+            let far = ways[ways.len() - 1];
+            println!(
+                "{what}, {:.1} ms: middle awake {}; {} grains beside it moved {:.5} cells on average, farthest {far:.4}, fastest {:.2} mm/s; pressure {:.1} -> {:.1} Pa",
+                1e3 * DT * steps as f32,
+                living.is_awake(middle),
+                ways.len(),
+                ways.iter().sum::<f32>() / ways.len() as f32,
+                1e3 * fastest,
+                pressure[0] / ways.len() as f64,
+                pressure[1] / ways.len() as f64
+            );
+            worst = worst.max(far);
+        }
+        assert_eq!(living.is_awake(middle), what != "rests", "{what}");
+    }
+    assert!(worst < 0.5 * limit, "{worst} cells");
 }
 
 /// Creeping ground far from the disturber rests with `rest_beyond` and is
