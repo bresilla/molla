@@ -1533,3 +1533,272 @@ mod section_tests {
         assert!(least > -1e-12);
     }
 }
+
+#[cfg(test)]
+mod energy_tests {
+    use super::*;
+    use crate::strands::{Grain, StrandPoint, WeaveDesc};
+
+    const RATIO: Real = 0.12;
+    const TIME: Real = 0.05;
+
+    /// Where the work of a pull has gone (J).
+    #[derive(Clone, Copy, Debug, Default)]
+    struct Account {
+        put_in: Real,
+        moving: Real,
+        stored: Real,
+        torn: Real,
+        crushed: Real,
+        damped: Real,
+        relaxed: Real,
+        touching: Real,
+    }
+
+    impl Account {
+        /// What the parts leave open of the work put in.
+        fn open(&self) -> Real {
+            let spent = self.torn + self.crushed + self.damped + self.relaxed + self.touching;
+            self.put_in - self.moving - self.stored - spent
+        }
+    }
+
+    /// Stretch and turn of a bond as the cells lie, before anything yields.
+    fn raw(link: &Link, states: &[CellState]) -> [Vec3; 2] {
+        let [sa, sb] = link.cells.map(|i| &states[i]);
+        let back = sa.rotation.conjugate();
+        let ends = sb.rotation * link.anchors[1] - sa.rotation * link.anchors[0];
+        let turn = back * sb.rotation * link.rest_rotation.conjugate();
+        [
+            back * (sb.center - sa.center + ends) - link.rest_offset,
+            super::super::cpu::rotation_vector(turn),
+        ]
+    }
+
+    fn spring(link: &Link, by: [Vec3; 2]) -> Real {
+        0.5 * ((link.translation * by[0]).dot(by[0]) + (link.rotation * by[1]).dot(by[1]))
+    }
+
+    /// Energy in the springs of a whole bond, the part of its stretch and turn that has not yielded,
+    /// and what the crushing since `old` has taken.
+    fn springs(
+        link: &Link,
+        [mut shift, mut turn]: [Vec3; 2],
+        state: &LinkState,
+        old: &LinkState,
+    ) -> (Real, [Vec3; 2], Real) {
+        let Some(s) = &link.section else {
+            shift -= link.strength.normal * state.plastic;
+            let yielded = old.plastic - state.plastic;
+            let taken = if yielded > 0.0 {
+                link.strength.compression * yielded
+            } else {
+                0.0
+            };
+            return (spring(link, [shift, turn]), [shift, turn], taken);
+        };
+        let arm = s.scale * s.corner;
+        let (even, tilt) = (s.scale * shift.z, [arm * turn.x, arm * turn.y]);
+        let left = link.translation.z * MOMENT * s.corner * s.corner / link.rotation.x;
+        let square = tilt[0] * tilt[0] + tilt[1] * tilt[1];
+        let mut energy = 0.5 * even * even + 0.5 * MOMENT * square / left;
+        let mut taken = 0.0;
+        for (k, (p, before)) in state.crushed.iter().zip(&old.crushed).enumerate() {
+            let turned = if k / 6 == 1 { 0.5 } else { 0.0 };
+            let (sin, cos) = ((k as Real + turned) * std::f64::consts::FRAC_PI_3).sin_cos();
+            let bend = RINGS[k / 6] * (tilt[0] * sin - tilt[1] * cos) / left;
+            energy += SHARE * (0.5 * p * p - p * (even + bend));
+            taken += SHARE * (even + bend - p) * (p - before);
+        }
+        let others = [
+            Vec3::new(shift.x, shift.y, 0.0),
+            Vec3::new(0.0, 0.0, turn.z),
+        ];
+        s.yield_to(&mut shift, &mut turn, &mut state.crushed.clone());
+        let size = s.crush / s.scale;
+        let energy = size * energy + spring(link, others);
+        (energy, [shift, turn], size * taken)
+    }
+
+    /// Straight stick of strands along X, held at its foot.
+    fn stick(rings: i32, corner: Real, damage_rate: Real) -> (crate::strands::Weave, Real) {
+        let grain = Grain {
+            density: 1000.0,
+            young: 8.0e9,
+            young_across: 0.8e9,
+            shear: 0.75e9,
+            tension: 86.2e6,
+            compression: 24.5e6,
+            rupture: 59.0e6,
+            splitting: 5.0e6,
+            shear_strength: 8.9e6,
+            scatter: 0.0,
+            damage_rate,
+        };
+        let long = 27.0 * Real::from(2 * rings + 1) * corner;
+        let mut paths = Vec::new();
+        for q in -rings..=rings {
+            for r in (-rings).max(-q - rings)..=rings.min(-q + rings) {
+                let (q, r) = (Real::from(q), Real::from(r));
+                let at = Vec3::new(0.0, 1.5 * q, 3.0_f64.sqrt() * (r + 0.5 * q)) * corner;
+                let point = |position| StrandPoint {
+                    position,
+                    corner: Vec3::Y,
+                    radius: corner,
+                    joint: false,
+                    carried: 0.0,
+                    stiffness: 1.0,
+                };
+                paths.push([at, at + Vec3::X * long].map(point).to_vec());
+            }
+        }
+        let desc = WeaveDesc {
+            paths,
+            cell_length: if rings == 0 { 2.0 } else { 6.0 } * corner,
+            grain,
+            pin_below: Some(1e9),
+            seed: 7,
+        };
+        (desc.build().unwrap(), long)
+    }
+
+    /// The end of a stick is moved sideways by a hand until a third of its strands have torn; the
+    /// account closes a little later.
+    fn broken_by_hand(rings: i32, damage_rate: Real, safety: Real) -> Account {
+        let corner = 0.00385;
+        let (weave, long) = stick(rings, corner, damage_rate);
+        let config = ExplicitConfig {
+            gravity: Vec3::ZERO,
+            ground_height: None,
+            contacts: false,
+            relaxation: Relaxation {
+                ratio: RATIO,
+                time: TIME,
+            },
+            yielding: Some(Yielding {
+                bending: 62.9 / 24.5,
+                size: 0.02,
+                exponent: 0.11,
+            }),
+            safety,
+            ..Default::default()
+        };
+        let mut solver = ExplicitStrands::new(&weave.model, config).unwrap();
+        let lattice = Lattice::new(&weave.model, config).unwrap();
+        let dt = solver.step_size();
+        let tip = |s: &Vec<u64>| s[s.len() - 1] as usize;
+        let ends: Vec<usize> = weave.strands.iter().map(tip).collect();
+        let share = 1.0 / ends.len() as Real;
+        let place = |s: &[CellState]| ends.iter().map(|&i| s[i].center.y * share).sum::<Real>();
+        let rest = place(&solver.states);
+        // The grip gives way about a tenth as much as the stick.
+        let thick = Real::from(2 * rings + 1) * corner;
+        let grip = 30.0 * 8.0e9 * 0.6 * thick.powi(4) / long.powi(3);
+        let mut sum = Account::default();
+        let mut held = vec![[Vec3::ZERO; 2]; lattice.links.len()];
+        let mut was: Vec<_> = lattice
+            .links
+            .iter()
+            .map(|l| raw(l, &solver.states))
+            .collect();
+        let fade = 1.0 - (-dt / TIME).exp();
+        let mut loads = vec![CellLoad::default(); solver.states.len()];
+        let (mut let_go, mut told) = (None, 0);
+        while let_go.is_none_or(|t| solver.time() < t + 0.03) && solver.time() < 0.6 {
+            let way = place(&solver.states) - rest;
+            let force = if let_go.is_none() {
+                grip * (0.3 * solver.time() - way)
+            } else {
+                0.0
+            };
+            ends.iter()
+                .for_each(|&i| loads[i].force = Vec3::Y * (force * share));
+            solver.set_loads(&loads).unwrap();
+            let (states, links) = (solver.states.clone(), solver.links.clone());
+            for (link, old) in lattice.links.iter().zip(&links) {
+                if old.damage >= 1.0 {
+                    let [sa, sb] = link.cells.map(|i| &states[i]);
+                    let [f, a, b] = solver.link_load(link, &mut old.clone());
+                    let power =
+                        f.dot(sa.velocity - sb.velocity) + a.dot(sa.omega) + b.dot(sb.omega);
+                    sum.touching -= power * dt;
+                }
+            }
+            solver.advance(1).unwrap();
+            // The bonds are now as they were when the cells lay as in `states`.
+            (sum.moving, sum.stored) = (0.0, 0.0);
+            for (s, c) in states.iter().zip(&lattice.cells) {
+                if c.inverse_mass > 0.0 {
+                    sum.moving += 0.5 * s.velocity.length_squared() / c.inverse_mass
+                        + 0.5 * s.omega.dot(s.momentum);
+                }
+            }
+            for (k, link) in lattice.links.iter().enumerate() {
+                let (old, new) = (&links[k], &solver.links[k]);
+                if old.damage >= 1.0 {
+                    continue;
+                }
+                let now = raw(link, &states);
+                let (energy, soft, taken) = springs(link, now, new, old);
+                let pull = [soft[0] - old.slip, soft[1] - old.turn];
+                let kept = pull.map(|h| h * (1.0 - fade));
+                let (whole, open) = (1.0 - old.damage, 1.0 - new.damage);
+                let slow = |h: [Vec3; 2]| RATIO * spring(link, h);
+                sum.torn += (new.damage - old.damage) * (energy + slow(pull));
+                sum.crushed += whole * taken;
+                let stiff = [link.translation, link.rotation];
+                let work: Real = (0..2)
+                    .map(|i| (stiff[i] * (held[k][i] + pull[i])).dot(now[i] - was[k][i]))
+                    .sum();
+                sum.relaxed += whole * (0.5 * RATIO * work - slow(kept) + slow(held[k]));
+                (held[k], was[k]) = (kept, now);
+                let [sa, sb] = link.cells.map(|i| &states[i]);
+                let rb = sb.rotation * link.anchors[1];
+                let reach = sb.center - sa.center + rb;
+                let rate = sb.velocity + sb.omega.cross(rb) - sa.velocity - sa.omega.cross(reach);
+                let back = sa.rotation.conjugate();
+                let pace = [back * rate, back * (sb.omega - sa.omega)];
+                sum.damped += open * BOND_DAMPING * dt * dt * 2.0 * spring(link, pace);
+                sum.stored += open * (energy + slow(kept));
+            }
+            let torn = solver.links[..weave.end_bonds]
+                .iter()
+                .filter(|l| l.damage >= 1.0)
+                .count();
+            if let_go.is_none() && 3 * torn >= ends.len() {
+                let_go = Some(solver.time());
+            }
+            let mark = usize::from(torn > 0) + usize::from(let_go.is_some());
+            if mark != told {
+                told = mark;
+                let (time, open) = (solver.time(), sum.open());
+                eprintln!(
+                    "  {time:.5} s, way {:.1} mm: {sum:.4?}, open {open:.4}",
+                    1e3 * way
+                );
+            }
+            let pace = |i: &usize| 0.5 * (states[*i].velocity.y + solver.states[*i].velocity.y);
+            sum.put_in += ends.iter().map(pace).sum::<Real>() * share * force * dt;
+        }
+        assert!(let_go.is_some());
+        sum
+    }
+
+    #[test]
+    fn a_stick_broken_by_hand_leaves_no_energy_unexplained() {
+        let mut worst = 0.0_f64;
+        for rings in [0, 1] {
+            for rate in [2000.0, 1e6] {
+                for safety in [0.8, 0.4] {
+                    let sum = broken_by_hand(rings, rate, safety);
+                    let open = 100.0 * sum.open() / sum.put_in;
+                    eprintln!(
+                        "{rings} rings, tearing {rate}/s, step {safety}: {sum:.4?}, open {open:.2} %"
+                    );
+                    worst = worst.max(open.abs());
+                }
+            }
+        }
+        assert!(worst < 5.0);
+    }
+}

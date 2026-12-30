@@ -1580,10 +1580,20 @@ mod gpu {
     #[ignore = "requires a GPU; prints timings"]
     fn measure_step_cost() {
         let engine = Engine::new_gpu().unwrap();
-        for rings in [3, 7, 13, 20] {
+        for (rings, law) in [3, 7, 13, 20]
+            .into_iter()
+            .flat_map(|r| [(r, None), (r, Some(yielding()))])
+        {
             let weave = bundle(rings, 0.0115, Vec3::Y * 3.0, 0.1, beech(), true);
-            let mut gpu =
-                GpuExplicitStrands::new(&engine, &weave.model, ExplicitConfig::default()).unwrap();
+            let mut gpu = GpuExplicitStrands::new(
+                &engine,
+                &weave.model,
+                ExplicitConfig {
+                    yielding: law,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
             gpu.advance(&engine, 200).unwrap();
             gpu.read(&engine).unwrap();
             let start = std::time::Instant::now();
@@ -1592,12 +1602,13 @@ mod gpu {
             }
             let fullest = gpu.read(&engine).unwrap().fullest;
             eprintln!(
-                "{:6} strands {:7} cells {:8} bonds: {:7.2} us per step, step {:.2e} s, fullest {fullest}",
+                "{:6} strands {:7} cells {:8} bonds: {:7.2} us per step, step {:.2e} s, fullest {fullest}, joints crushed: {}",
                 weave.strands.len(),
                 weave.model.fibers().len(),
                 weave.model.bonds().len(),
                 start.elapsed().as_secs_f64() * 1e6 / 4000.0,
-                gpu.step_size()
+                gpu.step_size(),
+                law.is_some()
             );
         }
     }
