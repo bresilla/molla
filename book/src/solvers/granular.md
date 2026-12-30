@@ -461,12 +461,66 @@ Because the slot shows no widening, an excess flow through a neck such as
 the hourglass's comes from something the slot lacks: a converging wall or a
 mirror face.
 
+## A rocket jet on dusty ground
+
+`jet` and `erosion` need no grains on the GPU. `Jet` gives the gas along flat ground under a nozzle
+in a vacuum, `ErodibleSoil` the mass that this gas lifts, and `GasLayer` carries the lifted dust.
+
+```rust,ignore
+use molla_granular::{ErodibleSoil, Exhaust, GasLayer, Jet};
+
+let jet = Jet { exhaust: Exhaust::STORABLE, exit_radius: 0.8, exit_mach: 5.0, thrust: 12_150.0, height: 10.0 };
+let soil = ErodibleSoil::LUNAR;
+let rate = soil.rate(jet.energy_flux(4.0, soil.lift), 0.0, 1.62); // kg/(m² s) at 4 m from the axis
+let mut layer = GasLayer::new(48, 40, 14.0);
+layer.blow(&jet, gravity, &mut dust, dt);
+```
+
+- **Gas.** Roberts' model of a jet on a flat surface, as printed in Hutton (1968), NASA CR-66704,
+  appendix B. Its pressure on the ground adds up to the thrust. The shear on the ground is that of
+  a laminar boundary layer from the axis outward, with Mangler's factor √3.
+- **Erosion.** Metzger (2024): of the energy that reaches the tops of the grains, a small share
+  lifts them against weight and cohesion. Denser soil further down resists more.
+- **Dust.** Every grain has its own drag: Schiller and Naumann in a dense gas, Epstein with Kwok's
+  bridge to fast grains in a thin one, whichever is smaller. Fine grains outrun coarse ones.
+- **Shared momentum.** The area is cut into sectors and rings. In each sector the gas runs outward
+  from ring to ring, and what the dust gains the gas has lost, to rounding. The clean gas carries
+  outward its flow through a circle times its speed there. This exceeds the thrust, because the gas
+  still expands from the pressure under the nozzle, but stays below the whole flow times the speed
+  in a vacuum.
+
+A landing of 7.5 t with the soil values of Metzger's part 2, table 1, soil model 3. The onset of the
+erosion is taken in two ways: as the paper prints it (0.123 W/m²), and as the paper derives it, from
+the strongest flow on the ground at 31.5 m, where the first dust was seen, here with the nozzle below:
+
+| `firming` | mass, paper | printed onset | derived onset | depth, paper | depth here |
+|---|---|---|---|---|---|
+| 27.0 kg/m³ | 10.7 t | 10.3 t (-4 %) | 10.6 t (-1 %) | 4 cm | 4.2 cm |
+| 37.4 kg/m³ | 15.3 t | 14.3 t (-7 %) | 14.8 t (-3 %) | 6 cm | 6.2 cm |
+| 62.6 kg/m³ | 25.7 t | 22.2 t (-14 %) | 22.9 t (-11 %) | 12 cm | 12.5 cm |
+
+The test asks for 12 % with the derived onset. The paper does not print all inputs. Chosen here:
+descent at a twelfth of the height per second between 0.5 and 1 m/s, from 40 m to 1 m; nozzle exit of 0.8 m radius at Mach 5; exhaust of 21 g/mol
+at 3000 K with a heat ratio of 1.3 and a viscosity of 75 µPa s; grains lifted by 0.3 mm.
+
+### Known limits of the jet
+
+- **An open contradiction.** Dust that slows the gas should also weaken what reaches the ground
+  farther out. The published erosion rate was fitted without this, and it is used here unchanged. At that
+  rate the dust of a whole landing can only leave slowly on average: 15 t in 46 s of 12 kN is at most
+  about 40 m/s.
+- The angle at which the dust leaves is an input. Films of the Apollo landings show 1.4 to 2.6
+  degrees on level ground (Immer et al. 2008).
+- The gas follows flat ground. Pits and stones do not turn it.
+- Dust that comes down stays where it lands and does not knock other grains loose.
+
 ## Tests
 
 | Lane | Checks |
 |---|---|
 | `make test-granular` | unit tests: plasticity, materials, emitter, colliders, SDF, measures, and the Wong-Reece oracle of the wheel lane |
 | `make test-granular-gpu` | GPU against the CPU substep through impact, free fall, resting column, emitter rate and stream path |
+| `make test-granular A="--test jet_erosion"` | pressure and peak of the jet against closed forms, momentum shared between gas and dust to rounding, two grain sizes in one gas, and the landing of 7.5 t against the table above |
 | `make test-granular-repose` | angle of repose of a poured heap, on the cone and on the pyramid |
 | `make test-granular-collapse` | column collapse runout against Lube et al. |
 | `make test-granular-silo` | slot silo against Beverloo at exponent 3/2: offset within one cell, every width on the law within the spread of its flow rate, bin and fill within Mankoc et al.'s conditions |

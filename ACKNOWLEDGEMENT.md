@@ -1088,6 +1088,28 @@ Lift and drag beyond the measured angles.
 `molla_wind::rotor` is an independent Rust implementation; no source code or figures were
 copied.
 
+### [58] Rocket jets on dusty ground
+
+**Philip Metzger. _Erosion rate of lunar soil under a landing rocket_, part 1: _identifying the
+rate-limiting physics_, and part 2: _benchmarking and predictions_. 2024.**
+[arXiv:2403.18583](https://arxiv.org/abs/2403.18583), [arXiv:2403.18584](https://arxiv.org/abs/2403.18584).
+Erosion rule, soil values and the eroded masses that `molla_granular::erosion` is tested against.
+
+**Robert E. Hutton. _Comparison of Soil Erosion Theory with Scaled LM Jet Erosion Tests_. NASA CR-66704,
+1968.** [NTRS 19690001354](https://ntrs.nasa.gov/citations/19690001354).
+Leonard Roberts' equations for the gas under a descent engine, used in `molla_granular::jet`.
+
+**John E. Lane and Philip T. Metzger. _Estimation of Apollo lunar dust transport using optical
+extinction measurements_. 2015.** [arXiv:1503.00154](https://arxiv.org/abs/1503.00154).
+The earlier estimate of 2.6 t for one landing, given in the book beside the newer one.
+
+**Christopher Immer et al. _Apollo video photogrammetry estimation of plume impingement effects_.
+2008.** [NTRS 20130012063](https://ntrs.nasa.gov/citations/20130012063).
+Angle of the dust sheet over the ground in `moon_landing`.
+
+Reviewed 2026-12-27. Equations and values only. The sharing of momentum between gas and dust, the
+drawing of the dust and the lander are Molla's own.
+
 ## Citation and attribution notes
 
 Suggested short attribution:

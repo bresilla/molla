@@ -640,6 +640,7 @@ const TITLES: &[(&str, &str)] = &[
     ("lidar_mapping", "Mapping a yard with a lidar"),
     ("lidar_presets", "Six laser scanners in one hall"),
     ("long_chain", "Long chain on the GPU"),
+    ("moon_landing", "Landing on the Moon blows the dust away"),
     ("mud_stuck", "Loaded car stuck in mud"),
     ("motor_field", "Inside an electric motor"),
     ("muscle_arm", "Arm moved by muscles"),

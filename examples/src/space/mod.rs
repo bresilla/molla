@@ -3,6 +3,7 @@
 pub mod asteroid_bounce;
 mod craft;
 pub mod debris_net;
+pub mod moon_landing;
 pub mod planetary_lander;
 pub mod satellite_catch;
 pub mod solar_array;
@@ -21,6 +22,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&asteroid_bounce::SPEC),
     Entry::Scene(&wave_spiral::SPEC),
     Entry::Scene(&wing_flower::SPEC),
+    Entry::Scene(&moon_landing::SPEC),
     Entry::App(&space_docking::APP),
     Entry::App(&starship::APP),
 ];
