@@ -159,30 +159,31 @@ fn gpu_zero_rest_spring_rejects_strain_limit_changes() {
 
 #[test]
 #[ignore = "requires GPU; run via make test-gpu"]
-fn lbvh_candidate_overflow_fails_closed() {
+fn pair_overflow_stops_the_step_and_names_the_settings() {
     let engine = Engine::new_gpu().unwrap();
     let positions = [[0.0, 0.0, 0.0], [0.001, 0.0, 0.0], [0.0, 0.0, 0.001]];
-    let triangles = vec![[0, 1, 2]; 100];
-    let mut gpu = BarrierNewtonGpu::new_with_mesh(
-        engine.device().unwrap(),
-        engine.queue().unwrap(),
-        &positions,
-        &vec![1.0; positions.len()],
-        &[],
-        &[],
-        &triangles,
-        &[],
-        BarrierGpuParams {
-            use_lbvh: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let error = gpu.step(1.0 / 240.0).unwrap_err();
-    assert!(
-        error.to_string().contains("self-pair buffer overflow"),
-        "{error}"
-    );
+    let triangles = vec![[0, 1, 2]; 200];
+    for (use_lbvh, setting) in [(true, "Newton iteration limit"), (false, "set use_lbvh")] {
+        let mut gpu = BarrierNewtonGpu::new_with_mesh(
+            engine.device().unwrap(),
+            engine.queue().unwrap(),
+            &positions,
+            &vec![1.0; positions.len()],
+            &[],
+            &[],
+            &triangles,
+            &[],
+            BarrierGpuParams {
+                use_lbvh,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let error = gpu.step(1.0 / 240.0).unwrap_err().to_string();
+        assert!(error.contains("self-pair buffer overflow"), "{error}");
+        assert!(error.contains(setting), "{error}");
+        assert_eq!(gpu.read_positions().unwrap(), positions);
+    }
 }
 
 fn cloth_patch(n: usize, y: f64, spacing: f64) -> (Vec<[f64; 3]>, Vec<f64>, Vec<(u32, u32)>) {
@@ -1534,7 +1535,7 @@ fn pair_settings_rebuild_the_buffers_between_steps() {
         .step(&model, &a, &control, &contacts, h, &mut out)
         .unwrap_err()
         .to_string();
-    assert!(error.contains("self-pair buffer overflow"), "{error}");
+    assert!(error.contains("raise pairs_per_primitive"), "{error}");
     assert_eq!(out.particle_q.host().unwrap(), before);
 
     solver.gpu_pairs.pairs_per_primitive = 256;
