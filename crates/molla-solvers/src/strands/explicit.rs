@@ -1541,6 +1541,8 @@ mod energy_tests {
 
     const RATIO: Real = 0.12;
     const TIME: Real = 0.05;
+    /// Corner radius of a strand as thick as a rod of 7 mm (m).
+    const CORNER: Real = 0.00385;
 
     /// Where the work of a pull has gone (J).
     #[derive(Clone, Copy, Debug, Default)]
@@ -1662,12 +1664,16 @@ mod energy_tests {
         (desc.build().unwrap(), long)
     }
 
-    /// The end of a stick is moved sideways by a hand until a third of its strands have torn; the
-    /// account closes a little later.
-    fn broken_by_hand(rings: i32, damage_rate: Real, safety: Real) -> Account {
-        let corner = 0.00385;
-        let (weave, long) = stick(rings, corner, damage_rate);
-        let config = ExplicitConfig {
+    /// Takes the solver one step under the given loads.
+    type Go<'a> = &'a mut dyn FnMut(&mut ExplicitStrands, &[CellLoad]);
+
+    fn on_the_processor(solver: &mut ExplicitStrands, loads: &[CellLoad]) {
+        solver.set_loads(loads).unwrap();
+        solver.advance(1).unwrap();
+    }
+
+    fn setting(safety: Real) -> ExplicitConfig {
+        ExplicitConfig {
             gravity: Vec3::ZERO,
             ground_height: None,
             contacts: false,
@@ -1682,7 +1688,15 @@ mod energy_tests {
             }),
             safety,
             ..Default::default()
-        };
+        }
+    }
+
+    /// The end of a stick is moved sideways by a hand until a third of its strands have torn; the
+    /// account closes a little later.
+    fn broken_by_hand(rings: i32, damage_rate: Real, safety: Real, go: Go) -> Account {
+        let corner = CORNER;
+        let (weave, long) = stick(rings, corner, damage_rate);
+        let config = setting(safety);
         let mut solver = ExplicitStrands::new(&weave.model, config).unwrap();
         let lattice = Lattice::new(&weave.model, config).unwrap();
         let dt = solver.step_size();
@@ -1713,7 +1727,6 @@ mod energy_tests {
             };
             ends.iter()
                 .for_each(|&i| loads[i].force = Vec3::Y * (force * share));
-            solver.set_loads(&loads).unwrap();
             let (states, links) = (solver.states.clone(), solver.links.clone());
             for (link, old) in lattice.links.iter().zip(&links) {
                 if old.damage >= 1.0 {
@@ -1724,7 +1737,7 @@ mod energy_tests {
                     sum.touching -= power * dt;
                 }
             }
-            solver.advance(1).unwrap();
+            go(&mut solver, &loads);
             // The bonds are now as they were when the cells lay as in `states`.
             (sum.moving, sum.stored) = (0.0, 0.0);
             for (s, c) in states.iter().zip(&lattice.cells) {
@@ -1790,7 +1803,7 @@ mod energy_tests {
         for rings in [0, 1] {
             for rate in [2000.0, 1e6] {
                 for safety in [0.8, 0.4] {
-                    let sum = broken_by_hand(rings, rate, safety);
+                    let sum = broken_by_hand(rings, rate, safety, &mut on_the_processor);
                     let open = 100.0 * sum.open() / sum.put_in;
                     eprintln!(
                         "{rings} rings, tearing {rate}/s, step {safety}: {sum:.4?}, open {open:.2} %"
@@ -1800,5 +1813,32 @@ mod energy_tests {
             }
         }
         assert!(worst < 5.0);
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn gpu_stick_broken_by_hand_spends_its_energy_as_on_the_cpu() {
+        use crate::strands::GpuExplicitStrands;
+        let engine = molla_compute::Engine::new_gpu().unwrap();
+        for rings in [0, 1] {
+            let (weave, _) = stick(rings, CORNER, 2000.0);
+            let mut gpu = GpuExplicitStrands::new(&engine, &weave.model, setting(0.8)).unwrap();
+            let mut on_the_card = |solver: &mut ExplicitStrands, loads: &[CellLoad]| {
+                gpu.set_loads(&engine, loads).unwrap();
+                gpu.advance(&engine, 1).unwrap();
+                let saved = gpu.save(&engine).unwrap();
+                super::super::gpu::decode(&saved, &mut solver.states, &mut solver.links);
+                solver.time += solver.lattice.step;
+            };
+            let card = broken_by_hand(rings, 2000.0, 0.8, &mut on_the_card);
+            let cpu = broken_by_hand(rings, 2000.0, 0.8, &mut on_the_processor);
+            for (name, sum) in [("card", card), ("processor", cpu)] {
+                let open = 100.0 * sum.open() / sum.put_in;
+                eprintln!("{rings} rings on the {name}: {sum:.4?}, open {open:.2} %");
+                assert!(open.abs() < 5.0);
+            }
+            assert!((card.put_in / cpu.put_in - 1.0).abs() < 0.05);
+        }
     }
 }

@@ -1,5 +1,5 @@
 use super::big_tree_beam::BeamTree;
-use super::big_tree_model::{BEECH, TreeShape};
+use super::big_tree_model::{BEECH, TreeShape, YIELDING};
 use super::big_tree_saves::{Next, Saved, Saves};
 use super::big_tree_sim::{G, TreeSim};
 use crate::harness::follow::Film;
@@ -281,6 +281,7 @@ pub fn config() -> ExplicitConfig {
             ratio: 0.12,
             time: 0.12,
         },
+        yielding: Some(YIELDING),
         ..Default::default()
     }
 }

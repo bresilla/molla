@@ -1,4 +1,4 @@
-use super::big_tree_model::{BEECH, TreeShape};
+use super::big_tree_model::{BEECH, TreeShape, YIELDING};
 use super::big_tree_saves::{Next, Saved, Saves};
 use super::big_tree_sim::{G, TreeSim};
 use crate::harness::follow::Film;
@@ -95,6 +95,7 @@ pub(super) fn config() -> ExplicitConfig {
             ratio: 0.12,
             time: 0.05,
         },
+        yielding: Some(YIELDING),
         ..Default::default()
     }
 }
@@ -103,8 +104,7 @@ fn build() -> Result<Box<dyn Scene>> {
     let saves = Saves::from_env()?;
     let mut sim = TreeSim::new(SHAPE.grow(BEECH)?, config())?;
     sim.show_pull = true;
-    let shown = std::env::var_os("TREE_MARK_STATE");
-    if !saves.resuming() && shown.is_none() {
+    if !saves.resuming() {
         sim.settle(1.6, 0.2, &|_, _| Vec3::ZERO)?;
         sim.whole(0)?;
     }
@@ -136,11 +136,6 @@ fn build() -> Result<Box<dyn Scene>> {
     if let Next::Restore(saved) = scene.saves.next(0.0) {
         scene.restore(saved)?;
     }
-    if let Some(path) = shown {
-        scene.sim.restore(&mut Saved::load(Path::new(&path))?)?;
-        scene.follow_loop();
-        scene.length = scene.hold.distance(WINCH);
-    }
     if let Some(path) = scene.saves.due(-1.0, 0.0) {
         scene.save(&path)?;
     }
@@ -148,36 +143,6 @@ fn build() -> Result<Box<dyn Scene>> {
 }
 
 impl Snap {
-    /// Cells of the pairs `a-b,c-d` in bold colours, seen from TREE_VIEW = x,y,z,distance,yaw,pitch.
-    fn draw_marks(&self, marks: &str, canvas: &mut Canvas) {
-        let cells = self.sim.tree.model.fibers();
-        for (k, id) in marks.split([',', '-']).enumerate() {
-            let i: usize = id.parse().unwrap();
-            let v = cells[i].shape.vertices()[6];
-            let pose = self.sim.state.motions[i].pose;
-            let color = [eframe::egui::Color32::from_rgb(30, 40, 210), palette::SKY][k % 2];
-            let end = pose.rotation * Vec3::Z * v.z;
-            canvas.rod(
-                pose.position - end,
-                pose.position + end,
-                1.15 * v.truncate().length(),
-                12,
-                color,
-            );
-        }
-        let view: Vec<f64> = std::env::var("TREE_VIEW")
-            .unwrap()
-            .split(',')
-            .map(|x| x.parse().unwrap())
-            .collect();
-        canvas.camera = Some(camera(
-            [view[0], view[1], view[2]],
-            view[3],
-            view[4],
-            view[5],
-        ));
-    }
-
     fn save(&mut self, path: &Path) -> Result<()> {
         let mut saved = self.sim.save()?;
         let [stress, height] = self.failure.unwrap_or([f64::NAN; 2]);
@@ -263,10 +228,6 @@ impl Scene for Snap {
     }
 
     fn step(&mut self, dt: f64) -> Result<()> {
-        if std::env::var_os("TREE_MARK_STATE").is_some() {
-            self.clock += dt;
-            return Ok(());
-        }
         self.clock += dt * self.slowdown();
         match self.saves.next(self.sim.time + dt) {
             Next::Compute => {}
@@ -366,9 +327,6 @@ impl Scene for Snap {
         let dt = self.clock - film.1;
         film.1 = self.clock;
         canvas.camera = Some(film.0.step(number, wanted, dt));
-        if let Ok(marks) = std::env::var("TREE_MARKS") {
-            self.draw_marks(&marks, canvas);
-        }
         canvas.reserve([
             "pull of the rope          000 kN",
             "torn fibres               000 of 620",

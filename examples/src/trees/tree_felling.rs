@@ -1,4 +1,4 @@
-use super::big_tree_model::{BEECH, FellingCut, TreeShape};
+use super::big_tree_model::{BEECH, FellingCut, TreeShape, YIELDING};
 use super::big_tree_saves::{Next, Saved, Saves};
 use super::big_tree_sim::{G, TreeSim};
 use crate::harness::follow::Film;
@@ -129,6 +129,7 @@ fn build() -> Result<Box<dyn Scene>> {
             ratio: 0.12,
             time: 0.12,
         },
+        yielding: Some(YIELDING),
         ..Default::default()
     };
     let saves = Saves::from_env()?;
