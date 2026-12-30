@@ -86,7 +86,9 @@ thrust is gone; beyond that it was not compared.
 With `PropellerSpec::air` the loads of [moving air](../solvers/wind.md) act on top: the law gives thrust
 and torque in still air, and `RotorAir` turns them into those in wind from any side. The law must then
 have no terms with `V`, or the loss of thrust at speed would count twice; `insert` refuses such a
-propeller. `Propeller::standing` leaves these terms out of a measured one.
+propeller. So take `Propeller::new` as it is for a propeller that flies or blows along its shaft, with
+`air: None`, and `Propeller::new(..).standing()` together with `RotorAir` when wind comes from the side or
+at a slant, as on a drone.
 
 ## Belts
 
