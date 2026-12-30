@@ -870,6 +870,37 @@ impl Coupled {
         }
     }
 
+    /// What the contacts and the implicit step take from the bodies' and the fibers' motion; the fibers' own
+    /// share of the step is not in it.
+    pub(super) fn losses(&self, model: &StrandModel, dt: Real) -> super::Losses {
+        let mut losses = super::Losses::default();
+        for contact in &self.contacts {
+            let (fiber, body) = (&model.fibers[contact.fiber], &self.bodies[contact.body]);
+            let rate = |row: &ConstraintRow| {
+                row.linear[0].dot(fiber.motion.linear_velocity)
+                    + row.angular[0].dot(fiber.motion.angular_velocity)
+                    + row.linear[1].dot(body.linear_velocity)
+                    + row.angular[1].dot(body.angular_velocity)
+            };
+            losses.contact -= contact.lambda / dt * rate(&contact_row(contact, fiber, body));
+            for k in 0..2 {
+                let row = apart(contact, contact.along[k], fiber, body);
+                losses.contact -= contact.hold[k] / dt * rate(&row);
+            }
+        }
+        for (body, (center, rotation)) in self.bodies.iter().zip(&self.start) {
+            if body.inverse_mass == 0.0 {
+                continue;
+            }
+            let push = (body.center() - *center) / dt;
+            let turn = rotation_vector(body.pose.rotation * rotation.conjugate()) / dt;
+            let turn = body.pose.rotation.conjugate() * turn;
+            let spin = turn.dot(body.inverse_inertia.inverse() * turn);
+            losses.stepping += 0.5 * (push.length_squared() / body.inverse_mass + spin);
+        }
+        losses
+    }
+
     /// Inelastic normal and Coulomb friction impulses of active contacts.
     pub(super) fn velocities(&mut self, model: &mut StrandModel, dt: Real) -> Result<()> {
         if self.exact {

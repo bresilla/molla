@@ -28,7 +28,7 @@ mod weave;
 
 pub use bundle::{BundleDesc, FiberBundle};
 pub use coupled::CoupledConfig;
-pub use cpu::{ConstraintRow, PointGrab, StepConfig, StepReport, bond_rows, step_cpu};
+pub use cpu::{ConstraintRow, Losses, PointGrab, StepConfig, StepReport, bond_rows, step_cpu};
 pub use explicit::{CellLoad, ExplicitConfig, ExplicitStrands, Relaxation, Strength, Yielding};
 #[cfg(feature = "gpu")]
 pub use gpu::{

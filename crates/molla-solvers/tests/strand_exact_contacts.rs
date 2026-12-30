@@ -206,6 +206,50 @@ fn a_hit_keeps_the_momentum_of_block_and_beam() {
     assert!(moved > 0.0, "the block never touched the beam");
 }
 
+/// What a hit takes from the motion is found again in the bent joints, their damping, the contacts and the
+/// time step, each summed for itself.
+#[test]
+fn a_hit_accounts_for_its_energy() {
+    let half = Vec3::new(0.045, 0.05, 0.045);
+    let top = 3.0 * 3.0_f64.sqrt() * RADIUS;
+    let moving = |wood: &StrandModel, body: &RigidProxy| {
+        let turned = body.pose.rotation.conjugate() * body.angular_velocity;
+        let spin = turned.dot(body.inverse_inertia.inverse() * turned);
+        let whole = body.linear_velocity.length_squared() / body.inverse_mass + spin;
+        let fibers = wood.fibers().iter();
+        0.5 * fibers.fold(whole, |sum, f| {
+            let turned = f.motion.pose.rotation.conjugate() * f.motion.angular_velocity;
+            sum + f.motion.linear_velocity.length_squared() * f.mass.mass
+                + turned.dot(f.mass.inertia * turned)
+        })
+    };
+    let mut wood = beam(10, 1.0e9);
+    let mut body = weight(6.0, Vec3::new(0.05, top + half.y + 0.002, 0.0), half);
+    body.linear_velocity = Vec3::new(0.5, -4.2, 0.0);
+    let mut coupling = RigidCoupling {
+        bodies: vec![body],
+        pins: Vec::new(),
+        contact_margin: 0.004,
+    };
+    let dt = 1.0 / 9600.0;
+    let before = moving(&wood, &coupling.bodies[0]);
+    let (mut damping, mut contact, mut stepping, mut bent) = (0.0, 0.0, 0.0, 0.0);
+    for _ in 0..60 {
+        go_on(&mut coupling.bodies[0], Vec3::ZERO, dt);
+        let report = step_coupled_exact(&mut wood, config(dt, 0.0), &mut coupling).unwrap();
+        damping += report.step.losses.damping;
+        contact += report.step.losses.contact;
+        stepping += report.step.losses.stepping;
+        bent = report.step.elastic_energy;
+    }
+    let lost = before - moving(&wood, &coupling.bodies[0]);
+    println!(
+        "lost {lost:.4} J: bent {bent:.4}, damping {damping:.4}, contact {contact:.4}, time step {stepping:.4}"
+    );
+    assert!(lost > 1.0);
+    assert!((bent + damping + contact + stepping - lost).abs() < 0.02 * lost);
+}
+
 /// A beam with a block of 6 kg on it, on two supports or on a flat `plate`, while gravity leans by
 /// `lean`: how far the block and the middle of the beam are from their start after `seconds`.
 fn slope(lean: Vec3, plate: bool, seconds: f64) -> [Vec3; 2] {
