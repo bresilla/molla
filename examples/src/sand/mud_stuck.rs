@@ -356,10 +356,10 @@ impl Mud {
         let x = p.x.max(0.6);
         let aim = [
             x + mix([0.5, -0.5, -0.85]),
-            mix([0.5, BED + 0.2, BED + 0.12]),
+            mix([0.5, BED + 0.2, BED + 0.34]),
             p.z + mix([-0.4, 0.4, 0.65]),
         ];
-        let distance = mix([6.2f64, 3.8, 2.9].map(f64::ln)).exp();
+        let distance = mix([6.2f64, 3.8, 3.3].map(f64::ln)).exp();
         camera(
             aim,
             distance,
