@@ -993,8 +993,15 @@ fn passthrough_control_sum_matches_storage_and_f64_oracle() {
 
 #[test]
 #[ignore = "requires Vulkan passthrough and SPIRV-Tools"]
-fn intermediate_sum_matches_storage_and_f64_oracle() {
-    component_comparison(false, Some(Protection::Intermediate));
+fn intermediate_protection_alone_loses_the_low_part() {
+    // Marking only the two middle operations NoContraction does not replace the barrier: the driver
+    // still drops the low part of 1e-20 + 1e20.
+    if let Some(inexact) = component_comparison(false, Some(Protection::Intermediate)) {
+        assert!(
+            inexact.contains(&[1e-20, 1e20]),
+            "inexact sums: {inexact:?}"
+        );
+    }
 }
 
 #[test]
@@ -1015,10 +1022,14 @@ fn residual_sum_preserves_composed_caller_products() {
     component_comparison(true, Some(Protection::Residual));
 }
 
-fn component_comparison(product: bool, protection: Option<Protection>) {
+/// Compares the candidate with the barrier sums. Under [`Protection::Intermediate`] the inputs whose
+/// candidate sum is inexact are returned, otherwise any difference fails; `None` without the tools.
+fn component_comparison(product: bool, protection: Option<Protection>) -> Option<Vec<[f32; 2]>> {
     if !passthrough_tools_given() {
-        return;
+        return None;
     }
+    let collect = !product && matches!(protection, Some(Protection::Intermediate));
+    let mut inexact = Vec::new();
     let engine = Engine::new_gpu_with_features(wgpu::Features::PASSTHROUGH_SHADERS).unwrap();
     assert_eq!(engine.adapter_info().unwrap().backend, "Vulkan");
     let device = engine.device().unwrap();
@@ -1123,15 +1134,24 @@ fn component_comparison(product: bool, protection: Option<Protection>) {
             let tail = (a - (sum - vb)) + (b - vb);
             let high = sum as f32;
             let low = ((sum - f64::from(high)) + tail) as f32;
-            if !product {
-                assert_eq!(
-                    pair,
-                    &[high.to_bits(), low.to_bits(), high.to_bits(), low.to_bits()],
-                    "candidate={candidate_run} case={i}"
-                );
+            let exact = [high.to_bits(), low.to_bits(), high.to_bits(), low.to_bits()];
+            if collect && candidate_run {
+                if pair != exact {
+                    inexact.push(cases[i]);
+                }
+            } else if !product {
+                assert_eq!(pair, exact, "candidate={candidate_run} case={i}");
             }
         }
         results.push(result);
+    }
+    if collect {
+        eprintln!(
+            "intermediate protection: {} of {} sums inexact",
+            inexact.len(),
+            cases.len()
+        );
+        return Some(inexact);
     }
     let differences: Vec<_> = results[0]
         .iter()
@@ -1153,4 +1173,5 @@ fn component_comparison(product: bool, protection: Option<Protection>) {
         "selective sum product={product} protection={protection:?}: {} cases, both helpers exact",
         cases.len()
     );
+    Some(inexact)
 }

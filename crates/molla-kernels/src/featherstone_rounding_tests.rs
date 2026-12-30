@@ -37,7 +37,7 @@ fn single_lane_private_dynamics_matches_single_tractor() {
 }
 
 #[test]
-#[ignore = "requires Vulkan passthrough, SPIRV-Tools and cold machine programs"]
+#[ignore = "compiles for over 200 s and past 3.5 GB; the component sums in no_contraction_tests answer the same question"]
 fn selective_no_contraction_preserves_mutating_constraints() {
     articulation_comparison_with_program(
         false,
@@ -54,7 +54,7 @@ fn selective_no_contraction_preserves_mutating_constraints() {
 }
 
 #[test]
-#[ignore = "requires Vulkan passthrough, SPIRV-Tools and cold machine programs"]
+#[ignore = "compiles for over 200 s and past 3.5 GB; the component sums in no_contraction_tests answer the same question"]
 fn intermediate_rounding_preserves_mutating_constraints() {
     articulation_comparison_with_program(
         false,
@@ -71,7 +71,7 @@ fn intermediate_rounding_preserves_mutating_constraints() {
 }
 
 #[test]
-#[ignore = "requires Vulkan passthrough, SPIRV-Tools and cold machine programs"]
+#[ignore = "compiles for over 200 s and past 3.5 GB; the component sums in no_contraction_tests answer the same question"]
 fn residual_rounding_preserves_mutating_constraints() {
     articulation_comparison_with_program(
         false,
@@ -88,7 +88,7 @@ fn residual_rounding_preserves_mutating_constraints() {
 }
 
 #[test]
-#[ignore = "requires Vulkan passthrough, SPIRV-Tools and cold machine programs"]
+#[ignore = "compiles for over 200 s and past 3.5 GB; the component sums in no_contraction_tests answer the same question"]
 fn passthrough_control_preserves_mutating_constraints() {
     articulation_comparison_with_program(
         false,
