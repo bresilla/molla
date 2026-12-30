@@ -328,6 +328,31 @@ mod tests {
         assert!((whole / (1.0 + k) - 1.0).abs() < 1e-3, "{whole}");
     }
 
+    #[test]
+    fn soil_that_opened_once_and_lies_still_tears_no_further() {
+        for surface in [YieldSurface::MohrCoulomb, YieldSurface::DruckerPrager] {
+            let m = GranularMaterial {
+                yield_surface: surface,
+                ..GranularMaterial::damp_sand()
+            };
+            let cone = Cone::new(&m, 33.0);
+            let first = project(Vec3::splat(1.004), 0.0, cone);
+            let (mut now, mut torn) = (first, first.plastic);
+            for _ in 0..1000 {
+                let e = now.log_strain;
+                let still = Vec3::new(e.x.exp(), e.y.exp(), e.z.exp());
+                now = project(still, now.volume_correction, cone);
+                torn += now.plastic;
+            }
+            assert!(first.plastic > 1e-3, "{first:?}");
+            assert!(
+                torn < 1.05 * first.plastic,
+                "{torn} after {}",
+                first.plastic
+            );
+        }
+    }
+
     fn damp() -> Cone {
         Cone::new(&GranularMaterial::damp_sand(), 33.0)
     }

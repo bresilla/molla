@@ -42,6 +42,8 @@ struct Material {
     // cohesion, tensile strength (Pa), 1 for the Drucker-Prager cone else Mohr-Coulomb, one over the
     // plastic strain at which both strengths are gone
     cohesion: vec4<f32>,
+    // one over the normal stress from which shear no longer tears soil, the rest unused
+    tear: vec4<f32>,
 }
 
 struct Collider {
@@ -1142,6 +1144,13 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     let pr = project(strain, pv[p].w, mu, lambda, cone_of(phi, vec4<f32>(mat.cohesion.xy * left, mat.cohesion.zw)));
     let f_new = returned_gradient(f_trial, svd, strain, pr.eps);
     let td = vec3<f32>(lambda * (pr.eps.x + pr.eps.y + pr.eps.z)) + 2.0 * mu * pr.eps;
+    var counted = pr.plastic;
+    if mat.tear.x > 0.0 {
+        let high = max(td.x, max(td.y, td.z));
+        let low = min(td.x, min(td.y, td.z));
+        let normal = -0.5 * (high + low) - 0.5 * (high - low) * sin(radians(phi));
+        counted *= clamp(1.0 - normal * mat.tear.x, 0.0, 1.0);
+    }
     let tau = svd.u * mat3x3<f32>(
         vec3<f32>(td.x, 0.0, 0.0),
         vec3<f32>(0.0, td.y, 0.0),
@@ -1154,7 +1163,7 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
         pc_words[3u * p + c] = vec4<f32>(cmat[c], pc_words[3u * p + c].w);
     }
     pf[p] = f_new;
-    ps[2u * p] = vec4<f32>(tau[0][0], tau[1][1], tau[2][2], s0.w + pr.plastic);
+    ps[2u * p] = vec4<f32>(tau[0][0], tau[1][1], tau[2][2], s0.w + counted);
     ps[2u * p + 1u] = vec4<f32>(tau[1][0], tau[2][0], tau[2][1], material);
 }
 

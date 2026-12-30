@@ -73,6 +73,7 @@ struct GpuMaterial {
     elastic: [f32; 4],
     hardening: [f32; 4],
     cohesion: [f32; 4],
+    tear: [f32; 4],
 }
 
 impl GpuMaterial {
@@ -90,6 +91,7 @@ impl GpuMaterial {
                 f32::from(u8::from(m.yield_surface == YieldSurface::DruckerPrager)),
                 m.tear_strain.map_or(0.0, |q| 1.0 / q),
             ],
+            tear: [m.tear_pressure.map_or(0.0, |p| 1.0 / p), 0.0, 0.0, 0.0],
         }
     }
 }

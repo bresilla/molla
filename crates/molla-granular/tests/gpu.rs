@@ -150,6 +150,27 @@ fn crumbling_gpu_matches_cpu_and_falls_apart() {
 
 #[test]
 #[ignore = "needs a GPU"]
+fn soil_that_packs_under_pressure_matches_cpu() {
+    let engine = engine();
+    let torn = GranularMaterial {
+        cohesion: 3000.0,
+        tensile_strength: 1500.0,
+        tear_strain: Some(0.05),
+        ..GranularMaterial::damp_sand()
+    };
+    let packs = GranularMaterial {
+        tear_pressure: Some(2000.0),
+        ..torn
+    };
+    let (all, some) = (impact_parity(&engine, torn), impact_parity(&engine, packs));
+    let far = all.iter().zip(&some).map(|(a, b)| distance(*a, *b));
+    let far = far.fold(0.0, f32::max);
+    println!("pressure moves a grain by up to {far:.4} m");
+    assert!(far > 1e-3, "pressure changed nothing: {far} m");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
 fn free_fall_follows_gravity() {
     let engine = engine();
     let mut cfg = GranularConfig::new([-0.2, 0.0, -0.2], [0.2, 0.6, 0.2]);

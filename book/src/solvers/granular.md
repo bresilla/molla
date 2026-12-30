@@ -26,10 +26,25 @@ hard damp sand can be pulled apart.
 
 `tear_strain` lets firm soil crumble where it is cut. Cohesion and tensile
 strength fall in a straight line with the plastic strain of a point and are gone
-at that strain; friction stays. The strain in a shear band depends on the cell
+at that strain; friction stays. Shear counts, and so does every new opening of
+the soil, once. The strain in a shear band depends on the cell
 size, so for the same soil on another grid set `tear_strain` to the slip that
 breaks the bond divided by the cell size. With `None`, the default, cohesion is
 constant.
+
+`tear_pressure` keeps firm soil firm where it is pressed. Plastic strain then counts towards `tear_strain`
+with the weight `1 - s / tear_pressure`, no less than 0 and no more than 1, where `s` is the normal stress on
+the plane of shear. This is a simplified rule for firm soil:
+
+- That soil opens when sheared under low pressure and packs under high pressure is known here from summaries
+  of two papers, not from the papers themselves: Kirby 1991 (Journal of Soil Science 42, 487-499), who puts the
+  change at about half the preconsolidation stress in heavy clay soils, and Hatibu and Hettiaratchi 1993
+  (Journal of Agricultural Engineering Research 54, 319-328).
+- The value in the field scenes is half of 96.8 kPa, the preconsolidation stress of a soil with 13 % clay and
+  60 % sand in table 1 of Keller et al. 2014 (Soil and Tillage Research 140, 106-117), measured 0.3 to 0.7 m
+  deep.
+- The straight line, and using a value from the subsoil for a whole bed, are assumptions made here.
+- Packed soil gains no strength.
 
 `YieldSurface::MohrCoulomb` returns onto the Mohr-Coulomb pyramid instead,
 with the face and edge returns of de Souza Neto, Peric and Owen
@@ -51,6 +66,35 @@ where heaps, runouts and cuts should stand at `phi` and `c`. Poured heaps at
 The cone is fitted to `phi` in triaxial compression. Where the sand cannot move
 sideways, as ahead of a wide blade, it is stronger than that: at 33 deg it holds
 like Mohr-Coulomb sand of 37.5 deg.
+
+`tensile_strength` caps the mean of the three principal stresses, not the largest one, so firm soil pulled in one
+direction holds about 3.5 times the value that is set (12.5 kPa at a setting of 3.6 kPa); this is going to change.
+The factor was measured on soil with 12 kPa of cohesion and 33 degrees and holds for that soil only.
+
+The length of slip after which firm soil has lost its cohesion, 2 cm in the scenes, was picked, not
+measured. It matters: a slice about 5 cm thick cut off by a blade at 45 degrees in cells of 2 cm stays in one piece
+up to 45 cm long with 2 cm of slip, and breaks into pieces of up to 12 cm with 1 cm. A slice of thickness `t` that
+sticks out past the blade breaks off by its own weight at the latest at a length of
+`sqrt(tensile strength * t / (density * g))`, 10 cm here, so with the 16 cm of the blade's face pieces longer than
+26 cm should not last, nor longer than 36 cm with the 12.5 kPa the soil really holds. With 2 cm of slip it hangs
+together too well. Finer cells do not change that: in cells of 1 cm the longest piece is 48 cm. The test
+`a_slice_breaks_where_it_can_no_longer_carry_itself` shows it and is left out of the usual runs until the length
+has been measured.
+
+With 1 cm of slip a plate pressed in a second time carries 83 % of what soil that never crumbles does, against 92 %
+with 2 cm. Soil that only swings crumbles too: a layer of 15 cm sheared by 1 mm to and fro for 10 s, 6.5 times a
+second, keeps 7 % of its cohesion with 2 cm and nothing with 1 cm; one of 50 cm keeps all of it with both.
+
+The cut itself blurs over the cells. Cohesion left after the same cut, in the middle of the bed, by depth under
+the edge of the blade:
+
+| cell | 1 to 2 cm | 2 to 3 cm | 3 to 4 cm | 4 to 5 cm |
+|---|---|---|---|---|
+| 2 cm | 1 to 5 % | 42 to 53 % | 70 to 81 % | 81 to 91 % |
+| 1.5 cm | 50 to 54 % | 84 to 87 % | 94 to 95 % | 95 to 98 % |
+| 1 cm | 84 to 86 % | 98 % | 100 % | 100 % |
+
+So the ground left behind by a tool is softer than it should be down to about two cells under its edge.
 
 ### Loose soil
 

@@ -363,7 +363,8 @@ impl CpuGranular {
             );
             let e = pr.log_strain;
             let f = returned_gradient(f_trial, &s, e);
-            let tau = kirchhoff_tensor(s.u, hencky_kirchhoff(e, mu, lambda));
+            let stress = hencky_kirchhoff(e, mu, lambda);
+            let tau = kirchhoff_tensor(s.u, stress);
             self.particles[idx] = CpuParticle {
                 x,
                 v: vel,
@@ -371,7 +372,7 @@ impl CpuGranular {
                 f,
                 tau,
                 volume_correction: pr.volume_correction,
-                plastic: p.plastic + pr.plastic,
+                plastic: p.plastic + pr.plastic * m.tearing(stress, phi),
                 material: p.material,
                 sides: p.sides,
                 tag: p.tag,
