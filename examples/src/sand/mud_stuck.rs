@@ -12,7 +12,7 @@ pub const SPEC: Spec = Spec {
     name: "mud_stuck",
     about: "Two equal cars drive into wet clay. The empty one gets through, the loaded one digs in.",
     look_for: "the loaded car sinks onto its belly and stands still while its rear wheels keep turning. At full gas they throw some mud, then turn in the hollow they have cut.",
-    view: View::Fixed(camera([0.9, 0.5, 2.7], 6.2, -0.65, 0.4)),
+    view: View::Fixed(camera([1.1, 0.5, 2.9], 6.2, 0.3, 0.33)),
     seconds: 11.0,
     limits: Limits {
         budget: 2400.0,
@@ -93,6 +93,8 @@ struct Mud {
     stuck: Stuck,
     /// Times, places of the loaded car and depths of its front wheels, which are not driven (s, m).
     past: Vec<(f64, f64, [f64; 2])>,
+    /// Times and rim speeds of its left and right rear wheel (s, m/s).
+    turning: Vec<(f64, [f64; 2])>,
     /// Mean torque of the clay on each rear wheel over the last frame (N m).
     mean: [Vec3; 2],
     film: Film,
@@ -191,6 +193,7 @@ fn build() -> Result<Box<dyn Scene>> {
         ride: Offroad::new(sand, world, cars)?,
         stuck: Stuck::default(),
         past: Vec::new(),
+        turning: Vec::new(),
         mean: [Vec3::ZERO; 2],
         film: Film::default(),
         camera: SPEC.view.at(0.0),
@@ -290,7 +293,17 @@ impl Mud {
         down.fold(f64::MIN, f64::max)
     }
 
+    /// Rim speeds of the left and the right rear wheel, averaged over the last half second (m/s).
+    fn steady_rims(&self) -> [f64; 2] {
+        let late = self.turning.iter().rev();
+        let late: Vec<_> = late
+            .take_while(|(t, _)| *t > self.ride.time - 0.5)
+            .collect();
+        [0, 1].map(|i| late.iter().map(|(_, v)| v[i]).sum::<f64>() / late.len().max(1) as f64)
+    }
+
     fn watch(&mut self, dt: f64) {
+        self.turning.push((self.ride.time, self.rims()));
         let flying = self.flying();
         let feet = self.ride.cars[0].feet(&self.ride.world);
         let (car, world) = (&self.ride.cars[0], &self.ride.world);
@@ -327,15 +340,32 @@ impl Mud {
         }
     }
 
-    /// Camera the film goes to: both cars, then the rear wheels of the loaded one.
-    fn view(&self) -> (u32, Camera) {
+    /// Camera the film goes to: both cars from the side, then from behind at an angle to the right
+    /// rear wheel of the loaded one.
+    fn view(&self) -> Camera {
         let p = self.ride.cars[0].pose(&self.ride.world).position;
-        match self.stuck.at {
-            Some((since, ..)) if self.ride.time > since => {
-                (1, camera([p.x - 0.9, BED + 0.1, p.z], 3.3, -1.38, 0.8))
-            }
-            _ => (0, camera([p.x.max(0.6) + 0.3, 0.5, 2.7], 6.2, -0.65, 0.4)),
-        }
+        let ease = |from: f64, to: f64| {
+            let u = ((self.ride.time - from) / (to - from)).clamp(0.0, 1.0);
+            u * u * (3.0 - 2.0 * u)
+        };
+        let (behind, near) = (ease(0.0, 4.5), ease(3.8, 7.5));
+        let mix = |v: [f64; 3]| {
+            let far = v[0] + behind * (v[1] - v[0]);
+            far + near * (v[2] - far)
+        };
+        let x = p.x.max(0.6);
+        let aim = [
+            x + mix([0.5, -0.5, -0.85]),
+            mix([0.5, BED + 0.2, BED + 0.12]),
+            p.z + mix([-0.4, 0.4, 0.65]),
+        ];
+        let distance = mix([6.2f64, 3.8, 2.9].map(f64::ln)).exp();
+        camera(
+            aim,
+            distance,
+            mix([0.3, -0.5, -0.5]),
+            mix([0.33, 0.4, 0.36]),
+        )
     }
 }
 
@@ -370,8 +400,7 @@ impl Scene for Mud {
             },
         )?;
         self.watch(dt);
-        let (number, wanted) = self.view();
-        self.camera = self.film.step(number, wanted, dt);
+        self.camera = self.film.step(0, self.view(), dt);
         Ok(())
     }
 
@@ -422,7 +451,7 @@ impl Scene for Mud {
         });
         let car = &self.ride.cars[0];
         let v = car.velocity(world).x;
-        let [left, right] = self.rims();
+        let [left, right] = self.steady_rims();
         let round = |v: f64| (v * 10.0).round() / 10.0 + 0.0;
         canvas.text(format!("loaded car drives  {:4.1} m/s", round(v)));
         canvas.text(format!("right rear wheel   {:4.1} m/s", round(right)));
