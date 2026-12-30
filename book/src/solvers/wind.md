@@ -25,6 +25,10 @@ let air = wind.at(Vec3::new(3.0, 1.0, 0.0), 2.5);
 
 `Wind::from(velocity)` is the same air everywhere.
 
+In a `RigidWorld`, `devices.aero.set_wind(wind)` gives it to every body with drag and every
+propeller. Drag takes it at its centre of pressure and each rotor at its own place, at the start
+of the step. A wind that is the same everywhere gives the same bits as before.
+
 ## What the field is made of
 
 - **Mean wind.** `ln(1 + z / z0)` over the ground, equal to `mean` at `reference_height`.
@@ -38,6 +42,43 @@ let air = wind.at(Vec3::new(3.0, 1.0, 0.0), 2.5);
   wind. It travels at a velocity of its own; with a wind against the mean it is a lull. Air rises
   ahead of a gust, which keeps it free of divergence too. The gust fades around its `height`: with
   25 m over grassland it adds 90 % of its wind at 10 m, 35 % at 30 m and 6 % at 50 m.
+
+## Drones in wind
+
+A rotor in moving air has less or more thrust than in still air, is pushed along with the air and
+tips over a little. `RotorAir::sun_2020(radius)` gives these loads after wind tunnel and flight
+tests of a 0.51 kg quadrotor (Sun, TU Delft 2020, chapter 3), relative to the loads in still air.
+`Quadrotor` uses them for its four rotors; `PropellerSpec::air` takes them for any other one.
+
+The test `drone_wind` lets that drone hold its place. The measured values are read from the
+picture of figure 3.9 of the thesis, with their scatter.
+
+| wind, m/s | lean calculated, degrees | lean measured, degrees | rotors calculated, rad/s | measured |
+| --- | --- | --- | --- | --- |
+| 4 | 6.4 | 8.3 ± 1.1 | 846 | 800 |
+| 6 | 9.6 | 11.0 ± 1.2 | 839 | 790 |
+| 8 | 12.9 | 14.2 ± 1.7 | 834 | 777 |
+| 10 | 16.5 | 17.1 ± 1.6 | 848 | 775 |
+| 12 | 20.8 | 20.8 ± 1.5 | 898 | 845 |
+| 14 | 26.3 | 25.0 ± 1.4 | 1006 | 943 |
+
+The lean stays within twice the scatter. At 4 m/s and 6 m/s it is up to 1.9 degrees too small,
+outside the single scatter. The rotors turn 6 to 9 % too fast.
+
+For the 8 kg `Quadrotor` of `QuadrotorConfig::default()` these loads matter more than the drag of
+the frame: in 6.9 m/s it has to lean by 4.5 degrees, with the drag of the frame alone by 1.5.
+
+## Vehicles in wind
+
+`VehicleAirSpec` puts the air loads of a road vehicle on a body: drag, side force, lift at both
+axles, yaw and roll moment from a table over the angle between the vehicle and the air it moves
+through. The front and the rear half take the wind at their own axle, so a gust reaches the front
+first and turns the vehicle before it pushes all of it. `DOCTON_1996` is the table of a tall
+off-road car at full scale (Docton, Durham 1996), from 0 to 35 degrees; beyond the last angle its
+values hold and the reading says so.
+
+The tests put the car into an even wind from both sides and get the measured coefficients back.
+That checks how the table is used, not the table.
 
 ## Limits
 
@@ -54,8 +95,9 @@ let air = wind.at(Vec3::new(3.0, 1.0, 0.0), 2.5);
   standard.
 - The field does not know about obstacles: there is no lee behind a wall or a car.
 - Nothing in the scene acts back on the field.
-- The solvers of bodies, rotors, rockets and cloth do not take the field yet; they feel one wind
-  that is the same everywhere.
+- Cloth does not take the field yet; it feels one wind that is the same everywhere.
+- A rocket takes the field as its wind near the ground. Its jet stream and its own turbulence are
+  added to it, so turbulence belongs in one of the two only.
 
 ## On the GPU
 

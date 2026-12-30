@@ -283,6 +283,7 @@ fn insert_drone(world: &mut RigidWorld, at: Vec3) -> Result<Drone> {
                     ..Default::default()
                 },
                 max_torque: TORQUE * MAX_SPIN * MAX_SPIN,
+                air: None,
             },
         )?);
     }

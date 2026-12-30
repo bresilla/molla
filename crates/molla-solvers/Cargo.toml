@@ -37,6 +37,7 @@ molla-actuators = { path = "../molla-actuators", default-features = false }
 molla-core = { path = "../molla-core", default-features = false }
 molla-math = { path = "../molla-math" }
 molla-sim = { path = "../molla-sim", default-features = false }
+molla-wind = { path = "../molla-wind" }
 molla-sensors = { path = "../molla-sensors", default-features = false }
 molla-compute = { path = "../molla-compute", default-features = false, optional = true }
 molla-geometry = { path = "../molla-geometry", default-features = false }

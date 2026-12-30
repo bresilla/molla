@@ -25,11 +25,13 @@ mod reaction_wheels;
 mod rocket;
 mod rocket_aero;
 mod rocket_structure;
+mod rotor_air;
 mod sensors;
 mod space_env;
 mod spacecraft;
 mod springs;
 mod thrusters;
+mod vehicle_air;
 
 pub use aero::{AIR_DENSITY, Aero, DragId, DragReading, DragSpec};
 pub use belts::{BeltId, BeltReading, BeltSpec, Belts};
@@ -60,6 +62,7 @@ pub use rocket_structure::{
     BiquadNotchFilter, FlexBodyId, FlexBodyReading, FlexBodySpec, RocketStructure,
     free_free_beam_mode,
 };
+pub use rotor_air::RotorAir;
 pub use sensors::{
     ImuId, ImuReading, ImuSpec, LidarId, LidarReading, LidarSpec, NavigationFilter, SpaceSensors,
     StarTrackerId, StarTrackerReading, StarTrackerSpec, WorldReadout,
@@ -77,6 +80,9 @@ pub use spacecraft::{
 };
 pub use springs::{Coil, SpringId, SpringReading, SpringSpec, Springs};
 pub use thrusters::{ThrusterId, ThrusterModulation, ThrusterReading, ThrusterSpec, Thrusters};
+pub use vehicle_air::{
+    DOCTON_1996, VehicleAirId, VehicleAirReading, VehicleAirSpec, VehicleAirs, YawRow,
+};
 
 use std::collections::BTreeMap;
 
@@ -253,6 +259,7 @@ pub struct Devices {
     pub connectors: Connectors,
     pub copters: Copters,
     pub aero: Aero,
+    pub vehicle_airs: VehicleAirs,
     pub thrusters: Thrusters,
     pub reaction_wheels: ReactionWheels,
     pub orbital: Orbital,
@@ -276,6 +283,7 @@ impl Devices {
             && self.connectors.is_empty()
             && self.copters.is_empty()
             && !self.aero.active()
+            && !self.vehicle_airs.active()
             && self.thrusters.is_empty()
             && self.reaction_wheels.is_empty()
             && !self.orbital.active()
@@ -292,6 +300,7 @@ impl Devices {
         self.propellers.active()
             || self.springs.active()
             || self.aero.active()
+            || self.vehicle_airs.active()
             || self.thrusters.active()
             || self.reaction_wheels.active()
             || self.orbital.active()
@@ -321,7 +330,8 @@ impl Devices {
         self.space_env.before_step(scene)?;
         self.rockets.before_step(scene, dt)?;
         self.rocket_aero.before_step(dt);
-        self.aero.before_step();
+        self.aero.before_step(dt);
+        self.vehicle_airs.before_step();
         Ok(())
     }
 
@@ -336,8 +346,11 @@ impl Devices {
         weight: Real,
     ) -> Result<()> {
         let aero = &self.aero;
+        let wind = |body, point| aero.wind_at(body, point);
         self.propellers
-            .apply(scene, state, wrenches, weight, &|body| aero.wind_at(body))?;
+            .apply(scene, state, wrenches, weight, &wind)?;
+        self.vehicle_airs
+            .apply(scene, state, wrenches, weight, &wind)?;
         self.aero.apply(scene, state, wrenches, weight)?;
         self.thrusters.apply(scene, state, wrenches, weight)?;
         self.reaction_wheels

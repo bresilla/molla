@@ -1049,7 +1049,18 @@ boundaries_. Journal of Fluid Mechanics 84, 209–235.**
 [doi:10.1017/S0022112078000130](https://doi.org/10.1017/S0022112078000130).
 The flow without rotation that keeps the ground closed to every wave.
 
-`molla-wind` draws the waves of its turbulence from this tensor, with the eddy
+**S. Sun (2020). _Quadrotor Fault Tolerant Flight Control and Aerodynamic Model
+Identification_. Dissertation, Delft University of Technology.**
+[doi:10.4233/uuid:f0bdac3d-376d-4b24-9241-3a1e35731373](https://doi.org/10.4233/uuid:f0bdac3d-376d-4b24-9241-3a1e35731373).
+Chapter 3: the loads of a small rotor in moving air (`RotorAir::sun_2020`) and the
+lean of a drone in a wind tunnel, read from figure 3.9 for a test.
+
+**Mark K. R. Docton (1996). _The simulation of transient cross winds on passenger
+vehicles_. Doctoral thesis, Durham University.** Table 9.2: coefficients of a car at
+full scale over the yaw angle of the wind (`DOCTON_1996`); its roll moments are read
+from figure 9.6.
+
+`molla-wind` draws the waves of its turbulence from Mann's tensor, with the eddy
 length and shear of IEC 61400-1. The random choice of waves and the single gusts
 are Molla's own. It is an independent Rust and WGSL implementation; no source
 code or figures were copied.
