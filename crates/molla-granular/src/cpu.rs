@@ -376,6 +376,10 @@ impl CpuGranular {
 }
 
 impl GrainHost for CpuGranular {
+    fn capacity(&self) -> usize {
+        self.config.max_particles as usize
+    }
+
     fn materials(&self) -> &[GranularMaterial] {
         &self.materials
     }

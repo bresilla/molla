@@ -50,6 +50,47 @@ fn columns(m: Mat3) -> [f32; 12] {
 }
 
 impl GranularWorld {
+    /// Starts to add up the upward impulse on colliders and bodies.
+    pub(crate) fn watch_pushes(&mut self) {
+        self.pushes = Some((Vec::new(), 0.0));
+    }
+
+    /// Adds the impulse of the last step to the sum.
+    pub(crate) fn add_pushes(&mut self) -> Result<()> {
+        let n = self.colliders.len() + self.bodies.len();
+        if self.pushes.is_none() || n == 0 {
+            return Ok(());
+        }
+        let raw = self.read_range(&self.wrench, 0, 32 * n as u64)?;
+        let raw: &[[f32; 8]] = bytemuck::cast_slice(&raw);
+        let Some((sum, time)) = &mut self.pushes else {
+            return Ok(());
+        };
+        if sum.len() != n {
+            *sum = vec![0.0; n];
+            *time = 0.0;
+        }
+        for (s, w) in sum.iter_mut().zip(raw) {
+            *s += w[1];
+        }
+        *time += self.wrench_time;
+        Ok(())
+    }
+
+    /// Upward force on every collider, then every body, averaged over all steps
+    /// since the last call, and the length of that time; `None` without a step.
+    pub(crate) fn take_pushes(&mut self) -> Option<(Vec<f32>, f32)> {
+        let (sum, time) = self.pushes.as_mut()?;
+        if *time <= 0.0 {
+            return None;
+        }
+        let mean = sum.iter().map(|s| s / *time).collect();
+        let over = *time;
+        sum.fill(0.0);
+        *time = 0.0;
+        Some((mean, over))
+    }
+
     /// Impulse the medium gave the ground at rest over the last step, divided
     /// by its length: the force on it, N.
     pub fn resting_ground_force(&self) -> Result<[f32; 3]> {
@@ -272,6 +313,10 @@ impl GranularWorld {
 }
 
 impl GrainHost for GranularWorld {
+    fn capacity(&self) -> usize {
+        self.config.max_particles as usize
+    }
+
     fn materials(&self) -> &[GranularMaterial] {
         &self.materials
     }
