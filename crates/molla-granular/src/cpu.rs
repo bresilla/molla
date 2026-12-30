@@ -356,7 +356,11 @@ impl CpuGranular {
                 .hardening
                 .map_or(m.friction_angle, |h| h.friction_angle(p.plastic));
             let s = svd3(f_trial);
-            let pr = project(s.sigma, p.volume_correction, Cone::new(&m, phi));
+            let pr = project(
+                s.sigma,
+                p.volume_correction,
+                Cone::new(&m.torn(p.plastic), phi),
+            );
             let e = pr.log_strain;
             let f = returned_gradient(f_trial, &s, e);
             let tau = kirchhoff_tensor(s.u, hencky_kirchhoff(e, mu, lambda));

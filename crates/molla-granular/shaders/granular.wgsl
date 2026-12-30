@@ -39,7 +39,8 @@ struct Material {
     elastic: vec4<f32>,
     // hardening h0, h1, h2, h3 in degrees; h0 < 0 disables hardening
     hardening: vec4<f32>,
-    // cohesion, tensile strength (Pa), 1 for the Drucker-Prager cone else Mohr-Coulomb, unused
+    // cohesion, tensile strength (Pa), 1 for the Drucker-Prager cone else Mohr-Coulomb, one over the
+    // plastic strain at which both strengths are gone
     cohesion: vec4<f32>,
 }
 
@@ -1137,7 +1138,8 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     }
     let svd = svd3(f_trial);
     let strain = log(max(abs(svd.s), vec3<f32>(1e-4)));
-    let pr = project(strain, pv[p].w, mu, lambda, cone_of(phi, mat.cohesion));
+    let left = clamp(1.0 - mat.cohesion.w * s0.w, 0.0, 1.0);
+    let pr = project(strain, pv[p].w, mu, lambda, cone_of(phi, vec4<f32>(mat.cohesion.xy * left, mat.cohesion.zw)));
     let f_new = returned_gradient(f_trial, svd, strain, pr.eps);
     let td = vec3<f32>(lambda * (pr.eps.x + pr.eps.y + pr.eps.z)) + 2.0 * mu * pr.eps;
     let tau = svd.u * mat3x3<f32>(
