@@ -928,9 +928,15 @@ impl RigidWorld {
         crate::rigid_islands::RigidIslands::build(scene, connections)
     }
 
+    /// Whether [`Self::contact_pairs`] still tells of the last step: a pose or a velocity set after it
+    /// makes the list empty.
+    pub fn contacts_are_current(&self) -> bool {
+        self.contact_revision == Some(self.scene.stamp())
+    }
+
     /// All substep samples grouped by stable collider pair; sum impulses, not instantaneous forces.
     pub fn contact_pairs(&self) -> Vec<ContactPair> {
-        if self.contact_revision != Some(self.scene.stamp()) {
+        if !self.contacts_are_current() {
             return Vec::new();
         }
         self.solver_contact_pairs()

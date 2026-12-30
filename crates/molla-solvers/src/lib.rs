@@ -26,6 +26,7 @@ pub mod attachments;
 pub mod barrier_contact;
 pub mod barrier_solver;
 mod body_wrenches;
+pub mod cloth_coupling;
 mod cone_constraints;
 #[cfg(feature = "gpu")]
 pub mod constraint_rows_gpu;

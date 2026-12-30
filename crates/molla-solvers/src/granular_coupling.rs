@@ -173,6 +173,18 @@ impl GranularCoupling {
         sand: &mut GranularWorld,
         dt: f64,
     ) -> Result<()> {
+        self.step_with(rigid, sand, dt, |rigid, h| rigid.step(h))
+    }
+
+    /// [`Self::step`] where `advance` takes the rigid world's own step, for a second medium that
+    /// is solved together with it.
+    pub fn step_with(
+        &mut self,
+        rigid: &mut RigidWorld,
+        sand: &mut GranularWorld,
+        dt: f64,
+        mut advance: impl FnMut(&mut RigidWorld, f64) -> Result<()>,
+    ) -> Result<()> {
         if !(dt.is_finite() && dt > 0.0) {
             return Err(Error::Solver(format!(
                 "invalid granular coupling step {dt}"
@@ -210,7 +222,7 @@ impl GranularCoupling {
                 sum.force += force / f64::from(self.exchanges);
                 sum.torque += torque / f64::from(self.exchanges);
             }
-            let stepped = rigid.step(h);
+            let stepped = advance(rigid, h);
             for (body, undo) in applied {
                 rigid.scene.add_body_wrench_with_wake(body, undo, false)?;
             }

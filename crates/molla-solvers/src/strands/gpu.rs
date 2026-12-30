@@ -140,6 +140,9 @@ impl Packed {
             packed.motions.push(motion);
         }
         for bond in model.bonds() {
+            if bond.fracture_energy.is_some() {
+                return Err(invalid("the GPU solver has no fracture energy"));
+            }
             let ids = bond.fibers.map(|id| model.indices[&id] as u32);
             let record = BondRecord {
                 fibers: [ids[0], ids[1], 0, 0],
