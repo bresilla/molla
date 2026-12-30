@@ -2,12 +2,10 @@
 
 use molla_core::{Error, Pack, Result, Unpack};
 
-use super::{GranularWorld, ParticleSet};
+use super::GranularWorld;
+use super::grains::STRIDES;
 use crate::collider::{Collider, Wrench};
 use crate::emitter::EmitterState;
-
-/// Bytes per particle of each buffer of a [`ParticleSet`], in its order.
-pub(super) const STRIDES: [u64; 6] = [16, 16, 48, 48, 32, 4];
 
 fn invalid(what: &str) -> Error {
     Error::Solver(format!("saved granular world: {what}"))
@@ -77,8 +75,7 @@ impl GranularWorld {
         }
         let felt = (self.colliders.len() + self.bodies.len()) as u64 * 32;
         pack.bytes(&self.read_buffer(&self.wrench, felt)?);
-        let set: &ParticleSet = &self.sets[self.current];
-        for (buffer, stride) in set.buffers().into_iter().zip(STRIDES) {
+        for (buffer, stride) in self.grains.buffers().into_iter().zip(STRIDES) {
             pack.bytes(&self.read_buffer(buffer, u64::from(self.count) * stride)?);
         }
         Ok(pack.finish())
@@ -142,7 +139,7 @@ impl GranularWorld {
         if !felt.is_empty() {
             molla_core::gpu_write_buffer!(self.queue, &self.wrench, 0, felt);
         }
-        for (buffer, bytes) in self.sets[self.current].buffers().into_iter().zip(particles) {
+        for (buffer, bytes) in self.grains.buffers().into_iter().zip(particles) {
             if !bytes.is_empty() {
                 molla_core::gpu_write_buffer!(self.queue, buffer, 0, bytes);
             }
