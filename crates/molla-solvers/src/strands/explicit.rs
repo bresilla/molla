@@ -79,6 +79,17 @@ impl Relaxation {
     }
 }
 
+/// Joints of a strand that are crushed on the pressed side when they bend and keep that bend. A joint
+/// tears once its stretched side reaches the stress at which a rod of its thickness breaks in bending.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Yielding {
+    /// Bending strength of a rod of the thickness `size` over the crushing strength along the grain.
+    pub bending: Real,
+    pub size: Real,
+    /// Rods of the thickness d are stronger by (size / d) to this power, against bending and crushing.
+    pub exponent: Real,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ExplicitConfig {
     pub gravity: Vec3,
@@ -89,6 +100,12 @@ pub struct ExplicitConfig {
     pub relaxation: Relaxation,
     /// Contact between cells that no bond joins.
     pub contacts: bool,
+    /// Greatest speed (m/s) at which a contact pushes its two sides apart. A material that is crushed
+    /// springs back at about its crushing strength over the root of stiffness times density. `None`
+    /// gives back all that the contact has stored.
+    pub rebound: Option<Real>,
+    /// `None` lets joints bend without loss until they tear.
+    pub yielding: Option<Yielding>,
     /// Time step as a fraction of the stability limit.
     pub safety: Real,
 }
@@ -105,6 +122,8 @@ impl Default for ExplicitConfig {
                 time: 0.05,
             },
             contacts: true,
+            rebound: None,
+            yielding: None,
             safety: 0.8,
         }
     }
@@ -117,6 +136,13 @@ impl ExplicitConfig {
             || self.ground_height.is_some_and(|h| !h.is_finite())
             || bad(self.friction)
             || bad(self.rolling)
+            || self.rebound.is_some_and(|v| !v.is_finite() || v <= 0.0)
+            || self.yielding.is_some_and(|y| {
+                !(0.1..4.0).contains(&y.bending)
+                    || !y.size.is_normal()
+                    || y.size < 0.0
+                    || !(0.0..1.0).contains(&y.exponent)
+            })
             || bad(self.relaxation.ratio)
             || bad(self.relaxation.time)
             || self.relaxation.time == 0.0
@@ -125,6 +151,12 @@ impl ExplicitConfig {
             return Err(invalid("invalid explicit step parameters"));
         }
         Ok(())
+    }
+
+    /// Share of its push that a contact keeps while its sides part at the speed `opening`.
+    fn kept(self, opening: Real) -> Real {
+        self.rebound
+            .map_or(1.0, |most| (1.0 - opening.max(0.0) / most).max(0.0))
     }
 }
 
@@ -148,6 +180,13 @@ pub(super) const CONTACT_DAMPING: Real = 0.12;
 const CROWD: Real = 2.0;
 /// Most neighbours without a bond that one cell keeps contact with.
 pub(super) const NEIGHBORS: usize = 48;
+/// How far beyond their reach the search sees two cells that move alike, in cell radii.
+const MARGIN: Real = 0.15;
+/// Way of the fast cells from one search to the next, in radii of a usual cell.
+const WAY: Real = 0.5;
+/// Share of the cells that may be faster than the speed that sets the time between searches. The
+/// search looks farther for them instead.
+const STRAYS: Real = 1e-3;
 
 /// Cell quantities the step reads; lengths are measured from the centre of mass.
 #[derive(Clone, Debug)]
@@ -175,12 +214,130 @@ pub(super) struct Link {
     pub damage_rate: Real,
     /// Axis distance below which the two cells touch once the bond is gone.
     pub touch: Real,
+    /// Section of a joint that can be crushed.
+    pub section: Option<Section>,
 }
 
 impl Link {
     /// Whether the bond joins two cells of one strand end to end.
     fn is_joint(&self) -> bool {
         self.strength.normal.z.abs() > 0.7
+    }
+}
+
+/// Six-sided section of a joint as thirteen points: the middle, six on the way to the corners and six
+/// on the way to the flat sides. Stresses count in crushing strengths, strains in those at which crushing begins.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Section {
+    /// Push along the grain under which the whole joint is crushed (N).
+    pub crush: Real,
+    /// Strain of a joint that is stretched by a metre (1/m), and the corner radius (m).
+    pub scale: Real,
+    pub corner: Real,
+    /// Stress at which the joint tears when pulled evenly, and that of the stretched side in bending.
+    pub pull: Real,
+    pub edge: Real,
+}
+
+/// Distances of the outer points in corner radii, and the share of the area of each and of the middle.
+const RINGS: [Real; 2] = [0.8, 0.6];
+const RIM: Real = MOMENT / (3.0 * (RINGS[0] * RINGS[0] + RINGS[1] * RINGS[1]));
+const MIDDLE: Real = 1.0 - 12.0 * RIM;
+/// Number of these points.
+const POINTS: usize = 13;
+/// Second moment of the section over its area and its corner radius squared.
+const MOMENT: Real = 5.0 / 24.0;
+
+/// Greatest bending strength in crushing strengths; beyond it a joint bends almost without limit.
+const MOST_BENDING: Real = 3.3;
+
+/// Resultants of a section: the even part, the moments about X and Y as elastic tilts, and the stress
+/// of the corner that is stretched most.
+struct Squeezed {
+    even: Real,
+    tilt: [Real; 2],
+    edge: Real,
+}
+
+impl Section {
+    fn new(link: &Link, yielding: Yielding, curve: &[[Real; 2]]) -> Self {
+        let s = &link.strength;
+        // A hexagon turns under a torque over its shear by this share of the corner radius.
+        let corner = s.twist / (2.0 * MOMENT * s.shear);
+        let thickness = 2.0 * corner * (1.5 * 3.0_f64.sqrt() / std::f64::consts::PI).sqrt();
+        let crush = s.compression * (yielding.size / thickness).powf(yielding.exponent);
+        let strength = yielding.bending;
+        Self {
+            crush,
+            scale: link.translation.z / crush,
+            corner,
+            pull: s.tension / crush,
+            edge: curve[curve
+                .partition_point(|c| c[0] < strength)
+                .min(curve.len() - 1)][1],
+        }
+    }
+
+    /// Bending without a pull, from none to ever stronger: the stress that an elastic rod would have at
+    /// its corners under the same moment, and the stress of the stretched corner.
+    fn curve() -> Vec<[Real; 2]> {
+        let mut crushed = [0.0; POINTS];
+        let (mut even, mut tilt) = (0.0, 0.0);
+        let mut curve = vec![[0.0; 2]];
+        while curve[curve.len() - 1][0] < MOST_BENDING {
+            tilt += 5e-3;
+            for _ in 0..60 {
+                even -= 0.7 * Self::squeeze(even, [0.0, -tilt], &mut crushed.clone()).even;
+            }
+            let found = Self::squeeze(even, [0.0, -tilt], &mut crushed);
+            curve.push([-found.tilt[1], found.edge]);
+        }
+        curve
+    }
+
+    /// Crush the points under the strain `even` of the middle and the strains `tilt` that turning
+    /// about X and Y gives the corners.
+    fn squeeze(even: Real, tilt: [Real; 2], crushed: &mut [Real; POINTS]) -> Squeezed {
+        let mut sum = Squeezed {
+            even: 0.0,
+            tilt: [0.0; 2],
+            edge: Real::NEG_INFINITY,
+        };
+        for (k, crushed) in crushed.iter_mut().enumerate() {
+            // Points 7 to 12 lie between the corners.
+            let turned = if k < 7 { 0.0 } else { 0.5 };
+            let (sin, cos) = ((k as Real + turned) * std::f64::consts::FRAC_PI_3).sin_cos();
+            let (out, share) = match k {
+                0 => (0.0, MIDDLE),
+                1..7 => (RINGS[0], RIM),
+                _ => (RINGS[1], RIM),
+            };
+            let slope = tilt[0] * sin - tilt[1] * cos;
+            let strain = even + out * slope;
+            let mut stress = strain - *crushed;
+            if stress < -1.0 {
+                *crushed = strain + 1.0;
+                stress = -1.0;
+            }
+            sum.even += share * stress;
+            sum.tilt[0] += share * stress * out * sin / MOMENT;
+            sum.tilt[1] -= share * stress * out * cos / MOMENT;
+            if (1..7).contains(&k) {
+                sum.edge = sum.edge.max(even + slope - *crushed);
+            }
+        }
+        sum
+    }
+
+    /// Take the crushed part out of the stretch and the turn of a joint, and return how much of its
+    /// strength against opening is used.
+    fn yield_to(&self, shift: &mut Vec3, turn: &mut Vec3, crushed: &mut [Real; POINTS]) -> Real {
+        let arm = self.scale * self.corner;
+        let found = Self::squeeze(self.scale * shift.z, [arm * turn.x, arm * turn.y], crushed);
+        shift.z = found.even / self.scale;
+        (turn.x, turn.y) = (found.tilt[0] / arm, found.tilt[1] / arm);
+        let even = found.even.max(0.0);
+        even / self.pull + (found.edge - even).max(0.0) / self.edge
     }
 }
 
@@ -194,6 +351,8 @@ pub(super) struct Lattice {
     pub starts: Vec<u32>,
     /// Longest distance between touching cell centres.
     pub span: Real,
+    /// Middle radius of the cells.
+    pub usual: Real,
     pub step: Real,
 }
 
@@ -207,6 +366,10 @@ pub(super) struct LinkState {
     pub turn: Vec3,
     /// Axis distance at which the parts of a torn bond touch.
     pub width: Real,
+    /// Lasting strain of the points of a joint that can be crushed.
+    pub crushed: [Real; POINTS],
+    /// Whether they touched in the last step.
+    pub touching: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -273,6 +436,7 @@ impl Lattice {
             });
         }
         let mut links = Vec::with_capacity(model.bonds.len());
+        let curve = config.yielding.map_or(Vec::new(), |_| Section::curve());
         for bond in &model.bonds {
             let strength = Strength::of(bond);
             strength.validate()?;
@@ -302,7 +466,15 @@ impl Lattice {
                 damage_rate: bond.material.damage_rate,
                 touch: (cells[ids[0]].radius + cells[ids[1]].radius)
                     .min((gap + v * t - u * s).length()),
+                section: None,
             });
+            let last = links.last_mut().unwrap();
+            if let Some(yielding) = config.yielding
+                && last.is_joint()
+                && last.strength.compression.is_finite()
+            {
+                last.section = Some(Section::new(last, yielding, &curve));
+            }
         }
         let mut joined = vec![Vec::new(); cells.len()];
         for (j, link) in links.iter().enumerate() {
@@ -317,12 +489,16 @@ impl Lattice {
             starts.push(edges.len() as u32);
         }
         let span = 2.0 * cells.iter().map(|c| c.half + c.radius).fold(0.0, Real::max);
+        let mut radii: Vec<Real> = cells.iter().map(|c| c.radius).collect();
+        let middle = radii.len() / 2;
+        let usual = *radii.select_nth_unstable_by(middle, Real::total_cmp).1;
         let mut lattice = Self {
             cells,
             links,
             edges,
             starts,
             span,
+            usual,
             step: 0.0,
         };
         lattice.clear_rest_overlap(model);
@@ -331,6 +507,16 @@ impl Lattice {
             return Err(invalid("no stable explicit step"));
         }
         Ok(lattice)
+    }
+
+    /// Steps from one search to the next and the speed (m/s) that any cell may be given meanwhile,
+    /// for cells that now move at these speeds.
+    pub fn pace(&self, speeds: impl Iterator<Item = Real>) -> (usize, Real) {
+        let mut speeds: Vec<Real> = speeds.collect();
+        let strays = (STRAYS * speeds.len() as Real) as usize;
+        let (_, &mut fast, _) = speeds.select_nth_unstable_by(strays, |a, b| b.total_cmp(a));
+        let steps = (WAY * self.usual / (fast * self.step)) as usize;
+        (steps.max(1), fast)
     }
 
     pub fn joined(&self, a: usize, b: usize) -> bool {
@@ -517,11 +703,19 @@ pub struct ExplicitStrands {
     states: Vec<CellState>,
     links: Vec<LinkState>,
     loads: Vec<CellLoad>,
-    /// Cells near enough to press on each cell at the last search.
+    /// Cells that touched each cell in the step before.
     crowd: Vec<usize>,
     /// Strain of the wood along every cell.
     stretch: Vec<Real>,
     time: Real,
+    fastest: Real,
+    /// Cells that each cell was looked at with after the last search.
+    listed: Vec<Vec<usize>>,
+    /// Most cells that a search has found for one cell.
+    fullest: usize,
+    missed: [Real; 2],
+    /// Speed that any cell may be given before the next search.
+    fast: Real,
 }
 
 impl ExplicitStrands {
@@ -536,7 +730,79 @@ impl ExplicitStrands {
             lattice,
             config,
             time: 0.0,
+            fastest: 0.0,
+            listed: Vec::new(),
+            missed: [0.0; 2],
+            fullest: 0,
+            fast: 0.0,
         })
+    }
+
+    /// Go on from a state that the GPU solver saved of the same model.
+    #[cfg(feature = "gpu")]
+    pub fn resume(&mut self, saved: &[u8]) {
+        super::gpu::decode(saved, &mut self.states, &mut self.links);
+    }
+
+    /// Distance of the axes of two cells and the distance from which on they press on each other,
+    /// none while a bond holds them.
+    pub fn contact(&self, a: usize, b: usize) -> (Real, Option<Real>) {
+        let apart = self.lattice.axis_gap(&self.states, a, b).length();
+        let cells = &self.lattice.cells;
+        let bond = self
+            .lattice
+            .links
+            .iter()
+            .position(|l| l.cells == [a, b] || l.cells == [b, a]);
+        let width = match bond {
+            None => Some(cells[a].reach + cells[b].reach),
+            Some(k) if self.links[k].damage >= 1.0 => Some(self.links[k].width),
+            Some(_) => None,
+        };
+        (apart, width)
+    }
+
+    /// Steps to the next search and the speed (m/s) that it allows for.
+    pub fn interval(&self) -> (usize, Real) {
+        self.lattice
+            .pace(self.states.iter().map(|s| s.velocity.length()))
+    }
+
+    /// Force of the spring and of the damper (N) between two cells that touch, how much of their
+    /// length lies side by side (m), and the most cells that touch one of them.
+    pub fn press(&self, a: usize, b: usize) -> Option<([Real; 2], Real, usize)> {
+        let (apart, width) = self.contact(a, b);
+        let touch = self.touch(a, b, width?, None)?;
+        let cells = [a, b].map(|i| &self.lattice.cells[i]);
+        let weight = cells[0].inverse_mass + cells[1].inverse_mass;
+        let crowd = self.crowd[a].max(self.crowd[b]);
+        let dt = self.lattice.step;
+        let share = weight * (crowd as Real / CROWD).max(1.0);
+        let spring = CONTACT_STIFFNESS / (share * dt * dt) * (width? - apart);
+        let n = self.lattice.axis_gap(&self.states, a, b) / apart;
+        let axes = [a, b].map(|i| self.states[i].rotation * Vec3::Z);
+        let along = axes[0].dot(axes[1]);
+        let (h, k) = (
+            cells[0].half + cells[0].radius,
+            cells[1].half + cells[1].radius,
+        );
+        let middle = (self.states[b].center - self.states[a].center).dot(axes[0]);
+        let reach = k * along.abs() + cells[1].radius * (1.0 - along * along).sqrt();
+        let side = (h.min(middle + reach) - (-h).max(middle - reach)).max(0.0);
+        Some(([spring, -touch.force.dot(n) - spring], side, crowd))
+    }
+
+    /// Radii of a cell: that of its shape and that of its contacts.
+    pub fn radii(&self, a: usize) -> [Real; 2] {
+        [self.lattice.cells[a].radius, self.lattice.cells[a].reach]
+    }
+
+    /// Neighbours kept and number found for every cell, as a search now lists them.
+    pub fn lists(&mut self) -> Vec<(Vec<usize>, usize)> {
+        let speeds = self.states.iter().map(|s| s.velocity.length());
+        let (steps, fast) = self.lattice.pace(speeds);
+        self.fast = fast;
+        self.neighbors(steps as Real * self.lattice.step)
     }
 
     /// Length of one step (s).
@@ -546,6 +812,22 @@ impl ExplicitStrands {
 
     pub fn time(&self) -> Real {
         self.time
+    }
+
+    /// Deepest contact (m) that a search found without the search before having listed the two
+    /// cells, and the speed (m/s) between them.
+    pub fn missed(&self) -> [Real; 2] {
+        self.missed
+    }
+
+    /// Most cells that a search has found for one cell; it keeps the 48 closest of them.
+    pub fn fullest(&self) -> usize {
+        self.fullest
+    }
+
+    /// Greatest speed any cell has had in any step (m/s).
+    pub fn fastest(&self) -> Real {
+        self.fastest
     }
 
     pub fn set_loads(&mut self, loads: &[CellLoad]) -> Result<()> {
@@ -590,18 +872,27 @@ impl ExplicitStrands {
         self.links.iter().map(|l| l.damage).collect()
     }
 
-    /// Take `steps` steps. Pairs of cells that may touch are searched once, at the start.
+    /// Take `steps` steps. Pairs of cells that may touch are searched at the start, and
+    /// again before any cell may have gone farther than the search looks.
     pub fn advance(&mut self, steps: usize) -> Result<()> {
-        let pairs = if self.config.contacts {
-            let horizon = steps as Real * self.lattice.step;
-            let (pairs, crowd) = self.neighbors(horizon).into_iter().unzip();
-            self.crowd = crowd;
-            pairs
-        } else {
-            vec![Vec::new(); self.states.len()]
-        };
-        for _ in 0..steps {
-            self.step(&pairs);
+        let mut left = steps;
+        while left > 0 {
+            let mut some = left;
+            let mut pairs = vec![Vec::new(); self.states.len()];
+            if self.config.contacts {
+                let speeds = self.states.iter().map(|s| s.velocity.length());
+                let (steps, fast) = self.lattice.pace(speeds);
+                (some, self.fast) = (left.min(steps), fast);
+                let found = self.neighbors(some as Real * self.lattice.step);
+                self.fullest = found.iter().map(|f| f.1).fold(self.fullest, usize::max);
+                pairs = found.into_iter().map(|f| f.0).collect();
+                self.note_missed(&pairs);
+            }
+            for _ in 0..some {
+                self.step(&pairs);
+            }
+            left -= some;
+            self.listed = pairs;
         }
         self.time += steps as Real * self.lattice.step;
         if self
@@ -614,17 +905,38 @@ impl ExplicitStrands {
         Ok(())
     }
 
-    /// Whether two cells may come to touch within `horizon`.
-    fn near(&self, i: usize, j: usize, touching: Real, horizon: Real) -> bool {
+    /// How far two cells lie beyond the distance from which they may touch before the next search.
+    fn near(&self, i: usize, j: usize, touching: Real, horizon: Real) -> Real {
         let (a, b) = (&self.lattice.cells[i], &self.lattice.cells[j]);
-        let rim = |k: usize, c: &Cell| self.states[k].omega.length() * (c.half + c.radius);
+        // Turning about its own axis moves no side of a cell.
+        let rim = |k: usize, c: &Cell| {
+            let axis = self.states[k].rotation * Vec3::Z;
+            self.states[k].omega.cross(axis).length() * (c.half + c.radius)
+        };
         let slide = self.states[i].velocity.distance(self.states[j].velocity);
         let speed = slide + rim(i, a) + rim(j, b);
-        let reach = touching + 1.5 * speed * horizon + 0.15 * a.radius.min(b.radius);
-        self.lattice.axis_gap(&self.states, i, j).length() < reach
+        let margin = MARGIN * a.radius.min(b.radius);
+        // One cell may be stopped while the other goes on, or be hit and then move like the fast.
+        let [a, b] = [i, j].map(|k| self.states[k].velocity.length());
+        let alone = (a.max(b).max(self.fast) * horizon - margin).max(0.0);
+        let reach = touching + 1.5 * speed * horizon + margin + alone;
+        self.lattice.axis_gap(&self.states, i, j).length() - reach
     }
 
     /// Cells without a bond near each cell, and how many cells may press on it in all.
+    fn note_missed(&mut self, pairs: &[Vec<usize>]) {
+        for (i, (now, before)) in pairs.iter().zip(&self.listed).enumerate() {
+            for &j in now.iter().filter(|&&j| j > i && !before.contains(&j)) {
+                let reach = self.lattice.cells[i].reach + self.lattice.cells[j].reach;
+                let depth = reach - self.lattice.axis_gap(&self.states, i, j).length();
+                if depth > self.missed[0] {
+                    let speed = self.states[i].velocity.distance(self.states[j].velocity);
+                    self.missed = [depth, speed];
+                }
+            }
+        }
+    }
+
     fn neighbors(&self, horizon: Real) -> Vec<(Vec<usize>, usize)> {
         let grid = Grid::new(&self.states, self.lattice.span * 1.25);
         (0..self.states.len())
@@ -637,23 +949,19 @@ impl ExplicitStrands {
                     if i == j || cell.inverse_mass + other.inverse_mass == 0.0 {
                         return;
                     }
-                    if self.near(i, j, cell.reach + other.reach, horizon)
-                        && !self.lattice.joined(i, j)
-                    {
-                        found.push(j);
+                    let space = self.near(i, j, cell.reach + other.reach, horizon);
+                    if space < 0.0 && !self.lattice.joined(i, j) {
+                        found.push((space, j));
                     }
                 });
+                let whole = found.len();
+                if whole > NEIGHBORS {
+                    found.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                    found.truncate(NEIGHBORS);
+                }
+                let mut found: Vec<usize> = found.into_iter().map(|f| f.1).collect();
                 found.sort_unstable();
-                let edges = self.lattice.starts[i] as usize..self.lattice.starts[i + 1] as usize;
-                let torn = self.lattice.edges[edges].iter().filter(|&&edge| {
-                    let k = edge as usize / 2;
-                    let link = &self.lattice.links[k];
-                    let other = link.cells[1 - edge as usize % 2];
-                    self.links[k].damage >= 1.0 && self.near(i, other, link.touch, horizon)
-                });
-                let crowd = found.len() + torn.count();
-                found.truncate(NEIGHBORS);
-                (found, crowd)
+                (found, whole)
             })
             .collect()
     }
@@ -688,7 +996,8 @@ impl ExplicitStrands {
         let stiffness = CONTACT_STIFFNESS / (spread * dt * dt);
         let damping = CONTACT_DAMPING / (spread * dt);
         let normal = slide.dot(n);
-        let push = (stiffness * (touch - distance) - damping * normal).max(0.0);
+        let push =
+            (stiffness * (touch - distance) - damping * normal).max(0.0) * self.config.kept(normal);
         let across = slide - n * normal;
         let mut drag = across * damping;
         if let Some(slip) = slip {
@@ -746,7 +1055,9 @@ impl ExplicitStrands {
             // The parts start without overlap and regain their full width as they come apart.
             let apart = self.lattice.axis_gap(&self.states, a, b).length();
             state.width = state.width.max(apart).min(link.touch);
-            return match self.touch(a, b, state.width, Some(&mut state.slip)) {
+            let touch = self.touch(a, b, state.width, Some(&mut state.slip));
+            state.touching = touch.is_some();
+            return match touch {
                 Some(t) => [t.force, t.arms[0].cross(t.force), -t.arms[1].cross(t.force)],
                 None => [Vec3::ZERO; 3],
             };
@@ -757,12 +1068,18 @@ impl ExplicitStrands {
         let gap = sb.center - sa.center + rb - ra;
         let n = link.strength.normal;
         let mut shift = back * gap - link.rest_offset - n * state.plastic;
-        let turn = super::cpu::rotation_vector(back * sb.rotation * link.rest_rotation.conjugate());
-        let along = (link.translation * n).dot(n);
-        let excess = (link.translation * shift).dot(n) + link.strength.compression;
-        if excess < 0.0 {
-            state.plastic += excess / along;
-            shift -= n * (excess / along);
+        let mut turn =
+            super::cpu::rotation_vector(back * sb.rotation * link.rest_rotation.conjugate());
+        let mut opened = None;
+        if let Some(section) = &link.section {
+            opened = Some(section.yield_to(&mut shift, &mut turn, &mut state.crushed));
+        } else {
+            let along = (link.translation * n).dot(n);
+            let excess = (link.translation * shift).dot(n) + link.strength.compression;
+            if excess < 0.0 {
+                state.plastic += excess / along;
+                shift -= n * (excess / along);
+            }
         }
         let force = link.translation * shift;
         let moment = link.rotation * turn;
@@ -775,8 +1092,10 @@ impl ExplicitStrands {
         };
         let sheared = force - Vec3::Z * (link.translation.z * false_slide);
         let (pull, spin) = (force.dot(n), moment.dot(n));
-        let open = pull.max(0.0) / link.strength.tension
-            + (moment - n * spin).length() / link.strength.bending;
+        let open = opened.unwrap_or_else(|| {
+            pull.max(0.0) / link.strength.tension
+                + (moment - n * spin).length() / link.strength.bending
+        });
         let slide =
             (sheared - n * pull).length() / link.strength.shear + spin.abs() / link.strength.twist;
         let used = open.hypot(slide);
@@ -818,18 +1137,20 @@ impl ExplicitStrands {
             .collect();
         self.links = links;
         self.stretch = self.stretches();
-        let next: Vec<_> = (0..self.states.len())
+        let next: Vec<(CellState, usize)> = (0..self.states.len())
             .into_par_iter()
             .with_min_len(128)
             .map(|i| self.integrate(i, &loads, &pairs[i]))
             .collect();
-        self.states = next;
+        (self.states, self.crowd) = next.into_iter().unzip();
+        let speeds = self.states.iter().map(|s| s.velocity.length());
+        self.fastest = speeds.fold(self.fastest, Real::max);
     }
 
-    fn integrate(&self, i: usize, links: &[[Vec3; 3]], pairs: &[usize]) -> CellState {
+    fn integrate(&self, i: usize, links: &[[Vec3; 3]], pairs: &[usize]) -> (CellState, usize) {
         let (cell, mut state) = (&self.lattice.cells[i], self.states[i]);
         if cell.inverse_mass == 0.0 {
-            return state;
+            return (state, 0);
         }
         let dt = self.lattice.step;
         let load = &self.loads[i];
@@ -839,8 +1160,10 @@ impl ExplicitStrands {
             + wind * (load.drag * wind.length());
         let mut torque = Vec3::ZERO;
         let edges = self.lattice.starts[i] as usize..self.lattice.starts[i + 1] as usize;
+        let mut touching = 0;
         for &edge in &self.lattice.edges[edges] {
             let [f, a, b] = links[edge as usize / 2];
+            touching += usize::from(self.links[edge as usize / 2].touching);
             if edge % 2 == 0 {
                 force += f;
                 torque += a;
@@ -853,6 +1176,7 @@ impl ExplicitStrands {
             let (a, b) = (i.min(j), i.max(j));
             let reach = cell.reach + self.lattice.cells[j].reach;
             if let Some(t) = self.touch(a, b, reach, None) {
+                touching += 1;
                 let (sign, arm) = if a == i {
                     (1.0, t.arms[0])
                 } else {
@@ -876,7 +1200,8 @@ impl ExplicitStrands {
                 }
                 let arm = ball - Vec3::Y * (cell.radius - 0.5 * depth);
                 let velocity = self.states[i].velocity + self.states[i].omega.cross(arm);
-                let push = (stiffness * depth - damping * velocity.y).max(0.0);
+                let push = (stiffness * depth - damping * velocity.y).max(0.0)
+                    * self.config.kept(velocity.y);
                 let across = Vec3::new(velocity.x, 0.0, velocity.z);
                 let mut moved = Vec3::new(slip[0], 0.0, slip[1]) + across * dt;
                 let mut drag = moved * stiffness + across * damping;
@@ -902,7 +1227,7 @@ impl ExplicitStrands {
         let omega = spin(state.rotation, state.momentum);
         state.rotation = (Quat::from_scaled_axis(omega * dt) * state.rotation).normalize();
         state.omega = spin(state.rotation, state.momentum);
-        state
+        (state, touching)
     }
 }
 
@@ -962,4 +1287,252 @@ pub(super) fn start_links(model: &StrandModel) -> Vec<LinkState> {
             ..Default::default()
         })
         .collect()
+}
+
+#[cfg(test)]
+mod section_tests {
+    use super::*;
+
+    /// Points of a six-sided section in corner radii with their share of the area; the squares of the
+    /// distances are scaled to the second moment of the section.
+    type Points = Vec<[Real; 3]>;
+
+    fn scaled(mut points: Points) -> Points {
+        let sum: Real = points.iter().map(|p| p[2]).sum();
+        let grow = [0, 1].map(|i| {
+            let square: Real = points.iter().map(|p| p[2] * p[i] * p[i]).sum();
+            (MOMENT * sum / square).sqrt()
+        });
+        for p in &mut points {
+            *p = [p[0] * grow[0], p[1] * grow[1], p[2] / sum];
+        }
+        points
+    }
+
+    fn ring(radius: Real, turned: Real, share: Real) -> impl Iterator<Item = [Real; 3]> {
+        (0..6).map(move |k| {
+            let (sin, cos) = (f64::from(k) * std::f64::consts::FRAC_PI_3 + turned).sin_cos();
+            [radius * cos, radius * sin, share]
+        })
+    }
+
+    fn used() -> Points {
+        let mut points = vec![[0.0, 0.0, MIDDLE]];
+        points.extend(ring(RINGS[0], 0.0, RIM));
+        points.extend(ring(RINGS[1], std::f64::consts::FRAC_PI_6, RIM));
+        points
+    }
+
+    fn fine() -> Points {
+        let n = 120;
+        let mut points = Vec::new();
+        for i in 0..n {
+            for j in 0..n {
+                let at = |k: i32| (2.0 * (f64::from(k) + 0.5) / f64::from(n)) - 1.0;
+                let (x, y) = (at(i), at(j));
+                if x.abs() + y.abs() / 3.0_f64.sqrt() < 1.0 && y.abs() < 0.75_f64.sqrt() {
+                    points.push([x, y, 1.0]);
+                }
+            }
+        }
+        scaled(points)
+    }
+
+    /// A section of any points that is bent without a pull.
+    struct Bent {
+        points: Points,
+        crushed: Vec<Real>,
+        even: Real,
+        tilt: [Real; 2],
+        moment: [Real; 2],
+    }
+
+    impl Bent {
+        fn new(points: Points) -> Self {
+            Self {
+                crushed: vec![0.0; points.len()],
+                points,
+                even: 0.0,
+                tilt: [0.0; 2],
+                moment: [0.0; 2],
+            }
+        }
+
+        fn strain(&self, p: &[Real; 3]) -> Real {
+            self.even + self.tilt[0] * p[1] - self.tilt[1] * p[0]
+        }
+
+        fn to(&mut self, tilt: [Real; 2]) {
+            self.tilt = tilt;
+            for _ in 0..80 {
+                let each = self.points.iter().zip(&self.crushed);
+                let force: Real = each
+                    .map(|(p, c)| p[2] * (self.strain(p) - c).max(-1.0))
+                    .sum();
+                self.even -= 0.7 * force;
+            }
+            self.moment = [0.0; 2];
+            for k in 0..self.points.len() {
+                let p = self.points[k];
+                let strain = self.strain(&p);
+                let stress = (strain - self.crushed[k]).max(-1.0);
+                self.crushed[k] = strain - stress;
+                self.moment[0] += p[2] * stress * p[1] / MOMENT;
+                self.moment[1] -= p[2] * stress * p[0] / MOMENT;
+            }
+        }
+    }
+
+    /// Bend about an axis `angle` from X until the moment about it is `goal`; returns the bend.
+    fn bend_until(bent: &mut Bent, angle: Real, goal: Real) -> Real {
+        let (sin, cos) = angle.sin_cos();
+        let along = |b: &Bent| b.moment[0] * cos + b.moment[1] * sin;
+        let mut tilt = bent.tilt[0] * cos + bent.tilt[1] * sin;
+        let step = 2e-3 * (goal - along(bent)).signum();
+        while (goal - along(bent)) * step > 0.0 {
+            tilt += step;
+            bent.to([tilt * cos, tilt * sin]);
+        }
+        tilt
+    }
+
+    #[test]
+    fn few_points_bend_as_the_whole_section_in_every_direction() {
+        let mut worst = [0.0_f64; 2];
+        let strength = 62.9 / 24.5;
+        for degrees in [0.0_f64, 10.0, 20.0, 30.0, 90.0] {
+            let angle = degrees.to_radians();
+            let mut all = [used(), fine()].map(Bent::new);
+            for share in [0.2, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 1.0] {
+                let found = all
+                    .each_mut()
+                    .map(|b| bend_until(b, angle, share * strength));
+                let off = 100.0 * (found[0] / found[1] - 1.0);
+                eprintln!(
+                    "{degrees} degrees, load {share}: bend {:.3}, points {:+.1} %",
+                    found[1], off
+                );
+                worst[0] = worst[0].max(if share < 0.96 { off.abs() } else { 0.0 });
+            }
+            let left = all.each_mut().map(|b| bend_until(b, angle, 0.0));
+            eprintln!("{degrees} degrees, let go: bend left {left:.3?}");
+            worst[1] = worst[1].max(100.0 * (left[0] / left[1] - 1.0).abs());
+        }
+        eprintln!(
+            "bend off by {:.1} %, bend left by {:.1} %",
+            worst[0], worst[1]
+        );
+        assert!(worst[0] < 5.0 && worst[1] < 10.0);
+    }
+
+    /// Joint whose bending is stiffer than its stretch by one over `left`.
+    fn joint(left: Real) -> (Section, Vec3, Real) {
+        let (corner, scale) = (0.01, 2e4);
+        let section = Section {
+            crush: 1.0,
+            scale,
+            corner,
+            pull: 86.2 / 24.5,
+            edge: 4.0,
+        };
+        let stiff = scale;
+        let bend = stiff * corner * corner * MOMENT / left;
+        (section, Vec3::new(0.0, 0.0, stiff), bend)
+    }
+
+    /// Ways to go round: turns about X and Y in corner strains, and the stretch.
+    fn rounds() -> Vec<(&'static str, Vec<[Real; 3]>)> {
+        let mut circle: Vec<[Real; 3]> = (0..24)
+            .map(|k| {
+                let (sin, cos) = (f64::from(k) * std::f64::consts::PI / 12.0).sin_cos();
+                [3.5 * cos, 3.5 * sin, 0.0]
+            })
+            .collect();
+        circle.push([3.5, 0.0, 0.0]);
+        vec![
+            ("X", vec![[3.5, 0.0, 0.0], [-3.5, 0.0, 0.0]]),
+            ("Y", vec![[0.0, 3.5, 0.0], [0.0, -3.5, 0.0]]),
+            ("slanting", vec![[2.0, 3.0, 0.0], [-2.0, -3.0, 0.0]]),
+            (
+                "X then Y",
+                vec![
+                    [3.5, 0.0, 0.0],
+                    [0.0, 3.5, 0.0],
+                    [-3.5, 0.0, 0.0],
+                    [0.0, -3.5, 0.0],
+                ],
+            ),
+            ("circle", circle),
+            (
+                "with pull and push",
+                vec![
+                    [3.0, 0.0, 0.8],
+                    [0.0, 3.0, -1.5],
+                    [-3.0, 0.0, 1.5],
+                    [0.0, -3.0, -0.5],
+                ],
+            ),
+            (
+                "pull while bent",
+                vec![
+                    [1.2, 0.0, 0.0],
+                    [1.2, 0.0, 2.0],
+                    [-1.2, 0.0, 2.0],
+                    [-1.2, 0.0, -2.0],
+                ],
+            ),
+        ]
+    }
+
+    #[test]
+    fn no_round_of_bending_and_pulling_gives_energy() {
+        let mut least = Real::INFINITY;
+        for left in [1.0, 0.6, 0.3] {
+            for (name, way) in rounds() {
+                for free in [true, false] {
+                    let (section, stretch, bend) = joint(left);
+                    let arm = section.scale * section.corner;
+                    let mut crushed = [0.0; POINTS];
+                    let (mut at, mut shift_z) = ([0.0; 3], 0.0);
+                    let mut old = [[0.0; 3]; 2];
+                    let mut works = Vec::new();
+                    for _ in 0..10 {
+                        let mut work = 0.0;
+                        for goal in way.iter().chain([&[0.0; 3]]) {
+                            let from = at;
+                            for k in 1..=2000 {
+                                let t = f64::from(k) / 2000.0;
+                                at = [0, 1, 2].map(|i| from[i] + (goal[i] - from[i]) * t);
+                                let turn = Vec3::new(at[0] / arm, at[1] / arm, 0.0);
+                                let answer = |z: Real, crushed: &mut [Real; POINTS]| {
+                                    let (mut s, mut r) = (Vec3::Z * z, turn);
+                                    section.yield_to(&mut s, &mut r, crushed);
+                                    [r.x * bend, r.y * bend, s.z * stretch.z]
+                                };
+                                if free {
+                                    for _ in 0..40 {
+                                        let force = answer(shift_z, &mut crushed.clone())[2];
+                                        shift_z -= 0.7 * force / stretch.z;
+                                    }
+                                } else {
+                                    shift_z = at[2] / section.scale;
+                                }
+                                let now =
+                                    [answer(shift_z, &mut crushed), [turn.x, turn.y, shift_z]];
+                                for i in 0..3 {
+                                    work += 0.5 * (old[0][i] + now[0][i]) * (now[1][i] - old[1][i]);
+                                }
+                                old = now;
+                            }
+                        }
+                        works.push(work * section.scale);
+                    }
+                    eprintln!("left {left}, {name}, free {free}: {works:.4?}");
+                    least = least.min(works.iter().copied().fold(Real::INFINITY, Real::min));
+                }
+            }
+        }
+        eprintln!("least work of a round: {least:.1e}");
+        assert!(least > -1e-12);
+    }
 }

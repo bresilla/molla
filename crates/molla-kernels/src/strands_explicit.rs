@@ -28,6 +28,8 @@ pub struct ExplicitParams {
     pub contact: [f32; 4],
     /// Cells, links, hash mask and neighbours per cell.
     pub counts: [u32; 4],
+    /// One over the fastest rebound of a contact, or zero for no limit.
+    pub more: [f32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -83,6 +85,8 @@ pub struct LinkStateRecord {
     pub slip: [f32; 4],
     /// Relaxing rotation and plastic shortening.
     pub turn: [f32; 4],
+    /// Lasting strains of the points of a joint that can be crushed.
+    pub crushed: [[f32; 4]; 4],
 }
 /// Bytes of one `LinkLoad`.
 pub const LINK_LOAD_BYTES: u64 = 48;

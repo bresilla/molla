@@ -1,7 +1,8 @@
+use molla_geometry::convex_cut::RigidCellMotion;
 use molla_math::Vec3;
 use molla_solvers::strands::{
     CellLoad, ExplicitConfig, ExplicitStrands, Grain, Relaxation, StrandModel, StrandPoint, Weave,
-    WeaveDesc,
+    WeaveDesc, Yielding,
 };
 
 const G: f64 = 9.81;
@@ -54,6 +55,7 @@ fn straight(
                         radius,
                         joint: false,
                         carried: 0.0,
+                        stiffness: 1.0,
                     })
                     .to_vec(),
             );
@@ -214,6 +216,7 @@ fn severed_joints_drop_the_far_half_of_a_beam() {
             position: path[0].position.midpoint(path[1].position),
             joint: true,
             carried: 0.0,
+            stiffness: 1.0,
             ..path[0]
         };
         path.insert(1, middle);
@@ -674,8 +677,8 @@ fn dropped_bundle_comes_to_rest_on_the_ground() {
     assert!(solver.damage().iter().all(|&d| d == 0.0));
 }
 
-#[test]
-fn stick_dropped_across_another_stays_on_top_of_it() {
+/// Two sticks laid across each other, `gap` apart, and the radius of their inner circle.
+fn crossed(gap: f64) -> (Weave, f64) {
     let radius = 0.03;
     let inner = radius * 0.75_f64.sqrt();
     let stick = |middle: Vec3, half: Vec3| {
@@ -686,13 +689,14 @@ fn stick_dropped_across_another_stays_on_top_of_it() {
                 radius,
                 joint: false,
                 carried: 0.0,
+                stiffness: 1.0,
             })
             .to_vec()
     };
     let weave = WeaveDesc {
         paths: vec![
             stick(Vec3::Y * inner, Vec3::X * 0.3),
-            stick(Vec3::Y * (3.0 * inner + 0.05), Vec3::Z * 0.3),
+            stick(Vec3::Y * (3.0 * inner + gap), Vec3::Z * 0.3),
         ],
         cell_length: 0.6,
         grain: beech(),
@@ -701,22 +705,669 @@ fn stick_dropped_across_another_stays_on_top_of_it() {
     }
     .build()
     .unwrap();
-    let mut solver = ExplicitStrands::new(&weave.model, ExplicitConfig::default()).unwrap();
-    while solver.time() < 0.6 {
-        solver.advance(100).unwrap();
+    (weave, inner)
+}
+
+/// The upper of two crossed sticks is pressed down until the contacts give by millimetres, for
+/// `advance(loads)`, and then let go.
+fn press_and_let_go(weave: &Weave, step: f64, mut advance: impl FnMut(&[CellLoad])) {
+    let mut loads = vec![CellLoad::default(); weave.model.fibers().len()];
+    let upper: Vec<usize> = weave.strands[1].iter().map(|&i| i as usize).collect();
+    let mass: f64 = upper
+        .iter()
+        .map(|&i| weave.model.fibers()[i].mass.mass)
+        .sum();
+    for &i in &upper {
+        // Contact stiffness of two equal cells times 3 mm.
+        let push = 0.03 * mass / (2.0 * step * step) * 0.003;
+        loads[i].force = -Vec3::Y * (push / upper.len() as f64);
     }
-    let upper = mean_height(
-        &solver,
-        &weave.strands[1]
+    advance(&loads);
+    advance(&vec![CellLoad::default(); loads.len()]);
+}
+
+/// Energy of motion and height of all cells (J).
+fn motion_and_height(model: &StrandModel, motions: &[RigidCellMotion]) -> f64 {
+    let cells = model.fibers().iter().zip(motions);
+    let each = cells.map(|(f, m)| {
+        let turn = m.pose.rotation.conjugate() * m.angular_velocity;
+        let spin = 0.5 * turn.dot(f.mass.inertia * turn);
+        let slide = 0.5 * f.mass.mass * m.linear_velocity.length_squared();
+        slide + spin + f.mass.mass * 9.81 * m.pose.position.y
+    });
+    each.sum()
+}
+
+#[test]
+fn squeezed_sticks_give_back_less_with_a_rebound_and_never_more_than_was_put_in() {
+    let (weave, _) = crossed(0.001);
+    let mut found = Vec::new();
+    for rebound in [None, Some(4.0)] {
+        let config = ExplicitConfig {
+            rebound,
+            ..Default::default()
+        };
+        let mut solver = ExplicitStrands::new(&weave.model, config).unwrap();
+        let step = solver.step_size();
+        let start = motion_and_height(&weave.model, &solver.motions());
+        let (mut work, mut most) = (0.0, f64::NEG_INFINITY);
+        press_and_let_go(&weave, step, |loads| {
+            solver.set_loads(loads).unwrap();
+            for _ in 0..400 {
+                let before = solver.motions();
+                solver.advance(1).unwrap();
+                for ((a, b), load) in before.iter().zip(solver.motions()).zip(loads) {
+                    work += load.force.dot(b.pose.position - a.pose.position);
+                }
+                let gained = motion_and_height(&weave.model, &solver.motions()) - start;
+                most = most.max(gained - work);
+            }
+        });
+        let gained = motion_and_height(&weave.model, &solver.motions()) - start;
+        let leap = solver
+            .motions()
             .iter()
-            .map(|&i| i as usize)
-            .collect::<Vec<_>>(),
-    );
+            .map(|m| m.linear_velocity.y)
+            .fold(0.0, f64::max);
+        eprintln!(
+            "rebound {rebound:?}: {work:.2} J put in, {gained:.2} J given back, at most {most:.2e} J more than put in; up at {leap:.2} m/s, fastest {:.2} m/s",
+            solver.fastest()
+        );
+        assert!(most < 1e-3 * work, "{most} J from nothing");
+        assert!(solver.fastest() >= leap);
+        found.push((leap, gained / work));
+    }
+    // The lower stick may leave the ground at the rebound, and the upper one leave it as fast.
+    let [free, held] = [found[0], found[1]];
+    assert!(held.0 <= 8.0 && held.0 > 0.0, "{found:?}");
+    assert!(free.0 > 2.0 * held.0, "{found:?}");
+    assert!(free.1 > 4.0 * held.1, "{found:?}");
+    for rebound in [Some(0.0), Some(f64::NAN)] {
+        let config = ExplicitConfig {
+            rebound,
+            ..Default::default()
+        };
+        assert!(ExplicitStrands::new(&weave.model, config).is_err());
+    }
+}
+
+#[test]
+fn sticks_that_fall_side_by_side_see_each_other_when_one_is_stopped() {
+    let (weave, _) = crossed(0.02);
+    let mut model = weave.model.clone();
+    for i in 0..model.fibers().len() as u64 {
+        let mut motion = model.fiber(i).unwrap().motion;
+        motion.pose.position += Vec3::Y * 0.004;
+        motion.linear_velocity = Vec3::Y * -24.0;
+        model.set_motion(i, motion).unwrap();
+    }
+    let upper = weave.strands[1][0] as usize;
+    let run = |batch: usize| {
+        let mut solver = ExplicitStrands::new(&model, ExplicitConfig::default()).unwrap();
+        for _ in 0..800 / batch {
+            solver.advance(batch).unwrap();
+        }
+        let motion = solver.motions()[upper];
+        eprintln!(
+            "{batch} steps a call: upper stick {:.2} m/s at {:.1} mm, fastest {:.2} m/s",
+            motion.linear_velocity.y,
+            1e3 * motion.pose.position.y,
+            solver.fastest()
+        );
+        let [depth, speed] = solver.missed();
+        assert!(
+            depth < 0.15 * 0.026,
+            "{depth} m into each other at {speed} m/s"
+        );
+        (motion.linear_velocity.y, solver.fastest())
+    };
+    let (each, many) = (run(1), run(800));
+    assert!((many.0 - each.0).abs() < 1.0, "{each:?} {many:?}");
+    assert!((many.1 - each.1).abs() < 1.0, "{each:?} {many:?}");
+}
+
+#[test]
+fn a_stray_pair_among_many_slow_cells_misses_no_contact() {
+    // Thousands of short strands at rest beside two sticks that fly at the ground alike.
+    let inner = 0.03 * 0.75_f64.sqrt();
+    let point = |position: Vec3| StrandPoint {
+        position,
+        corner: Vec3::Y,
+        radius: 0.03,
+        joint: false,
+        carried: 0.0,
+        stiffness: 1.0,
+    };
+    let stick = |middle: Vec3, half: Vec3| vec![point(middle - half), point(middle + half)];
+    let mut paths = vec![
+        stick(Vec3::Y * (inner + 0.004), Vec3::X * 0.3),
+        stick(Vec3::Y * (3.0 * inner + 0.03), Vec3::Z * 0.3),
+    ];
+    for k in 0..4000 {
+        let place = Vec3::new(
+            2.0 + 0.3 * f64::from(k % 64),
+            inner,
+            0.3 * f64::from(k / 64),
+        );
+        paths.push(stick(place, Vec3::X * 0.05));
+    }
+    let weave = WeaveDesc {
+        paths,
+        cell_length: 0.6,
+        grain: beech(),
+        pin_below: None,
+        seed: 3,
+    }
+    .build()
+    .unwrap();
+    let mut model = weave.model.clone();
+    for &i in weave.strands[..2].iter().flatten() {
+        let mut motion = model.fiber(i).unwrap().motion;
+        motion.linear_velocity = Vec3::Y * -60.0;
+        model.set_motion(i, motion).unwrap();
+    }
+    let flying = weave.strands[..2].iter().map(Vec::len).sum::<usize>();
+    assert!(flying <= model.fibers().len() / 1000);
+    let mut solver = ExplicitStrands::new(&model, ExplicitConfig::default()).unwrap();
+    solver.advance(400).unwrap();
+    let [depth, speed] = solver.missed();
+    let upper = solver.motions()[weave.strands[1][0] as usize];
     eprintln!(
-        "upper stick at {upper:.4} m, stacked height {:.4} m",
-        3.0 * inner
+        "{} cells, deepest missed contact {:.3} mm at {speed:.1} m/s, upper stick {:.1} m/s",
+        model.fibers().len(),
+        1e3 * depth,
+        upper.linear_velocity.y
     );
-    assert!((upper - 3.0 * inner).abs() < 0.002);
+    assert!(depth < 0.15 * inner, "{depth}");
+    assert!(upper.pose.position.y > 2.0 * inner);
+}
+
+#[test]
+fn a_hit_that_runs_through_resting_sticks_is_seen_at_every_one() {
+    let inner = 0.03 * 0.75_f64.sqrt();
+    let point = |position: Vec3| StrandPoint {
+        position,
+        corner: Vec3::Y,
+        radius: 0.03,
+        joint: false,
+        carried: 0.0,
+        stiffness: 1.0,
+    };
+    // Every second stick lies across, each 7 mm from the next.
+    let paths = (0..5).map(|k| {
+        let middle = Vec3::X * (f64::from(k) * (2.0 * inner + 0.007));
+        let half = if k % 2 == 0 { Vec3::Y } else { Vec3::Z } * 0.1;
+        // Each stick has two cells and meets its neighbours in the middle of the first.
+        vec![point(middle - half * 0.5), point(middle + half * 1.5)]
+    });
+    let weave = WeaveDesc {
+        paths: paths.collect(),
+        cell_length: 0.3,
+        grain: beech(),
+        pin_below: None,
+        seed: 3,
+    }
+    .build()
+    .unwrap();
+    let mut model = weave.model.clone();
+    for &i in &weave.strands[0] {
+        let mut motion = model.fiber(i).unwrap().motion;
+        motion.linear_velocity = Vec3::X * 40.0;
+        model.set_motion(i, motion).unwrap();
+    }
+    let run = |batch: usize| {
+        let mut solver = ExplicitStrands::new(&model, free(ExplicitConfig::default())).unwrap();
+        for _ in 0..600 / batch {
+            solver.advance(batch).unwrap();
+        }
+        let speeds: Vec<f64> = weave
+            .strands
+            .iter()
+            .map(|s| solver.motions()[s[0] as usize].linear_velocity.x)
+            .collect();
+        let [depth, _] = solver.missed();
+        eprintln!(
+            "{batch} steps a call: {speeds:.2?} m/s, missed {:.3} mm",
+            1e3 * depth
+        );
+        assert_eq!(depth, 0.0);
+        speeds
+    };
+    let (each, many) = (run(1), run(600));
+    assert!(each[4] > 1.0, "the hit does not get through: {each:?}");
+    for (a, b) in each.iter().zip(&many) {
+        assert!((a - b).abs() < 1e-6, "{each:?} {many:?}");
+    }
+}
+
+/// A stick along X flies down at 10 m/s, turning about its own axis at `spin` rad/s, over a hundred
+/// sticks that lie across below it: `far` away, the last five `near` (m).
+fn over_many(spin: f64, near: f64, far: f64) -> StrandModel {
+    let inner = 0.005 * 0.75_f64.sqrt();
+    let stick = |middle: Vec3, half: Vec3| {
+        [middle - half, middle + half]
+            .map(|position| StrandPoint {
+                position,
+                corner: Vec3::Y,
+                radius: 0.005,
+                joint: false,
+                carried: 0.0,
+                stiffness: 1.0,
+            })
+            .to_vec()
+    };
+    let across = |k: i32, gap: f64| {
+        let place = Vec3::new(0.02 * f64::from(k) - 0.99, -2.0 * inner - gap, 0.0);
+        stick(place, Vec3::Z * 0.05)
+    };
+    let mut paths = vec![stick(Vec3::ZERO, Vec3::X)];
+    paths.extend((0..100).filter(|k| k % 20 != 10).map(|k| across(k, far)));
+    paths.extend((0..100).filter(|k| k % 20 == 10).map(|k| across(k, near)));
+    let weave = WeaveDesc {
+        paths,
+        cell_length: 1.0,
+        grain: beech(),
+        pin_below: None,
+        seed: 3,
+    }
+    .build()
+    .unwrap();
+    let mut model = weave.model.clone();
+    for &i in &weave.strands[0] {
+        let mut motion = model.fiber(i).unwrap().motion;
+        motion.linear_velocity = Vec3::Y * -10.0;
+        motion.angular_velocity = Vec3::X * spin;
+        model.set_motion(i, motion).unwrap();
+    }
+    model
+}
+
+/// Momentum of all cells (kg m/s).
+fn momentum(model: &StrandModel, motions: &[RigidCellMotion]) -> Vec3 {
+    let cells = model.fibers().iter().zip(motions);
+    cells.map(|(f, m)| m.linear_velocity * f.mass.mass).sum()
+}
+
+/// Shares of its momentum that the stick over many has passed on to the others, and that has got
+/// lost, from the motions before and after.
+fn passed_on(model: &StrandModel, after: &[RigidCellMotion]) -> [f64; 2] {
+    let before: Vec<_> = model.fibers().iter().map(|f| f.motion).collect();
+    let start = momentum(model, &before);
+    let stick = before.iter().filter(|m| m.linear_velocity.y < 0.0).count();
+    let mut others = after.to_vec();
+    for motion in &mut others[..stick] {
+        motion.linear_velocity = Vec3::ZERO;
+    }
+    let shares = [
+        momentum(model, &others).length(),
+        (momentum(model, after) - start).length(),
+    ]
+    .map(|p| p / start.length());
+    eprintln!(
+        "{:.4} of the momentum passed on, {:.1e} lost",
+        shares[0], shares[1]
+    );
+    shares
+}
+
+/// Time (s) in which the stick over many hits the near ones and not yet the far ones.
+const HIT: f64 = 2.8e-4;
+
+#[test]
+fn a_full_list_of_neighbours_keeps_the_closest() {
+    let model = over_many(0.0, 0.001, 0.003);
+    let mut solver = ExplicitStrands::new(&model, free(ExplicitConfig::default())).unwrap();
+    solver.advance((HIT / solver.step_size()) as usize).unwrap();
+    let [passed, lost] = passed_on(&model, &solver.motions());
+    eprintln!("longest list {}", solver.fullest());
+    assert!(solver.fullest() > 48);
+    assert!(passed > 0.001, "{passed}");
+    assert!(lost < 1e-9, "{lost}");
+}
+
+#[test]
+fn turning_about_its_own_axis_does_not_fill_the_list_of_a_stick() {
+    let model = over_many(2000.0, 0.001, 0.05);
+    let mut solver = ExplicitStrands::new(&model, free(ExplicitConfig::default())).unwrap();
+    solver.advance((HIT / solver.step_size()) as usize).unwrap();
+    let [passed, lost] = passed_on(&model, &solver.motions());
+    eprintln!("longest list {}", solver.fullest());
+    assert!(solver.fullest() < 10);
+    assert!(passed > 0.001, "{passed}");
+    assert!(lost < 1e-9, "{lost}");
+}
+
+#[test]
+fn resting_sticks_gain_nothing_from_a_rebound() {
+    let (weave, _) = crossed(0.0);
+    let config = ExplicitConfig {
+        rebound: Some(4.0),
+        ..Default::default()
+    };
+    let mut solver = ExplicitStrands::new(&weave.model, config).unwrap();
+    let start = motion_and_height(&weave.model, &solver.motions());
+    let mut most = f64::NEG_INFINITY;
+    while solver.time() < 0.5 {
+        solver.advance(20).unwrap();
+        most = most.max(motion_and_height(&weave.model, &solver.motions()) - start);
+    }
+    let speeds = solver.motions();
+    let last = speeds.iter().map(|m| m.linear_velocity.length());
+    let last = last.fold(0.0, f64::max);
+    eprintln!("at rest: at most {most:.2e} J gained, {last:.2e} m/s at the end");
+    assert!(most < 1e-6, "{most}");
+    assert!(last < 1e-3, "{last}");
+}
+
+#[test]
+fn stick_dropped_across_another_stays_on_top_of_it() {
+    let (weave, inner) = crossed(0.05);
+    let config = ExplicitConfig {
+        rebound: Some(4.0),
+        ..Default::default()
+    };
+    for config in [ExplicitConfig::default(), config] {
+        let mut solver = ExplicitStrands::new(&weave.model, config).unwrap();
+        while solver.time() < 0.6 {
+            solver.advance(100).unwrap();
+        }
+        let upper = mean_height(
+            &solver,
+            &weave.strands[1]
+                .iter()
+                .map(|&i| i as usize)
+                .collect::<Vec<_>>(),
+        );
+        eprintln!(
+            "upper stick at {upper:.4} m, stacked height {:.4} m",
+            3.0 * inner
+        );
+        assert!((upper - 3.0 * inner).abs() < 0.002);
+    }
+}
+
+/// Strength of green beech in bending: 62.9 MPa for a rod of 20 mm, and thinner rods stronger.
+fn yielding() -> Yielding {
+    Yielding {
+        bending: 62.9 / 24.5,
+        size: 0.02,
+        exponent: 0.11,
+    }
+}
+
+/// Section of a six-sided rod whose pressed side is crushed, cut into thin strips.
+struct Strips {
+    /// Height over the middle and share of the area of each strip.
+    strips: Vec<[f64; 2]>,
+    crushed: Vec<f64>,
+    corner: f64,
+    area: f64,
+    curve: f64,
+    crushing: f64,
+}
+
+impl Strips {
+    /// `upright` puts a corner at the top, otherwise a flat side.
+    fn new(thickness: f64, corner: f64, upright: bool) -> Self {
+        let flat = 0.75_f64.sqrt() * corner;
+        let count = 400;
+        let top = if upright { corner } else { flat };
+        let mut strips: Vec<[f64; 2]> = (0..count)
+            .map(|i| {
+                let y = top * (2.0 * (f64::from(i) + 0.5) / f64::from(count) - 1.0);
+                let width = if upright {
+                    (2.0 * flat).min(2.0 * (corner - y.abs()) * 3.0_f64.sqrt())
+                } else {
+                    2.0 * (corner - y.abs() / 3.0_f64.sqrt())
+                };
+                [y, width]
+            })
+            .collect();
+        let whole: f64 = strips.iter().map(|s| s[1]).sum();
+        strips.iter_mut().for_each(|s| s[1] /= whole);
+        Self {
+            crushed: vec![0.0; strips.len()],
+            strips,
+            corner,
+            area: 1.5 * 3.0_f64.sqrt() * corner * corner,
+            curve: 0.0,
+            crushing: beech().compression * (0.02 / thickness).powf(0.11),
+        }
+    }
+
+    /// Moment without a pull at the curvature `curve`, after crushing what must yield.
+    fn bend(&mut self, grain: &Grain, curve: f64) -> f64 {
+        let stress = |shift: f64, y: f64, crushed: f64| {
+            (grain.young * (curve * y - shift - crushed)).max(-self.crushing)
+        };
+        let (mut low, mut high) = (-0.1, 0.1);
+        for _ in 0..50 {
+            let shift = 0.5 * (low + high);
+            let cells = self.strips.iter().zip(&self.crushed);
+            let force: f64 = cells.map(|(s, c)| s[1] * stress(shift, s[0], *c)).sum();
+            if force > 0.0 {
+                low = shift
+            } else {
+                high = shift
+            }
+        }
+        self.curve = curve;
+        let mut moment = 0.0;
+        for (s, crushed) in self.strips.iter().zip(&mut self.crushed) {
+            let found = stress(low, s[0], *crushed);
+            *crushed = curve * s[0] - low - found / grain.young;
+            moment += self.area * s[1] * found * s[0];
+        }
+        moment
+    }
+
+    /// Curvature under the moment `moment`.
+    fn under(&mut self, grain: &Grain, moment: f64) -> f64 {
+        let (mut low, mut high) = (-60.0, 60.0);
+        let before = self.crushed.clone();
+        for _ in 0..50 {
+            let curve = 0.5 * (low + high);
+            self.crushed.clone_from(&before);
+            if self.bend(grain, curve) < moment {
+                low = curve
+            } else {
+                high = curve
+            }
+        }
+        self.curve
+    }
+
+    fn modulus(&self) -> f64 {
+        self.area * self.corner * 5.0 / 24.0
+    }
+}
+
+/// One strand held at its foot and pushed sideways at its end.
+struct Twig {
+    weave: Weave,
+    solver: ExplicitStrands,
+    side: Vec3,
+    corner: f64,
+    /// Way, force and work of the end.
+    way: f64,
+    force: f64,
+    work: f64,
+}
+
+impl Twig {
+    fn new(thickness: f64, side: Vec3) -> Self {
+        // A round rod of this thickness has the same area.
+        let corner = 0.5 * thickness / 0.9094;
+        let grain = beech();
+        let weave = bundle(
+            0,
+            corner,
+            Vec3::X * 15.0 * thickness,
+            thickness,
+            grain,
+            true,
+        );
+        let config = ExplicitConfig {
+            yielding: Some(yielding()),
+            ..bonds_only()
+        };
+        Self {
+            solver: ExplicitStrands::new(&weave.model, config).unwrap(),
+            weave,
+            side,
+            corner,
+            way: 0.0,
+            force: 0.0,
+            work: 0.0,
+        }
+    }
+
+    fn places(&self) -> Vec<f64> {
+        let cells = self.weave.strands[0].iter();
+        cells
+            .map(|&id| self.weave.model.fiber(id).unwrap().rest.position.x)
+            .collect()
+    }
+
+    /// Joints that can bend: their distance to the pushed cell and the length each stands for.
+    fn joints(&self) -> Vec<[f64; 2]> {
+        let at = self.places();
+        let end = at[at.len() - 1];
+        let pairs = at.windows(2);
+        pairs
+            .map(|w| [end - 0.5 * (w[0] + w[1]), w[1] - w[0]])
+            .collect()
+    }
+
+    fn torn(&self) -> bool {
+        self.solver.damage().iter().any(|&d| d >= 1.0)
+    }
+
+    /// Change the force to `force` over `time`, slowly at both ends so that the twig does not swing; stops once a joint tears.
+    fn push(&mut self, force: f64, time: f64) {
+        let (start, from) = (self.solver.time(), self.force);
+        let last = self.weave.model.fibers().len() - 1;
+        let mut loads = vec![CellLoad::default(); last + 1];
+        while self.solver.time() < start + time && !self.torn() {
+            let share = ((self.solver.time() - start) / time).min(1.0);
+            self.force = from + (force - from) * 0.5 * (1.0 - (std::f64::consts::PI * share).cos());
+            loads[last].force = self.side * self.force;
+            self.solver.set_loads(&loads).unwrap();
+            self.solver.advance(20).unwrap();
+            let rest = self.weave.model.fibers()[last].rest.position;
+            let way = (self.solver.motions()[last].pose.position - rest).dot(self.side);
+            self.work += self.force * (way - self.way);
+            self.way = way;
+        }
+    }
+}
+
+/// Way of the end when each joint bends as the strips say, and the strips of all joints.
+fn bent(twig: &Twig, strips: &mut [Strips], force: f64) -> f64 {
+    let joints = twig.joints();
+    let bends = joints.iter().zip(strips);
+    bends
+        .map(|([arm, length], s)| s.under(&beech(), force * arm) * length * arm)
+        .sum()
+}
+
+#[test]
+fn a_twig_is_crushed_on_the_pressed_side_and_breaks_at_the_strength_of_its_thickness() {
+    for (thickness, side, upright) in [
+        (0.02, Vec3::Y, true),
+        (0.02, Vec3::Z, false),
+        (0.02, Vec3::NEG_Y, true),
+        (0.007, Vec3::Z, false),
+    ] {
+        let mut twig = Twig::new(thickness, side);
+        // The corner axis of the strand decides which way a corner points.
+        let x = Vec3::X.any_orthonormal_vector();
+        let upright = if x.dot(Vec3::Y).abs() > 0.5 {
+            upright
+        } else {
+            !upright
+        };
+        let joints = twig.joints();
+        let make = || Strips::new(thickness, twig.corner, upright);
+        let mut strips: Vec<Strips> = joints.iter().map(|_| make()).collect();
+        let strength = 62.9e6 * (0.02 / thickness).powf(0.11);
+        let limit = strength * strips[0].modulus() / joints[0][0];
+        let mut expected = 0.0;
+        let mut old = [0.0; 2];
+        for share in [0.2, 0.4, 0.6, 0.8, 0.95] {
+            twig.push(share * limit, 0.08);
+            let way = bent(&twig, &mut strips, twig.force);
+            eprintln!(
+                "{:.0} mm at {share}: {:.4} m, strips {way:.4} m",
+                1e3 * thickness,
+                twig.way
+            );
+            assert!((twig.way / way - 1.0).abs() < 0.05);
+            expected += 0.5 * (old[1] + twig.force) * (way - old[0]);
+            old = [way, twig.force];
+        }
+        assert!(
+            (twig.work / expected - 1.0).abs() < 0.06,
+            "{} {expected}",
+            twig.work
+        );
+        assert!(!twig.torn());
+        twig.push(1.2 * limit, 0.12);
+        eprintln!("breaks at {:.3} of the limit", twig.force / limit);
+        assert!(twig.torn());
+        assert!((twig.force / limit - 1.0).abs() < 0.03);
+    }
+}
+
+#[test]
+fn a_twig_let_go_keeps_a_bend_and_the_lost_work_is_the_crushing() {
+    let mut twig = Twig::new(0.02, Vec3::Y);
+    let joints = twig.joints();
+    let upright = Vec3::X.any_orthonormal_vector().dot(Vec3::Y).abs() > 0.5;
+    let mut strips: Vec<Strips> = joints
+        .iter()
+        .map(|_| Strips::new(0.02, twig.corner, upright))
+        .collect();
+    let limit = 62.9e6 * strips[0].modulus() / joints[0][0];
+    twig.push(0.9 * limit, 0.2);
+    let bent_way = twig.way;
+    let put_in = twig.work;
+    bent(&twig, &mut strips, 0.9 * limit);
+    twig.push(0.0, 0.2);
+    twig.push(0.0, 0.1);
+    let left = bent(&twig, &mut strips, 0.0);
+    let back = put_in - twig.work;
+    // What an elastic rod gives back on the way from the full load.
+    let elastic = 0.5 * 0.9 * limit * (bent_way - twig.way);
+    eprintln!(
+        "bent {bent_way:.4} m, left {:.4} m, strips {left:.4} m",
+        twig.way
+    );
+    eprintln!("put in {put_in:.4} J, given back {back:.4} J, elastic {elastic:.4} J");
+    assert!((twig.way / left - 1.0).abs() < 0.1);
+    assert!((back / elastic - 1.0).abs() < 0.05);
+    assert!(twig.work > 0.0);
+    assert!(!twig.torn());
+}
+
+#[test]
+fn bending_to_and_fro_never_gives_energy() {
+    let mut twig = Twig::new(0.02, Vec3::Y);
+    let limit = 62.9e6 * 5.0 / 24.0 * 1.5 * 3.0_f64.sqrt() * twig.corner.powi(3);
+    let push = 0.85 * limit / twig.joints()[0][0];
+    let mut rounds = Vec::new();
+    for _ in 0..5 {
+        let before = twig.work;
+        twig.push(push, 0.1);
+        twig.push(-push, 0.2);
+        twig.push(0.0, 0.1);
+        rounds.push(twig.work - before);
+    }
+    eprintln!("work of each round (J): {rounds:.5?}");
+    assert!(!twig.torn());
+    assert!(rounds[0] > 0.0);
+    // Rounds that crush nothing may only swing, not gain.
+    assert!(rounds.iter().all(|w| *w > -1e-3 * rounds[0]));
 }
 
 #[cfg(feature = "gpu")]
@@ -781,6 +1432,61 @@ mod gpu {
 
     #[test]
     #[ignore = "requires a GPU"]
+    fn gpu_joints_are_crushed_as_on_the_cpu() {
+        let engine = Engine::new_gpu().unwrap();
+        for (rings, push) in [(0, 60.0), (2, 9000.0)] {
+            let grain = Grain {
+                scatter: 0.15,
+                ..beech()
+            };
+            let weave = bundle(rings, 0.012, Vec3::X * 0.9, 0.06, grain, true);
+            let config = ExplicitConfig {
+                yielding: Some(yielding()),
+                ..bonds_only()
+            };
+            let mut cpu = ExplicitStrands::new(&weave.model, config).unwrap();
+            let mut gpu = GpuExplicitStrands::new(&engine, &weave.model, config).unwrap();
+            let cells = tip(&weave, 0.9, 0.1);
+            let mut loads = vec![CellLoad::default(); weave.model.fibers().len()];
+            let (mut most, mut gap) = (0.0_f64, 0.0);
+            for round in 0..120 {
+                let share = if round < 60 {
+                    f64::from(round) / 60.0
+                } else {
+                    0.0
+                };
+                for &i in &cells {
+                    loads[i].force =
+                        Vec3::new(0.0, -0.8, 0.6) * (push * share / cells.len() as f64);
+                }
+                cpu.set_loads(&loads).unwrap();
+                gpu.set_loads(&engine, &loads).unwrap();
+                cpu.advance(100).unwrap();
+                gpu.advance(&engine, 100).unwrap();
+                let state = gpu.read(&engine).unwrap();
+                let (a, b) = (cpu.motions(), &state.motions);
+                let apart = a
+                    .iter()
+                    .zip(b)
+                    .map(|(a, b)| a.pose.position.distance(b.pose.position));
+                gap = apart.fold(0.0, f64::max);
+                let rest = weave.model.fibers().iter();
+                let ways = a
+                    .iter()
+                    .zip(rest)
+                    .map(|(a, r)| a.pose.position.distance(r.rest.position));
+                most = ways.fold(most, f64::max);
+                assert!(
+                    gap < 1e-3 * most + 2e-6,
+                    "gap {gap} of {most} in round {round}"
+                );
+            }
+            eprintln!("{rings} rings: gap {gap:.2e} m of {most:.3} m");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
     fn restored_strands_go_on_as_if_never_stopped() {
         let engine = Engine::new_gpu().unwrap();
         let weave = bundle(2, 0.012, Vec3::X * 0.9, 0.06, beech(), true);
@@ -817,6 +1523,56 @@ mod gpu {
         assert!(first.save(&engine).unwrap() == second.save(&engine).unwrap());
         assert!(first.save(&engine).unwrap() != saved);
         assert!(second.restore(&engine, &saved[1..]).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn gpu_contacts_spring_back_like_those_of_the_cpu() {
+        let engine = Engine::new_gpu().unwrap();
+        let (weave, _) = crossed(0.001);
+        for rebound in [None, Some(4.0)] {
+            let config = ExplicitConfig {
+                rebound,
+                ..Default::default()
+            };
+            let mut cpu = ExplicitStrands::new(&weave.model, config).unwrap();
+            let mut gpu = GpuExplicitStrands::new(&engine, &weave.model, config).unwrap();
+            let step = cpu.step_size();
+            press_and_let_go(&weave, step, |loads| {
+                cpu.set_loads(loads).unwrap();
+                gpu.set_loads(&engine, loads).unwrap();
+                cpu.advance(400).unwrap();
+                gpu.advance(&engine, 400).unwrap();
+            });
+            let there = gpu.read(&engine).unwrap();
+            assert!((there.fastest - cpu.fastest()).abs() < 0.02 * cpu.fastest());
+            assert!((there.missed[0] - cpu.missed()[0]).abs() < 2e-5);
+            let there = there.motions;
+            for (a, b) in cpu.motions().iter().zip(&there) {
+                let [a, b] = [a, b].map(|m| m.linear_velocity);
+                eprintln!("rebound {rebound:?}: {a:.3} and {b:.3} m/s");
+                assert!(a.distance(b) < 0.02 * a.length() + 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn gpu_lists_keep_the_closest_neighbours_too() {
+        let engine = Engine::new_gpu().unwrap();
+        for (spin, far) in [(0.0, 0.003), (2000.0, 0.05)] {
+            let model = over_many(spin, 0.001, far);
+            let config = free(ExplicitConfig::default());
+            let mut solver = GpuExplicitStrands::new(&engine, &model, config).unwrap();
+            let steps = (HIT / solver.step_size()) as usize;
+            solver.advance(&engine, steps).unwrap();
+            let state = solver.read(&engine).unwrap();
+            let [passed, lost] = passed_on(&model, &state.motions);
+            eprintln!("longest list {}", state.fullest);
+            assert!(passed > 0.001, "{passed}");
+            assert!(lost < 1e-5, "{lost}");
+            assert_eq!(state.lists_cut(), spin == 0.0);
+        }
     }
 
     /// Step cost of straight bundles of growing size: `cargo test ... measure -- --ignored`.

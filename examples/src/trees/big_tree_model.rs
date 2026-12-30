@@ -2,14 +2,14 @@
 use super::big_tree_sim::axis_distance;
 use crate::harness::Result;
 use molla_math::{Quat, Vec3};
-use molla_solvers::strands::{Grain, StrandModel, StrandPoint, WeaveDesc};
+use molla_solvers::strands::{Grain, StrandModel, StrandPoint, WeaveDesc, Yielding};
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
 
 /// Green beech wood.
 pub const BEECH: Grain = Grain {
     density: 1000.0,
-    young: 9.5e9,
+    young: 9.3e9,
     young_across: 0.8e9,
     shear: 0.75e9,
     tension: 86.2e6,
@@ -20,6 +20,26 @@ pub const BEECH: Grain = Grain {
     scatter: 0.16,
     damage_rate: 2000.0,
 };
+
+/// Bending of green beech: 62.9 MPa in a rod of 20 mm, and thinner rods stronger.
+pub const YIELDING: Yielding = Yielding {
+    bending: 62.9e6 / BEECH.compression,
+    size: 0.02,
+    exponent: 0.11,
+};
+
+/// Branches thinner than this (m) are of young wood, which is softer: 8 GPa along the grain.
+const TWIG: f64 = 0.02;
+const YOUNG_WOOD: f64 = 8.0 / 9.3;
+
+/// Pressure across the grain at which green beech is crushed (Pa).
+const CRUSHING: f64 = 3.7e6;
+
+/// Speed (m/s) at which crushed wood springs back.
+#[allow(dead_code)]
+pub fn rebound() -> f64 {
+    CRUSHING / (BEECH.young_across * BEECH.density).sqrt()
+}
 
 /// Limbs of a larger radius carry no leafy shoots of their own (m).
 const THICK: f64 = 0.15;
@@ -591,6 +611,11 @@ impl TreeShape {
                             radius: s.radius,
                             joint: s.joint,
                             carried: burden * self.line(s),
+                            stiffness: if 2.0 * s.bundle < TWIG {
+                                YOUNG_WOOD
+                            } else {
+                                1.0
+                            },
                         })
                         .collect()
                 })

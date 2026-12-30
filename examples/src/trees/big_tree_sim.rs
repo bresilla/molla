@@ -6,6 +6,7 @@ use super::big_tree_saves::Saved;
 use crate::harness::Result;
 use crate::harness::look::{Canvas, palette};
 use molla_compute::Engine;
+use molla_geometry::convex_cut::RigidCellMotion;
 use molla_math::{Transform, Vec3};
 use molla_solvers::strands::{CellLoad, ExplicitConfig, ExplicitState, GpuExplicitStrands};
 use std::collections::HashMap;
@@ -17,6 +18,10 @@ const SEARCH: f64 = 1.0e-3;
 const UPDATE: f64 = 8.0e-3;
 /// Time over which the weight of the tree comes on (s).
 const RAMP: f64 = 2.0;
+/// Drag coefficient of a rod across the wind at Reynolds numbers of 1e3 to 1e5.
+const ROD: f64 = 1.1;
+/// Share of the mass of the tree above which a piece counts as the tree itself.
+const MAIN: f64 = 0.3;
 
 /// Piece of wood held together by unbroken bonds.
 #[derive(Clone, Debug, Default)]
@@ -39,10 +44,17 @@ pub struct TreeSim {
     start: f64,
     /// Longest time between two updates of the loads (s).
     update: f64,
+    /// Time over which the weight comes on (s).
+    ramp: f64,
     masses: Vec<f64>,
     /// Drag area of the foliage and of the bare wood of every cell (m^2).
     crown: Vec<f64>,
     bare: Vec<f64>,
+    /// Broad side (m^2) of every cell that has come off the tree, as far as it lies open.
+    loose: Vec<f64>,
+    /// Bonds to neighbours beside every cell at rest, and the torn bonds `loose` was found for.
+    beside: Vec<usize>,
+    counted: usize,
     pub foliage: Foliage,
     pub spent: [f64; 3],
     /// Colour the fibres by how hard they are pulled.
@@ -64,6 +76,27 @@ pub(super) fn axis_distance(gap: Vec3, u: Vec3, v: Vec3) -> f64 {
     }
     let s = (gap.dot(u) * vv - gap.dot(v) * uv) / determinant;
     least.min(from_u(unit(s)))
+}
+
+/// Area (m^2) of a cell seen from the side, from a corner of its upper end in its own frame.
+fn broad_side(corner: Vec3) -> f64 {
+    4.0 * corner.z * corner.truncate().length()
+}
+
+/// Drag coefficient of a rod along `axis`: only the wind across the rod counts.
+fn rod_drag(wind: Vec3, axis: Vec3) -> f64 {
+    ROD * wind.cross(axis).length_squared() / wind.length_squared().max(1e-12)
+}
+
+/// Number of bonds of each cell to cells beside it, among the bonds that count.
+fn beside(tree: &BigTree, counts: impl Fn(usize) -> bool) -> Vec<usize> {
+    let mut number = vec![0; tree.model.fibers().len()];
+    for (i, bond) in tree.model.bonds().iter().enumerate().skip(tree.end_bonds) {
+        if counts(i) {
+            bond.fibers.iter().for_each(|&id| number[id as usize] += 1);
+        }
+    }
+    number
 }
 
 impl TreeSim {
@@ -112,18 +145,46 @@ impl TreeSim {
             masses: cells.iter().map(|c| c.mass.mass).collect(),
             crown: leaves.iter().map(|&n| n as f64 * share).collect(),
             bare,
+            loose: vec![0.0; cells.len()],
+            beside: beside(&tree, |_| true),
+            counted: 0,
             foliage,
             spent: [0.0; 3],
             show_pull: false,
             time: 0.0,
             start: 0.0,
             update: UPDATE,
+            ramp: RAMP,
             skin,
             state,
             engine,
             solver,
             tree,
         })
+    }
+
+    /// Find the open wood of the pieces that have come off. The trunk with the crown is no such
+    /// piece, even when it falls.
+    fn find_loose(&mut self) {
+        let torn = self.state.damage.iter().filter(|&&d| d >= 1.0).count();
+        if torn == self.counted {
+            return;
+        }
+        self.counted = torn;
+        self.loose.fill(0.0);
+        let whole = beside(&self.tree, |i| self.state.damage[i] < 1.0);
+        let main = |p: &Piece| p.rooted || p.mass > MAIN * self.masses.iter().sum::<f64>();
+        for i in self
+            .pieces()
+            .iter()
+            .filter(|p| !main(p))
+            .flat_map(|p| &p.cells)
+        {
+            let bare = self.skin.bare_share(*i);
+            let freed = 1.0 - whole[*i] as f64 / self.beside[*i].max(1) as f64;
+            let corner = self.tree.model.fibers()[*i].shape.vertices()[6];
+            self.loose[*i] = (bare + (1.0 - bare) * freed) * broad_side(corner);
+        }
     }
 
     /// Step for `dt` in the wind `air(position, time)` with the extra forces `push(cell)`.
@@ -137,14 +198,21 @@ impl TreeSim {
         let span = dt / rounds as f64;
         for _ in 0..rounds {
             let clock = std::time::Instant::now();
+            self.find_loose();
             let mut loads = vec![CellLoad::default(); self.masses.len()];
             for (i, load) in loads.iter_mut().enumerate() {
                 let motion = &self.state.motions[i];
                 load.force = push(i, &self.state);
-                if self.crown[i] + self.bare[i] > 0.0 {
+                if self.crown[i] + self.bare[i] + self.loose[i] > 0.0 {
                     load.air = air(motion.pose.position, self.time);
-                    let speed = (load.air - motion.linear_velocity).length();
-                    let area = streamlined(speed) * self.crown[i] + self.bare[i];
+                    let wind = load.air - motion.linear_velocity;
+                    let speed = wind.length();
+                    let area = streamlined(speed) * self.crown[i]
+                        + if self.loose[i] > 0.0 {
+                            self.loose[i] * rod_drag(wind, motion.pose.rotation * Vec3::Z)
+                        } else {
+                            self.bare[i]
+                        };
                     load.drag = 0.5 * AIR * area;
                 }
             }
@@ -201,8 +269,8 @@ impl TreeSim {
         if self.start == 0.0 {
             // The weight comes on smoothly over a slow swing, so that no twig is jerked.
             let masses = self.masses.clone();
-            while self.time < RAMP {
-                let u = (self.time / RAMP).min(1.0);
+            while self.time < self.ramp {
+                let u = (self.time / self.ramp).min(1.0);
                 let held = G * (1.0 - u * u * (3.0 - 2.0 * u));
                 let lifted =
                     |i: usize, s: &ExplicitState| push(i, s) + Vec3::Y * (held * masses[i]);
@@ -307,7 +375,23 @@ impl TreeSim {
 
     /// Deepest that a cell of `a` presses into one of `b` beyond their distance at rest (m).
     pub fn overlap(&self, a: &[usize], b: &[usize]) -> f64 {
-        let cells = self.tree.model.fibers();
+        let found = self.overlaps(a, b).into_iter();
+        found.map(|(depth, _)| depth).fold(0.0, f64::max)
+    }
+
+    /// Depth (m) of every overlap that these cells did not have at rest, and the two cells.
+    pub fn overlaps(&self, a: &[usize], b: &[usize]) -> Vec<(f64, [usize; 2])> {
+        Self::overlaps_at(&self.tree, &self.state.motions, a, b)
+    }
+
+    /// The same for the cells of a tree in these poses.
+    pub fn overlaps_at(
+        tree: &BigTree,
+        motions: &[RigidCellMotion],
+        a: &[usize],
+        b: &[usize],
+    ) -> Vec<(f64, [usize; 2])> {
+        let cells = tree.model.fibers();
         let round = |i: usize| {
             let v = cells[i].shape.vertices();
             let radius = 0.75_f64.sqrt() * v[0].truncate().length().min(v[6].truncate().length());
@@ -323,27 +407,29 @@ impl TreeSim {
         };
         let reach = |i: usize| cells[i].shape.vertices()[6].z;
         let size = 2.0 * a.iter().chain(b).map(|&i| reach(i)).fold(0.01, f64::max);
-        let at = |i: usize| self.state.motions[i].pose.position;
+        let at = |i: usize| motions[i].pose.position;
         let slot = |p: Vec3| [p.x, p.y, p.z].map(|x| (x / size).floor() as i64);
         let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
         for &j in b {
             grid.entry(slot(at(j))).or_default().push(j);
         }
-        let mut worst = 0.0_f64;
+        let mut found = Vec::new();
         for &i in a {
             let [x, y, z] = slot(at(i));
             for k in 0..27 {
                 let near = [x + k % 3 - 1, y + k / 3 % 3 - 1, z + k / 9 - 1];
                 for &j in grid.get(&near).into_iter().flatten() {
-                    let now = depth(i, j, [i, j].map(|c| self.state.motions[c].pose));
-                    if now > worst {
+                    let now = depth(i, j, [i, j].map(|c| motions[c].pose));
+                    if now > 0.0 {
                         let rest = depth(i, j, [i, j].map(|c| cells[c].rest));
-                        worst = worst.max(now - rest.max(0.0));
+                        if now > rest.max(0.0) {
+                            found.push((now - rest.max(0.0), [i, j]));
+                        }
                     }
                 }
             }
         }
-        worst
+        found
     }
 
     /// Lowest point of the rounded cells (m).
@@ -436,40 +522,22 @@ impl TreeSim {
         pull
     }
 
-    /// Strands whole within `reach` of a height of the stem at rest, and the moment (N m) that all
-    /// joints across that height carry together.
-    pub fn section(&self, height: f64, reach: f64) -> (usize, Vec3) {
+    /// Strands without a tear from the ground up to a height of the stem at rest.
+    pub fn whole_up_to(&self, height: f64) -> usize {
         let cells = self.tree.model.fibers();
         let bonds = &self.tree.model.bonds()[..self.tree.end_bonds];
-        let (mut whole, mut first) = (0, 0);
-        let (mut at, mut forces) = (Vec3::ZERO, Vec::new());
+        let mut first = 0;
+        let mut whole = 0;
         for ids in &self.tree.strands {
-            let mut torn = false;
-            for i in first..first + ids.len() - 1 {
-                let [a, b] = bonds[i].fibers.map(|id| id as usize);
-                let ends = [a, b].map(|i| cells[i].rest.position.y);
-                torn |= self.state.damage[i] >= 1.0
-                    && (0.5 * (ends[0] + ends[1]) - height).abs() < reach;
-                if ends[0] > height || ends[1] <= height {
-                    continue;
-                }
-                let [p, q] = [a, b].map(|i| self.state.motions[i].pose);
-                let foot = p.transform_point(bonds[i].anchors[0]);
-                let gap = p.rotation.conjugate() * (q.transform_point(bonds[i].anchors[1]) - foot);
-                let share = 1.0 - self.state.damage[i];
-                let pull = (gap - bonds[i].rest_offset).z / bonds[i].material.translation.z;
-                let least = -bonds[i].strength.map_or(f64::INFINITY, |s| s.compression);
-                at += foot;
-                forces.push((foot, p.rotation * Vec3::Z * (pull.max(least) * share)));
-            }
-            first += ids.len() - 1;
+            let joints = first..first + ids.len() - 1;
+            first = joints.end;
+            let torn = joints.into_iter().any(|i| {
+                let foot = cells[bonds[i].fibers[0] as usize].rest.position.y;
+                self.state.damage[i] >= 1.0 && foot < height
+            });
             whole += usize::from(!torn);
         }
-        let middle = at / forces.len().max(1) as f64;
-        (
-            whole,
-            forces.iter().map(|(p, f)| (*p - middle).cross(*f)).sum(),
-        )
+        whole
     }
 
     /// Strands torn through at least once.
@@ -564,6 +632,28 @@ mod tests {
     }
 
     #[test]
+    fn loose_rod_falls_at_its_terminal_speed() {
+        // Round rod of 2.4 cm, 10 cm long, lying across its fall.
+        let (radius, half) = (0.012, 0.05);
+        let area = broad_side(Vec3::new(radius, 0.0, half));
+        let mass = 1000.0 * std::f64::consts::PI * radius * radius * 2.0 * half;
+        let fall = |axis: Vec3| {
+            let mut speed = 0.0;
+            for _ in 0..20_000 {
+                let drag = 0.5 * AIR * area * rod_drag(Vec3::Y * speed, axis);
+                speed += (G - drag * speed * speed / mass) * 1e-3;
+            }
+            speed
+        };
+        let expected = (std::f64::consts::PI * radius * 1000.0 * G / (AIR * ROD)).sqrt();
+        let level = fall(Vec3::X);
+        eprintln!("terminal speed {level:.2} m/s, by hand {expected:.2} m/s");
+        assert!((level - expected).abs() < 0.01 * expected);
+        assert!((fall(Vec3::new(1.0, 1.0, 0.0).normalize()) / level - 2.0_f64.sqrt()).abs() < 0.01);
+        assert!(fall(Vec3::Y) > 190.0);
+    }
+
+    #[test]
     #[ignore = "requires a GPU; several minutes"]
     fn storm_tree_stands_in_still_air() {
         let shape = crate::trees::big_tree_storm::SHAPE;
@@ -577,6 +667,71 @@ mod tests {
             "seed {seed} stands, fastest cell {:.4} m/s",
             sim.speeds()[0]
         );
+    }
+
+    /// The weight comes on over `TREE_RAMP` seconds and the tree then stands in still air. Tells
+    /// every tear and how far the tops swing past their place at rest.
+    #[test]
+    #[ignore = "requires a GPU; a quarter of an hour"]
+    fn storm_tree_takes_its_weight_slowly() {
+        let shape = crate::trees::big_tree_storm::SHAPE;
+        let number = |name: &str, or: f64| std::env::var(name).map_or(or, |s| s.parse().unwrap());
+        let config = crate::trees::big_tree_storm::config();
+        let mut sim = TreeSim::new(shape.grow(BEECH).unwrap(), config).unwrap();
+        sim.ramp = number("TREE_RAMP", 6.0);
+        let rest: Vec<f64> = sim
+            .state
+            .motions
+            .iter()
+            .map(|m| m.pose.position.y)
+            .collect();
+        let ends: Vec<usize> = sim
+            .tree
+            .strands
+            .iter()
+            .map(|s| *s.last().unwrap() as usize)
+            .collect();
+        let sag = |sim: &TreeSim| -> f64 {
+            let each = ends
+                .iter()
+                .map(|&i| rest[i] - sim.state.motions[i].pose.position.y);
+            each.sum::<f64>() / ends.len() as f64
+        };
+        let torn = |sim: &TreeSim| sim.state.damage.iter().filter(|d| **d >= 1.0).count();
+        sim.settle(0.0, 1.0, &|_, _| Vec3::ZERO).unwrap();
+        eprintln!(
+            "weight on after {:.1} s: {} bonds torn, tops {:.1} mm down",
+            sim.ramp,
+            torn(&sim),
+            1e3 * sag(&sim)
+        );
+        sim.update = 0.04;
+        let mut path = vec![sag(&sim)];
+        let seconds = number("TREE_CALM", 10.0);
+        while sim.time < seconds {
+            sim.step(0.04, &|_, _| Vec3::ZERO, &|_, _| Vec3::ZERO)
+                .unwrap();
+            path.push(sag(&sim));
+            if path.len() % 25 == 0 {
+                eprintln!(
+                    "calm {:.2} s: {} bonds torn, tops {:.1} mm down, fastest cell {:.4} m/s",
+                    sim.time,
+                    torn(&sim),
+                    1e3 * sag(&sim),
+                    sim.speeds()[0]
+                );
+            }
+        }
+        let last = &path[path.len() - 75..];
+        let place = last.iter().sum::<f64>() / last.len() as f64;
+        let past = path.iter().fold(0.0, |a: f64, s| a.max(s - place)) / place;
+        eprintln!(
+            "swing past the place at rest: {:.2} % of the sag of {:.1} mm",
+            100.0 * past,
+            1e3 * place
+        );
+        assert!(past < 0.05, "not calm: {past}");
+        assert_eq!(torn(&sim), 0);
     }
 
     /// Limbs whose axes come closer than their radii after they have parted.

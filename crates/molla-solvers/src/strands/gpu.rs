@@ -12,6 +12,7 @@ use std::sync::Arc;
 mod explicit;
 mod rigid;
 
+pub(super) use explicit::decode;
 pub use explicit::{ExplicitState, GpuExplicitStrands};
 
 fn v4(v: Vec3) -> [f32; 4] {

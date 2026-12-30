@@ -39,6 +39,8 @@ pub struct StrandPoint {
     pub joint: bool,
     /// Mass of leaves and thin twigs carried along the strand (kg/m).
     pub carried: Real,
+    /// Young's modulus along the grain over that of the grain.
+    pub stiffness: Real,
 }
 
 /// Hexagonal strands along given paths, joined end to end and to every neighbour they touch.
@@ -127,6 +129,7 @@ fn sample(path: &[StrandPoint], arcs: &[Real], at: Real) -> StrandPoint {
         radius: a.radius + (b.radius - a.radius) * t,
         joint: false,
         carried: a.carried + (b.carried - a.carried) * t,
+        stiffness: a.stiffness + (b.stiffness - a.stiffness) * t,
     }
 }
 
@@ -162,6 +165,7 @@ impl WeaveDesc {
         }
         let mut fibers: Vec<Fiber> = Vec::new();
         let mut spans: Vec<(usize, Real, Real)> = Vec::new();
+        let mut stiffness = Vec::new();
         let mut arcs_along = Vec::new();
         let mut strands = Vec::new();
         for (index, path) in self.paths.iter().enumerate() {
@@ -172,9 +176,12 @@ impl WeaveDesc {
             let total = arcs[arcs.len() - 1];
             if path.len() < 2
                 || arcs.windows(2).any(|a| a[1] - a[0] <= 1e-9)
-                || path
-                    .iter()
-                    .any(|p| !(p.radius > 0.0 && p.radius.is_finite() && p.carried >= 0.0))
+                || path.iter().any(|p| {
+                    !(p.radius > 0.0
+                        && p.radius.is_finite()
+                        && p.carried >= 0.0
+                        && p.stiffness > 0.0)
+                })
             {
                 return Err(invalid("invalid strand path"));
             }
@@ -215,6 +222,7 @@ impl WeaveDesc {
                 }
                 ids.push(fiber.id);
                 spans.push((index, a.radius, b.radius));
+                stiffness.push(b.stiffness);
                 arcs_along.push(0.5 * (pair[0] + pair[1]));
                 fibers.push(fiber);
             }
@@ -275,11 +283,12 @@ impl WeaveDesc {
             for pair in ids.windows(2) {
                 let [a, b] = [pair[0], pair[1]].map(|id| id as usize);
                 let radius = spans[a].2;
-                let whole = g.young * 1.5 * 3.0_f64.sqrt() * radius * radius;
+                let young = g.young * stiffness[a];
+                let whole = young * 1.5 * 3.0_f64.sqrt() * radius * radius;
                 let left = 1.0 - 0.5 * (bridged[a] + bridged[b]) / whole;
                 sum += left;
                 let left = left.max(LEFT);
-                bonds.push(self.end_bond(bonds.len(), &fibers, radius, left, [a, b])?);
+                bonds.push(self.end_bond(bonds.len(), &fibers, [radius, young, left], [a, b])?);
             }
         }
         let end_bonds = bonds.len();
@@ -308,8 +317,7 @@ impl WeaveDesc {
         &self,
         index: usize,
         fibers: &[Fiber],
-        radius: Real,
-        left: Real,
+        [radius, young, left]: [Real; 3],
         [a, b]: [usize; 2],
     ) -> Result<Bond> {
         let g = self.grain;
@@ -317,11 +325,8 @@ impl WeaveDesc {
         let length = half[0] + half[1];
         let area = 1.5 * 3.0_f64.sqrt() * radius * radius;
         let moment = 5.0 * 3.0_f64.sqrt() / 16.0 * radius.powi(4);
-        let (across, along) = (length / (g.young * area), length / (left * g.young * area));
-        let (bend, twist) = (
-            length / (g.young * moment),
-            length / (g.shear * 2.0 * moment),
-        );
+        let (across, along) = (length / (young * area), length / (left * young * area));
+        let (bend, twist) = (length / (young * moment), length / (g.shear * 2.0 * moment));
         let factor = self.factor(index);
         let strength = Strength {
             normal: Vec3::Z,

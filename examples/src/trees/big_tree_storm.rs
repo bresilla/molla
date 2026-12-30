@@ -575,6 +575,12 @@ impl Scene for Storm {
                 "m/s",
             ),
             Check::at_least("limbs broken off", self.limbs as f64, 2.0, ""),
+            Check::at_most(
+                "most neighbours looked at for one cell",
+                f64::from(self.sim.state.fullest),
+                48.0,
+                "",
+            ),
             Check::at_most("mean speed at the end", mean, 0.05, "m/s"),
             Check::at_most("fastest cell at the end", fast, 0.1, "m/s"),
         ]

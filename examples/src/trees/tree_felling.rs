@@ -395,7 +395,7 @@ impl Scene for Felling {
         let wind = if self.free.is_none() { WIND } else { 0.0 };
         self.sim
             .step(dt, &|_, _| Vec3::X * wind, &|i, _| pushes[i])?;
-        self.fastest = self.fastest.max(self.sim.speeds()[0]);
+        self.fastest = self.fastest.max(self.sim.state.fastest);
         self.swing = self.swing();
         let share = self.hinge_torn() as f64 / self.hinge.len() as f64;
         let sawn = self.sim.time > SAW[1][1];
@@ -517,6 +517,12 @@ impl Scene for Felling {
                 self.swing.lean.to_degrees(),
                 75.0,
                 "deg",
+            ),
+            Check::at_most(
+                "most neighbours looked at for one cell",
+                f64::from(self.sim.state.fullest),
+                48.0,
+                "",
             ),
             Check::at_most("mean speed at the end", mean, 0.05, "m/s"),
             Check::at_most("fastest cell at the end", fast, 0.1, "m/s"),

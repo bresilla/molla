@@ -59,7 +59,7 @@ const UPPER: f64 = 300.0;
 
 /// Time with the whole tree in view (s), and the view.
 const START: f64 = 1.0;
-const WHOLE: crate::render::draw::Camera = camera([13.0, 5.6, 0.0], 40.0, -1.45, 0.10);
+const WHOLE: crate::render::draw::Camera = camera([-4.4, 6.5, -5.5], 40.0, -0.9, 0.16);
 
 struct Snap {
     sim: TreeSim,
@@ -88,19 +88,23 @@ struct Snap {
     saves: Saves,
 }
 
-fn build() -> Result<Box<dyn Scene>> {
-    let config = ExplicitConfig {
+pub(super) fn config() -> ExplicitConfig {
+    ExplicitConfig {
         gravity: Vec3::new(0.0, -G, 0.0),
         relaxation: Relaxation {
             ratio: 0.12,
             time: 0.05,
         },
         ..Default::default()
-    };
+    }
+}
+
+fn build() -> Result<Box<dyn Scene>> {
     let saves = Saves::from_env()?;
-    let mut sim = TreeSim::new(SHAPE.grow(BEECH)?, config)?;
+    let mut sim = TreeSim::new(SHAPE.grow(BEECH)?, config())?;
     sim.show_pull = true;
-    if !saves.resuming() {
+    let shown = std::env::var_os("TREE_MARK_STATE");
+    if !saves.resuming() && shown.is_none() {
         sim.settle(1.6, 0.2, &|_, _| Vec3::ZERO)?;
         sim.whole(0)?;
     }
@@ -132,6 +136,11 @@ fn build() -> Result<Box<dyn Scene>> {
     if let Next::Restore(saved) = scene.saves.next(0.0) {
         scene.restore(saved)?;
     }
+    if let Some(path) = shown {
+        scene.sim.restore(&mut Saved::load(Path::new(&path))?)?;
+        scene.follow_loop();
+        scene.length = scene.hold.distance(WINCH);
+    }
     if let Some(path) = scene.saves.due(-1.0, 0.0) {
         scene.save(&path)?;
     }
@@ -139,13 +148,34 @@ fn build() -> Result<Box<dyn Scene>> {
 }
 
 impl Snap {
-    /// Fewest whole strands at any height of the stem, and that height (m).
-    fn weakest(&self) -> (usize, f64) {
-        (4..60)
-            .map(|k| f64::from(k) * 0.05)
-            .map(|h| (self.sim.section(h, 0.1).0, h))
-            .min_by_key(|s| s.0)
-            .unwrap_or_default()
+    /// Cells of the pairs `a-b,c-d` in bold colours, seen from TREE_VIEW = x,y,z,distance,yaw,pitch.
+    fn draw_marks(&self, marks: &str, canvas: &mut Canvas) {
+        let cells = self.sim.tree.model.fibers();
+        for (k, id) in marks.split([',', '-']).enumerate() {
+            let i: usize = id.parse().unwrap();
+            let v = cells[i].shape.vertices()[6];
+            let pose = self.sim.state.motions[i].pose;
+            let color = [eframe::egui::Color32::from_rgb(30, 40, 210), palette::SKY][k % 2];
+            let end = pose.rotation * Vec3::Z * v.z;
+            canvas.rod(
+                pose.position - end,
+                pose.position + end,
+                1.15 * v.truncate().length(),
+                12,
+                color,
+            );
+        }
+        let view: Vec<f64> = std::env::var("TREE_VIEW")
+            .unwrap()
+            .split(',')
+            .map(|x| x.parse().unwrap())
+            .collect();
+        canvas.camera = Some(camera(
+            [view[0], view[1], view[2]],
+            view[3],
+            view[4],
+            view[5],
+        ));
     }
 
     fn save(&mut self, path: &Path) -> Result<()> {
@@ -167,6 +197,7 @@ impl Snap {
         }
         saved.put_maybe(self.began);
         saved.put_maybe(self.landed);
+        saved.put_film(&self.film.borrow(), self.clock);
         saved.store(path)
     }
 
@@ -185,6 +216,7 @@ impl Snap {
         self.began = saved.take_maybe();
         self.landed = saved.take_maybe();
         self.follow_loop();
+        self.clock = saved.take_film(self.film.get_mut(), self.clock);
         Ok(())
     }
 
@@ -231,6 +263,10 @@ impl Scene for Snap {
     }
 
     fn step(&mut self, dt: f64) -> Result<()> {
+        if std::env::var_os("TREE_MARK_STATE").is_some() {
+            self.clock += dt;
+            return Ok(());
+        }
         self.clock += dt * self.slowdown();
         match self.saves.next(self.sim.time + dt) {
             Next::Compute => {}
@@ -273,7 +309,7 @@ impl Scene for Snap {
                 self.failure = Some([self.bending_stress(height), height]);
             }
         }
-        self.top_speed = self.top_speed.max(self.sim.speeds()[0]);
+        self.top_speed = self.top_speed.max(self.sim.state.fastest);
         self.lowest = self.lowest.min(self.sim.lowest());
         let pieces = self.sim.pieces();
         let stump = pieces.iter().find(|p| p.rooted);
@@ -293,10 +329,10 @@ impl Scene for Snap {
         }
         if std::env::var_os("TREE_LOG").is_some() {
             let [fast, mean] = self.sim.speeds();
-            let weakest = self.weakest();
             eprintln!(
-                "section {weakest:.2?}, moments {:.0?} kN m",
-                [0.6, 1.2, 2.0].map(|h| self.sim.section(h, 0.1).1.length() / 1e3)
+                "whole up to the rope {}, bending stress {:.1?} MPa",
+                self.sim.whole_up_to(CABLE),
+                [0.6, 1.2, 2.0].map(|h| self.bending_stress(h) / 1e6)
             );
             eprintln!(
                 "t {:.4} pull {:.1} kN torn {} fast {fast:.2} mean {mean:.4} low {:.4} overlap {:.4} landed {:?} full {} hold {:.3?} failure {:?}",
@@ -330,21 +366,27 @@ impl Scene for Snap {
         let dt = self.clock - film.1;
         film.1 = self.clock;
         canvas.camera = Some(film.0.step(number, wanted, dt));
+        if let Ok(marks) = std::env::var("TREE_MARKS") {
+            self.draw_marks(&marks, canvas);
+        }
         canvas.reserve([
-            "pull of the rope     000 kN",
-            "torn fibres      000 of 620",
-            "whole at weakest 000 of 620",
+            "pull of the rope          000 kN",
+            "torn fibres               000 of 620",
+            "whole from ground to rope 000 of 620",
             "violet: pulled hardest   slow motion x10",
         ]);
-        canvas.text(format!("pull of the rope   {:5.0} kN", self.pull / 1e3));
         canvas.text(format!(
-            "torn fibres      {:3} of {:3}",
+            "pull of the rope        {:5.0} kN",
+            self.pull / 1e3
+        ));
+        canvas.text(format!(
+            "torn fibres               {:3} of {:3}",
             self.sim.torn_strands(),
             SHAPE.strands
         ));
         canvas.text(format!(
-            "whole at weakest {:3} of {:3}",
-            self.weakest().0,
+            "whole from ground to rope {:3} of {:3}",
+            self.sim.whole_up_to(CABLE),
             SHAPE.strands
         ));
         let slow = if slow > 1.0 {
@@ -380,6 +422,12 @@ impl Scene for Snap {
                 1e3 * self.overlap,
                 1e3 * 0.25 * SHAPE.pitch,
                 "mm",
+            ),
+            Check::at_most(
+                "most neighbours looked at for one cell",
+                f64::from(self.sim.state.fullest),
+                48.0,
+                "",
             ),
             Check::at_most("mean speed at the end", self.sim.speeds()[1], 0.05, "m/s"),
             Check::at_most("fastest cell at the end", self.sim.speeds()[0], 0.1, "m/s"),
@@ -421,7 +469,11 @@ impl Snap {
             canvas.polyline(&ring, 0.014, colour);
         }
         canvas.polyline(&points, 0.014, colour);
-        let anchor = Transform::from_translation(WINCH.with_y(0.3));
-        canvas.cuboid(anchor, Vec3::new(0.5, 0.3, 0.4), colour);
+        // Concrete block of 26 t on the floor, a steel plate where the rope comes in.
+        let half = Vec3::new(1.7, 0.65, 1.25);
+        let block = Transform::from_translation(WINCH + Vec3::new(half.x, half.y - WINCH.y, 0.0));
+        canvas.cuboid(block, half, palette::STEEL);
+        let plate = Transform::from_translation(WINCH.with_y(0.3));
+        canvas.cuboid(plate, Vec3::new(0.08, 0.3, 0.6), colour);
     }
 }
