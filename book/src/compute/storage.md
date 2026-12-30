@@ -151,6 +151,27 @@ WGSL ground truth — there is no `f64` in WGSL today (a small subset
 of GPUs expose it through Vulkan extensions, but that's a forked
 codebase).
 
+### Pairs of `f32` on the device
+
+Where one `f32` is too coarse, such as the coordinates of a wheel that has turned many times, the
+Featherstone kernel keeps a high and a low `f32`. The angle step `rate * dt` enters such a pair as
+the exact product: `coordinate_product` splits both factors by bit masks, so that every partial
+product and difference is itself an `f32`.
+
+WGSL allows a compiler to reorder and fuse float operations, and lets `fma` round twice. Each
+operation of a pair therefore goes through `rounding_barrier`, which passes the bits through an
+integer XOR with a mask the compiler does not know.
+
+| Property | Basis |
+|---|---|
+| No float operation is fused or reordered across a barrier | WGSL: integer and bit operations are exact, and the mask is known only at run time |
+| The split product is exact, whichever way the device rounds | arithmetic: every intermediate is an `f32`, as long as nothing underflows |
+| Sums lose nothing (`coordinate_sum`) | observed, not promised: needs rounding to nearest, and WGSL leaves the direction open |
+| Very small low parts survive | observed, not promised: WGSL lets a device flush subnormal values to zero |
+
+On an RTX card the angles stay within 0.2 of the rounding bound of the pair over 84 steps, in the
+barrier and in the `f64` program (`coordinate_product_tests`, `coordinate_product_gpu`).
+
 The boundary is **exactly the `BufferElement::{to_gpu, from_gpu}`
 pair**. No other code in molla converts between the two. This
 constraint is what makes the CPU paths the precision-of-record for

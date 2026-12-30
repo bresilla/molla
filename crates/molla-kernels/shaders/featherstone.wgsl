@@ -166,14 +166,33 @@ fn coordinate_sum(coord: u32, a: f32, b: f32) -> vec2<f32> {
     let virtual_a = coordinate_round(coord, sum - virtual_b);
     return vec2<f32>(sum, coordinate_round(coord, (a - virtual_a) + (b - virtual_b)));
 }
-fn coordinate_advance(coord: u32, increment: f32) -> f32 {
+fn coordinate_advance(coord: u32, rate: f32) -> f32 {
     let old = joint_q[coord];
-    if (uniforms.compensated_coordinates == 0u) { return old + increment; }
-    let step = coordinate_sum(coord, increment, bitcast<f32>(atomicLoad(&coordinate_error[coord])));
+    if (uniforms.compensated_coordinates == 0u) { return old + rate * uniforms.dt; }
+    let error = bitcast<f32>(atomicLoad(&coordinate_error[coord]));
+    let step = coordinate_product(coord, rate, uniforms.dt);
     let next = coordinate_sum(coord, old, step.x);
-    let normalized = coordinate_sum(coord, next.x, next.y + step.y);
+    let low = coordinate_round(coord, next.y + coordinate_round(coord, error + step.y));
+    let normalized = coordinate_sum(coord, next.x, low);
     atomicStore(&coordinate_error[coord], bitcast<u32>(normalized.y));
     return normalized.x;
+}
+// a * b as a rounded high part and the exact rest. The masks keep twelve significant bits of each
+// factor, so every partial product and difference is an f32 and no rounding rule enters.
+// `fma` is no substitute: WGSL lets it round twice.
+fn coordinate_product(coord: u32, a: f32, b: f32) -> vec2<f32> {
+    let x = coordinate_round(coord, a);
+    let y = coordinate_round(coord, b);
+    let high = coordinate_round(coord, x * y);
+    let x_high = bitcast<f32>(bitcast<u32>(x) & 0xfffff000u);
+    let y_high = bitcast<f32>(bitcast<u32>(y) & 0xfffff000u);
+    let x_low = coordinate_round(coord, x - x_high);
+    let y_low = coordinate_round(coord, y - y_high);
+    var low = coordinate_round(coord, coordinate_round(coord, x_high * y_high) - high);
+    low = coordinate_round(coord, low + coordinate_round(coord, x_high * y_low));
+    low = coordinate_round(coord, low + coordinate_round(coord, x_low * y_high));
+    low = coordinate_round(coord, low + coordinate_round(coord, x_low * y_low));
+    return vec2<f32>(high, low);
 }
 fn coordinate_reset(coord: u32) {
     if (uniforms.compensated_coordinates != 0u) { atomicStore(&coordinate_error[coord], 0u); }

@@ -49,7 +49,7 @@ fn rate_step(index: u32, high: f32) -> vec2<f32> {
 }
 fn rate_coordinate_advance(coord: u32, index: u32, high: f32) -> f32 {
     if uniforms.paired_rates==0u || uniforms.drift_only==2u {
-        return coordinate_advance(coord,high*uniforms.dt);
+        return coordinate_advance(coord,high);
     }
     let step=rate_step(index,high);
     let low=bitcast<f32>(atomicLoad(&coordinate_error[coord]));
