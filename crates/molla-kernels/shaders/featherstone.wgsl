@@ -160,7 +160,9 @@ fn rounding_barrier(value: f32) -> f32 {
 fn coordinate_round(coord: u32, value: f32) -> f32 {
     return rounding_barrier(value);
 }
-fn coordinate_sum(coord: u32, a: f32, b: f32) -> vec2<f32> {
+fn coordinate_sum(coord: u32, left: f32, right: f32) -> vec2<f32> {
+    let a = coordinate_round(coord, left);
+    let b = coordinate_round(coord, right);
     let sum = coordinate_round(coord, a + b);
     let virtual_b = coordinate_round(coord, sum - a);
     let virtual_a = coordinate_round(coord, sum - virtual_b);
@@ -381,7 +383,9 @@ var<private> position_rounding_lane: u32;
 fn position_round(child: u32, value: f32) -> f32 {
     return rounding_barrier(value);
 }
-fn position_sum(child: u32, a: f32, b: f32) -> vec2<f32> {
+fn position_sum(child: u32, left: f32, right: f32) -> vec2<f32> {
+    let a = position_round(child, left);
+    let b = position_round(child, right);
     let sum = position_round(child, a + b);
     let vb = position_round(child, sum - a);
     let va = position_round(child, sum - vb);

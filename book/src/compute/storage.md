@@ -160,7 +160,8 @@ product and difference is itself an `f32`.
 
 WGSL allows a compiler to reorder and fuse float operations, and lets `fma` round twice. Each
 operation of a pair therefore goes through `rounding_barrier`, which passes the bits through an
-integer XOR with a mask the compiler does not know.
+integer XOR with a mask the compiler does not know. The sums round both inputs the same way first,
+so a product passed by a caller cannot fuse into them.
 
 | Property | Basis |
 |---|---|

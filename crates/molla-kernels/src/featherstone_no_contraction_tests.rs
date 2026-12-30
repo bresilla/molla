@@ -358,7 +358,7 @@ pub(super) fn check_rounding_barriers(words: &[u32]) -> std::result::Result<(), 
     Ok(())
 }
 
-/// Checks that each compensated sum rounds the sum and both virtual operands, and its error.
+/// Checks that each compensated sum rounds its inputs, the sum, both virtual operands and its error.
 pub(super) fn check_sum_barriers(words: &[u32]) -> std::result::Result<(), &'static str> {
     let module = Spirv::new(words);
     for (sum, round) in [
@@ -380,6 +380,20 @@ pub(super) fn check_sum_barriers(words: &[u32]) -> std::result::Result<(), &'sta
             .filter(|i| i[0] & 0xffff == 57 && i[3] == round)
             .map(|i| *i.last().unwrap())
             .collect();
+        let parameters = module.parameters(sum);
+        let inputs: Vec<u32> = body
+            .iter()
+            .filter(|i| {
+                i[0] & 0xffff == 57 && i[3] == round && parameters.contains(i.last().unwrap())
+            })
+            .map(|i| i[2])
+            .collect();
+        if !operations[0][3..5]
+            .iter()
+            .all(|operand| inputs.contains(operand))
+        {
+            return Err("sum reads an unrounded input");
+        }
         let index: BTreeMap<u32, usize> = operations
             .iter()
             .enumerate()
@@ -714,6 +728,26 @@ fn rounding_barrier_guard_rejects_each_removed_barrier() {
     let source = control_source(&component_source());
     let mutants = [
         (
+            "let a = coordinate_round(coord, left);",
+            "let a = left;",
+            "sum reads an unrounded input",
+        ),
+        (
+            "let b = coordinate_round(coord, right);",
+            "let b = right;",
+            "sum reads an unrounded input",
+        ),
+        (
+            "let a = position_round(child, left);",
+            "let a = left;",
+            "sum reads an unrounded input",
+        ),
+        (
+            "let b = position_round(child, right);",
+            "let b = right;",
+            "sum reads an unrounded input",
+        ),
+        (
             "coordinate_round(coord, a + b)",
             "a + b",
             "sum operation skips the rounding barrier",
@@ -868,7 +902,7 @@ fn rounding_barrier_keeps_products_out_of_compensated_sums() {
     assert_eq!(source.matches(anchor).count(), 1);
     let source = source.replace(
         anchor,
-        "let x=inputs[id.x].x;\n    let input=vec2<f32>(position_round(id.x,x*x),inputs[id.x].y);",
+        "let x=inputs[id.x].x;\n    let input=vec2<f32>(x*x,inputs[id.x].y);",
     );
     let buffer = |size, usage| {
         device.create_buffer(&wgpu::BufferDescriptor {
