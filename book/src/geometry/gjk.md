@@ -98,6 +98,20 @@ report a gap for a wheel that stood up to 0.4 um in it. The contact search
 shapes lie apart along the line between the closest points, which proves it.
 Otherwise it looks for the depth (`a_body_in_a_wide_floor_always_touches_it`).
 
+A round body that lies along a long edge gives triangles a metre long and less
+than a millimetre high. Rounding spoils the plane of such a triangle, and with it
+the closest point, by up to half a metre. When its height is below a thousandth of
+its longest side, `bary_triangle` therefore tries its three edges as well and takes
+the nearest result.
+
+For curved shapes `refine` moves B clear along the direction found so far and reads
+the closest points there. If a try turns the direction, B stood too far to the side,
+and the point belongs to that place and not to the pair. The contact search keeps a
+point only when the distance between the closest points agrees with the depth, and
+otherwise reads it again along the final direction. `round_on_edge.rs` checks wheels,
+rolls, capsules and cones along a log and along the edge of a step: every point lies
+on both shapes to 0.01 mm (`contacts_along_an_edge_lie_on_both_shapes`).
+
 ## Simplex update
 
 `do_simplex` routes by current simplex size:

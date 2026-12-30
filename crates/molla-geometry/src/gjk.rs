@@ -103,6 +103,8 @@ pub fn support_point<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(
 
 const MAX_ITERS: usize = 128;
 const RELATIVE_TOLERANCE: Real = 1e-14;
+/// Height of a triangle over its longest side below which it is thin.
+const THIN: Real = 1e-3;
 
 /// GJK on two support maps.
 pub fn gjk_maps<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(a: &A, b: &B) -> GjkResult {
@@ -235,7 +237,31 @@ fn closest_on_segment(a: Vec3, b: Vec3) -> (Vec3, [Real; 2]) {
 }
 
 /// Barycentric coordinates of the point of triangle `abc` closest to `p`.
+/// Rounding spoils the plane of a thin triangle, so its edges are tried as well.
 pub(crate) fn bary_triangle(a: Vec3, b: Vec3, c: Vec3, p: Vec3) -> (Real, Real, Real) {
+    let inside = bary_plane(a, b, c, p);
+    let (ab, ac, bc) = (b - a, c - a, c - b);
+    let long = (ab.length_squared())
+        .max(ac.length_squared())
+        .max(bc.length_squared());
+    if ab.cross(ac).length_squared() > (THIN * long).powi(2) {
+        return inside;
+    }
+    let along = |s: Vec3, e: Vec3| closest_on_segment(s - p, e - p).1;
+    let ([a0, b0], [a1, c1], [b2, c2]) = (along(a, b), along(a, c), along(b, c));
+    let off = |w: (Real, Real, Real)| (a * w.0 + b * w.1 + c * w.2 - p).length_squared();
+    let mut best = (off(inside), inside);
+    for edge in [(a0, b0, 0.0), (a1, 0.0, c1), (0.0, b2, c2)] {
+        let now = off(edge);
+        if now < best.0 {
+            best = (now, edge);
+        }
+    }
+    best.1
+}
+
+/// Barycentric coordinates of the point of triangle `abc` closest to `p`, from its plane.
+fn bary_plane(a: Vec3, b: Vec3, c: Vec3, p: Vec3) -> (Real, Real, Real) {
     let ab = b - a;
     let ac = c - a;
     let ap = p - a;
