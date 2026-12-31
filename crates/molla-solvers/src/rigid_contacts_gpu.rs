@@ -939,7 +939,7 @@ impl RuntimeContacts {
     }
 
     pub(super) fn friction_polish(&self, engine: &Engine) -> Result<FrictionPolishCounts> {
-        read_words(engine, self.response.disks().polish_count_buffer()).map(<[u32; 4]>::into)
+        read_words(engine, self.response.disks().polish_count_buffer()).map(<[u32; 5]>::into)
     }
 
     /// Contact searches that ended early, summed over the substeps.

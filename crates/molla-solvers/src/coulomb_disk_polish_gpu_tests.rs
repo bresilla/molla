@@ -90,7 +90,7 @@ fn solve(
         .chunks_exact(32)
         .map(bytemuck::pod_read_unaligned)
         .collect();
-    let counts: [u32; 4] =
+    let counts: [u32; 5] =
         bytemuck::pod_read_unaligned(&read(device, queue, solver.polish_count_buffer()));
     let status: u32 = bytemuck::pod_read_unaligned(&read(device, queue, &status));
     (status, rows, counts.into())
@@ -121,6 +121,7 @@ fn counts(accepted: u32, rejected: u32, exact: u32, oversized: u32) -> FrictionP
         rejected,
         exact,
         oversized,
+        held_open: 0,
     }
 }
 
@@ -224,6 +225,41 @@ fn creep_under_the_tolerance_keeps_a_pad_sticking() {
     let creep = (1.0 + c.abs()) * bound + 3.0 * 0.5 * EPSILON * terms;
     let slip = f64::from(rows[0].slip[0]).abs();
     assert!(slip <= creep, "slip {slip:e} > {creep:e}");
+}
+
+#[test]
+#[ignore = "requires GPU; run via make test-primitives-friction-gpu"]
+fn held_pad_of_lower_dynamic_friction_is_swept_below_the_capture_slip() {
+    let engine = Engine::new_gpu().unwrap();
+    let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+    // The slip of the coupled pads of the capture case falls by 0.81 a sweep; the padded width
+    // keeps the exact polish away.
+    let c = -0.9_f32;
+    let gram = [
+        1.0, 0.0, c, 0.0, 0.0, 1.0, 0.0, 0.0, c, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let free = [-0.1, 0.0, -1.0, 0.0];
+    let run = |dynamic: f32, iterations: u32| {
+        let caps = [[10.0, dynamic]; 2];
+        let (status, rows, counts) = solve(device, queue, PADDED, &gram, &free, &caps, iterations);
+        assert_eq!(status, 0);
+        for row in &rows[..2] {
+            assert_eq!((row.regime, row.applied_cap), (2, 10.0), "{row:?}");
+        }
+        (rows[0].residual, rows[0].iterations, counts.held_open)
+    };
+    const CAPTURE: f32 = 1e-4;
+    // Equal friction ends at the tolerance, where the next step would take the slip for motion.
+    let equal = run(10.0, ITERATIONS);
+    assert!(equal.0 > CAPTURE && equal.0 <= TOLERANCE, "{equal:?}");
+    assert_eq!(equal.2, 0);
+    let held = run(2.0, ITERATIONS);
+    assert!(held.0 <= 0.5 * CAPTURE && held.1 > equal.1, "{held:?}");
+    assert_eq!(held.2, 0);
+    // Out of sweeps between the two stops: counted, still held and no worse than before.
+    let open = run(2.0, 40);
+    assert!(open.0 > 0.5 * CAPTURE && open.0 <= equal.0, "{open:?}");
+    assert_eq!((open.1, open.2), (40, 1));
 }
 
 #[test]
