@@ -16,7 +16,7 @@ const MASS: Real = 2000.0;
 const PLATE: Real = 19.0 * 9.0;
 const EXPONENT: Real = 5.6;
 const LOAM: Slope = Slope {
-    angle: 0.5236,
+    angle: std::f64::consts::FRAC_PI_6,
     wall: 1.0,
 };
 const SAND: Slope = Slope {
@@ -588,4 +588,95 @@ fn a_tractor_on_two_hectares() {
         spent[calls * 99 / 100],
         ground.field().bytes() as Real * 1e-6
     );
+}
+
+/// Weightless body at the origin.
+fn rolling(w: &mut RigidWorld) -> BodyHandle {
+    w.scene
+        .insert_body(BodyDesc {
+            params: BodyParams::new(),
+            additional_mass: Some(MassProperties {
+                mass: MASS,
+                local_com: Vec3::new(0.02, 0.05, -0.01),
+                inertia: Mat3::from_diagonal(Vec3::splat(MASS)),
+            }),
+            ..Default::default()
+        })
+        .unwrap()
+}
+
+/// Velocities that lower a machine, sway it, turn it, lift it off and set it back into its own
+/// ruts, driving to and fro.
+fn motion(t: Real, at: Vec3) -> (Vec3, Vec3) {
+    let dip = -0.045 + 0.03 * (1.7 * t).sin() + 0.012 * (23.0 * t).sin();
+    let velocity = Vec3::new(
+        1.1 * (0.9 * t).cos(),
+        4.0 * (dip - at.y),
+        0.2 * (0.7 * t).sin(),
+    );
+    let spin = Vec3::new(
+        0.05 * (3.1 * t).cos(),
+        0.25 * (0.5 * t).cos(),
+        0.06 * (2.3 * t).sin(),
+    );
+    (velocity, spin)
+}
+
+/// A larger field around the same work changes nothing.
+#[test]
+fn the_size_of_a_field_does_not_touch_the_forces() {
+    let run = |size: [usize; 2]| {
+        let mut w = RigidWorld::new().unwrap();
+        w.scene.set_gravity(Vec3::ZERO).unwrap();
+        let wheel = rolling(&mut w);
+        let mut desc = ColliderDesc::new(ColliderGeometry::Cylinder {
+            half_height: 0.2,
+            radius: 0.5,
+        });
+        desc.parent = Some(wheel);
+        desc.pose = Transform::new(
+            Vec3::Y * 0.48,
+            Quat::from_rotation_x(std::f64::consts::FRAC_PI_2),
+        );
+        desc.memberships = 0;
+        desc.filter = 0;
+        let collider = w.scene.insert_collider(desc).unwrap();
+        let mut ground =
+            SoilForces::flat(BekkerSoil::loam(), [-3.0, -2.0], 0.05, size, 0.0).unwrap();
+        let footprint = SoilFootprint {
+            collider,
+            width: None,
+            belt: None,
+        };
+        ground.insert(&w.scene, footprint).unwrap();
+        let index = w.scene.body_index(wheel).unwrap().index();
+        let (mut time, mut out) = (0.0, Vec::new());
+        let mut spent = std::time::Duration::ZERO;
+        for _ in 0..(3.0 / DT) as usize {
+            w.step_with_forces(
+                DT,
+                |_, _| false,
+                |scene, state, h, f| {
+                    let start = std::time::Instant::now();
+                    ground.apply(scene, state, h, f)?;
+                    spent += start.elapsed();
+                    out.push(f[index].linear.to_array().map(Real::to_bits));
+                    time += h;
+                    let (q, qd) = (state.body_q.host()?[index], state.body_qd.host()?[index]);
+                    let (v, s) = motion(time, q.position);
+                    f[index].linear = (v - qd.linear) * (MASS / h);
+                    f[index].angular = (s - qd.angular) * (MASS / h);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        }
+        let each = spent / out.len() as u32;
+        println!(
+            "{size:?}: {each:?} a call, {} bytes",
+            ground.field().bytes()
+        );
+        out
+    };
+    assert_eq!(run([128, 80]), run([4000, 2000]));
 }

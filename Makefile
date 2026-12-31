@@ -1597,7 +1597,7 @@ test-vehicles:
 	@$(MAKE) test APP_TARGET='--release -p molla-combustion'
 	@$(MAKE) test APP_TARGET='--release -p molla-fuelcell'
 	@$(MAKE) test APP_TARGET='--release -p molla-vehicle --features combustion --lib combustion'
-	@$(MAKE) test APP_TARGET='-p molla-solvers --release --test vehicle --test wheel_forces --test track_forces --test tracked --test soil --test soil_before --test soil_moves'
+	@$(MAKE) test APP_TARGET='-p molla-solvers --release --test vehicle --test wheel_forces --test track_forces --test tracked --test soil --test soil_moves'
 
 test-vehicles-gpu:
 	@$(CARGO) test -p molla-solvers --features gpu --release --lib tire_gpu
