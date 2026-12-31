@@ -5,14 +5,14 @@ use crate::harness::prelude::*;
 use crate::harness::sand::{GrainView, Sand, seeds};
 use crate::render::draw::Camera;
 use crate::render::studio::WET;
-use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial};
+use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, Variation};
 use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "mud_stuck",
     about: "Two equal cars drive into wet clay. The empty one gets through, the loaded one digs in.",
     look_for: "the loaded car sinks onto its belly and stands still while its rear wheels keep turning. At full gas they throw some mud, then turn in the hollow they have cut.",
-    view: View::Fixed(camera([1.1, 0.5, 2.9], 6.2, 0.35, 0.33)),
+    view: View::Fixed(camera([1.1, 0.5, 2.9], 6.2, 0.3, 0.33)),
     seconds: 11.0,
     limits: Limits {
         budget: 2400.0,
@@ -57,6 +57,7 @@ const EMPTY: Build = Build {
     centre: Vec3::new(0.0, 0.05, 0.0),
     cargo: None,
     driven: [false, true],
+    differentials: true,
     engine: Engine {
         torque: 200.0,
         power: 110e3,
@@ -75,13 +76,17 @@ struct Stuck {
     at: Option<(f64, f64, f64)>,
     /// Path of the rear rims against the mud since then (m).
     turned: f64,
+    /// Path of one rear rim against the other since then (m).
+    apart: f64,
     /// Share of the weight on the belly over the last frame.
     belly: f64,
     /// Torque of the clay on the rear wheels since then over time (N m s), before and during full gas:
     /// measured, from its strength and from its inertia.
     churning: [[f64; 3]; 2],
-    /// Mud that flew back behind the rear wheels in the first second of full gas (kg).
-    thrown: f64,
+    /// Mud that flew back behind the left and the right rear wheel in the first second of full gas (kg).
+    thrown: [f64; 2],
+    /// The same in every tenth of a second since it stopped.
+    sides: Vec<[f64; 2]>,
 }
 
 struct Mud {
@@ -89,6 +94,8 @@ struct Mud {
     stuck: Stuck,
     /// Times, places of the loaded car and depths of its front wheels, which are not driven (s, m).
     past: Vec<(f64, f64, [f64; 2])>,
+    /// Times and rim speeds of its left and right rear wheel (s, m/s).
+    turning: Vec<(f64, [f64; 2])>,
     /// Mean torque of the clay on each rear wheel over the last frame (N m).
     mean: [Vec3; 2],
     film: Film,
@@ -105,6 +112,7 @@ fn clay() -> GranularMaterial {
         friction_angle: 0.0,
         cohesion: strength,
         tensile_strength: strength,
+        variation: Some(Variation::natural(0)),
         ..GranularMaterial::dry_sand()
     }
 }
@@ -187,6 +195,7 @@ fn build() -> Result<Box<dyn Scene>> {
         ride: Offroad::new(sand, world, cars)?,
         stuck: Stuck::default(),
         past: Vec::new(),
+        turning: Vec::new(),
         mean: [Vec3::ZERO; 2],
         film: Film::default(),
         camera: SPEC.view.at(0.0),
@@ -231,23 +240,38 @@ impl Mud {
     }
 
     fn rim(&self) -> f64 {
-        let (car, world) = (&self.ride.cars[0], &self.ride.world);
-        let rear = &car.wheels[2..];
-        0.5 * buggy::RADIUS * rear.iter().map(|w| car.spin(world, w)).sum::<f64>()
+        let [left, right] = self.rims();
+        0.5 * (left + right)
     }
 
-    /// Mud in flight through a gate behind the rear wheels of the loaded car (kg/s).
-    fn flying(&self) -> f64 {
+    /// Mud in flight through a gate behind the left and the right rear wheel of the loaded car (kg/s).
+    fn flying(&self) -> [f64; 2] {
         let (car, world) = (&self.ride.cars[0], &self.ride.world);
         let gate = car.pose(world).position.x - 1.6;
         let long = 0.4;
         let sand = &self.ride.sand;
-        let speeds = sand.grains.iter().filter_map(|g| {
+        let mut sum = [0.0; 2];
+        for g in &sand.grains {
             let [x, y, z] = g.position.map(f64::from);
             let here = (x - gate).abs() < 0.5 * long && (z - LANES[1]).abs() < 1.2;
-            (here && y > BED + 0.12).then_some(f64::from(-g.velocity[0]).max(0.0))
-        });
-        speeds.sum::<f64>() * sand.grain_mass() / long
+            if here && y > BED + 0.12 {
+                sum[usize::from(z > LANES[1])] += f64::from(-g.velocity[0]).max(0.0);
+            }
+        }
+        sum.map(|v| v * sand.grain_mass() / long)
+    }
+
+    /// Share of the thrown mud that one side threw while the other did not, 0 for twins.
+    fn uneven(&self) -> f64 {
+        let sides = &self.stuck.sides;
+        let apart: f64 = sides.iter().map(|[a, b]| (a - b).abs()).sum();
+        apart / sides.iter().flatten().sum::<f64>()
+    }
+
+    /// Rim speeds of the left and the right rear wheel of the loaded car (m/s).
+    fn rims(&self) -> [f64; 2] {
+        let (car, world) = (&self.ride.cars[0], &self.ride.world);
+        [2, 3].map(|i| buggy::RADIUS * car.spin(world, &car.wheels[i]))
     }
 
     /// Room the loaded car took up along its way over the last four seconds (m).
@@ -271,7 +295,20 @@ impl Mud {
         down.fold(f64::MIN, f64::max)
     }
 
+    /// Rim speeds of the left and the right rear wheel, averaged over the last half second (m/s).
+    fn steady_rims(&self) -> [f64; 2] {
+        if self.turning.is_empty() {
+            return self.rims();
+        }
+        let late = self.turning.iter().rev();
+        let late: Vec<_> = late
+            .take_while(|(t, _)| *t > self.ride.time - 0.5)
+            .collect();
+        [0, 1].map(|i| late.iter().map(|(_, v)| v[i]).sum::<f64>() / late.len() as f64)
+    }
+
     fn watch(&mut self, dt: f64) {
+        self.turning.push((self.ride.time, self.rims()));
         let flying = self.flying();
         let feet = self.ride.cars[0].feet(&self.ride.world);
         let (car, world) = (&self.ride.cars[0], &self.ride.world);
@@ -283,10 +320,19 @@ impl Mud {
         let axle = car.pose(world).rotation * Vec3::Z;
         let drag = axle.dot(self.mean[0] + self.mean[1]);
         self.stuck.belly = up(4) / (9.81 * car.build.total_mass());
-        if self.stuck.at.is_some() {
+        if let Some((since, ..)) = self.stuck.at {
+            let slot = ((self.ride.time - since) * 10.0) as usize;
+            let sides = &mut self.stuck.sides;
+            sides.resize(sides.len().max(slot + 1), [0.0; 2]);
+            for (sum, flow) in sides[slot].iter_mut().zip(flying) {
+                *sum += flow * dt;
+            }
+            self.stuck.apart += (self.rims()[0] - self.rims()[1]).abs() * dt;
             self.stuck.turned += rim * dt;
             if self.ride.time - dt < BURSTS[0] + 1.0 {
-                self.stuck.thrown += flying * dt;
+                for (sum, flow) in self.stuck.thrown.iter_mut().zip(flying) {
+                    *sum += flow * dt;
+                }
             }
             if let Some(fast) = phase(self.ride.time - dt) {
                 let sum = &mut self.stuck.churning[usize::from(fast)];
@@ -299,16 +345,32 @@ impl Mud {
         }
     }
 
-    /// Camera the film goes to: both cars, then the rear wheels of the loaded one.
-    fn view(&self) -> (u32, Camera) {
+    /// Camera the film goes to: both cars from the side, then from behind at an angle to the right
+    /// rear wheel of the loaded one.
+    fn view(&self) -> Camera {
         let p = self.ride.cars[0].pose(&self.ride.world).position;
-        match self.stuck.at {
-            Some((since, ..)) if self.ride.time > since => (
-                1,
-                camera([p.x - 1.1, BED + 0.14, p.z + 0.4], 2.5, -0.5, 0.13),
-            ),
-            _ => (0, camera([p.x.max(0.6) + 0.5, 0.5, 2.9], 6.2, 0.35, 0.33)),
-        }
+        let ease = |from: f64, to: f64| {
+            let u = ((self.ride.time - from) / (to - from)).clamp(0.0, 1.0);
+            u * u * (3.0 - 2.0 * u)
+        };
+        let (behind, near) = (ease(0.0, 4.5), ease(3.8, 7.5));
+        let mix = |v: [f64; 3]| {
+            let far = v[0] + behind * (v[1] - v[0]);
+            far + near * (v[2] - far)
+        };
+        let x = p.x.max(0.6);
+        let aim = [
+            x + mix([0.5, -0.5, -0.85]),
+            mix([0.5, BED + 0.2, BED + 0.34]),
+            p.z + mix([-0.4, 0.4, 0.65]),
+        ];
+        let distance = mix([6.2f64, 3.8, 3.3].map(f64::ln)).exp();
+        camera(
+            aim,
+            distance,
+            mix([0.3, -0.5, -0.5]),
+            mix([0.33, 0.4, 0.36]),
+        )
     }
 }
 
@@ -343,8 +405,7 @@ impl Scene for Mud {
             },
         )?;
         self.watch(dt);
-        let (number, wanted) = self.view();
-        self.camera = self.film.step(number, wanted, dt);
+        self.camera = self.film.step(0, self.view(), dt);
         Ok(())
     }
 
@@ -395,10 +456,11 @@ impl Scene for Mud {
         });
         let car = &self.ride.cars[0];
         let v = car.velocity(world).x;
-        let rim = self.rim();
+        let [left, right] = self.steady_rims();
         let round = |v: f64| (v * 10.0).round() / 10.0 + 0.0;
         canvas.text(format!("loaded car drives  {:4.1} m/s", round(v)));
-        canvas.text(format!("rear wheels turn   {:4.1} m/s", round(rim)));
+        canvas.text(format!("right rear wheel   {:4.1} m/s", round(right)));
+        canvas.text(format!("left rear wheel    {:4.1} m/s", round(left)));
         canvas.text(format!(
             "rear wheels deep   {:4.0} cm",
             (100.0 * self.rear()).max(0.0)
@@ -437,7 +499,18 @@ impl Scene for Mud {
             Check::at_most("moved in the last 4 s", self.strayed(), 0.01, "m"),
             Check::at_least("rear wheels dug in", self.rear(), CLEARANCE, "m"),
             Check::note("deeper than when it stopped", self.rear() - deep, "m"),
-            Check::note("mud thrown back in a second", self.stuck.thrown, "kg"),
+            Check::note(
+                "mud thrown back in a second, left",
+                self.stuck.thrown[0],
+                "kg",
+            ),
+            Check::note(
+                "mud thrown back in a second, right",
+                self.stuck.thrown[1],
+                "kg",
+            ),
+            Check::note("mud thrown by one side only", self.uneven(), ""),
+            Check::note("rear rims run apart", self.stuck.apart / stuck_for, "m/s"),
             Check::at_most("front wheels sinking", self.sinking(), 1e-3, "m/s"),
             Check::at_least("weight on the belly", self.stuck.belly, 0.05, ""),
             Check::within(

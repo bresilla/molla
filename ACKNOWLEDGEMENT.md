@@ -888,6 +888,13 @@ Clay at its liquid limit holds about 1 to 3 kPa. The clay of `mud_stuck` has
 5 kPa, stiffer than that and well inside what is called very soft; the value is
 chosen, not measured.
 
+**Phoon, K.-K. and Kulhawy, F. H. (1999). _Characterization of geotechnical
+variability_. Canadian Geotechnical Journal 36(4), 612-624.** Its tables were
+read as reproduced in Jones, A. L., Kramer, S. L. and Arduino, P. (2002),
+[_Estimation of Uncertainty in Geotechnical Properties for Performance-Based
+Earthquake Engineering_](https://peer.berkeley.edu/sites/default/files/0216_a._jones_s._kramer_p._arduino.pdf),
+PEER 2002/16. The coefficients of variation of `Variation::natural` lie within
+the ranges given there; its scale of fluctuation is chosen.
 **Schjønning, P. (1991). _Soil mechanical properties of seven Danish soils_
 (Jordmekaniske egenskaber for syv danske jorde). Tidsskrift for Planteavls
 Specialserie, Beretning S 2176, Statens Planteavlsforsøg.**

@@ -64,6 +64,7 @@ fn run(engine: &molla_compute::Engine, plane: Plane, cohesion: f32, stretch: f32
                     material: MaterialId(0),
                     tag: 0,
                     id: 0,
+                    variation: 0,
                 });
             }
         }

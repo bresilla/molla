@@ -5,7 +5,7 @@ use glam::{Mat3, Vec3};
 use molla_core::{Error, Result};
 use rayon::prelude::*;
 
-use super::{GranularWorld, MAX_COLLIDERS, SORT_BUCKET, WG, dispatch_groups, storage};
+use super::{CODES, GranularWorld, MAX_COLLIDERS, SORT_BUCKET, WG, dispatch_groups, storage};
 use crate::ground::{
     Activity, BLOCK, Grain, GrainHost, HeldGround, Look, Owners, TileKey, stretch_of_stress,
 };
@@ -158,7 +158,7 @@ impl GranularWorld {
                 t.x_axis.y,
                 t.x_axis.z,
                 t.y_axis.z,
-                g.material as f32,
+                (g.material + CODES * u32::from(g.variation)) as f32,
             ]);
             ids.push(g.id);
         }
@@ -310,7 +310,8 @@ impl GranularWorld {
                     ),
                     volume_gain: v[i][3],
                     plastic: t[3],
-                    material: t[7] as u32,
+                    material: t[7] as u32 % CODES,
+                    variation: (t[7] as u32 / CODES) as u16,
                     tag: x[i][3] as u32,
                     id: id[i],
                 }
@@ -474,6 +475,7 @@ mod tests {
             .collect();
         let all: usize = counts.iter().sum();
         let grain = |i: usize| Grain {
+            variation: 0,
             position: Vec3::new(i as f32, 0.5, -0.25),
             stress: Mat3::from_diagonal(Vec3::splat(-(i as f32))),
             volume_gain: 1e-3 * i as f32,

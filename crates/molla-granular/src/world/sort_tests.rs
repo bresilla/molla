@@ -269,6 +269,7 @@ fn every_use_finds_the_grains_after_any_number_of_sorts() {
         let mut batch = |n: u32| -> Vec<Particle> {
             (0..n)
                 .map(|i| Particle {
+                    variation: 0,
                     position: [
                         draw.within(-0.4, 0.4),
                         draw.within(0.1, 0.5),

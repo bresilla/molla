@@ -42,6 +42,7 @@ pub mod measure;
 pub mod plasticity;
 pub mod sdf;
 pub mod thin;
+pub mod variation;
 pub mod wheel;
 #[cfg(feature = "gpu")]
 mod world;
@@ -58,6 +59,7 @@ pub use material::{
     GranularMaterial, Hardening, YieldSurface, drucker_prager_alpha, drucker_prager_intercept,
 };
 pub use sdf::{SdfGrid, SdfId};
+pub use variation::Variation;
 pub use wheel::{DrivenWheel, WheelReport};
 #[cfg(feature = "gpu")]
 pub use world::{EmitterId, GranularWorld, StepProfile, engine};
@@ -77,6 +79,9 @@ pub struct Particle {
     /// Spawn order, stable across reordering; assigned by the world and
     /// ignored by [`GranularWorld::spawn_particles`](crate::GranularWorld::spawn_particles).
     pub id: u32,
+    /// What it carries of its material's [`Variation`]. Zero lets the world draw it from the
+    /// position when the grain is added.
+    pub variation: u16,
 }
 
 /// What a material point has been strained by.

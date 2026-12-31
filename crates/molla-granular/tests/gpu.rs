@@ -6,7 +6,7 @@ use molla_compute::Engine;
 use molla_granular::cpu::CpuGranular;
 use molla_granular::{
     Body, Collider, ColliderShape, Emitter, GranularConfig, GranularMaterial, GranularWorld,
-    Hardening, MaterialId, Particle, SdfGrid,
+    Hardening, MaterialId, Particle, SdfGrid, Variation,
 };
 
 fn engine() -> Engine {
@@ -51,6 +51,7 @@ fn impact_parity_on(
             material: MaterialId(0),
             tag: i as u32,
             id: 0,
+            variation: 0,
         })
         .collect();
     let mut gpu = GranularWorld::new(engine, cfg, material).unwrap();
@@ -72,6 +73,12 @@ fn impact_parity_on(
     assert!(
         out.iter().all(|p| p.id == p.tag),
         "spawn ids did not follow their particles through reordering"
+    );
+    assert!(
+        out.iter()
+            .zip(&cpu.particles)
+            .all(|(g, c)| g.variation == c.variation),
+        "a grain lost its variation"
     );
 
     let mut worst_x = 0.0f32;
@@ -102,6 +109,85 @@ fn impact_parity_on(
 #[ignore = "needs a GPU"]
 fn gpu_matches_cpu_reference_through_impact() {
     impact_parity(&engine(), GranularMaterial::dry_sand());
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn varied_gpu_matches_cpu_reference_through_impact() {
+    let engine = engine();
+    let varied = GranularMaterial {
+        cohesion: 3000.0,
+        tensile_strength: 1500.0,
+        variation: Some(Variation {
+            length: 0.05,
+            ..Variation::natural(3)
+        }),
+        ..GranularMaterial::damp_sand()
+    };
+    let ends = impact_parity(&engine, varied);
+    let plain = GranularMaterial {
+        variation: None,
+        ..varied
+    };
+    let same = impact_parity(&engine, plain);
+    let moved = ends.iter().zip(&same).map(|(a, b)| distance(*a, *b));
+    let moved = moved.fold(0.0f32, f32::max);
+    println!("the variation moves a grain by up to {moved:.2e} m");
+    assert!(moved > 1e-3);
+}
+
+/// Grains that carry a code of a material without spread move exactly as grains without one. The
+/// grains stay in one block of the grid: the shares of others are added in no fixed order, which
+/// changes the last bits from run to run.
+#[test]
+#[ignore = "needs a GPU"]
+fn no_spread_leaves_every_bit() {
+    let engine = engine();
+    let run = |variation: Option<Variation>| {
+        let mut cfg = GranularConfig::new([0.0; 3], [0.3, 0.25, 0.3]);
+        cfg.cell_size = 0.02;
+        cfg.max_particles = 4096;
+        let material = GranularMaterial {
+            variation,
+            ..GranularMaterial::damp_sand()
+        };
+        let mut world = GranularWorld::new(&engine, cfg, material).unwrap();
+        let mut grains = CpuGranular::new(cfg, material);
+        // Middle of a block of four cells, with a plate in it to land on.
+        let block = cfg.grid_origin().map(|o| o + 12.0 * cfg.cell_size);
+        let [low, high] = [1.0, 3.0].map(|c| block.map(|b| b + c * cfg.cell_size));
+        grains.spawn_box(low, high, [0.0; 3]);
+        assert_eq!(grains.particles.len(), 64);
+        let plate = [block[0], block[1] + 0.6 * cfg.cell_size, block[2]];
+        world
+            .set_colliders(&[Collider::new(ColliderShape::HalfSpace, plate).with_friction(0.5)])
+            .unwrap();
+        let points: Vec<[f32; 3]> = grains.particles.iter().map(|p| p.x.to_array()).collect();
+        world
+            .spawn(&points, [0.05, -0.4, 0.02], MaterialId(0), 0)
+            .unwrap();
+        world.step_substeps(2e-4, 300).unwrap();
+        let mut out = world.read_particles().unwrap();
+        out.sort_by_key(|p| p.id);
+        for p in &out {
+            let inside = (0..3).all(|a| (0.0..0.08).contains(&(p.position[a] - block[a])));
+            assert!(inside, "a grain left its block: {p:?}");
+        }
+        out
+    };
+    let none = Variation {
+        cohesion: 0.0,
+        friction: 0.0,
+        density: 0.0,
+        ..Variation::natural(1)
+    };
+    let (plain, again, coded) = (run(None), run(None), run(Some(none)));
+    assert_eq!(plain, again, "the run itself does not repeat");
+    assert!(plain.iter().all(|p| p.variation == 0) && coded.iter().all(|p| p.variation != 0));
+    for (a, b) in plain.iter().zip(&coded) {
+        assert_eq!(a.position.map(f32::to_bits), b.position.map(f32::to_bits));
+        assert_eq!(a.velocity.map(f32::to_bits), b.velocity.map(f32::to_bits));
+    }
 }
 
 #[test]

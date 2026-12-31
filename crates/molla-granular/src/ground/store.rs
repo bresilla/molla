@@ -202,6 +202,7 @@ mod tests {
                 plastic: 0.5,
                 material: k % 2,
                 tag: k % 5,
+                variation: 0,
                 id: k,
             })
             .collect()

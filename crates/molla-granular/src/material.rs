@@ -1,5 +1,6 @@
 //! Granular material parameters and presets.
 
+use crate::variation::{self, Variation};
 use glam::Vec3;
 
 /// Evolution of the friction angle with accumulated plastic strain `q`:
@@ -85,6 +86,8 @@ pub struct GranularMaterial {
     /// Mean grain diameter, m; [`GranularConfig::with_grain_size`](crate::GranularConfig::with_grain_size)
     /// seeds one particle per grain of this size.
     pub grain_diameter: f32,
+    /// Scatter of cohesion, friction and density from place to place.
+    pub variation: Option<Variation>,
 }
 
 impl GranularMaterial {
@@ -103,6 +106,7 @@ impl GranularMaterial {
             tear_pressure: None,
             loose_density: None,
             grain_diameter: 3.0e-4,
+            variation: None,
         }
     }
 
@@ -199,6 +203,36 @@ impl GranularMaterial {
         ((lambda + 2.0 * mu) / self.density).sqrt()
     }
 
+    /// The material as a grain with the variation `code` has it.
+    pub fn varied(&self, code: u16) -> Self {
+        let (Some(v), true) = (self.variation, code != 0) else {
+            return *self;
+        };
+        let [strength, packing] = variation::deviates(code);
+        let spread = v.log_spread();
+        let hold = (spread * strength - 0.5 * spread * spread).exp();
+        let friction = 1.0 + v.friction * packing;
+        Self {
+            cohesion: self.cohesion * hold,
+            tensile_strength: self.tensile_strength * hold,
+            friction_angle: self.friction_angle * friction,
+            hardening: self.hardening.map(|h| Hardening {
+                h0: h.h0 * friction,
+                h1: h.h1 * friction,
+                h3: h.h3 * friction,
+                ..h
+            }),
+            density: self.density * (1.0 + v.density * packing),
+            ..*self
+        }
+    }
+
+    /// Wave speed in the lightest grain, m/s.
+    pub(crate) fn fastest_wave(&self) -> f32 {
+        let lightest = 1.0 - self.variation.map_or(0.0, |v| v.density * variation::LIMIT);
+        self.wave_speed() / lightest.sqrt()
+    }
+
     pub(crate) fn validate(&self) -> molla_core::Result<()> {
         let ok = self.density.is_finite()
             && self.density > 0.0
@@ -216,7 +250,8 @@ impl GranularMaterial {
             && self.tear_pressure.is_none_or(|p| p.is_finite() && p > 0.0)
             && self.loose_density.is_none_or(|s| s > 0.0 && s <= 1.0)
             && self.grain_diameter.is_finite()
-            && self.grain_diameter > 0.0;
+            && self.grain_diameter > 0.0
+            && self.variation.is_none_or(|v| v.valid());
         if ok {
             Ok(())
         } else {

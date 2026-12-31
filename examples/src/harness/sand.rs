@@ -271,6 +271,7 @@ pub fn seeds(
                         material: molla_granular::MaterialId(0),
                         tag,
                         id: 0,
+                        variation: 0,
                     });
                 }
             }
@@ -885,6 +886,7 @@ mod tests {
             material: molla_granular::MaterialId(0),
             tag: 0,
             id: 3,
+            variation: 0,
         };
         let mut scatter = Scatter::default();
         let mut frames = Vec::new();
@@ -931,6 +933,7 @@ mod tests {
             material: molla_granular::MaterialId(0),
             tag: 0,
             id: 0,
+            variation: 0,
         };
         let gravity = Vec3::NEG_Y * 9.81;
         for i in 0..60 {
@@ -953,6 +956,7 @@ mod tests {
                 material: molla_granular::MaterialId(0),
                 tag: 0,
                 id: 0,
+                variation: 0,
             };
             let (mut most, mut before) = (0.0_f32, 0.0);
             let frames = (flight / dt) as usize;
@@ -1161,6 +1165,7 @@ mod tests {
                     material: molla_granular::MaterialId(0),
                     tag: 0,
                     id,
+                    variation: 0,
                 })
                 .collect()
         };
