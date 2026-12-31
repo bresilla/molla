@@ -88,7 +88,7 @@ struct GpuMaterial {
 }
 
 impl GpuMaterial {
-    fn new(m: &GranularMaterial) -> Self {
+    fn new(m: &GranularMaterial, noise: f32) -> Self {
         let (mu, lambda) = m.lame();
         let hardening = m
             .hardening
@@ -108,7 +108,7 @@ impl GpuMaterial {
             tear: [
                 m.tear_pressure.map_or(0.0, |p| 1.0 / p),
                 m.loose_density.map_or(0.0, |s| s * m.density),
-                0.0,
+                noise,
                 0.0,
             ],
         }
@@ -637,7 +637,7 @@ impl GranularWorld {
     }
 
     fn upload_material(&self, id: MaterialId) {
-        let row = GpuMaterial::new(&self.materials[id.0 as usize]);
+        let row = GpuMaterial::new(&self.materials[id.0 as usize], self.config.density_noise());
         molla_core::gpu_write_buffer!(
             self.queue,
             &self.material_buf,

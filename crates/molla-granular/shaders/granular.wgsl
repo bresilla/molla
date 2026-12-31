@@ -46,7 +46,7 @@ struct Material {
     // spread of ln cohesion, of the friction angle and of the density, unused
     spread: vec4<f32>,
     // one over the normal stress from which shear no longer tears soil; density below which soil
-    // without cohesion left carries nothing, or 0; the rest unused
+    // without cohesion left carries nothing, or 0; largest opening it remembers otherwise
     tear: vec4<f32>,
 }
 
@@ -1221,7 +1221,7 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     var open = pv[p].w;
     if mat.tear.y > 0.0 && mat.cohesion.w > 0.0 && left <= 0.0 && seen > 0.0 {
         let density = around * P.inv_dx * P.inv_dx * P.inv_dx / (seen * room(P.origin + base * P.dx, w));
-        open = max(open, log(mat.tear.y / density));
+        open = max(min(open, mat.tear.z), log(mat.tear.y / density));
     }
     let pr = project(strain, open, mu, lambda, cone_of(phi, vec4<f32>(hold.xy * left, hold.zw)));
     let f_new = returned_gradient(f_trial, svd, strain, pr.eps);

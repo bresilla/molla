@@ -425,7 +425,8 @@ impl CpuGranular {
             let opening = if m.settles(p.plastic) && seen > 0.0 {
                 let first = origin + base * dx;
                 let density = around * inv_dx.powi(3) / (seen * room(&cfg, first, w));
-                m.loose_opening(p.volume_correction, density)
+                let mean = &self.materials[p.material as usize];
+                mean.loose_opening(p.volume_correction, density, cfg.density_noise())
             } else {
                 p.volume_correction
             };
