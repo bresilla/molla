@@ -329,6 +329,10 @@ fn resident_epa(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (overlap_in[i] == 4u) { sphere_box_manifold(i); return; }
     if (overlap_in[i] == 5u) { sphere_sphere_manifold(i); return; }
     if (overlap_in[i] == 6u) { capsule_capsule_manifold(i); return; }
+    if (overlap_in[i] == UNDECIDED) {
+        search_manifold(i, gjk_simplex_in[i * SIMPLEX_STRIDE].xyz);
+        return;
+    }
     if (overlap_in[i] != 1u) { return; }
     support_inflation = pair_skin(i).y;
     epa_pair(i);
@@ -350,6 +354,13 @@ fn resident_manifold(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (overlap_in[i] != 1u) { return; }
     support_inflation = pair_skin(i).y;
     epa_manifold(i);
+}
+
+// Manifold of pair `i` from a search that starts at the direction `start`.
+fn search_manifold(i: u32, start: vec3<f32>) {
+    let centre = world_xf_of(pair_a[i]).position.xyz;
+    support_inflation = pair_skin(i).y;
+    convex_manifold(i, box_start(pair_a[i], pair_b[i], start, centre), centre, pair_skin(i));
 }
 
 // Checks pair `i`'s EPA result and clips its manifold.
@@ -380,6 +391,6 @@ fn epa_manifold(i: u32) {
         let towards = unit_or_zero(world_xf_of(pair_b[i]).position.xyz - centre_a);
         let start = select(towards, vec3<f32>(0.0, 1.0, 0.0), all(towards == vec3<f32>(0.0)));
         write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_NONE);
-        convex_manifold(i, box_start(pair_a[i], pair_b[i], start, centre_a), centre_a, pair_skin(i));
+        search_manifold(i, start);
     }
 }

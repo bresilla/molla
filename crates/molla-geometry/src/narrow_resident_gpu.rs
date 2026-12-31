@@ -10,9 +10,17 @@ pub const NARROW_FAULT_EPA: u32 = 8;
 pub const NARROW_FAULT_NONFINITE: u32 = 16;
 pub const RESIDENT_MANIFOLD_POINTS: u32 = crate::manifold::MAX_MANIFOLD_POINTS as u32;
 
+/// Rounds of the overlap search of a pair unless
+/// [`ResidentCollisionOptions::overlap_rounds`] sets another number.
+pub const RESIDENT_OVERLAP_ROUNDS: u32 = 32;
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ResidentCollisionOptions<'a> {
     pub include_sensor_overlaps: bool,
+    /// Most rounds of the overlap search of a pair, below 2^31. A pair still undecided then
+    /// takes the direction of least overlap found so far, refined, and counts in the second
+    /// word of [`ResidentNarrowPhase::status_buffer`].
+    pub overlap_rounds: Option<u32>,
     pub extra_shape_exclusions: &'a [(u32, u32)],
     /// Optional per-pose `vec4<f32>` body translation residues for analytic contact depths.
     /// Convex GJK/EPA and published world witnesses use the high pose components.
@@ -20,7 +28,8 @@ pub struct ResidentCollisionOptions<'a> {
 }
 
 /// Fixed-capacity device narrow phase. Recreate after any bound buffer changes.
-/// Unsupported shapes and GJK/EPA nonconvergence are faults, never CPU fallbacks.
+/// Unsupported shapes and a failed EPA are faults, never CPU fallbacks. A pair that the overlap
+/// search leaves undecided gets its contact from a refined search and is counted.
 pub struct ResidentNarrowPhase {
     gjk: wgpu::ComputePipeline,
     epa: wgpu::ComputePipeline,
@@ -182,7 +191,8 @@ impl ResidentNarrowPhase {
             u64::from(capacity) * 64 * u64::from(RESIDENT_MANIFOLD_POINTS),
         );
         let manifold_counts = storage(device, "resident manifold counts", u64::from(capacity) * 4);
-        let status = storage(device, "resident narrow-phase status", 4);
+        let status = storage(device, "resident narrow-phase status", 8);
+        let rounds = options.overlap_rounds.unwrap_or(RESIDENT_OVERLAP_ROUNDS);
         let uniform = molla_core::gpu_create_buffer!(
             device,
             &wgpu::BufferDescriptor {
@@ -196,7 +206,7 @@ impl ResidentNarrowPhase {
             capacity,
             model.shape_count as u32,
             exclusions.len() as u32,
-            u32::from(options.include_sensor_overlaps),
+            u32::from(options.include_sensor_overlaps) | rounds << 1,
         ]));
         uniform.unmap();
         let permission_buffer = initialized(
@@ -349,6 +359,7 @@ impl ResidentNarrowPhase {
     pub fn capacity(&self) -> u32 {
         self.capacity
     }
+    /// The fault bits, then the number of undecided pairs since the last reset.
     pub fn status_buffer(&self) -> &wgpu::Buffer {
         &self.status
     }

@@ -185,6 +185,13 @@ real simplex output buffer the kernel additionally writes the
 `gjk_simplex[i]` (12 × `vec4<f32>` per pair: 4 vertices × 3 vec3
 each for `w`, `a`, `b`) for EPA to bootstrap from.
 
+The overlap search takes at most 32 rounds. In single precision it can come back
+to the same simplices when the shapes touch along a face or an edge. If the
+nearest simplex is then closer than the rounding of the positions, the pair counts
+as touching. Any other pair is undecided: it keeps the direction along which
+the shapes overlapped least, and the narrow phase refines that direction into a
+contact. `RigidWorld::gpu_undecided_pairs` returns how many there were.
+
 The kernel inlines support functions for Sphere / Box / Capsule /
 Cylinder / Cone / Ellipsoid. `ConvexHull` and `TriMesh` stay on
 CPU — they would need additional storage for hull vertex tables

@@ -337,8 +337,20 @@ fn device_manifolds(
     pairs: &[molla_geometry::ShapePair],
     injected: Option<&[(molla_geometry::ContactPoint, u32)]>,
 ) -> Vec<Vec<(Vec3, Vec3, f64)>> {
+    device_manifolds_after(model, pairs, injected, None).0
+}
+
+/// [`device_manifolds`] with another number of rounds for the overlap search, and the number
+/// of pairs that it left undecided.
+fn device_manifolds_after(
+    model: &mut Model,
+    pairs: &[molla_geometry::ShapePair],
+    injected: Option<&[(molla_geometry::ContactPoint, u32)]>,
+    overlap_rounds: Option<u32>,
+) -> (Vec<Vec<(Vec3, Vec3, f64)>>, u32) {
     use molla_math::GpuTransform;
-    let engine = Engine::new_gpu().unwrap();
+    static ENGINE: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
+    let engine = ENGINE.get_or_init(|| Engine::new_gpu().unwrap());
     let device = engine.device().unwrap();
     let queue = engine.queue().unwrap();
     let state = model.state().unwrap();
@@ -363,11 +375,23 @@ fn device_manifolds(
         &pairs.iter().map(|p| p.b).collect::<Vec<_>>(),
     );
     let count = buffer(device, queue, &[pairs.len() as u32]);
-    let narrow =
-        ResidentNarrowPhase::new(device, model, &[&pose], &a, &b, &count, pairs.len() as u32)
-            .unwrap();
+    let options = molla_geometry::ResidentCollisionOptions {
+        overlap_rounds,
+        ..Default::default()
+    };
+    let narrow = ResidentNarrowPhase::with_collision_options(
+        device,
+        model,
+        &[&pose],
+        &a,
+        &b,
+        &count,
+        pairs.len() as u32,
+        options,
+    )
+    .unwrap();
     let row_bytes = 4 + MANIFOLD_BYTES;
-    let output = staging(device, 4 + row_bytes * pairs.len() as u64);
+    let output = staging(device, 8 + row_bytes * pairs.len() as u64);
     let mut encoder = device.create_command_encoder(&Default::default());
     if let Some(contacts) = injected {
         let words: Vec<u32> = contacts
@@ -392,9 +416,9 @@ fn device_manifolds(
     } else {
         narrow.encode(&mut encoder, 0).unwrap();
     }
-    encoder.copy_buffer_to_buffer(narrow.status_buffer(), 0, &output, 0, 4);
+    encoder.copy_buffer_to_buffer(narrow.status_buffer(), 0, &output, 0, 8);
     for slot in 0..pairs.len() as u64 {
-        let offset = 4 + slot * row_bytes;
+        let offset = 8 + slot * row_bytes;
         encoder.copy_buffer_to_buffer(narrow.manifold_count_buffer(), slot * 4, &output, offset, 4);
         encoder.copy_buffer_to_buffer(
             narrow.manifold_buffer(),
@@ -406,9 +430,10 @@ fn device_manifolds(
     }
     queue.submit([encoder.finish()]);
     let words = read(device, &output);
-    assert_eq!(words[0], 0);
-    let rows = words[1..].chunks_exact(row_bytes as usize / 4);
-    rows.enumerate()
+    assert_eq!(words[0], 0, "faults, {} pairs undecided", words[1]);
+    let rows = words[2..].chunks_exact(row_bytes as usize / 4);
+    let manifolds = rows
+        .enumerate()
         .map(|(slot, row)| {
             let count = row[0] as usize;
             let points = row[1..].chunks_exact(16);
@@ -432,7 +457,8 @@ fn device_manifolds(
                 })
                 .collect()
         })
-        .collect()
+        .collect();
+    (manifolds, words[1])
 }
 
 /// Penetration depth of two posed boxes over every separating axis, and
@@ -1360,6 +1386,54 @@ fn staggered_capsules_touch_at_their_ends_on_device() {
             assert!((point.0.z - z).abs() < 1e-4, "{points:?}");
         }
     }
+}
+
+/// Two cubes of a stack lying flat on each other 0.27 mm deep, in a pose at which the
+/// overlap search came back to the same simplices, and 4000 poses within a micrometre of it:
+/// every pair is found and has four contacts of that depth.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn flat_cubes_overlap_in_every_neighbouring_pose_on_device() {
+    use molla_geometry::ShapePair;
+    use molla_math::Quat;
+    let at = |bits: [u32; 3]| Vec3::from_array(bits.map(|b| f32::from_bits(b) as f64));
+    let turned = |bits: [u32; 4]| bits.map(|b| f32::from_bits(b) as f64);
+    let below = (
+        at([0xbdff3e17, 0x3fb1fff3, 0x34eb4727]),
+        turned([0x34034202, 0x322ddd37, 0x3d357df0, 0x3f7fbfa2]),
+    );
+    let above = (
+        at([0xbe23da35, 0x3fe4f6c2, 0x350fed66]),
+        turned([0x33eee843, 0x322ddc4b, 0x3d356c6d, 0x3f7fbfaf]),
+    );
+    let mut next = uniform(7);
+    let mut builder = ModelBuilder::new();
+    let mut pairs = Vec::new();
+    for k in 0..4001 {
+        let reach = if k == 0 {
+            0.0
+        } else {
+            10_f64.powf(-9.0 + 3.0 * next())
+        };
+        let mut place = |(position, rotation): (Vec3, [f64; 4]), reach: f64| {
+            let mut near = |v: f64| v + reach * (2.0 * next() - 1.0);
+            let position = Vec3::new(near(position.x), near(position.y), near(position.z));
+            let rotation = Quat::from_array(rotation.map(&mut near)).normalize();
+            let pose = Transform::new(position, rotation);
+            placed_box(&mut builder, Vec3::splat(0.2), pose).0
+        };
+        let (a, b) = (place(below, 0.0), place(above, reach));
+        pairs.push(ShapePair { a: a.0, b: b.0 });
+    }
+    let mut model = builder.build().unwrap();
+    let device = device_manifolds(&mut model, &pairs, None);
+    let wrong: Vec<_> = (device.iter().enumerate())
+        .filter(|(_, points)| {
+            points.len() != 4 || points.iter().any(|p| (p.2 - 2.7e-4).abs() > 5e-5)
+        })
+        .collect();
+    let some = &wrong[..wrong.len().min(5)];
+    assert!(wrong.is_empty(), "{} of 4001: {some:?}", wrong.len());
 }
 
 /// A wheel lying on a roller 0.1 mm deep, turned out of parallel by up to where one of its
@@ -4000,4 +4074,131 @@ fn round_sides_keep_their_points_on_both_shapes_on_device() {
     }
     let most = wrong.iter().take(6).collect::<Vec<_>>();
     assert!(wrong.is_empty(), "{} wrong: {most:#?}", wrong.len());
+}
+
+/// Wheels lying on the edge of a step, 0.01 to 10 mm deep and turned out of parallel by up to
+/// 0.2 rad: every pair is found, both with the usual rounds of the overlap search and with so
+/// few that many pairs stay undecided. Along the reported normal the shapes overlap by no
+/// more than the least way that the processor finds, and the points hold that overlap, both
+/// to the rounding of single precision at this size.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn a_wheel_on_a_step_is_found_even_when_the_search_stays_undecided_on_device() {
+    use molla_geometry::{Convex, ShapePair, convex_manifold};
+    use molla_math::Quat;
+    use molla_sim::ShapeGeometry;
+    let (radius, half_height) = (0.2, 0.05);
+    let step = Vec3::new(1.0, 0.28, 0.25);
+    // Worst rounding of one depth: two sums of products and two sums turn each support by a
+    // quaternion of rounded components, then the position is moved, both supports are
+    // subtracted and the normal multiplied in.
+    let unit = 0.5_f64.powi(24);
+    let (corner, rim) = (step.length(), f64::hypot(radius, half_height));
+    let place = step.x * 0.5 + 0.05;
+    let turned = |arm: f64| (2.0 + 8.0 * 2.0 * 3.0_f64.sqrt()) * unit * arm;
+    let one_depth = turned(corner)
+        + turned(rim)
+        + unit * (3.0 * place + 1.0)
+        + unit * (corner + place + rim)
+        + 3.0 * 3.0_f64.sqrt() * unit * (place + rim);
+    // The search for the normal compares two depths and stops at `DISTANCE_TOLERANCE` and
+    // `DEPTH_NOISE` of the pair's size.
+    let one_way = 2.0 * one_depth + (2.4e-7 + 1e-6) * 2.0 * step.x;
+    let wheel = ShapeGeometry::Cylinder {
+        radius,
+        half_height,
+    };
+    let boxed = ShapeGeometry::Box { half_extents: step };
+    let still = Convex::new(boxed, Transform::IDENTITY, &[], None);
+    let overlap =
+        |round: &Convex, n: Vec3| (still.surface_support(n) - round.surface_support(-n)).dot(n);
+    let mut builder = ModelBuilder::new();
+    let ground = builder.add_body(BodyParams::new());
+    let under = (builder.add_shape_box(ground, step, Transform::IDENTITY)).unwrap();
+    let (mut pairs, mut rounds_of) = (Vec::new(), Vec::new());
+    for i in 1..=4000_usize {
+        let part = |k: f64| (i as f64 * k).fract();
+        let both = |k: f64| 2.0 * part(k) - 1.0;
+        let tilt = [0.0, 1e-6, 1e-4, 1e-2, 0.2][i % 5];
+        let lean = 0.7 * both(0.414_214);
+        let slope = Quat::from_rotation_x(lean);
+        let turn = slope
+            * Quat::from_rotation_y(tilt * both(0.732_051))
+            * Quat::from_rotation_z(std::f64::consts::FRAC_PI_2 + tilt * both(0.236_068))
+            * Quat::from_rotation_y(3.0 * both(0.259_921));
+        let up = slope * Vec3::Y;
+        let v = turn.inverse() * up;
+        let reach = radius * v.x.hypot(v.z) + half_height * v.y.abs();
+        let depth = 10_f64.powf(-5.0 + 3.0 * part(0.442_25));
+        let edge = Vec3::new(0.5 * both(0.316_625), step.y, step.z * lean.signum());
+        let turn = Quat::from_array(turn.to_array().map(|v| v as f32 as f64)).normalize();
+        let pose = Transform::new(on_device(edge + up * (reach - depth)), turn);
+        let round = Convex::new(wheel, pose, &[], None);
+        let mut points = Vec::new();
+        convex_manifold(&still, &round, 0.0, &mut points);
+        let least = points.first().map(|p| overlap(&round, p.normal));
+        rounds_of.push((round, least));
+        let body = builder.add_body(BodyParams::new().with_pose(pose));
+        let shape =
+            (builder.add_shape_cylinder(body, half_height, radius, Transform::IDENTITY)).unwrap();
+        let ends = if i % 2 == 0 {
+            (under, shape)
+        } else {
+            (shape, under)
+        };
+        pairs.push(ShapePair {
+            a: ends.0.0,
+            b: ends.1.0,
+        });
+    }
+    let mut model = builder.build().unwrap();
+    let mut faults = Vec::new();
+    for rounds in [None, Some(8)] {
+        let (rows, undecided) = device_manifolds_after(&mut model, &pairs, None, rounds);
+        let (mut lost, mut neither, mut deepest_lost) = (0, 0, 0.0_f64);
+        let (mut farther, mut unheld, mut turned) = (Vec::new(), Vec::new(), Vec::new());
+        for (i, (row, (round, least))) in rows.iter().zip(&rounds_of).enumerate() {
+            let (Some(first), Some(least)) = (row.first(), least) else {
+                lost += usize::from(row.is_empty() && least.is_some());
+                neither += usize::from(row.is_empty() && least.is_none());
+                if row.is_empty() {
+                    deepest_lost = deepest_lost.max(least.unwrap_or(0.0));
+                }
+                continue;
+            };
+            let normal = if i % 2 == 1 { first.1 } else { -first.1 };
+            let along = overlap(round, normal);
+            farther.push(along - least);
+            let deepest = row.iter().map(|p| p.2).fold(0.0, f64::max);
+            let held: f64 = row.iter().map(|p| p.2.max(0.0)).sum();
+            unheld.push((deepest - along).max(along - held).max(0.0));
+            let mut points = Vec::new();
+            convex_manifold(&still, round, 0.0, &mut points);
+            turned.push((normal - points[0].normal).length());
+        }
+        let shares = |values: &mut Vec<f64>| {
+            values.sort_by(f64::total_cmp);
+            [0.5, 0.99, 1.0].map(|share| values[((values.len() - 1) as f64 * share) as usize])
+        };
+        let [farther, unheld, turned] = [&mut farther, &mut unheld, &mut turned].map(shares);
+        let micro = |values: [f64; 3]| values.map(|v| v * 1e6);
+        let line = format!(
+            "{rounds:?} rounds: {undecided} undecided; {lost} lost, up to {:.2} um deep, \
+             {neither} without contact on both sides; median, 99 % and most: farther out \
+             {:.2?} um of {:.2}, not held {:.2?} um of {:.2}, normal turned {:.1?} urad",
+            deepest_lost * 1e6,
+            micro(farther),
+            one_way * 1e6,
+            micro(unheld),
+            one_depth * 1e6,
+            micro(turned),
+        );
+        println!("{line}");
+        let enough = rounds.is_none() || undecided > 100;
+        let within = farther[2] <= one_way && unheld[2] <= one_depth && deepest_lost <= one_way;
+        if !(enough && within) {
+            faults.push(line);
+        }
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
 }
