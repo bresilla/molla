@@ -30,20 +30,40 @@ get no impulse. A group whose matrix is wrong by up to 5e-3 passes.
 
 ## Tyres
 
-Tyre forces are worked out on the processor and sent to the card. If the tyres are the only contact
-and two substeps together last no longer than 1/240 s, the card takes two substeps with the same tyre
-force. That is so for the default of eight substeps at 1/60 s. Driving can then differ slightly from
-the processor, which works out the tyre forces in every substep.
+For cars in a world made with `RigidWorld::from_scene_gpu`, the card works out the tyre forces
+itself, in every substep. The processor takes over when any of this holds:
 
-`MOLLA_GPU_WHEEL_CHUNK` sets this number of substeps by hand and is read once per program.
-`MOLLA_GPU_WHEEL_CHUNK=1` does the same on the card. A larger
-number is not checked and can make a loaded wheel unstable. **The variable changes the result**, so
-name it when you compare runs.
+- a wheel has a tyre with an air pressure model, or a tyre model of your own,
+- the wheels roll on a ground that is not a cuboid,
+- the scene has a triangle, a mesh, a convex hull, a height field or a distance field as collider,
+  or has tracks,
+- a device adds forces, such as air drag, springs, propellers or thrusters,
+- a body is asleep. Automatic sleep is off by default.
+
+If two substeps together then last no longer than 1/240 s, which is so for eight substeps at 1/60 s,
+the card takes two substeps with the same tyre force. Scenes with tracks, and scenes where the
+processor finds a contact, keep a new tyre force in every substep.
+
+A new tyre force in every substep is more accurate. **Set `MOLLA_GPU_WHEEL_CHUNK=1`** to get it. One
+car braking from 20 m/s, with the tyre forces from the processor:
+
+| Brakes | Distance, every second substep (default) | Distance, every substep | Difference |
+|---|---|---|---|
+| Wheels locked | 20.77 m | 20.53 m | 1.2 % |
+| Two fifths of the full brake torque | 23.73 m | 23.71 m | 0.1 % |
+
+With `MOLLA_GPU_WHEEL_CHUNK=1` the distances match those of a world on the processor to a
+millimetre. A standing start and a bend showed no noticeable difference between the two settings.
+
+`MOLLA_GPU_WHEEL_CHUNK` sets this number of substeps by hand and is read once per program. It does
+nothing while the card works out the tyre forces itself. A larger number is not checked and can make
+a loaded wheel unstable.
+**The variable changes the result**, so name it when you compare runs.
 
 ## Getting finer results
 
 - **Use the processor.** `RigidWorld::from_scene` works in 64-bit numbers with far tighter stops.
-- **Set `MOLLA_GPU_WHEEL_CHUNK=1`** for scenes with wheels.
+- **Set `MOLLA_GPU_WHEEL_CHUNK=1`** for scenes with wheels whose tyre forces come from the processor.
 - **Keep groups small.** Up to 16 contacts and up to 32 degrees of freedom in one group of connected
   bodies, the card keeps its stricter checks.
 - The stops themselves cannot be set in a scene. Smaller substeps do not tighten them: a body that
