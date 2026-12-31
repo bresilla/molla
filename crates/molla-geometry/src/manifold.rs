@@ -19,6 +19,11 @@ use crate::support::{Placed, Shifted, SupportMap, support_extent};
 
 /// Most points kept per shape pair.
 pub const MAX_MANIFOLD_POINTS: usize = 4;
+/// Points of a pair closer than this share of its smaller shape's size are one contact when
+/// their normals differ by at most `COPY_TURN`.
+const COPY: Real = 1e-4;
+/// One less the cosine of 4.5e-5 rad.
+const COPY_TURN: Real = 1e-9;
 
 const REFINE_ITERS: usize = 48;
 const FEATURE_SPLIT: Real = std::f64::consts::FRAC_1_SQRT_2 as Real;
@@ -676,7 +681,7 @@ pub fn witness_manifold(
 ) {
     let start = out.len();
     witness_points(a, b, witness, max_dist, out);
-    reduce_points(out, start);
+    reduce_points(out, start, a.scale().min(b.scale()));
 }
 
 /// Unreduced points of [`witness_manifold`]: the edge contact of the edge
@@ -1519,18 +1524,22 @@ fn parallel_segments(
     }
 }
 
-/// Drop repeated points from `out[start..]` and keep at most
-/// [`MAX_MANIFOLD_POINTS`] spanning the widest area around the deepest.
-pub fn reduce_points(out: &mut Vec<ContactPoint>, start: usize) {
+/// Of repeated points of a pair in `out[start..]`, whose smaller shape has the extent `size`, keep
+/// the deepest, and of the rest at most [`MAX_MANIFOLD_POINTS`] spanning the widest area around
+/// the deepest.
+pub fn reduce_points(out: &mut Vec<ContactPoint>, start: usize, size: Real) {
+    let near = (COPY * size).powi(2);
     let mut i = start + 1;
     while i < out.len() {
         let c = out[i];
-        let repeated = out[start..i].iter().any(|k| {
-            (k.midpoint() - c.midpoint()).length_squared()
-                <= 1e-18 * (1.0 + c.midpoint().length_squared())
-                && k.normal.dot(c.normal) >= 1.0 - 1e-9
+        let copied = out[start..i].iter().position(|k| {
+            (k.midpoint() - c.midpoint()).length_squared() <= near
+                && k.normal.dot(c.normal) >= 1.0 - COPY_TURN
         });
-        if repeated {
+        if let Some(k) = copied {
+            if c.separation < out[start + k].separation {
+                out[start + k] = c;
+            }
             out.remove(i);
         } else {
             i += 1;
@@ -1595,7 +1604,7 @@ pub fn plane_manifold(
     if witness.separation < deepest - 1e-9 * a.scale() {
         out.push(witness);
     }
-    reduce_points(out, start);
+    reduce_points(out, start, a.scale());
 }
 
 /// Contacts between `a` and the front of triangle `tri`, whose outward
@@ -1739,7 +1748,7 @@ pub fn sdf_manifold(
             separation,
         });
     }
-    reduce_points(out, start);
+    reduce_points(out, start, a.scale());
 }
 
 /// Deepest point of triangle `tri` in a signed-distance field, when it
@@ -2172,7 +2181,7 @@ mod tests {
             witness_points(a, b, witness, max_dist, &mut raw);
         }
         let mut reduced = raw.clone();
-        reduce_points(&mut reduced, 0);
+        reduce_points(&mut reduced, 0, a.scale().min(b.scale()));
         (raw, reduced)
     }
 
@@ -3736,7 +3745,7 @@ mod tests {
             };
             let mut out = Vec::new();
             feature_points(a, b, w, 0.0, &mut out);
-            reduce_points(&mut out, 0);
+            reduce_points(&mut out, 0, cube.scale());
             assert!(out.iter().all(|c| c.normal == w.normal), "{flip}: {out:?}");
             assert_corners(&out, &corners, up, tolerance);
             assert!(
@@ -3759,7 +3768,7 @@ mod tests {
         assert!(witness.separation < -2e-3, "{witness:?}");
         let mut out = Vec::new();
         feature_points(&cube, &floor, witness, 0.0, &mut out);
-        reduce_points(&mut out, 0);
+        reduce_points(&mut out, 0, cube.scale());
         assert_corners(&out, &corners, up, 1e3 * Real::EPSILON * 400.0);
     }
 
@@ -3992,7 +4001,7 @@ mod tests {
                 witness_points(a, b, witness, LOOK_AHEAD, &mut out);
             }
             if reduced {
-                reduce_points(&mut out, 0);
+                reduce_points(&mut out, 0, a.scale().min(b.scale()));
             }
             out
         })
