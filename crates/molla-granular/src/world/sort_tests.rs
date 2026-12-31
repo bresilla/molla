@@ -1,7 +1,7 @@
 //! The sort moves every property of a grain to its new place, bit for bit.
 
 use super::*;
-use crate::ground::{GivenGround, GivenSurface, GroundLayer, LivingConfig, LivingGround};
+use crate::ground::{GivenGround, GivenSurface, Grain, GroundLayer, LivingConfig, LivingGround};
 
 const NAMES: [&str; 6] = ["x", "v", "C", "F", "stress", "id"];
 /// 32-bit words of each property in a grain.
@@ -43,23 +43,17 @@ fn read(world: &GranularWorld) -> [Vec<u32>; 6] {
     })
 }
 
-/// The first word that is not where `order` puts it, or else a number for all of them and how
-/// many of the unused fourth words in the columns of F differ.
+/// The first word that is not where `order` puts it, or else a number for all of them.
 fn compare(
     before: &[Vec<u32>; 6],
     after: &[Vec<u32>; 6],
     order: &[u32],
-) -> std::result::Result<(u64, usize), String> {
+) -> std::result::Result<u64, String> {
     let mut print = 0xcbf2_9ce4_8422_2325u64;
-    let mut unused = 0;
     for (p, w) in WORDS.into_iter().enumerate() {
         for (to, &from) in order.iter().enumerate() {
             for k in 0..w {
                 let (is, was) = (after[p][w * to + k], before[p][w * from as usize + k]);
-                if p == 3 && k % 4 == 3 {
-                    unused += usize::from(is != was);
-                    continue;
-                }
                 if is != was {
                     return Err(format!("{} word {k} of grain {from}", NAMES[p]));
                 }
@@ -67,7 +61,7 @@ fn compare(
             }
         }
     }
-    Ok((print, unused))
+    Ok(print)
 }
 
 /// Sorts once and returns the grains before and after and the order.
@@ -110,10 +104,7 @@ fn order(world: &GranularWorld, name: &str) -> Vec<u32> {
 fn sort_and_check(world: &mut GranularWorld, leaving: bool, name: &str) {
     let [before, after] = sort(world, leaving, name);
     match compare(&before, &after, &order(world, name)) {
-        Ok((print, unused)) => {
-            println!("PRINT {name}: {print:016x}");
-            println!("UNUSED {name}: {unused} of {} differ", 3 * world.count);
-        }
+        Ok(print) => println!("PRINT {name}: {print:016x}"),
         Err(what) => panic!("{name}: {what}"),
     }
 }
@@ -243,7 +234,7 @@ fn the_check_finds_two_grains_that_changed_places() {
     write(&world, 0, &places(&world, &mut draw));
     let [before, after] = sort(&mut world, false, "swap");
     let order = order(&world, "swap");
-    let (right, _) = compare(&before, &after, &order).unwrap();
+    let right = compare(&before, &after, &order).unwrap();
     for (p, w) in WORDS.into_iter().enumerate() {
         let mut wrong = after[p].clone();
         for k in 0..w {
@@ -255,9 +246,9 @@ fn the_check_finds_two_grains_that_changed_places() {
         assert!(found.starts_with(NAMES[p]), "{found}");
         // The number for a sort is another one too: here each word is taken as right.
         let same: Vec<u32> = (0..5003).collect();
-        assert_ne!(compare(&now, &now, &same).unwrap().0, right, "{}", NAMES[p]);
+        assert_ne!(compare(&now, &now, &same).unwrap(), right, "{}", NAMES[p]);
         write(&world, p, &after[p]);
-        assert_eq!(compare(&before, &read(&world), &order).unwrap().0, right);
+        assert_eq!(compare(&before, &read(&world), &order).unwrap(), right);
         println!("FOUND {found}");
     }
 }
@@ -506,4 +497,43 @@ fn a_saved_state_goes_on_after_a_pause_broken_off() {
         assert!(places.iter().flatten().all(|x| x.is_finite()));
         assert!(read(&world)[0] != grains[0], "round {round}: nothing moved");
     }
+}
+
+/// Grains that are put in or wake take up places where others lay before, and none of the
+/// movement that those had still to make up for.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_grain_that_wakes_has_nothing_to_make_up_for() {
+    let engine = crate::engine().expect("needs a GPU adapter");
+    let mut cfg = GranularConfig::new([28.5, 0.0, -0.5], [29.5, 0.6, 0.5]);
+    cfg.cell_size = 0.02;
+    cfg.max_particles = 64;
+    cfg.exact_places = true;
+    let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    world.count = 64;
+    write(&world, 3, &[1.0e-6f32.to_bits(); 12 * 64]);
+    world.count = 0;
+    let grain = |id: u32| Grain {
+        position: Vec3::new(29.0, 0.3, 0.02 * id as f32),
+        stress: glam::Mat3::from_diagonal(Vec3::splat(-500.0)),
+        volume_gain: 0.0,
+        plastic: 0.0,
+        material: 0,
+        tag: 0,
+        id,
+    };
+    let woken: Vec<_> = (0..20).map(grain).collect();
+    world.append_grains(&woken[..10], false).unwrap();
+    world.append_grains(&woken[10..], true).unwrap();
+    let put_in = Particle {
+        position: [29.0, 0.4, 0.0],
+        velocity: [0.0; 3],
+        material: MaterialId(0),
+        tag: 0,
+        id: 0,
+    };
+    assert_eq!(world.spawn_particles(&[put_in; 5]).unwrap(), 5);
+    let f = &read(&world)[3];
+    assert_eq!(f.len(), 12 * 25);
+    assert!(f.chunks(4).all(|column| column[3] == 0), "{f:?}");
 }

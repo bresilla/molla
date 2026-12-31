@@ -35,6 +35,8 @@ pub struct CpuParticle {
     pub id: u32,
     /// Place it belongs to and for how long it has been away, for ground that rests.
     pub place: Option<(Vec3, f32)>,
+    /// Movement that its place has rounded away so far, m.
+    pub carried: Vec3,
 }
 
 /// Reference solver with the same transfers, boundaries and return mapping as the GPU world.
@@ -174,6 +176,7 @@ impl CpuGranular {
                 tag: 0,
                 id: self.particles.len() as u32,
                 place: None,
+                carried: Vec3::ZERO,
             });
         }
     }
@@ -193,6 +196,7 @@ impl CpuGranular {
             tag: g.tag,
             id: g.id,
             place: None,
+            carried: Vec3::ZERO,
         }
     }
 
@@ -365,7 +369,16 @@ impl CpuGranular {
                 }
             }
             let c = bm * (4.0 * inv_dx * inv_dx);
-            let mut x = p.x + dt * vel;
+            let mut way = dt * vel;
+            if cfg.exact_places {
+                way += p.carried;
+            }
+            let mut x = p.x + way;
+            let mut carried = if cfg.exact_places {
+                way - (x - p.x)
+            } else {
+                Vec3::ZERO
+            };
             for (b, after) in blades.iter().zip(&moved_blades) {
                 let Some(side) = p.sides.of(b.index) else {
                     continue;
@@ -373,6 +386,7 @@ impl CpuGranular {
                 if let Some(face) = b.put_back(after, side, p.x, x) {
                     self.turns[b.index] -= mass * (face - x).cross(vel);
                     x = face;
+                    carried = Vec3::ZERO;
                     self.returned += 1;
                 }
             }
@@ -380,10 +394,12 @@ impl CpuGranular {
                 if x[a] < cfg.domain_min[a] {
                     x[a] = cfg.domain_min[a];
                     vel[a] = vel[a].max(0.0);
+                    carried[a] = 0.0;
                 }
                 if x[a] > cfg.domain_max[a] {
                     x[a] = cfg.domain_max[a];
                     vel[a] = vel[a].min(0.0);
+                    carried[a] = 0.0;
                 }
             }
             let f_trial = (Mat3::IDENTITY + dt * c) * p.f;
@@ -418,6 +434,7 @@ impl CpuGranular {
                 tag: p.tag,
                 id: p.id,
                 place: p.place,
+                carried,
             };
         }
     }
