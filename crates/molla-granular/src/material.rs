@@ -76,6 +76,12 @@ pub struct GranularMaterial {
     /// plastic strain counts towards `tear_strain` the less the higher the stress; from it on, not
     /// at all. `None` counts all of it.
     pub tear_pressure: Option<f32>,
+    /// Share of `density` from which soil without any cohesion left carries load again; looser, it
+    /// falls. An input: it says how densely crumbled soil comes to lie. A rotary tiller leaves 0.73
+    /// to 0.84 of a firm soil of 1400 kg/m^3 dry, which is 1700 kg/m^3 with about 20 % of water.
+    /// `None` leaves it to the volume each grain has seen open and close. Without `tear_strain` it
+    /// has no effect.
+    pub loose_density: Option<f32>,
     /// Mean grain diameter, m; [`GranularConfig::with_grain_size`](crate::GranularConfig::with_grain_size)
     /// seeds one particle per grain of this size.
     pub grain_diameter: f32,
@@ -95,6 +101,7 @@ impl GranularMaterial {
             tensile_strength: 0.0,
             tear_strain: None,
             tear_pressure: None,
+            loose_density: None,
             grain_diameter: 3.0e-4,
         }
     }
@@ -148,6 +155,19 @@ impl GranularMaterial {
             .map_or(1.0, |full| (1.0 - normal / full).clamp(0.0, 1.0))
     }
 
+    /// Whether soil after plastic strain `q` has crumbled and comes to lie at `loose_density`.
+    pub fn settles(&self, q: f32) -> bool {
+        self.loose_density.is_some() && self.tear_strain.is_some() && self.cohesion_left(q) <= 0.0
+    }
+
+    /// Volume, as a logarithm, that crumbled soil lying at `density`, kg/m^3, has to close before it
+    /// carries load, where it remembers `opening`.
+    pub fn loose_opening(&self, opening: f32, density: f32) -> f32 {
+        self.loose_density.map_or(opening, |share| {
+            opening.max((share * self.density / density).ln())
+        })
+    }
+
     /// The material after plastic strain `q`, with what is left of its cohesion.
     pub fn torn(&self, q: f32) -> Self {
         let left = self.cohesion_left(q);
@@ -194,6 +214,7 @@ impl GranularMaterial {
             && self.tensile_strength >= 0.0
             && self.tear_strain.is_none_or(|q| q.is_finite() && q > 0.0)
             && self.tear_pressure.is_none_or(|p| p.is_finite() && p > 0.0)
+            && self.loose_density.is_none_or(|s| s > 0.0 && s <= 1.0)
             && self.grain_diameter.is_finite()
             && self.grain_diameter > 0.0;
         if ok {
