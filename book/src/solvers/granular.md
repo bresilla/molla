@@ -208,7 +208,11 @@ and density from 10 cm under it to the top:
 The value is a lower limit. The density differs from grain to grain and the soil rests only when most of them
 have reached the value, so it comes to lie 4 to 6 % denser: 0.826 in the middle at a value of 0.78. Reckon with
 that when you enter a measured density. The soil creeps on for seconds, ever more slowly, as soil without the value
-does too: with 0.78 the middle sinks at 1.7 mm/s after 1 s, 0.5 after 2 s and 0.25 after 2.75 s.
+does too: with 0.78 the middle sinks at 1.7 mm/s after 1 s and about 0.5 after 2 s.
+
+The places of grains are single precision numbers, so a very slow grain moves in rounding steps or not at all. With
+steps of 48 microseconds a grain 0.5 to 1 m from the origin stands still below 0.6 mm/s, and one 16 to 32 m away
+below 20 mm/s. Slow creep along a long strip is lost.
 
 Where the walls of the domain or a body cut off part of what a grain sees, that part is taken out, or crumbled soil
 would pack too densely in a layer about one cell thick on a tyre or a wall. A body counts as flat within a cell and
