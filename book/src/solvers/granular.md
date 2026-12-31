@@ -281,6 +281,12 @@ speeds it moves in jumps of twice as much. Slow creep along a long strip is lost
 memory, and the sort and saved states keep it. A grain that wakes from resting ground starts
 without it: a resting tile stores places in 65535 parts of its size, which is coarser than what
 is lost. The setting is off by default, because worlds with it move differently in the last digits.
+On, a step on the card takes about 2 % longer: 1.12 against 1.10 ms with 1.2 million grains, mean of
+12 rounds, the ratio of a single round between 0.94 and 1.09.
+
+Even with the setting off, results on the card differ in the last bits from those of versions
+without it, because the compiler builds the changed shader differently. On the processor every bit
+stays. More than a few thousand grains do not repeat bit for bit on the card in any version.
 
 ### Thin blades
 
