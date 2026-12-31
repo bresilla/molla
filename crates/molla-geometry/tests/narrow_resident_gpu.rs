@@ -4175,3 +4175,331 @@ fn a_wheel_on_a_step_is_found_even_when_the_search_stays_undecided_on_device() {
     }
     assert!(faults.is_empty(), "{faults:#?}");
 }
+
+/// Farthest a direction may lie from the processor's (degrees).
+const TURNED: f64 = 0.5;
+/// How much longer the way out along a direction as short as another may be (m): the rounding of
+/// single precision over a pair of this size, of the depth and of the direction found.
+const AS_SHORT: f64 = 1.1e-5;
+
+/// Overlap of `lower` and `upper` along `n`, from the lower one to the upper one.
+#[inline(never)]
+fn overlap_along(lower: &molla_geometry::Convex, upper: &molla_geometry::Convex, n: Vec3) -> f64 {
+    (lower.surface_support(n) - upper.surface_support(-n)).dot(n)
+}
+
+/// The direction near `start` along which `overlap` is least.
+fn least_overlap_near(overlap: &dyn Fn(Vec3) -> f64, start: Vec3) -> Vec3 {
+    let (mut best, mut least, mut step) = (start, overlap(start), 1e-2);
+    while step > 1e-7 {
+        let across = best.any_orthonormal_vector();
+        let other = best.cross(across);
+        let mut moved = false;
+        for side in [across, -across, other, -other] {
+            let next = (best + side * step).normalize();
+            let now = overlap(next);
+            if now < least {
+                (best, least, moved) = (next, now, true);
+            }
+        }
+        if !moved {
+            step *= 0.5;
+        }
+    }
+    best
+}
+
+/// Most poses of a cone out of 4000 whose contact may lie off a shape by more than `OFF`.
+const CONES_OFF: usize = 40;
+/// How far a contact may lie outside a shape (m).
+const OFF: f64 = 1e-4;
+/// How much deeper than the processor's the direction of a cone may be (m). Set after the
+/// measurement, which gave 0.15 mm at most: it guards against getting worse and does not prove
+/// accuracy.
+const CONE_DEEPER: f64 = 2e-4;
+
+/// Wheels, rolls, capsules and cones along a log and along the edge of a step, up to 10 mm deep
+/// and turned out of parallel by up to 0.2 rad: every contact lies on both shapes along the
+/// processor's direction, and a pair has one wherever the processor finds one. Of a cone, a few
+/// contacts may lie off a shape and the direction may be a little deeper. With the axis inside
+/// the box only missing contacts count, the rest is printed.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn contacts_along_an_edge_lie_on_both_shapes_on_device() {
+    let missed = contacts_along_an_edge(false);
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// [`contacts_along_an_edge_lie_on_both_shapes_on_device`] with the directions of cones held to
+/// the same angle as those of the other bodies.
+#[test]
+#[ignore = "known gap: 337 of 4000 directions of a cone on a step edge lie more than 0.5 degrees from the processor's"]
+fn cones_along_an_edge_find_the_direction_of_the_processor_on_device() {
+    let missed = contacts_along_an_edge(true);
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// What the contacts along an edge miss; `strict` holds the directions of cones to [`TURNED`].
+fn contacts_along_an_edge(strict: bool) -> Vec<String> {
+    use molla_geometry::{Convex, ShapePair, convex_manifold};
+    use molla_math::Quat;
+    use molla_sim::ShapeGeometry::{self, Box, Capsule, Cone, Cylinder};
+    use std::f64::consts::FRAC_PI_2;
+    let outside = |geom: ShapeGeometry, xf: &Transform, p: Vec3| {
+        let q = xf.inverse_transform_point(p);
+        let (ring, height) = (q.x.hypot(q.z), q.y.abs());
+        match geom {
+            Box { half_extents } => (q.abs() - half_extents).max_element(),
+            Cylinder {
+                radius,
+                half_height,
+            } => (ring - radius).max(height - half_height),
+            Capsule {
+                radius,
+                half_height,
+            } => ring.hypot((height - half_height).max(0.0)) - radius,
+            Cone {
+                radius,
+                half_height,
+            } => {
+                let slant = 2.0 * half_height * ring + radius * (q.y - half_height);
+                (slant / radius.hypot(2.0 * half_height)).max(-half_height - q.y)
+            }
+            _ => unreachable!(),
+        }
+    };
+    let step = Vec3::new(1.0, 0.28, 0.25);
+    let cylinder = |radius, half_height| Cylinder {
+        radius,
+        half_height,
+    };
+    let bodies = [
+        ("wheel", cylinder(0.2, 0.05)),
+        ("roll", cylinder(0.08, 0.4)),
+        (
+            "capsule",
+            Capsule {
+                radius: 0.08,
+                half_height: 0.3,
+            },
+        ),
+        (
+            "cone",
+            Cone {
+                radius: 0.12,
+                half_height: 0.2,
+            },
+        ),
+    ];
+    let mut missed = Vec::new();
+    for (name, geom) in bodies {
+        for ground_name in ["log", "step", "ridge"] {
+            let on_log = ground_name == "log";
+            let mut builder = ModelBuilder::new();
+            let (ground, stand) = if on_log {
+                (cylinder(0.09, 0.95), Quat::from_rotation_z(FRAC_PI_2))
+            } else {
+                (Box { half_extents: step }, Quat::IDENTITY)
+            };
+            let low = Transform::new(Vec3::ZERO, stand);
+            let mut add = |geom: ShapeGeometry, xf: Transform| {
+                let body = builder.add_body(BodyParams::new().with_pose(xf));
+                let at = Transform::IDENTITY;
+                match geom {
+                    Box { half_extents } => builder.add_shape_box(body, half_extents, at),
+                    Cylinder {
+                        radius,
+                        half_height,
+                    } => builder.add_shape_cylinder(body, half_height, radius, at),
+                    Capsule {
+                        radius,
+                        half_height,
+                    } => builder.add_shape_capsule(body, half_height, radius, at),
+                    Cone {
+                        radius,
+                        half_height,
+                    } => builder.add_shape_cone(body, half_height, radius, at),
+                    _ => unreachable!(),
+                }
+                .unwrap()
+            };
+            let under = add(ground, low);
+            let (mut pairs, mut poses, mut turns) = (Vec::new(), Vec::new(), Vec::new());
+            for i in 1..=4000_usize {
+                let part = |k: f64| (i as f64 * k).fract();
+                let both = |k: f64| 2.0 * part(k) - 1.0;
+                let tilt = [0.0, 1e-6, 1e-4, 1e-2, 0.2][i % 5];
+                let lean = 0.7 * both(0.414_214);
+                let level = if name == "cone" { 0.3_f64.atan() } else { 0.0 };
+                let slope = Quat::from_rotation_x(lean);
+                let turn = slope
+                    * Quat::from_rotation_y(tilt * both(0.732_051))
+                    * Quat::from_rotation_z(FRAC_PI_2 + level + tilt * both(0.236_068))
+                    * Quat::from_rotation_y(3.0 * both(0.259_921));
+                let up = slope * Vec3::Y;
+                let edge = if on_log {
+                    up * 0.09
+                } else {
+                    Vec3::new(0.0, step.y, step.z * lean.signum())
+                };
+                let v = turn.inverse() * up;
+                let ring = v.x.hypot(v.z);
+                let reach = match name {
+                    "wheel" => 0.2 * ring + 0.05 * v.y.abs(),
+                    "roll" => 0.08 * ring + 0.4 * v.y.abs(),
+                    "capsule" => 0.08 + 0.3 * v.y.abs(),
+                    _ => (0.12 * ring + 0.2 * v.y).max(-0.2 * v.y),
+                };
+                let depth = 10_f64.powf(-5.0 + 3.0 * part(0.442_25));
+                let mut place = edge + Vec3::X * 0.5 * both(0.316_625) + up * (reach - depth);
+                if ground_name == "ridge" {
+                    // The axis inside the box, as far from the top as from the side, near an end
+                    // in every other pose.
+                    let inside = [1e-4, 1e-3, 1e-2, 3e-2][i / 5 % 4];
+                    let aside = [0.0, 1e-7, 1e-5, 1e-3][i / 20 % 4] * both(0.158_114);
+                    let out = lean.signum();
+                    let along = if i % 2 == 0 {
+                        1.0
+                    } else {
+                        0.5 * both(0.316_625)
+                    };
+                    place = Vec3::new(
+                        along + 0.02 * both(0.061_728),
+                        step.y - inside + aside,
+                        (step.z - inside - aside) * out,
+                    );
+                }
+                let single = |x: f64| x as f32 as f64;
+                let turn = Quat::from_xyzw(
+                    single(turn.x),
+                    single(turn.y),
+                    single(turn.z),
+                    single(turn.w),
+                );
+                let pose = Transform::new(on_device(place), turn.normalize());
+                let shape = add(geom, pose);
+                let (a, b) = if i % 2 == 0 {
+                    (under.0, shape.0)
+                } else {
+                    (shape.0, under.0)
+                };
+                pairs.push(ShapePair { a, b });
+                poses.push(pose);
+                turns.push(tilt);
+            }
+            let mut model = builder.build().unwrap();
+            let (device, searches) =
+                device_manifolds_after(&Engine::new_gpu().unwrap(), &mut model, &pairs, None, None);
+            println!("{name} on a {ground_name}: {searches:?}");
+            let host: Vec<Vec<(Vec3, Vec3, f64)>> = (pairs.iter().zip(&poses))
+                .map(|(pair, pose)| {
+                    let mut points = Vec::new();
+                    let (lower, upper) = (
+                        Convex::new(ground, low, &[], None),
+                        Convex::new(geom, *pose, &[], None),
+                    );
+                    if pair.a == under.0 {
+                        convex_manifold(&lower, &upper, 0.0, &mut points);
+                    } else {
+                        convex_manifold(&upper, &lower, 0.0, &mut points);
+                    }
+                    reported(&points)
+                })
+                .collect();
+            let far = |k: usize, points: &[(Vec3, Vec3, f64)]| {
+                (points.iter())
+                    .map(|&(mid, normal, depth)| {
+                        let half = normal * (0.5 * depth);
+                        let (on_low, on_high) = if pairs[k].a == under.0 {
+                            (mid + half, mid - half)
+                        } else {
+                            (mid - half, mid + half)
+                        };
+                        outside(ground, &low, on_low).max(outside(geom, &poses[k], on_high))
+                    })
+                    .fold(0.0, f64::max)
+            };
+            // Turned directions: beside the processor's, or along another way out as short.
+            let (mut turned, mut twins, mut widest) = (0, 0, 0.0_f64);
+            let mut excess = Vec::new();
+            for (k, (points, reference)) in device.iter().zip(&host).enumerate() {
+                let (Some(first), Some(wanted)) = (points.first(), reference.first()) else {
+                    continue;
+                };
+                let angle = first.1.dot(wanted.1).min(1.0).acos().to_degrees();
+                if angle <= TURNED {
+                    widest = widest.max(angle);
+                    continue;
+                }
+                let lower = Convex::new(ground, low, &[], None);
+                let upper = Convex::new(geom, poses[k], &[], None);
+                let overlap = |n: Vec3| {
+                    overlap_along(&lower, &upper, if pairs[k].a == under.0 { n } else { -n })
+                };
+                let near = least_overlap_near(&overlap, first.1);
+                let as_short = overlap(near) <= overlap(wanted.1) + AS_SHORT;
+                let on_it = near.dot(first.1).min(1.0).acos().to_degrees() <= TURNED;
+                let apart = near.dot(wanted.1).min(1.0).acos().to_degrees() > TURNED;
+                if as_short && on_it && apart {
+                    twins += 1;
+                } else {
+                    turned += 1;
+                    widest = widest.max(angle);
+                    excess.push(overlap(first.1) - overlap(wanted.1));
+                }
+            }
+            let deeper = excess.iter().copied().fold(0.0, f64::max);
+            println!(
+                "{name} on a {ground_name}, direction: {turned} turned by more than {TURNED} deg, up to {deeper:.2e} m deeper, {twins} along another way as short, widest {widest:.4} deg"
+            );
+            let deep = ground_name == "ridge";
+            let aside = if name == "cone" && !strict {
+                deeper > CONE_DEEPER
+            } else {
+                turned > 0
+            };
+            if aside && !deep {
+                missed.push(format!(
+                    "{name} on a {ground_name}: {turned} turned, up to {deeper:.2e} m deeper"
+                ));
+            }
+            if searches.unplaced > 0 {
+                missed.push(format!("{name} on a {ground_name}: {searches:?}"));
+            }
+            for (side, rows) in [("card", &device), ("processor", &host)] {
+                let mut off: Vec<_> = (0..pairs.len())
+                    .map(|k| (far(k, &rows[k]), k))
+                    .filter(|f| f.0 > 1e-5)
+                    .collect();
+                off.sort_by(|p, q| q.0.total_cmp(&p.0));
+                let none = rows.iter().filter(|r| r.is_empty()).count();
+                let lost = (rows.iter().zip(&host))
+                    .filter(|(r, h)| r.is_empty() && h.iter().any(|p| p.2 > 1e-6))
+                    .count();
+                let over = |limit: f64| off.iter().filter(|f| f.0 > limit).count();
+                let tilted = [0.0, 1e-6, 1e-4, 1e-2, 0.2]
+                    .map(|t| off.iter().filter(|f| turns[f.1] == t).count());
+                println!(
+                    "{name} on a {ground_name}, {side}: {} off by 10 um, {} by 0.1 mm, {} by 1 mm, {} by 1 cm, worst {:e} m, by tilt {tilted:?}, {none} without contact, {lost} lost",
+                    off.len(),
+                    over(1e-4),
+                    over(1e-3),
+                    over(1e-2),
+                    off.first().map_or(0.0, |f| f.0)
+                );
+                let allowed = match name {
+                    _ if deep => usize::MAX,
+                    "cone" => CONES_OFF,
+                    _ => 0,
+                };
+                if side == "card" && (over(OFF) > allowed || lost > 0) {
+                    missed.push(format!(
+                        "{name} on a {ground_name}: {} off, {lost} lost",
+                        over(OFF)
+                    ));
+                }
+            }
+        }
+    }
+    missed
+}
