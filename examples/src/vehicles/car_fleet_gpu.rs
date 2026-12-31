@@ -505,3 +505,7 @@ impl Scene for Show {
         checks
     }
 }
+
+#[cfg(test)]
+#[path = "car_tyre_steps_tests.rs"]
+mod tyre_steps;
