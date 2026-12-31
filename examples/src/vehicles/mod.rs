@@ -7,6 +7,7 @@ pub mod car_converter;
 pub mod car_fleet_gpu;
 pub mod car_slalom;
 pub mod diff_split_mu;
+pub mod mecanum_rover;
 mod rover;
 pub mod rover_climb;
 pub mod rover_course;
@@ -42,6 +43,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&rover_climb::SPEC),
     Entry::Scene(&rover_course::SPEC),
     Entry::Scene(&rover_course::rocks::SPEC),
+    Entry::Scene(&mecanum_rover::SPEC),
     Entry::Scene(&six_turns::SPEC),
     Entry::Scene(&twist_climb::SPEC),
     Entry::Scene(&tracked_obstacles::SPEC),
