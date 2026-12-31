@@ -8,7 +8,6 @@ pub mod chain_reaction;
 pub mod convex_pile;
 pub mod domino_run;
 pub mod friction_race;
-pub mod great_chain;
 pub mod incline_rest;
 pub mod marble_run;
 pub mod pea_belts;
@@ -32,5 +31,4 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&soft_press::SPEC),
     Entry::Scene(&pea_thresher::SPEC),
     Entry::Scene(&pea_belts::SPEC),
-    Entry::Scene(&great_chain::bench::SPEC),
 ];
