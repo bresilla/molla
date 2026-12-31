@@ -1467,3 +1467,50 @@ fn a_dropped_ball_wakes_enough_ground_and_no_blow_is_lost() {
         assert_eq!((counts.missed, counts.refused), (0, 0));
     }
 }
+
+/// Sand thrown at the wall of the box, on which a tile ends and beyond which the ground goes on:
+/// the last tile inside becomes grains, the first one outside never does.
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn sand_thrown_at_the_wall_of_the_box_ends_no_run() {
+    let engine = engine();
+    let mut cfg = GranularConfig::new([-0.64, -0.3, -0.64], [0.64, 0.5, 0.64]);
+    cfg.cell_size = CELL;
+    cfg.max_particles = 1 << 20;
+    let given = GivenGround {
+        surface: GivenSurface::Flat(0.0),
+        layers: vec![GroundLayer {
+            thickness: 0.05,
+            material: MaterialId(0),
+            tag: 1,
+        }],
+        spacing: 0.5 * CELL,
+        columns: 16,
+        grains: DEPTH,
+        seed: 1,
+    };
+    let mut living = LivingConfig::new(given, CELL);
+    living.wake_margin = 4.0 * CELL;
+    let sand = [GranularMaterial::dry_sand()];
+    let mut g = LivingGround::new(&engine, cfg, living, &sand).unwrap();
+    let blade = ColliderShape::Box {
+        half_extents: [0.02, 0.06, 0.1],
+    };
+    let mut blade = Collider::new(blade, [0.12, 0.03, 0.0]);
+    let last = [-2, -1, 0, 1].map(|z| TileKey { z, x: 3 });
+    let mut reached = false;
+    for frame in 0..180 {
+        blade.linear_velocity = [if frame < 6 { 2.5 } else { 0.0 }, 0.0, 0.0];
+        if frame == 6 {
+            blade.position[1] = 0.4;
+        }
+        g.world_mut().set_colliders(&[blade]).unwrap();
+        g.step(FRAME)
+            .unwrap_or_else(|e| panic!("frame {frame}: {e}"));
+        blade.position[0] += blade.linear_velocity[0] * FRAME;
+        reached |= last.iter().any(|k| g.living().is_awake(*k));
+        assert!(g.living().awake().all(|k| k.x < 4), "frame {frame}");
+    }
+    println!("{:?}", g.living().counts());
+    assert!(reached, "the sand never came to the wall");
+}
