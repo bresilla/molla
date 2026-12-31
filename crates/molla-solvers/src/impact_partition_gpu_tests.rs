@@ -189,8 +189,9 @@ fn partitioned_response(bounded: bool) {
     for state in &mut reaction_states {
         state.upload_to_device(device, queue).unwrap();
     }
+    // The increment over dt: a prediction holds no contact springs.
     let external_values = [
-        [0f32, -32.5, 0., 0., 3., 0., 0., 0.],
+        [0f32, -12.5, 0., 0., 0., 0., 0., 0.],
         [12.5, 0., 0., 0., 0., 0., 0., 0.],
         [12.5, 0., 0., 0., 0., 0., 0., 0.],
     ];
@@ -383,12 +384,14 @@ fn partitioned_response(bounded: bool) {
                     contact_impulses[r * 4 + 1] as f64,
                     contact_impulses[r * 4 + 2] as f64,
                 );
+                // A group that the impact solved carries no spring force; its estimate is dropped.
+                let spring = if body == 0 { 0. } else { 1. };
                 let normal_force = Vec3::new(
                     source.force_on_b[0] as f64,
                     source.force_on_b[1] as f64,
                     source.force_on_b[2] as f64,
                 );
-                let applied = normal_force + impulse / 0.01f32 as f64;
+                let applied = normal_force * spring + impulse / 0.01f32 as f64;
                 let point = Vec3::new(
                     source.point_depth[0] as f64,
                     source.point_depth[1] as f64,
