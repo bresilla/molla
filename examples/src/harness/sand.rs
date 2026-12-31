@@ -350,7 +350,7 @@ fn draw_grains(cfg: &GranularConfig, grains: &[Particle], canvas: &mut Canvas, v
         count[i as usize] = count[i as usize].saturating_add(1);
     }
     let spacing = f64::from(cfg.particle_spacing());
-    let (fill, crowd) = cells.fill(&count, cfg.particles_per_axis, &view);
+    let (fill, crowd) = cells.fill(&count, cfg.particles_per_cell(), &view);
     let split = Split {
         buried: cells.sunk(&fill),
         fill,
@@ -510,7 +510,7 @@ impl Cells {
     /// fill at the density of a settled bed; a cell packed tighter counts as full.
     /// The second list counts the room as at least half of the eight cells, so that a lone grain on
     /// a box stays lone.
-    fn fill(&self, count: &[u8], per_axis: u32, view: &GrainView) -> (Vec<f32>, Vec<f32>) {
+    fn fill(&self, count: &[u8], full: f32, view: &GrainView) -> (Vec<f32>, Vec<f32>) {
         let mut open = vec![1.0f32; count.len()];
         let share = |from: f64, to: f64| {
             let h = 0.5 * self.cell;
@@ -535,7 +535,6 @@ impl Cells {
                 open[i] *= 1.0 - share(-self.cell - at, self.cell - at) as f32;
             });
         }
-        let full = per_axis.pow(3) as f32;
         let mut fill: Vec<f32> = count
             .iter()
             .zip(&open)

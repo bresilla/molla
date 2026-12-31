@@ -340,6 +340,10 @@ Known limits:
   With 10 cells that is 3.5 % too little, with the default about 1 %. The error changes its sign between 20 and 30
   cells, and the ground of the test ends at 40, so no margin is shown to be enough.
 
+`GranularConfig::with_grain_spacing` lays the grains at a distance of its own, for a number of them in a cell that is
+no cube: 1.04 cm in cells of 1.5 cm gives 2.97. Each grain stands for the cube of the distance, so the density stays
+that of the material. A tile must be a whole number of cells and of grains; anything else is refused.
+
 ## Coupling with `RigidWorld`
 
 `molla::solvers::granular_coupling` (feature `gpu`) links rigid bodies to the

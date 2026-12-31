@@ -20,8 +20,12 @@ pub struct GranularConfig {
     pub domain_max: [f32; 3],
     /// Grid spacing, m.
     pub cell_size: f32,
-    /// Particles per cell along each axis; seeded spacing is `cell_size / particles_per_axis`.
+    /// Particles per cell along each axis; seeded spacing is `cell_size / particles_per_axis`
+    /// unless `grain_spacing` sets it.
     pub particles_per_axis: u32,
+    /// Distance between seeded particles, m, for a number per cell that is no cube; `None` takes it from
+    /// `particles_per_axis`. A particle stands for the cube of it, so the density stays the material's.
+    pub grain_spacing: Option<f32>,
     pub gravity: [f32; 3],
     pub max_particles: u32,
     /// Coulomb friction coefficient of the domain side walls and ceiling.
@@ -61,6 +65,7 @@ impl GranularConfig {
             domain_max,
             cell_size: 0.01,
             particles_per_axis: 2,
+            grain_spacing: None,
             gravity: [0.0, -9.81, 0.0],
             max_particles: 1 << 20,
             wall_friction: 0.5,
@@ -77,6 +82,13 @@ impl GranularConfig {
     /// Sizes the cells so one seeded particle stands for one grain of `diameter`.
     pub fn with_grain_size(mut self, diameter: f32) -> Self {
         self.cell_size = diameter * self.particles_per_axis as f32;
+        self.grain_spacing = None;
+        self
+    }
+
+    /// Seeds particles `spacing` apart whatever the cell size, at most one cell.
+    pub fn with_grain_spacing(mut self, spacing: f32) -> Self {
+        self.grain_spacing = Some(spacing);
         self
     }
 
@@ -106,7 +118,16 @@ impl GranularConfig {
 
     /// Seeded particle spacing, m.
     pub fn particle_spacing(&self) -> f32 {
-        self.cell_size / self.particles_per_axis as f32
+        self.grain_spacing
+            .unwrap_or(self.cell_size / self.particles_per_axis as f32)
+    }
+
+    /// Particles that a cell of undisturbed ground holds.
+    pub fn particles_per_cell(&self) -> f32 {
+        self.grain_spacing
+            .map_or(self.particles_per_axis.pow(3) as f32, |s| {
+                (self.cell_size / s).powi(3)
+            })
     }
 
     /// Rest volume represented by one particle, m^3.
@@ -153,6 +174,9 @@ impl GranularConfig {
             && self.cell_size.is_finite()
             && self.cell_size > 0.0
             && self.particles_per_axis > 0
+            && self
+                .grain_spacing
+                .is_none_or(|s| s > 0.0 && s <= 1.001 * self.cell_size)
             && self.max_particles > 0
             && self.wall_friction >= 0.0
             && self.floor_friction >= 0.0
