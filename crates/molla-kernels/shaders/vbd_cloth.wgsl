@@ -284,7 +284,9 @@ fn air_velocity_change(i: u32, inv_m: f32) -> vec3<f32> {
         let n = cr / twice_area;
         var wind = uniform_wind;
         if (u.wind_varies > 0.5) {
-            wind = (particle_wind[a].xyz + particle_wind[b].xyz + particle_wind[c].xyz) / 3.0;
+            // Mean of the corners, exact where they are equal.
+            let first = particle_wind[a].xyz;
+            wind = first + ((particle_wind[b].xyz - first) + (particle_wind[c].xyz - first)) / 3.0;
         }
         let rel = (particle_qd_in[a].xyz + particle_qd_in[b].xyz + particle_qd_in[c].xyz) / 3.0 - wind;
         let un = dot(rel, n);
