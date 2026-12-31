@@ -221,6 +221,8 @@ pub struct StepReport {
     pub fracture_energy: Real,
     /// Where the rest of the energy went; only summed by exact steps with rigid bodies.
     pub losses: Losses,
+    /// How deep two fibers without a joint are inside each other at most (m); only found by exact steps.
+    pub overlap: Real,
 }
 
 /// Energy that leaves the motion and the bending in a step, each summed for itself (J). With the torn energy
@@ -233,6 +235,11 @@ pub struct Losses {
     pub contact: Real,
     /// Taken by the time step itself: it is implicit, so a sudden change of speed or load is not elastic.
     pub stepping: Real,
+    /// Taken by contacts between fibers and with the ground.
+    pub pieces: Real,
+    /// Bending energy that went with a softening joint beyond what tearing it takes, because a joint softens
+    /// only at the end of a step.
+    pub late: Real,
 }
 
 pub(super) fn rotate(fiber: &mut Fiber, delta: Vec3, center: Vec3) {
@@ -434,6 +441,9 @@ pub(super) fn step_inner(
         .transpose()?;
     if let Some(rigid) = rigid.as_deref_mut() {
         rigid.detect(&next, config.dt)?;
+        if let Some(contacts) = contacts.as_mut().filter(|_| rigid.exact) {
+            contacts.keep_overlaps(model);
+        }
     }
     let iterations = config
         .coupled
@@ -441,6 +451,7 @@ pub(super) fn step_inner(
     for iteration in 0..iterations {
         if config.coupled.is_some() {
             let exact = rigid.as_deref_mut().filter(|r| r.exact);
+            let pieces = contacts.as_mut().filter(|_| exact.is_some());
             super::coupled::project(
                 &mut next,
                 &mut lambdas,
@@ -448,6 +459,7 @@ pub(super) fn step_inner(
                 grab,
                 &mut grab_lambda,
                 exact,
+                pieces,
             )?;
         } else {
             for group in &next.colors {
@@ -467,7 +479,9 @@ pub(super) fn step_inner(
             }
         }
         for _ in 0..config.iterations.div_ceil(iterations) {
-            if let Some(contacts) = &mut contacts {
+            if let Some(contacts) = &mut contacts
+                && !rigid.as_deref().is_some_and(|r| r.exact)
+            {
                 contacts.project(&mut next)?;
             }
             if let Some(rigid) = rigid.as_deref_mut() {
@@ -534,6 +548,17 @@ pub(super) fn step_inner(
                 report.losses.stepping += kinetic(fiber, push, turn);
             }
         }
+        if let Some(contacts) = &contacts {
+            report.losses.pieces -= contacts.work(&next, config.dt);
+            report.overlap = contacts.overlap(&next);
+        }
+        for (fiber, lambdas) in next.fibers.iter().zip(&ground_lambdas) {
+            for (vertex, lambda) in fiber.shape.vertices().iter().zip(lambdas) {
+                let r = fiber.motion.pose.transform_point(*vertex) - fiber.center();
+                let rate = fiber.motion.linear_velocity + fiber.motion.angular_velocity.cross(r);
+                report.losses.pieces -= lambda / config.dt * rate.y;
+            }
+        }
     }
     for (j, bond) in next.bonds.iter_mut().enumerate() {
         if !bond.intact() {
@@ -545,11 +570,12 @@ pub(super) fn step_inner(
         if measured {
             let [a, b] = [ai, bi].map(|i| &model.fibers[i]);
             let before = bond_rows(bond, a, b);
-            report.losses.stepping += rows
-                .iter()
-                .zip(before)
-                .map(|(r, b)| 0.5 * (r.value - b.value).powi(2) / r.compliance)
-                .sum::<Real>();
+            // What the joint took from the motion, less what is stored in it.
+            for (axis, (r, b)) in rows.iter().zip(before).enumerate() {
+                let took = -lambdas[j][axis] / (config.dt * config.dt) * (r.value - b.value);
+                let stored = 0.5 * (r.value * r.value - b.value * b.value) / r.compliance;
+                report.losses.stepping += took - stored;
+            }
         }
         report.elastic_energy += rows
             .iter()
@@ -563,6 +589,11 @@ pub(super) fn step_inner(
         let (damage, spent) = bond.damage_after(force, torque, config.dt);
         if !force.is_finite() || !torque.is_finite() || !damage.is_finite() || !spent.is_finite() {
             return Err(invalid("bond loading overflow"));
+        }
+        if measured {
+            let share = 1.0 - (1.0 - damage) / (1.0 - bond.damage);
+            let bent = rows.iter().map(|r| 0.5 * r.value * r.value / r.compliance);
+            report.losses.late += share * bent.sum::<Real>() - spent;
         }
         bond.damage = damage;
         report.fracture_energy += spent;
@@ -594,6 +625,7 @@ pub(super) fn step_inner(
     if measured {
         report.losses.damping = undamped - moving(&next);
     }
+    let rubbing = if measured { moving(&next) } else { 0.0 };
     for (fiber, lambdas) in next.fibers.iter_mut().zip(ground_lambdas) {
         if fiber.pin.is_some() || config.friction == 0.0 {
             continue;
@@ -627,6 +659,9 @@ pub(super) fn step_inner(
             config.dt,
             config.pair_restitution,
         )?;
+    }
+    if measured {
+        report.losses.pieces += rubbing - moving(&next);
     }
     if let Some(rigid) = rigid {
         rigid.velocities(&mut next, config.dt)?;

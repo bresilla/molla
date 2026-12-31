@@ -608,17 +608,28 @@ impl Coupled {
         factor: &[Real],
         diagonal: &[Real],
         rhs: &mut [Real],
+        mut pieces: Option<&mut super::contact::Contacts>,
     ) -> Result<()> {
         let n = diagonal.len();
-        let count = 3 * self.contacts.len();
+        let own = 3 * self.contacts.len();
+        let free = dense_solve::forward_sub(factor, rhs, n)?;
+        // Of the points between fibers only those count that the step would close.
+        let mut closing = Vec::new();
+        if let Some(pieces) = &mut pieces {
+            let mut delta = dense_solve::back_sub(factor, &free, n)?;
+            for (value, scale) in delta.iter_mut().zip(diagonal) {
+                *value /= scale;
+            }
+            closing = pieces.closing(model, &delta);
+        }
+        let count = own + closing.len();
         if count == 0 {
             return Ok(());
         }
-        let free = dense_solve::forward_sub(factor, rhs, n)?;
         let mut rows = Vec::with_capacity(count);
         let mut sides = Vec::with_capacity(count);
         let mut answers = Vec::with_capacity(count);
-        for r in 0..count {
+        for r in 0..own {
             let contact = &self.contacts[r / 3];
             let (fiber, body) = (&model.fibers[contact.fiber], &self.bodies[contact.body]);
             let row = if r % 3 == 0 {
@@ -641,9 +652,25 @@ impl Coupled {
             sides.push(side);
             rows.push(row);
         }
+        for point in &closing {
+            let mut side = vec![0.0; n];
+            for (of, &fiber) in point.fibers.iter().enumerate() {
+                if model.fibers[fiber].pin.is_some() {
+                    continue;
+                }
+                for k in 0..3 {
+                    let i = 6 * fiber + k;
+                    side[i] = point.row.linear[of][k] / diagonal[i];
+                    side[i + 3] = point.row.angular[of][k] / diagonal[i + 3];
+                }
+            }
+            answers.push(dense_solve::forward_sub(factor, &side, n)?);
+            sides.push(side);
+            rows.push(point.row);
+        }
         let dot = |a: &[Real], b: &[Real]| a.iter().zip(b).map(|(a, b)| a * b).sum::<Real>();
         let on = |r: usize| self.contacts[r / 3].body;
-        let turned: Vec<_> = rows
+        let turned: Vec<_> = rows[..own]
             .iter()
             .enumerate()
             .map(|(r, row)| self.bodies[on(r)].world_inverse_inertia() * row.angular[1])
@@ -652,7 +679,7 @@ impl Coupled {
         for a in 0..count {
             for b in 0..=a {
                 let mut value = dot(&answers[a], &answers[b]);
-                if on(a) == on(b) {
+                if a < own && on(a) == on(b) {
                     value += self.bodies[on(a)].inverse_mass
                         * rows[a].linear[1].dot(rows[b].linear[1])
                         + rows[a].angular[1].dot(turned[b]);
@@ -666,6 +693,7 @@ impl Coupled {
             .contacts
             .iter()
             .flat_map(|c| [c.lambda, c.hold[0], c.hold[1]])
+            .chain(closing.iter().map(|p| p.lambda))
             .collect();
         let gaps: Vec<_> = (0..count)
             .map(|c| {
@@ -678,6 +706,9 @@ impl Coupled {
         for _ in 0..2 {
             let limits: Vec<_> = (0..count)
                 .map(|r| {
+                    if r >= own {
+                        return [0.0, Real::INFINITY];
+                    }
                     let most = self.contacts[r / 3].friction * loads[r - r % 3];
                     if r % 3 == 0 {
                         [0.0, Real::INFINITY]
@@ -690,14 +721,20 @@ impl Coupled {
         }
         let mut moves = vec![[Vec3::ZERO; 2]; self.bodies.len()];
         for (r, &whole) in loads.iter().enumerate() {
-            let contact = &mut self.contacts[r / 3];
             let load = whole - before[r];
+            for (value, side) in rhs.iter_mut().zip(&sides[r]) {
+                *value += side * load;
+            }
+            if r >= own {
+                if let Some(pieces) = &mut pieces {
+                    pieces.load(&closing[r - own], whole);
+                }
+                continue;
+            }
+            let contact = &mut self.contacts[r / 3];
             match r % 3 {
                 0 => contact.lambda = whole,
                 k => contact.hold[k - 1] = whole,
-            }
-            for (value, side) in rhs.iter_mut().zip(&sides[r]) {
-                *value += side * load;
             }
             moves[contact.body][0] += rows[r].linear[1] * load;
             moves[contact.body][1] += turned[r] * load;

@@ -48,6 +48,7 @@ pub(super) fn project(
     grab: Option<PointGrab>,
     grab_lambda: &mut Vec3,
     rigid: Option<&mut super::rigid::Coupled>,
+    pieces: Option<&mut super::contact::Contacts>,
 ) -> Result<()> {
     let n = model.fibers.len() * 6;
     if n > 4096 {
@@ -135,7 +136,7 @@ pub(super) fn project(
     let system = matrix.clone();
     dense_solve::dense_chol(&mut matrix, n)?;
     if let Some(rigid) = rigid {
-        rigid.solve_contacts(model, dt, &matrix, &diagonal, &mut rhs)?;
+        rigid.solve_contacts(model, dt, &matrix, &diagonal, &mut rhs, pieces)?;
     }
     let half = dense_solve::forward_sub(&matrix, &rhs, n)?;
     let mut delta = dense_solve::back_sub(&matrix, &half, n)?;
