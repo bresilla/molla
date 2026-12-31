@@ -229,11 +229,15 @@ fn shoulders_of_a_plate_are_mirrored_bit_for_bit() {
     assert!(highest > 0.01);
 }
 
+/// Columns from the start of a wheel to a place that it has rolled over.
+const ROLLED: usize = 24;
+
 /// Loose soil on both sides of a rut half way along it, m³ per m, and how deep the wheel pressed
 /// there, under what has slipped back in since.
 fn section(ground: &SoilForces, across: bool) -> ([Real; 2], Real) {
     let [nx, nz] = ground.size();
     let (along, wide) = if across { (nz / 2, nx) } else { (nx / 2, nz) };
+    let along = along + ROLLED;
     let at = |j: usize, n: usize| {
         let c = if across { [n, j] } else { [j, n] };
         ground.field().column(c[0], c[1]).unwrap()
@@ -341,6 +345,60 @@ fn a_bouncing_plate_makes_one_pass() {
     let want = depth * (2.0_f64.powf(1.0 / EXPONENT) - 1.0);
     println!("added {creep} m of {want} m after {gaps} bouncing steps");
     assert!((creep / want - 1.0).abs() < 0.03, "{creep} m, not {want}");
+}
+
+/// A light touch after a gap belongs to the same pass and does not make the heavy one forgotten.
+#[test]
+fn a_light_touch_after_a_gap_keeps_the_peak_of_the_pass() {
+    let soil = BekkerSoil::loam();
+    let mut r = plate(soil);
+    let reshape = Reshape {
+        passes: Some(EXPONENT),
+        ..Default::default()
+    };
+    r.ground.set_reshape(reshape).unwrap();
+    let still = Hold::Speed(0.0);
+    r.run(0.4, |_, _| [still, Hold::Speed(-0.05), still]);
+    r.run(DT, |_, _| [still; 3]);
+    let depth = r.ground.sample(r.shape).unwrap().mean_sinkage;
+    let elastic = soil.pressure(depth, 0.5) / soil.elastic_stiffness;
+    let up = 2.0 * elastic / DT;
+    r.run(DT, |_, _| [still, Hold::Speed(up), still]);
+    assert_eq!(r.ground.sample(r.shape).unwrap().columns, 0);
+    r.run(DT, |_, _| [still, Hold::Speed(-0.55 * up), still]);
+    r.run(0.05, |_, _| [still; 3]);
+    let touch = r.ground.sample(r.shape).unwrap();
+    assert!(touch.columns > 0 && touch.mean_sinkage < depth - 0.5 * elastic);
+    r.run(0.1, |_, _| [still, Hold::Speed(0.1), still]);
+    r.run(0.25, |_, _| [still; 3]);
+    let [nx, nz] = r.ground.size();
+    let field = r.ground.field();
+    let creep = field.footing(field.column(nx / 2, nz / 2).unwrap()).creep;
+    let want = depth * (2.0_f64.powf(1.0 / EXPONENT) - 1.0);
+    assert!((creep / want - 1.0).abs() < 0.03, "{creep} m, not {want}");
+}
+
+/// Without slopes that slip, the rut behind a wheel holds no loose soil.
+#[test]
+fn a_wheel_pushes_nothing_into_its_own_rut() {
+    let mut r = wheel(BekkerSoil::loam(), false);
+    let reshape = Reshape {
+        pushed: 0.6,
+        ..Default::default()
+    };
+    r.ground.set_reshape(reshape).unwrap();
+    r.roll(false);
+    let [nx, nz] = r.ground.size();
+    let field = r.ground.field();
+    let cover = |i, k| field.cover(field.column(i, k).unwrap());
+    let mut shoulders = 0.0;
+    for i in nx / 2 + ROLLED - 4..=nx / 2 + ROLLED + 4 {
+        for k in nz / 2 - 2..=nz / 2 + 2 {
+            assert_eq!(cover(i, k), 0.0, "loose soil in the rut at {i} {k}");
+        }
+        shoulders += cover(i, nz / 2 - 4) + cover(i, nz / 2 + 4);
+    }
+    assert!(shoulders > 0.01, "{shoulders}");
 }
 
 /// Ruts of tractors in tilled silt loam after 3, 5 and 7 passes (Tolon-Becerra et al. 2012).
