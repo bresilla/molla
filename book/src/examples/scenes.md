@@ -346,7 +346,7 @@ contact point is a spring `k` and a damper `c`. Five checks compare a landing wi
 - **Landings not stopped.** A corner that goes under the ground faster than 0.2 m/s closes at
   less than 0.2 m/s after the substep that meets it. Every landing counts, also of a box that
   leans on others or carries them, and also when the corner is above the ground again after that
-  substep: 42 of 42 landings in `domino_run` and 29 of 105 in `wrecking_ball`.
+  substep. The runs count 41 landings in `domino_run` and 103 in `wrecking_ball`.
 - **Closing speed left in contact.** The corners of a box that touches nothing but the ground
   never exceed 0.2 m/s while they stay under.
 - **Landing depth over the predicted.** With closing speed `v` when the corner goes under and `s`
@@ -371,12 +371,12 @@ on a block of 11.2 kg. It reaches 0.78 of its limit of 1.72 mm, and 1.004 with `
 
 Where `m_s` is over three times `M`, or `n . W (n + q)` is not positive, friction can hold the corner
 down and the prediction gives no limit. Those corners are counted instead; `wrecking_ball` has none
-among 121.
+among 132.
 
 The checks of a freely landing corner leave out loaded boxes, and `domino_run` does not use them:
 its dominoes lean on each other as they land. The general limit of 10 mm on the lowest point stays
-for every moving body, taken over every substep in these two scenes: 7.0 mm in `wrecking_ball`,
-5.8 mm in `domino_run`.
+for every moving body, taken over every substep in these two scenes: 6.9 mm in `wrecking_ball`,
+1.4 mm in `domino_run`.
 
 The checks on speed, depth and contact depth cover each other's gaps, so all of them have to stay.
 A test drops one box on a slab whose contact comes 4 mm late, with its corner 1 mm above the ground
@@ -414,17 +414,35 @@ checks: 60 of 114 landings are not stopped, up to 3.8 m/s is left and a block go
   From there the marble slips with `f = mu N / 0.8`. With `c = 2 mu / 0.8` and
   `y = v^2 / (g R)` this is `dy/da = c (y + cos a) - 2 sin a`, solved by
   `y = ((2 - c^2) cos a + 3 c sin a) / (1 + c^2) + K e^(c a)`, with `K` set where slip starts.
+- The loop shifts 0.2 m sideways per turn, so that the track passes beside itself. The marble
+  covers `e = 0.2 / (2 pi R) (1 - cos a)` sideways per metre forward, and only the share
+  `v^2 / (1 + e^2)` of its speed presses it onto the track. The lines above are for `e = 0`; the
+  scene steps the same equations with `e`.
 
-| release height | leaves at | with unlimited friction | simulated, step 0.35 ms | simulated, step 0.69 ms |
-|---|---|---|---|---|
-| 2.45 R | 141.3 deg | 143.1 deg | 140.1 deg | 136.8 deg |
-| 2.15 R | 127.6 deg | 129.4 deg | 127.2 deg | 125.1 deg |
-| 1.85 R | 116.3 deg | 118.0 deg | 114.6 deg | 116.4 deg |
+The simulated marble leaves so gently that its last touch says little: 4 ms later the gap is
+1 um, and the marble has moved 1 deg. So the angle is read from the free flight: a parabola is
+fitted to it from 2 to 40 ms after the last touch, and the marble left where
+`v^2 / R + g cos a = 0` on that parabola.
 
-The scene uses the 0.35 ms step, where the largest miss is 1.7 deg. At twice that step it is
-4.5 deg, over the 3 deg limit. The two higher marbles get closer to the theory at the finer step;
-the lowest one, close to it at the coarse step, moves 1.7 deg away. Against the angles with
-unlimited friction the scene would miss by 3.4 deg and fail the limit.
+Mean of five runs with release heights 1 um apart:
+
+| release height | leaves at | with unlimited friction | simulated, step 0.69 ms | 0.35 ms | 0.17 ms |
+|---|---|---|---|---|---|
+| 2.45 R | 140.5 deg | 142.3 deg | 138.6 deg | 139.0 deg | 139.2 deg |
+| 2.15 R | 127.2 deg | 129.0 deg | 126.1 deg | 126.4 deg | 126.4 deg |
+| 1.85 R | 116.1 deg | 117.7 deg | 115.3 deg | 115.5 deg | 115.5 deg |
+
+The scene uses the 0.35 ms step and misses by 1.4, 0.9 and 0.6 deg. Against the angles with
+unlimited friction it would miss by 3.3 deg and fail the limit of 3 deg.
+
+**What was corrected.** Until December 2026 the formula left out the sideways shift. Against it
+the same marbles miss by 2.2, 1.3 and 0.8 deg. This corrected the formula, not the simulation. The
+check also used the last touch, and passed by luck: with release heights a few micrometres apart
+it failed in 11 of 20 runs. The flight stays under the limit in all 20, with either formula.
+
+**What is left.** All three marbles leave early, and a finer step hardly changes that. They lose
+about 0.8 % of their energy before they slip, where rolling should lose none. By hand this makes
+up 1.0, 0.7 and 0.5 deg. Where the energy goes is open.
 
 ## How much sand the excavator's pit is missing
 

@@ -353,6 +353,45 @@ const LOOSE: Real = 1e-4;
 const LOOSENESS: Real = 0.1;
 /// Change of a binding cap, relative to the largest, above which a group counts as unsettled.
 const UNSETTLED: Real = 1e-3;
+/// Smallest share of its change a cap takes in one round.
+const LEAST_SHARE: Real = 0.1;
+/// Stored share of a cap whose change has not turned back yet; it takes the whole change.
+const NEVER_TURNED: Real = 2.0;
+
+/// Way of one contact's cap towards the normal impulse its rounds solve for.
+#[derive(Clone, Copy)]
+struct CapStep {
+    /// Change the round before called for (N s).
+    last: Real,
+    share: Real,
+}
+
+impl CapStep {
+    const START: Self = Self {
+        last: 0.0,
+        share: NEVER_TURNED,
+    };
+
+    /// The next value of `cap` when its round solved for `solved`. Whole changes that
+    /// overshoot turn back and forth; from the second turn on a turning cap goes where
+    /// the line through its last two changes puts it at rest.
+    fn next(&mut self, cap: Real, solved: Real) -> Real {
+        let change = solved - cap;
+        if change * self.last >= 0.0 {
+            self.share = self.share.max(1.0);
+        } else if self.share == NEVER_TURNED {
+            self.share = 1.0;
+        } else {
+            self.share = (self.share * self.last / (self.last - change)).clamp(LEAST_SHARE, 1.0);
+        }
+        self.last = change;
+        if self.share < 1.0 {
+            cap + self.share * change
+        } else {
+            solved
+        }
+    }
+}
 
 /// The normal impulses of `solution`, and the largest change between the cap
 /// they would give a disk at or beyond its cap and the one `normals` gave it,
@@ -394,7 +433,8 @@ pub(crate) fn cap_change(
 /// tolerance)` solves with the caps `normals` give, to that proximal tolerance,
 /// and returns the solution, its normal impulses and their [`cap_change`]. The
 /// first round solves to `LOOSE`, a later one to `LOOSENESS` times the change
-/// that called for it; once the change is within `CAP_TOLERANCE` or `CAP_ROUNDS`
+/// that called for it. A [`CapStep`] moves each contact's cap from one round to the
+/// next. Once the change is within `CAP_TOLERANCE` or `CAP_ROUNDS`
 /// rounds ran, the last caps are solved again to [`rigid_rows::TOLERANCE`]
 /// unless their round already was. The stats of the returned solution count
 /// the solves, passes and Newton iterations of every round and keep the rest
@@ -404,6 +444,7 @@ pub(crate) fn cap_rounds(
     mut round: impl FnMut(&[Real], Real) -> Result<(Solution, Vec<Real>, Real)>,
 ) -> Result<Solution> {
     let (mut rounds, mut tolerance) = (1, LOOSE);
+    let mut steps = vec![CapStep::START; normals.len()];
     let mut work = RowSolveStats::default();
     loop {
         let (mut solution, next, change) = round(&normals, tolerance)?;
@@ -413,7 +454,9 @@ pub(crate) fn cap_rounds(
         stats.newton_iterations += work.newton_iterations;
         work = *stats;
         if change > CAP_TOLERANCE && rounds < CAP_ROUNDS {
-            normals = next;
+            for ((cap, step), solved) in normals.iter_mut().zip(&mut steps).zip(next) {
+                *cap = step.next(*cap, solved);
+            }
             rounds += 1;
             tolerance = (LOOSENESS * change).min(LOOSE);
         } else if tolerance > rigid_rows::TOLERANCE {
@@ -593,6 +636,10 @@ pub(crate) fn solve_group(
     }
     Ok((stats, coupled))
 }
+
+#[cfg(test)]
+#[path = "contact_friction_cases.rs"]
+mod cases;
 
 #[cfg(test)]
 mod tests {

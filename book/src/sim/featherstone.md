@@ -283,6 +283,46 @@ at the next one.
   because the stop is 2 mm/s. In one substep the heel of such a
   foot gives 0.239 N s along the foot and counts as sticking, where it should
   slide at its limit of 0.364 N s.
+- Its friction caps still take their whole changes, as described in the next section
+  for the CPU, so some groups keep turning back and forth.
+
+### Friction caps of a contact group
+
+Friction may give at most the coefficient times the normal impulse, but both
+come out of the same solve. molla solves a group of contacts without friction
+first, takes the friction caps from those normal impulses, solves again and
+moves the caps to the new normal impulses, for up to eight rounds.
+
+A cap that takes its whole change can overshoot and turn back and forth without
+coming to rest. From the second turn on it goes where the line through its last
+two changes puts it at rest, at least a tenth of the way. This is
+the CPU; the GPU does not do it yet. A group whose caps never
+turn twice gives the same bits as with whole changes.
+
+Share of groups in which one more round still changes a contact speed by more
+than 2 mm/s, after eight rounds, the first without friction:
+
+| Groups | Whole changes | molla |
+|---|---|---|
+| 5,000 single feet, fixed ankle torque | 4.1 % | 0.02 % |
+| 5,000 single feet, motor in the ankle | 2.7 % | 0 % |
+| four-legged bodies, friction 1 | 11.5 to 17.5 % | 0 to 1.5 % |
+| four-legged bodies, friction 0.6 | 4 to 8.5 % | 0 to 2.5 % |
+
+With whole changes 0.5 to 5 % of the bodies stay so even after 64 rounds; with
+the shortened ones none does. All of these are drawn at random and harder than
+most scenes: with whole changes, one more round moved a cap by over 0.1 % in no
+group of `gripper_pick`, 0.1 % of those of `quadruped_walk` and 3.6 % of those of
+`domino_run`.
+
+Better settled caps can make overlaps smaller, but not every single knock softer:
+in seven repeated hits of a drum on pea pods, four of them separate, the deepest
+overlap fell every time, and the hardest knock on a pea rose in three.
+
+**Known limit:** caps that all creep one way gain nothing from this. The body
+`legssteep_221` in `contact_friction_cases.rs` keeps 0.093 m/s after eight rounds
+and needs 35. `row_stats().unsettled_caps` counts the groups whose last round
+still moved a cap by more than 0.1 %.
 
 ### Pass 5 — refresh body poses
 
