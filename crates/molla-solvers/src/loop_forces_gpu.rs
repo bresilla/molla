@@ -10,7 +10,7 @@ use molla_kernels::{
 };
 use molla_math::{Quat, Real, Vec3};
 use molla_sim::joint_control::JointAxis;
-use molla_sim::runtime::{JointHandle, RigidScene};
+use molla_sim::runtime::{DynamicsStamp, JointHandle, RigidScene, SceneStamp};
 use molla_sim::{JointType, State};
 use std::collections::BTreeMap;
 
@@ -52,7 +52,7 @@ pub(crate) struct LoopGpu {
     has_small_islands: bool,
     has_large_islands: bool,
     bodies: u32,
-    last_stamp: Option<molla_sim::runtime::SceneStamp>,
+    last_stamp: Option<(SceneStamp, DynamicsStamp)>,
 }
 
 fn data(device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8], minimum: u64) -> wgpu::Buffer {
@@ -537,7 +537,8 @@ impl LoopGpu {
         selected: &[bool],
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<()> {
-        let stamp = scene.stamp();
+        // Motor, brake and softness edits retain the scene stamp.
+        let stamp = (scene.stamp(), scene.solver_input_stamp());
         if self.last_stamp.as_ref() != Some(&stamp) {
             let mut changed = false;
             for (index, (&id, previous)) in self.owners.iter().zip(&mut self.requests).enumerate() {
