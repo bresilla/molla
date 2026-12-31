@@ -60,6 +60,11 @@ world.step(1.0 / 240.0)?;
   `world.contact_pairs()` returns per-substep contact samples
   (`force_on_b`, `sample_dt`, the two bodies), which sum as impulses over the
   step; `world.joint_reaction(handle)` after `set_reaction_readout(true)`.
+  Read the contacts before anything sets a pose or a velocity or applies an
+  impulse: from then on `contact_pairs()` returns an empty list without an
+  error, as if nothing touched. `world.contacts_are_current()` tells the two
+  apart; after `StrandRigid::step` and `CordNet::step`, which move bodies
+  themselves, it is usually false.
 - **GPU.** `RigidWorld::from_scene_gpu(scene, engine)` (and its `_with_*`
   variants in `rigid_world_gpu.rs`) keeps the articulated step on the device
   and reads back once per frame; `gpu_body_render_view` exposes the body
