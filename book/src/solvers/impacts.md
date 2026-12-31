@@ -198,8 +198,10 @@ What is left:
   test, a lever pressed onto a stop with 430 N and hit by 50 g at 300 steps/s, the
   stop goes 15.4 mm deep instead of 0.09 mm, and a blow of 0.0015 J ends in up
   to 2.4 J too much. A smaller step helps: half the step gives about a quarter
-  of the depth, 3.9 mm at 600 and 0.9 mm at 1200 steps/s. This describes the
-  processor; the card has not been checked.
+  of the depth, 3.9 mm at 600 and 0.9 mm at 1200 steps/s.
+  These numbers are the processor's. On the card the stop stays at 0.09 mm in the
+  same test at 300 and 1200 steps/s, but at 300 steps/s the blow of 0.0015 J still
+  adds 0.0028 J; faster rates have not been run for the energy.
 - Impacts of driven articulations may not settle on the GPU, and then the run
   stops. In a test of 32 legs with four driven hinges each, the impacts of four
   legs do not settle within 512 iterations at step 57. It is not silent: the
