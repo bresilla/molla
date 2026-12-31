@@ -150,8 +150,7 @@ Sand that is thrown apart and lands stays too loose. A grain remembers how far t
 | thrown up at up to 8 m/s | 104.5 mm |
 
 Two beds of the same grains laid at 0.4 of the full density show the cause: the one that remembers its
-opening falls to 93 mm in 0.2 s, the one that does not stands at 188 mm and carries its whole weight. Ground
-behind a rotary tiller therefore lies higher than it would in a field.
+opening falls to 93 mm in 0.2 s, the one that does not stands at 188 mm and carries its whole weight.
 
 Two ways to correct the opening from the grains really there were tried and are not built in. Raising it where
 the grains lie too far apart brought thrown sand to 78.0 mm, but only for 2 of 9 pairs of its two thresholds, and
@@ -159,7 +158,7 @@ made a wheel under 60 N sink 15 % deeper and pull 15 % more on sand that had nev
 around every grain by their mean error, without thresholds, brought it to 89.6 mm and changed the pull by 46 %.
 With two grains to a cell side an opening cannot be told from the unevenness of the grains, a surface or a body.
 
-Where the opening goes is open. Grains followed behind a rotary tiller, by the layer they end in, against the
+Grains followed behind a rotary tiller, by the layer they end in, against the
 old surface; the opening is the logarithm of the volume, the true one counted in fixed cubes of 6 cm:
 
 | layer | grains | true opening, 0.65 s and 2.2 s after the blades | remembered |
@@ -171,11 +170,43 @@ old surface; the opening is the logarithm of the volume, the true one counted in
 Only grains count that were in the same piece of ground, 0.8 m long and 1.4 m wide, and less than 0.6 m over
 the old surface in all four pictures between the two times.
 
-Most of what is missing was missing at the first of the two times already. Landing after it added nothing in the
-lowest layer, a fifth of the whole in the middle one and less than two fifths in the highest. A possible cause
-is that grains with opposite speeds share a cell when they meet, so the grid shows a closing larger than the way
-they really come together. It has not been tested: the closing summed from the grid would have to be compared
-with the true change of density, grain by grain.
+Counted in the space each grain really sees, 1.5 cells around it, the memory is right at first. Half a second
+after the blades 37 % of the crumbled grains remember nothing and lie in soil of 0.87 of the full density; the
+others remember 1.08 at a true opening of 1.09. It gets lost later, in soil that lies and slowly sinks. After
+4.3 s 57 % remember nothing, but the soil around them has 0.64 of the full density. Neither a layer that falls onto
+others at up to 3 m/s nor one whose grains fly apart at up to 3 m/s loses it. So the memory of soil that was thrown
+and came to lie is not reliable.
+
+`loose_density` therefore says how densely crumbled soil lies. Soil that has a `tear_strain` and none of its
+cohesion left carries nothing until its density reaches that share of the full one, whatever it remembers. The
+density of loose soil in such a scene is given, not computed; its height, its shape and how fast it comes down are
+computed. Sand and soil with any cohesion left keep their rules.
+
+For firm field soil behind a rotary tiller 0.78 is measured. Ponjican et al. (2009), "Tillage using a rotary tiller and its effect on soil volume
+weight", Letopis naucnih radova 33(1), 175-183, table 1, measured a chernozem before and after a rotary tiller
+10 cm deep. In wheel tracks at about 1400 kg/m^3 dry, four settings on two fields left 0.73 to 0.84 of the density,
+0.78 on average. The paper does not say whether the samples taken afterwards lay in former tracks, nor how long
+after. That the 1700 kg/m^3 of the scenes are soil with about 20 % of water, 1420 dry, is an assumption made here.
+Soil that is less firm to begin with loses less: 0.83 and 0.95 beside the tracks.
+
+A piece of ground 24 cm wide from behind a rotary tiller, cells of 1.5 cm, left alone; height over the old surface
+and density from 10 cm under it to the top:
+
+| `loose_density` | start | after 0.25 s | after 1 s | after 2 s |
+|---|---|---|---|---|
+| none | 14.8 cm, 0.35 | 14.1 cm, 0.36 | 12.7 cm, 0.38 | 11.8 cm, 0.39 |
+| 0.6 | the same | 4.4 cm, 0.59 | 3.3 cm, 0.63 | |
+| 0.667 | the same | 3.2 cm, 0.64 | 2.2 cm, 0.69 | |
+| 0.78 | the same | 1.6 cm, 0.73 | 0.5 cm, 0.79 | 0.3 cm, 0.81 |
+| 0.8 | the same | 1.3 cm, 0.75 | 0.3 cm, 0.81 | |
+
+The value is a lower limit. The density differs from grain to grain and the soil rests only when most of them
+have reached the value, so it comes to lie 4 to 6 % denser: 0.826 in the middle at a value of 0.78. Reckon with
+that when you enter a measured density. The soil creeps on for seconds, ever more slowly, as soil without the value
+does too: with 0.78 the middle sinks at 1.7 mm/s after 1 s, 0.5 after 2 s and 0.25 after 2.75 s.
+
+Where the walls of the domain cut off part of what a grain sees, that part is taken out. A body is not taken out
+yet, so crumbled soil touching a tyre or a blade packs too densely in a layer about one cell thick.
 
 Each face of the domain box is a frictional wall or, with
 `GranularConfig::with_mirror`, a mirror plane: zero normal velocity both ways

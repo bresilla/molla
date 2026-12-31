@@ -171,6 +171,30 @@ fn soil_that_packs_under_pressure_matches_cpu() {
 
 #[test]
 #[ignore = "needs a GPU"]
+fn crumbled_soil_with_a_loose_density_matches_cpu() {
+    let engine = engine();
+    let torn = GranularMaterial {
+        cohesion: 300.0,
+        tensile_strength: 150.0,
+        tear_strain: Some(0.005),
+        ..GranularMaterial::damp_sand()
+    };
+    let settles = GranularMaterial {
+        loose_density: Some(0.9),
+        ..torn
+    };
+    let (all, some) = (
+        impact_parity(&engine, torn),
+        impact_parity(&engine, settles),
+    );
+    let far = all.iter().zip(&some).map(|(a, b)| distance(*a, *b));
+    let far = far.fold(0.0, f32::max);
+    println!("the given density moves a grain by up to {far:.4} m");
+    assert!(far > 1e-3, "the given density changed nothing: {far} m");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
 fn free_fall_follows_gravity() {
     let engine = engine();
     let mut cfg = GranularConfig::new([-0.2, 0.0, -0.2], [0.2, 0.6, 0.2]);

@@ -83,6 +83,29 @@ fn friction_project(v: Vec3, n: Vec3, mu: f32) -> Vec3 {
     vt * (1.0 + mu * vn / lt)
 }
 
+/// Share of a grain's surroundings that lies inside the domain, for its weights `w` on the nodes from
+/// `first` on. Each node counts for the soil within 1.5 cells of it, weighted as the grains are.
+fn room(cfg: &GranularConfig, first: Vec3, w: [Vec3; 3]) -> f32 {
+    let inside = |s: f32| {
+        let s = s.clamp(-1.5, 1.5);
+        let far = 1.5 - s.abs();
+        match s {
+            _ if s > 0.5 => 1.0 - far * far * far / 6.0,
+            _ if s < -0.5 => far * far * far / 6.0,
+            _ => 0.5 + 0.75 * s - s * s * s / 3.0,
+        }
+    };
+    let axis = |a: usize| {
+        let part = |i: usize| {
+            let x = first[a] + i as f32 * cfg.cell_size;
+            let low = inside((x - cfg.domain_min[a]) / cfg.cell_size);
+            w[i][a] * (low + inside((cfg.domain_max[a] - x) / cfg.cell_size) - 1.0)
+        };
+        part(0) + part(1) + part(2)
+    };
+    axis(0) * axis(1) * axis(2)
+}
+
 /// Velocity on the `side` face of `axis` with inward normal `n`: a mirror
 /// zeroes the normal component, a wall projects it with Coulomb friction.
 fn face_project(cfg: &GranularConfig, v: Vec3, n: Vec3, axis: usize, side: usize) -> Vec3 {
@@ -295,6 +318,7 @@ impl CpuGranular {
             let push = p.tau * (-dt * volume * 4.0 * inv_dx * inv_dx / mass);
             let arms = cut_arms(&blades, p.sides, p.x, w, fx, dx);
             let mut vel = Vec3::ZERO;
+            let mut around = 0.0;
             let mut bm = Mat3::ZERO;
             for i in 0..3 {
                 for j in 0..3 {
@@ -321,6 +345,7 @@ impl CpuGranular {
                         } else {
                             Vec3::from_slice(&self.grid[n][..3])
                         };
+                        around += weight * self.grid[n][3];
                         let g = v * weight;
                         vel += g;
                         bm += Mat3::from_cols(g * dpos.x, g * dpos.y, g * dpos.z);
@@ -356,11 +381,14 @@ impl CpuGranular {
                 .hardening
                 .map_or(m.friction_angle, |h| h.friction_angle(p.plastic));
             let s = svd3(f_trial);
-            let pr = project(
-                s.sigma,
-                p.volume_correction,
-                Cone::new(&m.torn(p.plastic), phi),
-            );
+            let opening = if m.settles(p.plastic) {
+                let first = origin + base * dx;
+                let density = around * inv_dx.powi(3) / room(&cfg, first, w);
+                m.loose_opening(p.volume_correction, density)
+            } else {
+                p.volume_correction
+            };
+            let pr = project(s.sigma, opening, Cone::new(&m.torn(p.plastic), phi));
             let e = pr.log_strain;
             let f = returned_gradient(f_trial, &s, e);
             let stress = hencky_kirchhoff(e, mu, lambda);

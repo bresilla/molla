@@ -42,7 +42,8 @@ struct Material {
     // cohesion, tensile strength (Pa), 1 for the Drucker-Prager cone else Mohr-Coulomb, one over the
     // plastic strain at which both strengths are gone
     cohesion: vec4<f32>,
-    // one over the normal stress from which shear no longer tears soil, the rest unused
+    // one over the normal stress from which shear no longer tears soil; density below which soil
+    // without cohesion left carries nothing, or 0; the rest unused
     tear: vec4<f32>,
 }
 
@@ -1087,6 +1088,26 @@ fn project(strain: vec3<f32>, vc: f32, mu: f32, lambda: f32, cone: Cone) -> Proj
     );
 }
 
+// share of the soil around a node, weighted as the grains are, on its side of a face `s` cells away
+fn inside(s: vec3<f32>) -> vec3<f32> {
+    let c = clamp(s, vec3<f32>(-1.5), vec3<f32>(1.5));
+    let far = 1.5 - abs(c);
+    let rest = far * far * far / 6.0;
+    let near = 0.5 + 0.75 * c - c * c * c / 3.0;
+    return select(select(near, rest, c < vec3<f32>(-0.5)), 1.0 - rest, c > vec3<f32>(0.5));
+}
+
+// share of a grain's surroundings that lies inside the domain, for its weights on the nodes from
+// `first` on
+fn room(first: vec3<f32>, w: array<vec3<f32>, 3>) -> f32 {
+    var part = vec3<f32>(0.0);
+    for (var i = 0; i < 3; i++) {
+        let x = first + f32(i) * P.dx;
+        part += w[i] * (inside((x - P.domain_min.xyz) * P.inv_dx) + inside((P.domain_max.xyz - x) * P.inv_dx) - 1.0);
+    }
+    return part.x * part.y * part.z;
+}
+
 @compute @workgroup_size(WG)
 fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
     let p = thread_index(gid, nwg);
@@ -1098,6 +1119,7 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     var w = bspline(fx);
     let b = vec3<i32>(base);
     var vel = vec3<f32>(0.0);
+    var around = 0.0;
     var bm = mat3x3<f32>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
     let slots = stencil_slots(b);
     for (var i = 0; i < 3; i++) {
@@ -1107,6 +1129,7 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
                 let dpos = (vec3<f32>(f32(i), f32(j), f32(k)) - fx) * P.dx;
                 let n = stencil_node(slots, b, b + vec3<i32>(i, j, k));
                 if n == NO_SLOT { continue; }
+                around += gv[n].w * weight;
                 let g = gv[n].xyz * weight;
                 vel += g;
                 bm += mat3x3<f32>(g * dpos.x, g * dpos.y, g * dpos.z);
@@ -1135,7 +1158,12 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     let svd = svd3(f_trial);
     let strain = log(max(abs(svd.s), vec3<f32>(1e-4)));
     let left = clamp(1.0 - mat.cohesion.w * s0.w, 0.0, 1.0);
-    let pr = project(strain, pv[p].w, mu, lambda, cone_of(phi, vec4<f32>(mat.cohesion.xy * left, mat.cohesion.zw)));
+    var open = pv[p].w;
+    if mat.tear.y > 0.0 && mat.cohesion.w > 0.0 && left <= 0.0 {
+        let density = around * P.inv_dx * P.inv_dx * P.inv_dx / room(P.origin + base * P.dx, w);
+        open = max(open, log(mat.tear.y / density));
+    }
+    let pr = project(strain, open, mu, lambda, cone_of(phi, vec4<f32>(mat.cohesion.xy * left, mat.cohesion.zw)));
     let f_new = returned_gradient(f_trial, svd, strain, pr.eps);
     let td = vec3<f32>(lambda * (pr.eps.x + pr.eps.y + pr.eps.z)) + 2.0 * mu * pr.eps;
     var counted = pr.plastic;
