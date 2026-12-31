@@ -194,6 +194,34 @@ contact. `RigidWorld::gpu_contact_searches` counts them, together with the pairs
 overlap but found no place for a contact, and those whose direction still moved
 when the 48 rounds of the refinement ran out.
 
+A wheel, roll or capsule on a log or on the edge of a step gets a contact that lies on
+both shapes to 0.01 mm, along the direction the processor finds to half a degree. Boxes on
+boxes or on a floor keep their contacts to 5 um in place and 0.04 um in depth; a recorded
+run with boxes on the card therefore does not repeat bit by bit across this change.
+Two tests measure this over 48 000 poses and 32 rolling bodies:
+`contacts_along_an_edge_lie_on_both_shapes_on_device` and
+`round_bodies_over_a_step_end_as_on_the_processor`. No example scene rolls a round body
+over an edge on the card, so these tests alone carry the proof.
+
+What the card does not get right:
+
+- **A cone on a step edge.** In 337 of 4000 poses the direction is more than half a degree
+  from the processor's. All but two of them are less than 4 um deeper, the worst is
+  0.15 mm deeper. Three contacts lie more than 0.1 mm off a shape, the worst 0.85 mm.
+- **The axis inside a box.** When the axis of a wheel, roll, capsule or cone lies inside a
+  box, as after a very hard blow, the card may push it out along a way that is not the
+  shortest, in up to 7 % of the tested poses and by up to 16 mm more.
+  `gpu_contact_searches()` counts searches that did not settle; it finds only part of
+  these cases.
+- **A blow at an edge.** When a round body strikes the edge of a box while it rests on the
+  floor, card and processor share the blow differently. Its speed can then differ by
+  about 25 mm/s for a while, and by 73 mm/s for a capsule exactly parallel to the edge; the
+  way differs by less than 0.2 %.
+
+On the processor, a wheel, roll or capsule parallel to the edge of a box to within a
+millionth of a radian often gets one contact point instead of two. It is then held at one
+end until the other touches.
+
 The kernel inlines support functions for Sphere / Box / Capsule /
 Cylinder / Cone / Ellipsoid. `ConvexHull` and `TriMesh` stay on
 CPU — they would need additional storage for hull vertex tables
