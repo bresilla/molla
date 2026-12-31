@@ -127,6 +127,8 @@ mod vbd_soft_pairs;
 mod vbd_stretch_cap;
 pub mod vehicle;
 pub mod wheel_forces;
+#[cfg(feature = "gpu")]
+mod wind_samples;
 pub mod world_reset;
 mod xpbd;
 

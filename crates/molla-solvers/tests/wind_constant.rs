@@ -1,5 +1,5 @@
-//! Every solver in a constant wind gives, bit for bit, what it gave when it kept a wind vector
-//! of its own. The expected fingerprints were recorded with commit 75f2ac2d.
+//! A wind field that blows the same everywhere gives, bit for bit, what one velocity gives in every
+//! solver.
 
 use molla_core::WorldId;
 use molla_math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};
@@ -11,6 +11,20 @@ use molla_solvers::devices::{
 use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::vbd_air::Air;
 use molla_solvers::{BarrierSolver, Solver, VbdSolver};
+use molla_wind::{Wind, WindSpec};
+
+/// `velocity` as a field without turbulence, gusts and a change with height.
+fn field(velocity: Vec3) -> Wind {
+    let up = velocity.cross(Vec3::X).normalize();
+    let spec = WindSpec {
+        roughness: 0.0,
+        turbulence: 0.0,
+        ..WindSpec::new(velocity, up)
+    };
+    let field = Wind::new(spec).unwrap();
+    assert!(field.as_uniform().is_none());
+    field
+}
 
 /// Fowler, Noll and Vo's hash of the bits.
 fn fingerprint(values: impl IntoIterator<Item = Vec3>) -> u64 {
@@ -51,7 +65,7 @@ fn motion(world: &mut RigidWorld, body: BodyHandle, steps: usize) -> u64 {
     }))
 }
 
-fn body_with_rotors(own: bool) -> u64 {
+fn body_with_rotors(wind: Wind, own: Option<Vec3>) -> u64 {
     let (mut world, body) = world(2.0, Vec3::new(0.02, 0.03, 0.04), Vec3::Y * 5.0);
     let drag = DragSpec {
         body,
@@ -79,19 +93,16 @@ fn body_with_rotors(own: bool) -> u64 {
         let rotor = world.devices.propellers.insert(&world.scene, spec).unwrap();
         world.devices.propellers.set_speed(rotor, 1000.0).unwrap();
     }
-    let wind = Vec3::new(4.3, -0.7, 2.9);
     world.devices.aero.set_wind(wind).unwrap();
-    if own {
-        let wind = Some(Vec3::new(-3.1, 0.2, 6.7));
-        world.devices.aero.set_body_wind(body, wind).unwrap();
-    }
+    world.devices.aero.set_body_wind(body, own).unwrap();
     motion(&mut world, body, 120)
 }
 
-fn rocket() -> u64 {
+fn rocket(wind: Wind) -> u64 {
     let (mut world, body) = world(120_000.0, Vec3::splat(2e7), Vec3::Y * 1000.0);
     world.devices.rockets.set_flat_ground(Some(0.0), 0.0);
     world.devices.rocket_aero.set_wind(WindField {
+        surface_wind: wind,
         gust_amplitude_mps: 2.5,
         ..WindField::boca_chica_moderate()
     });
@@ -158,38 +169,59 @@ fn cloth(solver: &mut impl Solver, steps: usize) -> u64 {
 }
 
 #[test]
-fn a_constant_wind_changes_no_bit() {
-    let vbd = || {
+fn a_field_that_is_the_same_everywhere_gives_what_one_velocity_gives() {
+    let vbd = |wind: Wind| {
         let solver = VbdSolver::new_cpu().with_iterations(10);
-        cloth(&mut solver.with_substeps(4).with_air(Air::new(WIND)), 40)
+        cloth(&mut solver.with_substeps(4).with_air(Air::new(wind)), 40)
     };
-    let shell = || cloth(&mut BarrierSolver::new().with_air(Air::new(WIND)), 10);
-    let found = [
-        (
-            "body and rotors",
-            body_with_rotors(false),
-            body_with_rotors(false),
-        ),
-        (
-            "own wind of a body",
-            body_with_rotors(true),
-            body_with_rotors(true),
-        ),
-        ("rocket", rocket(), rocket()),
-        ("cloth", vbd(), vbd()),
-        ("shell", shell(), shell()),
+    let shell = |wind: Wind| cloth(&mut BarrierSolver::new().with_air(Air::new(wind)), 10);
+    let body = |wind: Wind| body_with_rotors(wind, None);
+    let runs: [(&str, &dyn Fn(Wind) -> u64); 4] = [
+        ("body and rotors", &body),
+        ("rocket", &rocket),
+        ("cloth", &vbd),
+        ("shell", &shell),
     ];
-    for (name, first, again) in found {
-        println!("    0x{first:016x}, // {name}");
-        assert_eq!(first, again, "{name} does not repeat");
+    for (name, run) in runs {
+        let one = run(WIND.into());
+        assert_eq!(run(field(WIND)), one, "{name}");
+        assert_ne!(run((WIND * 1.000_001).into()), one, "{name} feels no wind");
     }
-    assert_eq!(found.map(|f| f.1), EXPECTED);
+    let own = body_with_rotors(field(Vec3::new(-3.1, 0.2, 6.7)), Some(WIND));
+    assert_eq!(own, body(WIND.into()), "own wind of a body");
 }
 
-const EXPECTED: [u64; 5] = [
-    0xbe0d9809bae5fd53, // body and rotors
-    0x766740b020e62146, // own wind of a body
-    0x055a6543f12b5858, // rocket
-    0x218eed286fcb3f43, // cloth
-    0x9bc69f589be2bb9f, // shell
-];
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_field_that_is_the_same_everywhere_gives_what_one_velocity_gives_on_the_card() {
+    use molla_compute::Engine;
+    let engine = Engine::new_gpu().unwrap();
+    let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+    let run = |wind: Wind| {
+        let mut model = flap();
+        model.upload_to_device(device, queue).unwrap();
+        let (mut a, mut b) = (model.state().unwrap(), model.state().unwrap());
+        let mut control = model.control();
+        let contacts = Contacts::with_capacity(1);
+        a.upload_to_device(device, queue).unwrap();
+        b.upload_to_device(device, queue).unwrap();
+        control.upload_to_device(device, queue).unwrap();
+        let mut solver = VbdSolver::new_gpu(&engine, &model)
+            .unwrap()
+            .with_iterations(10)
+            .with_substeps(4)
+            .with_air(Air::new(wind));
+        for _ in 0..40 {
+            solver
+                .step(&model, &a, &control, &contacts, 1.0 / 120.0, &mut b)
+                .unwrap();
+            std::mem::swap(&mut a, &mut b);
+        }
+        a.particle_q.download(device, queue).unwrap();
+        fingerprint(a.particle_q.host().unwrap().iter().copied())
+    };
+    let one = run(WIND.into());
+    assert_eq!(run(field(WIND)), one);
+    assert_ne!(run((WIND * 1.001).into()), one, "the cloth feels no wind");
+}

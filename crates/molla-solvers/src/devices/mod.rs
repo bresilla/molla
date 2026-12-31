@@ -18,6 +18,7 @@ mod aero;
 mod belts;
 mod connectors;
 mod copter;
+mod fluids;
 mod motors;
 mod orbital;
 mod propellers;
@@ -37,6 +38,7 @@ pub use aero::{AIR_DENSITY, Aero, DragId, DragReading, DragSpec};
 pub use belts::{BeltId, BeltReading, BeltSpec, Belts};
 pub use connectors::{ConnectorId, ConnectorKind, ConnectorReading, ConnectorSpec, Connectors};
 pub use copter::{CopterCommand, CopterId, CopterLimits, CopterReading, CopterSpec, Copters};
+pub use fluids::{FluidId, FluidReading, FluidShape, FluidSpec, Fluids};
 pub use motors::{MotorKey, MotorReading, MotorSpec, Motors};
 pub use orbital::{
     EARTH_EQUATORIAL_RADIUS, EARTH_J2, EARTH_J3, EARTH_J4, EARTH_MU, EccentricOrbit,
@@ -260,6 +262,7 @@ pub struct Devices {
     pub copters: Copters,
     pub aero: Aero,
     pub vehicle_airs: VehicleAirs,
+    pub fluids: Fluids,
     pub thrusters: Thrusters,
     pub reaction_wheels: ReactionWheels,
     pub orbital: Orbital,
@@ -284,6 +287,7 @@ impl Devices {
             && self.copters.is_empty()
             && !self.aero.active()
             && !self.vehicle_airs.active()
+            && !self.fluids.active()
             && self.thrusters.is_empty()
             && self.reaction_wheels.is_empty()
             && !self.orbital.active()
@@ -301,6 +305,7 @@ impl Devices {
             || self.springs.active()
             || self.aero.active()
             || self.vehicle_airs.active()
+            || self.fluids.active()
             || self.thrusters.active()
             || self.reaction_wheels.active()
             || self.orbital.active()
@@ -332,6 +337,7 @@ impl Devices {
         self.rocket_aero.before_step(dt);
         self.aero.before_step(dt);
         self.vehicle_airs.before_step();
+        self.fluids.before_step();
         Ok(())
     }
 
@@ -351,6 +357,7 @@ impl Devices {
             .apply(scene, state, wrenches, weight, &wind)?;
         self.vehicle_airs
             .apply(scene, state, wrenches, weight, &wind)?;
+        self.fluids.apply(scene, state, wrenches, weight, &wind)?;
         self.aero.apply(scene, state, wrenches, weight)?;
         self.thrusters.apply(scene, state, wrenches, weight)?;
         self.reaction_wheels
