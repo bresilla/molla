@@ -129,7 +129,7 @@ fn the_standing_brick_wall_gains_no_energy_beyond_gravity_work_on_gpu() {
     let (scene, bricks) = wall();
     let capacity = GpuContactCapacity {
         pairs: 512,
-        contacts_per_island: 400,
+        contacts_per_island: 512,
     };
     let mut world =
         RigidWorld::from_scene_gpu_with_contact_capacity(scene, engine, capacity).unwrap();
