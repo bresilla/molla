@@ -39,15 +39,19 @@ pub struct FrictionPolishCounts {
     pub exact: u32,
     /// The island held more than [`POLISH_SLOTS`] slots.
     pub oversized: u32,
+    /// Solves with a held contact of lower dynamic friction that ended above half the slip from
+    /// which the next step takes it for a moving one; counted beside the four outcomes.
+    pub held_open: u32,
 }
 
-impl From<[u32; 4]> for FrictionPolishCounts {
-    fn from([accepted, rejected, exact, oversized]: [u32; 4]) -> Self {
+impl From<[u32; 5]> for FrictionPolishCounts {
+    fn from([accepted, rejected, exact, oversized, held_open]: [u32; 5]) -> Self {
         Self {
             accepted,
             rejected,
             exact,
             oversized,
+            held_open,
         }
     }
 }
@@ -170,7 +174,7 @@ impl ResidentCoulombDisks {
         }
         let solution = storage(device, "Coulomb disk solutions", islands * rows * 20);
         let diagnostics = storage(device, "Coulomb disk diagnostics", islands * 16);
-        let polish = storage(device, "Coulomb disk polish counts", 16);
+        let polish = storage(device, "Coulomb disk polish counts", 20);
         let scratch = storage(device, "Coulomb disk scratch", scratch_words * 4);
         let uniform = molla_core::gpu_create_buffer!(
             device,

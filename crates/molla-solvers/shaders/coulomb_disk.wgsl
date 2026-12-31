@@ -12,13 +12,14 @@ struct Solution { impulse: vec2<f32>, slip: vec2<f32>, cap: f32, regime: u32, it
 @group(0) @binding(9) var<storage, read_write> diagnostics: array<vec4<u32>>;
 @group(0) @binding(10) var<storage, read> block_kinds: array<u32>;
 @group(0) @binding(11) var<storage, read> skipped: array<u32>;
-@group(0) @binding(12) var<storage, read_write> polish_counts: array<atomic<u32>, 4>;
+@group(0) @binding(12) var<storage, read_write> polish_counts: array<atomic<u32>, 5>;
 
 const INPUT: u32 = 65536u;
 const NONFINITE: u32 = 131072u;
 const PSD: u32 = 262144u;
 const CONVERGENCE: u32 = 524288u;
 const CAPTURE: f32 = 1e-4;
+const HELD_STOP: f32 = 0.5 * CAPTURE;
 const ALLOCATION_TOLERANCE: f32 = 8.0 * 1.1920929e-7;
 const EPSILON: f32 = 1.1920929e-7;
 // Exact active-set polish of interactive solves: outcomes counted per island solve.
@@ -26,6 +27,7 @@ const POLISH_ACCEPTED: u32 = 0u;
 const POLISH_REJECTED: u32 = 1u;
 const POLISH_EXACT: u32 = 2u;
 const POLISH_OVERSIZED: u32 = 3u;
+const HELD_OPEN: u32 = 4u;
 const POLISH_SLOTS: u32 = 32u;
 const POLISH_FLOOR: f32 = 1e-12;
 const POLISH_TURNS: u32 = 2u;
@@ -933,6 +935,20 @@ fn scale_matrix(island: u32, n: u32, matrix: u32, impulse_scale: f32) -> Scaled 
     return result;
 }
 
+// Residual at which the sweeps over an island may end. A held contact whose dynamic friction is lower
+// has to end below CAPTURE, or the next step takes its leftover slip for motion and lets it go.
+// Sweeps that end between here and the tolerance keep their result: the momentum iteration after
+// them is not monotone.
+fn island_stop(island: u32, count: u32, modes: u32) -> f32 {
+    for (var c = 0u; c < count; c += 1u) {
+        let slot = island * u.contacts + c;
+        if (block_kind(slot) == 0u && sread(modes + c) == 0.0 && contact_data[slot].x > contact_data[slot].y) {
+            return min(u.tolerance, HELD_STOP);
+        }
+    }
+    return u.tolerance;
+}
+
 @compute @workgroup_size(64)
 fn solve_disks(@builtin(global_invocation_id) gid: vec3<u32>) {
     let island = gid.x;
@@ -1011,6 +1027,7 @@ fn solve_disks(@builtin(global_invocation_id) gid: vec3<u32>) {
     var iterations = 0u;
     let max_transitions = min(count, 8u);
     for (var transition = 0u; transition <= max_transitions; transition += 1u) {
+        let stop = island_stop(island, count, modes);
         var impulse_scale = 0.0;
         for (var c = 0u; c < count; c += 1u) {
             let data = contact_data[island * u.contacts + c];
@@ -1050,7 +1067,7 @@ fn solve_disks(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Fast 2x2 block Projected Gauss-Seidel solver for interactive tolerances (>= 1e-5).
         // Uses exact 2x2 stick solve + guaranteed-descent 2x2 spectral projected step (1/lambda_max),
         // converging coupled 50+ disc contact islands in ~20-60 sweeps instead of 2048 FISTA steps.
-        if (u.tolerance >= 1e-5 && residual > 0.999999 * u.tolerance) {
+        if (u.tolerance >= 1e-5 && residual > 0.999999 * stop) {
             let pgs_limit = min(u.iterations, 128u);
             for (var sweep = 0u; sweep < pgs_limit; sweep += 1u) {
                 iterations += 1u;
@@ -1113,7 +1130,7 @@ fn solve_disks(@builtin(global_invocation_id) gid: vec3<u32>) {
                     residual = physical_kkt(island, count, next, caps, gradient, factor);
                     if (atomicLoad(&status) != 0u) { return; }
                     if (!finite(residual)) { fault(island, NONFINITE); return; }
-                    if (residual <= 0.999999 * u.tolerance || !any_changed) { break; }
+                    if (residual <= 0.999999 * stop || !any_changed) { break; }
                 }
             }
             if (residual > 0.999999 * u.tolerance && impulse_scale > 0.0) {
@@ -1265,6 +1282,7 @@ fn solve_disks(@builtin(global_invocation_id) gid: vec3<u32>) {
             diagnostics[island] = vec4<u32>(CONVERGENCE, iterations, bitcast<u32>(energy), 2u);
             atomicOr(&status, CONVERGENCE); return;
         }
+        if (stop < u.tolerance && residual > stop) { atomicAdd(&polish_counts[HELD_OPEN], 1u); }
         diagnostics[island] = vec4<u32>(0u, iterations, bitcast<u32>(residual), 0u);
         for (var c = 0u; c < count; c += 1u) {
             let data = contact_data[island * u.contacts + c];
