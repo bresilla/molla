@@ -19,6 +19,7 @@ pub mod tractor_hst;
 pub mod tractor_pto;
 pub mod tractor_pull;
 pub mod truck_trailer;
+pub mod twist_climb;
 pub mod vehicle_terrain;
 
 use crate::catalog::Entry;
@@ -42,6 +43,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&rover_course::SPEC),
     Entry::Scene(&rover_course::rocks::SPEC),
     Entry::Scene(&six_turns::SPEC),
+    Entry::Scene(&twist_climb::SPEC),
     Entry::Scene(&tracked_obstacles::SPEC),
     Entry::Scene(&car_fleet_gpu::SPEC),
 ];
