@@ -49,6 +49,14 @@ impl Marks {
         self.0[cell / TILE] >> (cell % TILE) & 1 == 1
     }
 
+    pub fn rows(self) -> [u32; TILE] {
+        self.0
+    }
+
+    pub fn from_rows(rows: [u32; TILE]) -> Self {
+        Self(rows)
+    }
+
     pub fn iter(self) -> impl Iterator<Item = usize> {
         self.0.into_iter().enumerate().flat_map(|(k, mut row)| {
             std::iter::from_fn(move || {
