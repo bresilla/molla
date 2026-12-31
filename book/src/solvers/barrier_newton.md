@@ -90,6 +90,23 @@ friction always, and springs and membranes only when the solve needs it
   | 1 m | 9 / 28 µm | 26 / 71 µm |
   | 10 m | 20 / 188 µm | 511 / 943 µm |
 
+  **Choosing the tolerance on the GPU.** A tighter `GpuNewton::tol`
+  alone does not reliably bring the GPU closer to the exact motion; the energy
+  exit has to be off as well. A swinging triangle of `QuarticStretch`
+  material with 1 m edges, 60 steps of 0.02 s, is this far from a 64-bit
+  solution at the worst moment, with the steps that reach the tolerance:
+
+  | `tol` | Default energy exit | `settle_energy = 0` |
+  |---|---|---|
+  | 1e-2 (default) | 3.5 mm, 58 of 60 | 3.5 mm, 58 of 60 |
+  | 1e-3 | 2.0 mm, 46 of 60 | 1.6 mm, 53 of 60 |
+  | 1e-4 | 3.2 mm, 26 of 60 | 0.4 mm, 39 of 60 |
+
+  The line search, not the tolerance, stops the remaining steps, so the
+  distances scatter: without the warm start the same six runs lie between
+  0.3 and 5.5 mm. For errors under a millimetre use the CPU backend.
+  `BarrierSolver::unconverged_steps` counts the steps that fell short.
+
   **The GPU barrier is not converged at its defaults.** On a limp
   0.2 m sheet clamped along one edge (8 by 8 nodes, 1 MPa, 0.5 mm,
   120 steps a second), 953 of 960 steps end above `GpuNewton::tol`
