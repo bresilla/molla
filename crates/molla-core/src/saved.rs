@@ -4,7 +4,8 @@ use crate::{Error, Result};
 use std::collections::BTreeMap;
 
 const MAGIC: [u8; 8] = *b"MOLLASAV";
-const VERSION: u32 = 1;
+/// Layout of what all solvers pack, to be raised whenever one of them changes it.
+const VERSION: u32 = 2;
 
 fn broken(what: &str) -> Error {
     Error::Storage(format!("saved state: {what}"))
@@ -166,8 +167,13 @@ impl SavedState {
         if head.take(8)? != MAGIC {
             return Err(broken("not a saved state"));
         }
-        if head.take(4)? != VERSION.to_le_bytes() {
-            return Err(broken("written by another version"));
+        let mut version = [0; 4];
+        version.copy_from_slice(head.take(4)?);
+        let version = u32::from_le_bytes(version);
+        if version != VERSION {
+            return Err(broken(&format!(
+                "written in layout {version} by another version of molla, this one reads layout {VERSION}"
+            )));
         }
         if head.whole()? != sum(head.0) {
             return Err(broken("damaged"));
@@ -202,6 +208,14 @@ mod tests {
         assert!(unpack.flag().unwrap());
         assert_eq!(unpack.bytes().unwrap(), b"sand");
         unpack.end().unwrap();
+    }
+
+    #[test]
+    fn a_file_of_another_version_is_refused_by_name() {
+        let mut bytes = SavedState::new().to_bytes();
+        bytes[8..12].copy_from_slice(&1_u32.to_le_bytes());
+        let told = SavedState::from_bytes(&bytes).unwrap_err().to_string();
+        assert!(told.contains("layout 1 by another version"), "{told}");
     }
 
     #[test]
