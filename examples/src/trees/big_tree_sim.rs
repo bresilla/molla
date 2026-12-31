@@ -56,9 +56,18 @@ pub struct TreeSim {
     beside: Vec<usize>,
     counted: usize,
     pub foliage: Foliage,
+    /// The same leaves held on more or less firmly, on the same moving wood. They change nothing else.
+    pub others: Vec<Foliage>,
     pub spent: [f64; 3],
     /// Colour the fibres by how hard they are pulled.
     pub show_pull: bool,
+}
+
+/// Seed of the wind speeds at which the leaves come off.
+const GRIP: u64 = 0x60f7;
+
+fn grip(dice: &mut Dice) -> f64 {
+    40.0 + 70.0 * dice.roll().sqrt()
 }
 
 /// Distance between the segments `+-u` about the origin and `gap +- v`.
@@ -106,9 +115,8 @@ impl TreeSim {
         let state = solver.read(&engine)?;
         let skin = TreeSkin::new(&tree);
         let cells = tree.model.fibers();
-        // Wind speeds at which the leaves come off (m/s).
-        let mut dice = Dice::new(0x60f7);
-        let mut foliage = Foliage::new(&tree, &mut || 40.0 + 70.0 * dice.roll().sqrt());
+        let mut dice = Dice::new(GRIP);
+        let mut foliage = Foliage::new(&tree, &mut || grip(&mut dice));
         foliage.rest(&state.motions);
         // Silhouette of the crown seen along the wind, shared out over its leaves.
         let mut leaves = vec![0usize; cells.len()];
@@ -149,6 +157,7 @@ impl TreeSim {
             beside: beside(&tree, |_| true),
             counted: 0,
             foliage,
+            others: Vec::new(),
             spent: [0.0; 3],
             show_pull: false,
             time: 0.0,
@@ -250,11 +259,27 @@ impl TreeSim {
                 let motions = [&before.motions[..], &self.state.motions[..]];
                 let now = self.time;
                 self.foliage.step(motions, span, now, &|p| air(p, now))?;
+                for leaves in &mut self.others {
+                    leaves.step(motions, span, now, &|p| air(p, now))?;
+                }
             }
             self.spent[2] += clock.elapsed().as_secs_f64();
             self.time = end;
         }
         Ok(())
+    }
+
+    /// Follow the leaves as well with these multiples of the force that holds them on. A saved state is
+    /// restored for all of them.
+    #[allow(dead_code)]
+    pub fn compare_leaves(&mut self, firmer: &[f64]) {
+        for &times in firmer {
+            let mut dice = Dice::new(GRIP);
+            let mut leaves = Foliage::new(&self.tree, &mut || grip(&mut dice));
+            leaves.hold_firmer(times);
+            leaves.move_to(&self.foliage);
+            self.others.push(leaves);
+        }
     }
 
     /// Let the tree sag under its weight and the given forces on its cells, stopped every
@@ -322,6 +347,9 @@ impl TreeSim {
         self.start = saved.take();
         self.solver.restore(&self.engine, &saved.strands)?;
         self.foliage.restore(saved);
+        for leaves in &mut self.others {
+            leaves.move_to(&self.foliage);
+        }
         self.state = self.solver.read(&self.engine)?;
         Ok(())
     }

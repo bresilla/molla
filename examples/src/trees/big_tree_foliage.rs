@@ -260,6 +260,31 @@ impl Foliage {
         }
     }
 
+    /// Multiply the force at which every leaf comes off.
+    pub fn hold_firmer(&mut self, times: f64) {
+        let blades = self.twigs.iter_mut().flat_map(|t| &mut t.blades);
+        blades.for_each(|b| b.hold.strength *= times);
+    }
+
+    /// Take over where the shoots and leaves of the same tree are and how they move.
+    pub fn move_to(&mut self, other: &Self) {
+        self.gap = other.gap;
+        for (twig, from) in self.twigs.iter_mut().zip(&other.twigs) {
+            (twig.tip, twig.ends, twig.gap) = (from.tip, from.ends, from.gap);
+            for (blade, from) in twig.blades.iter_mut().zip(&from.blades) {
+                blade.body = from.body;
+            }
+        }
+    }
+
+    /// Share of the leaves that have come off.
+    #[allow(dead_code)]
+    pub fn loose(&self) -> f64 {
+        let blades = || self.twigs.iter().flat_map(|t| &t.blades);
+        let off = blades().filter(|b| !b.body.attached).count();
+        off as f64 / blades().count().max(1) as f64
+    }
+
     pub fn rest(&mut self, cells: &[RigidCellMotion]) {
         for twig in &mut self.twigs {
             twig.rest(&cells[twig.cell]);
@@ -499,6 +524,45 @@ mod tests {
                 assert!(moving.distance(still) < 1e-9, "{moving} and {still}");
             }
         }
+    }
+
+    #[test]
+    fn more_firmly_held_leaves_take_over_the_motion_and_fewer_come_off() {
+        let several = || {
+            let twigs = (0..160).step_by(8).map(|first| held(first, 40.0).0);
+            let twigs = twigs.collect();
+            Foliage { twigs, gap: 0.0 }
+        };
+        let cell = [held(0, 40.0).1];
+        let blow = |leaves: &mut Foliage, from: usize, to: usize| {
+            for k in from..to {
+                let time = 0.008 * k as f64;
+                let wind = Vec3::X * (80.0 * (time / 3.0).min(1.0));
+                leaves.step([&cell, &cell], 0.008, time, &|_| wind).unwrap();
+            }
+        };
+        let mut plain = several();
+        blow(&mut plain, 0, 100);
+        let mut others = [1.0, 3.0, 10.0].map(|times| {
+            let mut leaves = several();
+            leaves.hold_firmer(times);
+            leaves.move_to(&plain);
+            leaves
+        });
+        blow(&mut plain, 100, 500);
+        others.iter_mut().for_each(|o| blow(o, 100, 500));
+        let [same, firm, firmest] = others.each_ref().map(Foliage::loose);
+        eprintln!(
+            "loose: {:.3}; {same:.3} {firm:.3} {firmest:.3}",
+            plain.loose()
+        );
+        assert_eq!(same, plain.loose());
+        assert!(same > 0.5 && firm < same - 0.2 && firmest <= firm);
+        let places = |f: &Foliage| -> Vec<Vec3> {
+            let blades = f.twigs.iter().flat_map(|t| &t.blades);
+            blades.map(|b| b.body.position).collect()
+        };
+        assert_eq!(places(&plain), places(&others[0]));
     }
 
     #[test]
