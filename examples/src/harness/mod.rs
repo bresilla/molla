@@ -20,6 +20,7 @@ pub mod cloud;
 pub mod follow;
 pub mod framing;
 pub mod gpu;
+mod holds;
 pub mod landing;
 pub mod look;
 pub mod outdoor;
@@ -39,6 +40,7 @@ pub mod water;
 use crate::render::draw::Camera;
 pub use checks::{Check, Sample};
 pub use look::Canvas;
+use molla_core::SavedState;
 use molla_solvers::RowTotals;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -143,6 +145,14 @@ pub trait Scene {
     }
     /// Scene-specific invariants over everything stepped so far.
     fn checks(&self) -> Vec<Check>;
+    /// Everything the steps have changed, for a run in several holds.
+    fn save(&self) -> Result<SavedState> {
+        Err("this scene cannot be saved".into())
+    }
+    /// Go on from what [`Scene::save`] took of the same scene.
+    fn restore(&mut self, _saved: &SavedState) -> Result<()> {
+        Err("this scene cannot be restored".into())
+    }
 }
 
 #[allow(unused_imports)]

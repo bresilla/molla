@@ -70,3 +70,19 @@ awake:
 | place where each domino ends | 1 mm apart | 0.0000 mm |
 
 A sleeping domino that nothing touches does not move at all.
+
+## A film in several holds
+
+The example program can film a scene in several goes, for instance when the graphics card is free only
+for short times. `MOLLA_STATE` names the state file and `MOLLA_HOLD` the seconds after which it is
+written and the program ends:
+
+```sh
+MOLLA_STATE=film.state MOLLA_HOLD=900 molla-examples record SCENE --video film.1.mp4
+MOLLA_STATE=film.state MOLLA_HOLD=900 molla-examples record SCENE --video film.2.mp4
+```
+
+The second call goes on with the next frame, and the pieces are joined without a frame lost or shown
+twice. The scene has to have `save` and `restore`, which also keep the lists it
+makes for its checks. These are made in the last hold, over the whole film. Scenes with sound are not
+made for it: the last hold would only have the sound of its own frames.
