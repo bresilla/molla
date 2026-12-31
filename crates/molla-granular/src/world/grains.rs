@@ -103,6 +103,7 @@ pub(super) fn encode_copy(
 pub(super) struct Reorder {
     rows: [wgpu::ComputePipeline; 3],
     words: wgpu::ComputePipeline,
+    layout: wgpu::BindGroupLayout,
     /// By turn and property: from its place to where the new order is written.
     groups: [[wgpu::BindGroup; 6]; 3],
 }
@@ -141,18 +142,17 @@ impl Reorder {
                 cache: None,
             })
         };
-        let groups = [0, 1, 2].map(|turn| {
-            let from = grains.buffers_at(turn);
-            let spare = &grains.wide[(turn + 2) % 3];
-            // The deformation gradient follows into the place the affine matrix has left.
-            let to = [spare, spare, spare, from[2], spare, spare];
-            std::array::from_fn(|i| bind_group(device, &layout, &[from[i], to[i], ids]))
-        });
         Self {
             rows: [1.0, 2.0, 3.0].map(|n| pipeline("reorder_rows", &[("ROWS", n)])),
             words: pipeline("reorder_words", &[]),
-            groups,
+            groups: groups(device, &layout, grains, ids),
+            layout,
         }
+    }
+
+    /// Works on other grains and another list of indices from now on.
+    pub fn bind(&mut self, device: &wgpu::Device, grains: &Grains, ids: &wgpu::Buffer) {
+        self.groups = groups(device, &self.layout, grains, ids);
     }
 
     /// Orders the first `count` grains. The parameters at `offset` hold the same count.
@@ -199,4 +199,19 @@ impl Reorder {
         }
         grains.turn = (grains.turn + 2) % 3;
     }
+}
+
+fn groups(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    grains: &Grains,
+    ids: &wgpu::Buffer,
+) -> [[wgpu::BindGroup; 6]; 3] {
+    [0, 1, 2].map(|turn| {
+        let from = grains.buffers_at(turn);
+        let spare = &grains.wide[(turn + 2) % 3];
+        // The deformation gradient follows into the place the affine matrix has left.
+        let to = [spare, spare, spare, from[2], spare, spare];
+        std::array::from_fn(|i| bind_group(device, layout, &[from[i], to[i], ids]))
+    })
 }

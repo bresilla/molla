@@ -365,3 +365,103 @@ fn write_params(world: &GranularWorld) -> u32 {
     molla_core::gpu_write_buffer!(world.queue, &world.params, 0, bytemuck::bytes_of(&p));
     sort_len
 }
+
+/// Grains taken off the card and put back are the same in every bit, after any number of sorts,
+/// and the sort goes on with them.
+#[test]
+#[ignore = "needs a GPU"]
+fn grains_come_back_to_the_card_as_they_left() {
+    let engine = crate::engine().expect("needs a GPU adapter");
+    for (count, room) in [(1, 64), (5003, 8192), (40_001, 40_001)] {
+        let mut cfg = GranularConfig::new([-0.5, 0.0, -0.5], [0.5, 0.6, 0.5]);
+        cfg.cell_size = 0.02;
+        cfg.max_particles = room;
+        let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+        world.count = count;
+        let mut draw = Draw(u64::from(count));
+        for (p, w) in WORDS.into_iter().enumerate().skip(1) {
+            let words: Vec<u32> = (0..w * count as usize).map(|_| draw.finite()).collect();
+            write(&world, p, &words);
+        }
+        let usage = world.grid_usage();
+        for round in 0..5 {
+            let name = format!("{count} of {room}, away after {round} sorts");
+            let before = read(&world);
+            let mut calls = 0;
+            world
+                .off_card(|| {
+                    calls += 1;
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(calls, 1, "{name}");
+            assert_eq!(world.grid_usage(), usage, "{name}");
+            for (p, (is, was)) in read(&world).iter().zip(&before).enumerate() {
+                assert_eq!(is, was, "{name}: {}", NAMES[p]);
+            }
+            write(&world, 0, &places(&world, &mut draw));
+            sort_and_check(&mut world, false, &name);
+        }
+        let error = world.off_card(|| Err(Error::Solver("enough".into())));
+        assert!(error.unwrap_err().to_string().contains("enough"));
+        let after = world.step(1e-3).unwrap_err().to_string();
+        assert!(after.contains("not put back"), "{after}");
+    }
+}
+
+/// One step from the same start, with the grains away before it and without. Where the card
+/// repeats itself in every bit, so must the step after a pause; else it lies as close.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_step_after_a_pause_is_the_step_without_one() {
+    let engine = crate::engine().expect("needs a GPU adapter");
+    let mut cfg = GranularConfig::new([-0.5, 0.0, -0.5], [0.5, 0.6, 0.5]);
+    cfg.cell_size = 0.02;
+    cfg.max_particles = 1 << 17;
+    let make = || GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    // A block of sand in the middle of its fall apart.
+    let mut start = make();
+    let (low, high) = ([-0.2, 0.0, -0.2], [0.2, 0.3, 0.2]);
+    start
+        .spawn_box(low, high, MaterialId(0), 0, [0.4, 0.0, 0.1])
+        .unwrap();
+    start.step(0.1).unwrap();
+    let state = read(&start);
+    let dt = start.stable_substep();
+    for substeps in [1, 40] {
+        let run = |pause: bool| {
+            let mut world = make();
+            world.count = start.count;
+            for (p, words) in state.iter().enumerate() {
+                write(&world, p, words);
+            }
+            if pause {
+                world.off_card(|| Ok(())).unwrap();
+            }
+            world.step_substeps(dt, substeps).unwrap();
+            let grains = read(&world);
+            let ids = &grains[5];
+            let mut order: Vec<usize> = (0..ids.len()).collect();
+            order.sort_by_key(|&i| ids[i]);
+            order
+                .into_iter()
+                .map(|i| [0, 1, 2].map(|a| f32::from_bits(grains[0][4 * i + a])))
+                .collect::<Vec<_>>()
+        };
+        let gap = |a: &[[f32; 3]], b: &[[f32; 3]]| {
+            let far = |(p, q): (&[f32; 3], &[f32; 3])| Vec3::from(*p).distance(Vec3::from(*q));
+            a.iter().zip(b).map(far).fold(0.0, f32::max)
+        };
+        let plain = [run(false), run(false), run(false)];
+        let paused = run(true);
+        let scatter = gap(&plain[0], &plain[1])
+            .max(gap(&plain[0], &plain[2]))
+            .max(gap(&plain[1], &plain[2]));
+        let away = plain.iter().map(|p| gap(p, &paused)).fold(0.0, f32::max);
+        println!(
+            "STEP {substeps} substeps, {} grains: without a pause {scatter:.3e} m apart, with one {away:.3e} m from them",
+            start.count
+        );
+        assert!(away <= 2.0 * scatter, "{away} m against {scatter} m");
+    }
+}

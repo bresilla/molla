@@ -2,6 +2,7 @@
 
 mod grains;
 mod ground;
+mod off_card;
 #[cfg(test)]
 mod sort_tests;
 
@@ -166,6 +167,15 @@ fn layout_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+/// The bindings of the grains for each of their turns.
+fn particle_groups(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    grains: &Grains,
+) -> [wgpu::BindGroup; 3] {
+    [0, 1, 2].map(|turn| bind_group(device, layout, &grains.buffers_at(turn)))
+}
+
 fn bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -255,6 +265,8 @@ pub struct GranularWorld {
     grains: Grains,
     grid: BlockGrid,
     layout_grid: wgpu::BindGroupLayout,
+    layout_particles: wgpu::BindGroupLayout,
+    layout_sort: wgpu::BindGroupLayout,
     peak_blocks: u32,
     blocks_stale: bool,
     wrench: wgpu::Buffer,
@@ -452,8 +464,7 @@ impl GranularWorld {
                 &ground.tiles,
             ],
         );
-        let bg_particles =
-            [0, 1, 2].map(|turn| bind_group(&device, &layout_particles, &grains.buffers_at(turn)));
+        let bg_particles = particle_groups(&device, &layout_particles, &grains);
         let bg_grid = grid.bind_group(&device, &layout_grid, &wrench);
         let bg_sort = bind_group(&device, &layout_sort, &[&sort_keys, &sort_ids]);
         let reorder = Reorder::new(&device, &module, &layout_params, &grains, &sort_ids);
@@ -472,6 +483,8 @@ impl GranularWorld {
             grains,
             grid,
             layout_grid,
+            layout_particles,
+            layout_sort,
             peak_blocks: 0,
             blocks_stale: true,
             wrench,
