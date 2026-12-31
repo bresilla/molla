@@ -135,6 +135,27 @@ pub(super) fn mesh(
     Ok(())
 }
 
+/// Pairs the self-contact buffers hold, refused where a buffer or a dispatch over them would
+/// exceed the device's limits.
+pub(super) fn pair_capacity(
+    device: &wgpu::Device,
+    per_primitive: usize,
+    primitives: usize,
+) -> Result<u32> {
+    let limits = device.limits();
+    let largest = limits
+        .max_storage_buffer_binding_size
+        .min(limits.max_buffer_size)
+        / 64;
+    let dispatched = 64 * u64::from(limits.max_compute_workgroups_per_dimension);
+    per_primitive
+        .checked_mul(primitives)
+        .map(|pairs| pairs.max(64))
+        .filter(|&pairs| per_primitive > 0 && pairs as u64 <= largest.min(dispatched))
+        .and_then(|pairs| u32::try_from(pairs).ok())
+        .ok_or_else(|| invalid("pairs_per_primitive"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,25 +357,4 @@ mod tests {
         assert!(strain_limit(&params, true).is_err());
         strain_limit(&params, false).unwrap();
     }
-}
-
-/// Pairs the self-contact buffers hold, refused where a buffer or a dispatch over them would
-/// exceed the device's limits.
-pub(super) fn pair_capacity(
-    device: &wgpu::Device,
-    per_primitive: usize,
-    primitives: usize,
-) -> Result<u32> {
-    let limits = device.limits();
-    let largest = limits
-        .max_storage_buffer_binding_size
-        .min(limits.max_buffer_size)
-        / 64;
-    let dispatched = 64 * u64::from(limits.max_compute_workgroups_per_dimension);
-    per_primitive
-        .checked_mul(primitives)
-        .map(|pairs| pairs.max(64))
-        .filter(|&pairs| per_primitive > 0 && pairs as u64 <= largest.min(dispatched))
-        .and_then(|pairs| u32::try_from(pairs).ok())
-        .ok_or_else(|| invalid("pairs_per_primitive"))
 }
