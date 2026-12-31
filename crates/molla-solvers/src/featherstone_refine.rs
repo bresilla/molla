@@ -234,7 +234,8 @@ impl Refiner {
         let bound = self.weigh(pass, qd, q_dd, h)?;
         #[cfg(test)]
         {
-            let scale = 1e-9 * (bound.total.sqrt() + bound.gain.sqrt());
+            // Rounding can leave the gain of a free fall below zero.
+            let scale = 1e-9 * (bound.total.sqrt() + bound.gain.max(0.0).sqrt());
             let error = outer.error.clamp(0.0, Real::INFINITY).sqrt() * (1.0 + 1e-9);
             assert!(error.is_nan() || bound.error.max(0.0).sqrt() <= error + scale / h);
             assert!(outer.speed.max(0.0).sqrt() <= bound.speed.max(0.0).sqrt() + scale);
