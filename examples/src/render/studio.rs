@@ -818,6 +818,7 @@ pub fn paint_lit(
     paint_stage(
         painter,
         camera,
+        1.0,
         rect,
         triangles,
         Vec::new(),
@@ -841,6 +842,7 @@ pub fn paint_leaves(
     paint_stage(
         painter,
         camera,
+        1.0,
         rect,
         triangles,
         leaves,
@@ -851,11 +853,13 @@ pub fn paint_leaves(
     );
 }
 
-/// [`paint_lit`] with leaves and round grains in instanced passes.
+/// [`paint_lit`] with leaves and round grains in instanced passes, seen through a lens that shows
+/// everything `zoom` times larger.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_grains(
     painter: &egui::Painter,
     camera: &Camera,
+    zoom: f64,
     rect: egui::Rect,
     triangles: Vec<Triangle>,
     leaves: Vec<LeafInstance>,
@@ -864,15 +868,7 @@ pub fn paint_grains(
     floor: Option<Floor>,
 ) {
     paint_stage(
-        painter,
-        camera,
-        rect,
-        triangles,
-        leaves,
-        grains,
-        sun,
-        floor,
-        0,
+        painter, camera, zoom, rect, triangles, leaves, grains, sun, floor, 0,
     );
 }
 
@@ -886,6 +882,7 @@ pub const TILED: f32 = 18.25;
 fn paint_stage(
     painter: &egui::Painter,
     camera: &Camera,
+    zoom: f64,
     rect: egui::Rect,
     mut triangles: Vec<Triangle>,
     leaves: Vec<LeafInstance>,
@@ -953,7 +950,8 @@ fn paint_stage(
     let right = Vec3::Y.cross(forward).normalize();
     let up = forward.cross(right);
     let vector = |v: Vec3, w: f64| [v.x as f32, v.y as f32, v.z as f32, w as f32];
-    let aspect = 2.5 * rect.height() / rect.width();
+    let upright = 2.5 * zoom as f32;
+    let aspect = upright * rect.height() / rect.width();
     let occluded = f32::from(u8::from(slot == 0));
     let distance = camera.distance as f32;
     let tiles = floor.map_or([1.0, 0.0, 0.0, 0.0], |floor| {
@@ -978,7 +976,7 @@ fn paint_stage(
                 right: vector(right, 0.0),
                 up: vector(up, 0.0),
                 forward: vector(forward, 0.0),
-                projection: [aspect, 0.0, 0.0, 0.0],
+                projection: [aspect, 0.0, upright, 0.0],
                 light: vector(shadow.centre, shadow.extent),
                 occluded,
                 shadow_depth: shadow.depth as f32,
@@ -1352,7 +1350,17 @@ mod tests {
                     false => (triangles(), Vec::new()),
                 };
                 let (rect, floor) = (ui.max_rect(), Some(Floor::for_view(camera)));
-                paint_grains(ui.painter(), camera, rect, triangles, Vec::new(), grains, SUN, floor);
+                paint_grains(
+                    ui.painter(),
+                    camera,
+                    1.0,
+                    rect,
+                    triangles,
+                    Vec::new(),
+                    grains,
+                    SUN,
+                    floor,
+                );
             };
             capture.frame(show, Some(&still)).unwrap();
         }

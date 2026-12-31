@@ -50,6 +50,8 @@ pub struct Framing {
 /// lies around it.
 pub struct Subject {
     view: Rect,
+    /// The picture as large as it would be if the lens enlarged nothing.
+    lens: Rect,
     /// Covered fraction of each cell.
     cells: Vec<f32>,
     /// Cells the geometry beyond the raster and behind the camera would cover.
@@ -82,6 +84,10 @@ impl Subject {
         let [columns, rows] = CELLS.map(|n| n * SPAN);
         let mut subject = Self {
             view,
+            lens: Rect::from_center_size(
+                view.center(),
+                view.size() * canvas.zoom.unwrap_or(1.0) as f32,
+            ),
             cells: vec![0.0; columns * rows],
             far: 0.0,
         };
@@ -117,10 +123,15 @@ impl Subject {
     /// Add the triangle `p` to the cells it covers.
     fn cover(&mut self, camera: &Camera, p: [Vec3; 3]) {
         let [columns, rows] = CELLS.map(|n| n * SPAN);
-        let Self { view, cells, far } = self;
-        let view = *view;
-        let projected = p.map(|p| camera.project(p, view));
-        let mut stray = || *far += far_cells(camera, view, p);
+        let Self {
+            view,
+            lens,
+            cells,
+            far,
+        } = self;
+        let (view, lens) = (*view, *lens);
+        let projected = p.map(|p| camera.project(p, lens));
+        let mut stray = || *far += far_cells(camera, view, lens, p);
         if projected.iter().any(|(_, depth)| *depth < 0.05) {
             stray();
             return;
@@ -255,10 +266,10 @@ fn facing(p: Vec3, radius: f64, toward: Vec3) -> [Vec3; 3] {
 }
 
 /// Cells that a triangle out of sight would cover at its distance, a quarter of its area seen.
-fn far_cells(camera: &Camera, view: Rect, [a, b, c]: [Vec3; 3]) -> f64 {
+fn far_cells(camera: &Camera, view: Rect, lens: Rect, [a, b, c]: [Vec3; 3]) -> f64 {
     let (eye, _) = camera.ray(view.center(), view);
     let distance = ((a + b + c) * (1.0 / 3.0) - eye).length().max(0.2);
-    let scale = f64::from(view.height()) * 1.25 / distance;
+    let scale = f64::from(lens.height()) * 1.25 / distance;
     let pixels = 0.125 * (b - a).cross(c - a).length() * scale * scale;
     let cells = (CELLS[0] * CELLS[1]) as f64;
     (pixels / f64::from(view.area())).min(1.0) * cells

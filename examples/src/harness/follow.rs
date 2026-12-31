@@ -206,17 +206,20 @@ const STEP_LIMIT: f64 = 0.4;
 const TURN_LIMIT: f64 = 20.0;
 
 /// Camera path of a recording. Lengths count in camera distances, so one limit fits a small and
-/// a large scene.
+/// a large scene. A lens enlarges every motion as much as the picture.
 pub struct CameraPath {
     dt: f64,
     frames: usize,
     /// The last four eye and aim points, latest first.
     eye: [Vec3; 4],
     aim: [Vec3; 4],
+    /// The last four logarithms of the lens, latest first.
+    lens: [f64; 4],
     heading: Vec3,
     /// Largest value and the time it was seen (s).
     eye_step: (f64, f64),
     aim_step: (f64, f64),
+    lens_step: (f64, f64),
     turn: (f64, f64),
 }
 
@@ -227,14 +230,21 @@ impl CameraPath {
             frames: 0,
             eye: [Vec3::ZERO; 4],
             aim: [Vec3::ZERO; 4],
+            lens: [0.0; 4],
             heading: Vec3::ZERO,
             eye_step: (0.0, 0.0),
             aim_step: (0.0, 0.0),
+            lens_step: (0.0, 0.0),
             turn: (0.0, 0.0),
         }
     }
 
     pub fn add(&mut self, camera: &Camera) {
+        self.add_zoomed(camera, 1.0);
+    }
+
+    /// Add the `camera` of the next picture, which a lens shows `zoom` times larger.
+    pub fn add_zoomed(&mut self, camera: &Camera, zoom: f64) {
         let heading = Vec3::new(
             camera.yaw.sin() * camera.pitch.cos(),
             camera.pitch.sin(),
@@ -242,6 +252,8 @@ impl CameraPath {
         );
         self.eye.rotate_right(1);
         self.aim.rotate_right(1);
+        self.lens.rotate_right(1);
+        self.lens[0] = zoom.ln();
         self.eye[0] = camera.target + heading * camera.distance;
         self.aim[0] = camera.target;
         let time = self.frames as f64 * self.dt;
@@ -257,17 +269,20 @@ impl CameraPath {
                 .cross(heading)
                 .length()
                 .atan2(self.heading.dot(heading));
-            keep(&mut self.turn, turn.to_degrees() / self.dt);
+            keep(&mut self.turn, zoom * turn.to_degrees() / self.dt);
         }
         self.heading = heading;
         if self.frames > 3 {
             let step = |p: &[Vec3; 4]| {
                 let change = p[0] - p[1] * 3.0 + p[2] * 3.0 - p[3];
-                change.length() / (self.dt * self.dt * camera.distance)
+                zoom * change.length() / (self.dt * self.dt * camera.distance)
             };
             let (eye, aim) = (step(&self.eye), step(&self.aim));
             keep(&mut self.eye_step, eye);
             keep(&mut self.aim_step, aim);
+            let [a, b, c, d] = self.lens;
+            let lens = (a - 3.0 * b + 3.0 * c - d).abs() / (self.dt * self.dt);
+            keep(&mut self.lens_step, lens);
         }
     }
 
@@ -278,9 +293,14 @@ impl CameraPath {
             "camera path: change of acceleration per frame, in camera distances/s^2: eye {:.3} at {:.2} s, aim {:.3} at {:.2} s; turn {:.1} deg/s at {:.2} s",
             eye.0, eye.1, aim.0, aim.1, turn.0, turn.1
         );
+        let lens = self.lens_step;
+        if lens.0 > 0.0 {
+            text += &format!("; lens {:.3} at {:.2} s", lens.0, lens.1);
+        }
         for (name, (value, at), limit) in [
             ("the camera jerks", eye, STEP_LIMIT),
             ("the aim jerks", aim, STEP_LIMIT),
+            ("the lens jerks", lens, STEP_LIMIT),
             ("the camera turns fast", turn, TURN_LIMIT),
         ] {
             if value > limit {
@@ -363,6 +383,28 @@ mod tests {
     fn numbers(c: &Camera) -> [f64; 6] {
         let t = c.target;
         [c.yaw, c.pitch, c.distance, t.x, t.y, t.z]
+    }
+
+    #[test]
+    fn a_lens_enlarges_the_turn_and_may_itself_jerk() {
+        let report = |zoom: &dyn Fn(f64) -> f64| {
+            let mut path = CameraPath::new(DT);
+            for i in 0..90 {
+                let time = f64::from(i) * DT;
+                let camera = Camera {
+                    yaw: (4.0 * time).to_radians(),
+                    ..Camera::default()
+                };
+                path.add_zoomed(&camera, zoom(time));
+            }
+            path.report()
+        };
+        let calm = report(&|_| 1.0);
+        assert!(!calm.contains("WARNING") && !calm.contains("lens"));
+        assert!(!report(&|t| 1.0 + passing(t / 2.8)).contains("WARNING"));
+        assert!(report(&|_| 8.0).contains("WARNING the camera turns fast"));
+        let jump = report(&|t| if t < 1.0 { 1.0 } else { 1.2 });
+        assert!(jump.contains("WARNING the lens jerks"), "{jump}");
     }
 
     #[test]
