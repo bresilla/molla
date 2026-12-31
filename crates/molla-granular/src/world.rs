@@ -301,6 +301,8 @@ pub struct GranularWorld {
     redone_steps: u32,
     /// Why no further step is possible.
     stopped: Option<String>,
+    /// Room for grains and blocks of the grid to make again while the grains are off the card.
+    away: Option<(u64, u32)>,
 }
 
 impl GranularWorld {
@@ -520,6 +522,7 @@ impl GranularWorld {
             backup: None,
             redone_steps: 0,
             stopped: None,
+            away: None,
         };
         world.add_material(material)?;
         Ok(world)

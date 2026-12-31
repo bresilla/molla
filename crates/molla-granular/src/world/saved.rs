@@ -136,6 +136,16 @@ impl GranularWorld {
             particles.push(bytes);
         }
         unpack.end()?;
+        if !self.come_back()? {
+            return Err(Error::Gpu(
+                "no memory on the card for the grains of a saved state".into(),
+            ));
+        }
+        for (buffer, bytes) in self.grains.buffers().into_iter().zip(&particles) {
+            if buffer.size() < bytes.len() as u64 {
+                return Err(invalid("more particles than this world has room for"));
+            }
+        }
         if !felt.is_empty() {
             molla_core::gpu_write_buffer!(self.queue, &self.wrench, 0, felt);
         }

@@ -465,3 +465,40 @@ fn a_step_after_a_pause_is_the_step_without_one() {
         assert!(away <= 2.0 * scatter, "{away} m against {scatter} m");
     }
 }
+
+/// A pause that is broken off leaves no room for the grains. A saved state makes it again and goes
+/// on as in a new world, bit by bit, also when the pause was broken off twice.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_saved_state_goes_on_after_a_pause_broken_off() {
+    let engine = crate::engine().expect("needs a GPU adapter");
+    let mut cfg = GranularConfig::new([-0.5, 0.0, -0.5], [0.5, 0.6, 0.5]);
+    cfg.cell_size = 0.02;
+    cfg.max_particles = 1 << 17;
+    let make = || GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    let mut world = make();
+    let (low, high) = ([-0.2, 0.0, -0.2], [0.2, 0.3, 0.2]);
+    world
+        .spawn_box(low, high, MaterialId(0), 0, [0.4, 0.0, 0.1])
+        .unwrap();
+    world.step(0.05).unwrap();
+    let saved = world.save().unwrap();
+    let mut fresh = make();
+    fresh.restore(&saved).unwrap();
+    let grains = read(&fresh);
+    for round in 0..2 {
+        world
+            .off_card(|| Err(Error::Solver("enough".into())))
+            .unwrap_err();
+        assert!(world.save().is_err());
+        world.restore(&saved).unwrap();
+        assert!(read(&world) == grains, "round {round}");
+        assert_eq!(world.position_buffer().size(), 16 << 17);
+        assert_eq!(world.grid_usage(), fresh.grid_usage(), "round {round}");
+        world.step(0.01).unwrap();
+        let places = world.read_positions().unwrap();
+        assert_eq!(places.len(), grains[5].len());
+        assert!(places.iter().flatten().all(|x| x.is_finite()));
+        assert!(read(&world)[0] != grains[0], "round {round}: nothing moved");
+    }
+}

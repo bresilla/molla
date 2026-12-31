@@ -20,6 +20,7 @@ impl GranularWorld {
             kept.push(self.read_buffer(buffer, n * stride)?);
         }
         let (room, blocks) = (u64::from(self.config.max_particles), self.grid.capacity);
+        self.away = Some((room, blocks));
         self.backup = None;
         self.hold(1, 1)?;
         self.wait()?;
@@ -28,15 +29,9 @@ impl GranularWorld {
                 self.stopped = Some("the grains were taken off the card and not put back".into());
                 return Err(e);
             }
-            let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-            let made = self.hold(room, blocks);
-            let full = pollster::block_on(scope.pop());
-            made?;
-            if full.is_none() {
+            if self.come_back()? {
                 break;
             }
-            self.hold(1, 1)?;
-            self.wait()?;
         }
         for (buffer, bytes) in self.grains.buffers().into_iter().zip(&kept) {
             for (i, piece) in bytes.chunks(PIECE).enumerate() {
@@ -47,6 +42,24 @@ impl GranularWorld {
         }
         self.blocks_stale = true;
         Ok(())
+    }
+
+    /// Makes room again for grains that were taken off the card; false if the card has none.
+    pub(super) fn come_back(&mut self) -> Result<bool> {
+        let Some((room, blocks)) = self.away else {
+            return Ok(true);
+        };
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let made = self.hold(room, blocks);
+        let full = pollster::block_on(scope.pop());
+        made?;
+        if full.is_some() {
+            self.hold(1, 1)?;
+            self.wait()?;
+            return Ok(false);
+        }
+        self.away = None;
+        Ok(true)
     }
 
     /// Makes the buffers of the grains, of their sort and of the grid anew and empty.
