@@ -28,6 +28,8 @@ const REACH: f64 = 0.105;
 /// contacts, `RADIUS * WALL.y` from the centre.
 const ROLL: f64 = 1.0 + 0.4 / (0.8 * 0.8);
 const LOOP: f64 = 0.36;
+/// Sideways shift of the track over one loop, so that it passes beside itself.
+const SHIFT: f64 = 0.2;
 /// Lowest release above the loop bottom that keeps a rolling marble on the loop.
 const LIMIT: f64 = (2.0 + 0.5 * ROLL) * LOOP;
 const RELEASE: f64 = 1.3 * LIMIT;
@@ -49,6 +51,8 @@ const LOW_INTERVAL: f64 = 3.6;
 const FRONT: Vec3 = Vec3::new(-0.45, BASE, -0.35);
 const REAR: Vec3 = Vec3::new(0.75, BASE, -1.0);
 const SUBSTEPS: usize = 96;
+/// Part of a flight after the last touch that is fitted by a parabola (s).
+const FLIGHT: std::ops::RangeInclusive<f64> = 0.002..=0.04;
 
 /// Marble centre on the track, direction of travel and the direction the groove opens to.
 #[derive(Clone, Copy)]
@@ -189,8 +193,8 @@ struct Marble {
     at: usize,
     left: bool,
     top_speed: Option<f64>,
-    /// Loop angle of the last contact with the track.
-    touch: f64,
+    /// Time and place about the loop centre since the last contact with the track.
+    flight: Vec<(f64, f64, f64)>,
     fall_angle: Option<f64>,
     trayed: bool,
 }
@@ -220,7 +224,7 @@ fn build() -> Result<Box<dyn Scene>> {
     let mut world = RigidWorld::new()?;
     rigid::ground(&mut world, FRICTION)?;
     let rise = |h: f64| (h - SAG * (1.0 - SLOPE.cos())) / SLOPE.sin();
-    let (mut frames, start) = ramp_and_loop(FRONT, rise(RELEASE) + 0.12, 0.2);
+    let (mut frames, start) = ramp_and_loop(FRONT, rise(RELEASE) + 0.12, SHIFT);
     let last = frames[frames.len() - 1].p;
     frames.extend(run_out(last));
     let end = frames[frames.len() - 1].p;
@@ -229,7 +233,7 @@ fn build() -> Result<Box<dyn Scene>> {
         loop_start: start,
         frames,
     };
-    let (mut frames, start) = ramp_and_loop(REAR, rise(LOW[0]) + 0.12, 0.2);
+    let (mut frames, start) = ramp_and_loop(REAR, rise(LOW[0]) + 0.12, SHIFT);
     let last = frames[frames.len() - 1].p;
     frames.extend((1..20 * FINE).map(|i| Frame {
         p: last + Vec3::X * (i as f64 * SPACING),
@@ -288,19 +292,26 @@ fn tray_walls((centre, half): (Vec3, Vec3)) -> [(Transform, Vec3); 5] {
     ]
 }
 
+/// Sideways over forward travel of a loop at `angle` that moves `shift` sideways per turn.
+fn slant(angle: f64, shift: f64) -> f64 {
+    shift / TAU * (1.0 - angle.cos()) / LOOP
+}
+
 /// Loop angle from the bottom at which a marble rolling from rest at `height` above the loop
 /// bottom loses contact. It rolls while the friction `mu` of the two walls can turn it and slips
-/// once the load gets too small.
-fn leaving_angle(height: f64, mu: f64) -> f64 {
+/// once the load gets too small. The loop moves `shift` sideways per turn: that share of the speed
+/// does not press the marble onto the track.
+fn leaving_angle(height: f64, mu: f64, shift: f64) -> f64 {
     let (dt, inertia) = (1.0e-5, ROLL - 1.0);
     let (mut angle, mut speed) = (0.0f64, (2.0 / ROLL * GRAVITY * height).sqrt());
     let mut rim = speed;
     while angle < PI && speed > 0.0 {
-        let load = speed * speed / LOOP + GRAVITY * angle.cos();
+        let round = 1.0 / (1.0 + slant(angle, shift).powi(2));
+        let load = speed * speed * round / LOOP + GRAVITY * angle.cos();
         if load <= 0.0 {
             break;
         }
-        let pull = GRAVITY * angle.sin();
+        let pull = GRAVITY * angle.sin() * round.sqrt();
         let grip = mu * load / WALL.y;
         if rim - speed < 1.0e-6 && pull * inertia / ROLL <= grip {
             speed -= pull / ROLL * dt;
@@ -309,9 +320,58 @@ fn leaving_angle(height: f64, mu: f64) -> f64 {
             speed += (grip - pull) * dt;
             rim = (rim - grip / inertia * dt).max(speed);
         }
-        angle += speed / LOOP * dt;
+        angle += speed * round.sqrt() / LOOP * dt;
     }
     angle
+}
+
+/// Loop angle at which a marble left its loop, from its free flight `(time, x, y)` with `x` and `y`
+/// from the loop centre. The flight is fitted by a parabola under gravity; the marble left where the
+/// push of the track, `v^2 / R + g cos a` on that parabola, passes through zero. The last touch would
+/// not do: the push ends so gently that the gap is 1 um after 4 ms, while the marble moves 1 deg.
+fn parting_angle(flight: &[(f64, f64, f64)]) -> Option<f64> {
+    let start = flight.first()?.0;
+    let used: Vec<_> = flight
+        .iter()
+        .map(|&(t, x, y)| (t - start, x, y))
+        .filter(|(t, ..)| FLIGHT.contains(t))
+        .collect();
+    if used.len() < 10 {
+        return None;
+    }
+    let count = used.len() as f64;
+    let line = |value: &dyn Fn(&(f64, f64, f64)) -> f64| {
+        let time = used.iter().map(|p| p.0).sum::<f64>() / count;
+        let mean = used.iter().map(value).sum::<f64>() / count;
+        let spread: f64 = used.iter().map(|p| (p.0 - time).powi(2)).sum();
+        let rate = used
+            .iter()
+            .map(|p| (p.0 - time) * (value(p) - mean))
+            .sum::<f64>()
+            / spread;
+        (mean - rate * time, rate)
+    };
+    let (x, u) = line(&|p| p.1);
+    let (y, v) = line(&|p| p.2 + 0.5 * GRAVITY * p.0 * p.0);
+    let at = |t: f64| (x + u * t, y + v * t - 0.5 * GRAVITY * t * t);
+    let push = |t: f64| {
+        let (x, y) = at(t);
+        (u * u + (v - GRAVITY * t).powi(2)) / LOOP - GRAVITY * y / x.hypot(y)
+    };
+    let (mut low, mut high) = (-FLIGHT.end(), *FLIGHT.end());
+    if push(low) <= 0.0 || push(high) >= 0.0 {
+        return None;
+    }
+    for _ in 0..50 {
+        let middle = 0.5 * (low + high);
+        if push(middle) > 0.0 {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let (x, y) = at(low);
+    Some(x.atan2(-y).rem_euclid(TAU))
 }
 
 /// Speed at the top of the loop of a marble rolling from rest at `RELEASE`.
@@ -345,7 +405,7 @@ impl MarbleRun {
             at,
             left: false,
             top_speed: None,
-            touch: 0.0,
+            flight: Vec::new(),
             fall_angle: None,
             trayed: false,
         });
@@ -404,13 +464,17 @@ impl MarbleRun {
             let round = m.at > track.loop_start
                 && m.at < track.loop_start + (TAU * LOOP / SPACING) as usize;
             let angle = (p.x - centre.x).atan2(centre.y - p.y);
-            if round && touching.contains(&m.body) {
-                m.touch = angle.rem_euclid(TAU);
+            if touching.contains(&m.body) {
+                m.flight.clear();
+            }
+            if round {
+                let place = p - centre;
+                m.flight.push((self.time, place.x, place.y));
             }
             if gap > 0.002 {
                 m.left = true;
                 if round {
-                    m.fall_angle = Some(m.touch);
+                    m.fall_angle = parting_angle(&m.flight);
                 }
                 continue;
             }
@@ -520,7 +584,7 @@ impl Scene for MarbleRun {
             Some(m) => drop(
                 m.release,
                 m.fall_angle.unwrap_or(f64::NAN).to_degrees(),
-                leaving_angle(m.release, FRICTION).to_degrees(),
+                leaving_angle(m.release, FRICTION, SHIFT).to_degrees(),
             ),
             None => "none has dropped off yet".to_string(),
         });
@@ -553,7 +617,7 @@ impl Scene for MarbleRun {
         let falls: Vec<f64> = self
             .marbles
             .iter()
-            .filter_map(|m| Some((m.fall_angle? - leaving_angle(m.release, FRICTION)).abs()))
+            .filter_map(|m| Some((m.fall_angle? - leaving_angle(m.release, FRICTION, SHIFT)).abs()))
             .collect();
         vec![
             Check::at_least(
@@ -611,7 +675,7 @@ mod tests {
     #[test]
     fn slipping_marble_leaves_where_the_solved_equation_says() {
         for height in LOW {
-            assert!((leaving_angle(height, FRICTION) - solved(height)).abs() < 1e-3);
+            assert!((leaving_angle(height, FRICTION, 0.0) - solved(height)).abs() < 1e-3);
         }
     }
 
@@ -619,8 +683,53 @@ mod tests {
     fn full_grip_leaves_where_the_energy_balance_says() {
         for height in [LOOP, 2.0 * LOOP, 0.95 * LIMIT] {
             let balance = (-(height / LOOP - 1.0) / (1.0 + 0.5 * ROLL)).acos();
-            assert!((leaving_angle(height, 1.0e9) - balance).abs() < 1e-3);
-            assert!(leaving_angle(height, FRICTION) < balance);
+            assert!((leaving_angle(height, 1.0e9, 0.0) - balance).abs() < 1e-3);
+            assert!(leaving_angle(height, FRICTION, 0.0) < balance);
+        }
+    }
+
+    /// With full grip the marble leaves where `v^2 / (1 + slant^2) / R + g cos a` is zero, with `v`
+    /// from the energy alone.
+    #[test]
+    fn sideways_shift_leaves_where_the_energy_balance_says() {
+        for height in LOW {
+            let load = |a: f64| {
+                let speed2 = 2.0 / ROLL * (height / LOOP - 1.0 + a.cos());
+                speed2 / (1.0 + slant(a, SHIFT).powi(2)) + a.cos()
+            };
+            let (mut low, mut high) = (0.5 * PI, PI);
+            for _ in 0..60 {
+                let middle = 0.5 * (low + high);
+                if load(middle) > 0.0 {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            let shifted = leaving_angle(height, 1.0e9, SHIFT);
+            assert!((shifted - low).abs() < 1e-3);
+            assert!(leaving_angle(height, 1.0e9, 0.0) - shifted > 3e-3);
+        }
+    }
+
+    #[test]
+    fn parting_angle_is_read_from_the_flight() {
+        for degrees in [110.0f64, 125.0, 140.0] {
+            let angle = degrees.to_radians();
+            let speed = (-GRAVITY * LOOP * angle.cos()).sqrt();
+            let flight: Vec<_> = (0..200)
+                .map(|i| {
+                    let t = i as f64 * 3.5e-4;
+                    let x = LOOP * angle.sin() + speed * angle.cos() * t;
+                    let y = -LOOP * angle.cos() + speed * angle.sin() * t;
+                    (t + 7.0, x, y - 0.5 * GRAVITY * t * t)
+                })
+                .collect();
+            for late in [0, 5, 20] {
+                let read = parting_angle(&flight[late..]).unwrap().to_degrees();
+                assert!((read - degrees).abs() < 1e-6, "{degrees} read {read}");
+            }
+            assert_eq!(parting_angle(&flight[..12]), None);
         }
     }
 
