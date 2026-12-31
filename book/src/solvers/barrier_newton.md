@@ -120,6 +120,15 @@ friction always, and springs and membranes only when the solve needs it
   against 0.113 m and 0.142 m, at about 11 times the default's 5.5
   iterations a step; even then every step ends between 5e-3 and 6e-2.
   Near the solution an f32 line search cannot see the energy fall.
+
+  **Self-contact pairs on the GPU.** `BarrierSolver::gpu_pairs` selects
+  the search, a hash grid by default or a bounding volume tree, and the
+  pairs its buffers hold for each vertex and mesh edge. A step that
+  finds more is refused before it changes the state, and the error names
+  the settings that help. At the default of 32 the pairs of a cloth grid
+  take 21 MB per 1,000 vertices, 23 MB with the tree, in proportion to
+  the setting. The tree widens its boxes by `d̂` for every Newton
+  iteration allowed, so on a fine mesh it needs more pairs than the grid.
 - **Volumetric tets**: `½k_v(V−V₀)²` with exact volume gradients.
 - **Cloth shells**: the model's cloth membranes run as constitutive
   elements, and its dihedral hinges as `½ Σ K_ij (θ_i − θ̄_i)(θ_j − θ̄_j)`

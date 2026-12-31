@@ -96,6 +96,11 @@ pub struct BarrierGpuParams {
     /// distributions that overflow hash buckets; costs one position
     /// readback per step for the AABB build.
     pub use_lbvh: bool,
+    /// Pairs the self-contact buffers hold for each vertex and each mesh edge; a step that finds
+    /// more is refused. One pair takes 164 bytes, 180 with `use_lbvh`: at 32 a cloth grid
+    /// (three edges a vertex) takes 21 MB per 1,000 vertices, 23 MB with `use_lbvh`, in
+    /// proportion to this number.
+    pub pairs_per_primitive: usize,
     /// Seed each Newton solve's CG from the previous direction
     /// (r = −g − H·p_prev). Near-converged steps then exit after one
     /// block.
@@ -124,6 +129,7 @@ impl Default for BarrierGpuParams {
             strain_barrier_scale: 10.0,
             elasticity_inclusive_kappa: true,
             use_lbvh: false,
+            pairs_per_primitive: 32,
             warm_start: true,
             cg_block: 15,
             reject_intersecting_start: true,
@@ -423,7 +429,8 @@ impl BarrierNewtonGpu {
         for &i in pinned_idx {
             pinned_mask[i as usize] = 1;
         }
-        let pair_capacity = (32 * (n + edge_rows.len())).max(64) as u32;
+        let pair_capacity =
+            validation::pair_capacity(device, params.pairs_per_primitive, n + edge_rows.len())?;
         // Tet rows + rest volumes measured from the initial positions.
         let tet_id_rows: Vec<[u32; 4]> = tets.iter().map(|(ids, _)| *ids).collect();
         let tet_kv_v0: Vec<[f32; 2]> = tets
@@ -1037,6 +1044,24 @@ impl BarrierNewtonGpu {
         self.run(&plan);
     }
 
+    /// The error of a full pair buffer, with the settings that lower the number of pairs.
+    fn pair_overflow(&self, buffer: &str) -> Error {
+        let capacity = self.pair_capacity;
+        Error::Solver(if self.params.use_lbvh && self.lbvh.is_some() {
+            format!(
+                "barrier_newton: {buffer} buffer overflow: the tree search found more than \
+                 {capacity} pairs; raise pairs_per_primitive, lower the Newton iteration limit, \
+                 which widens its boxes, lower dhat or use longer mesh edges"
+            )
+        } else {
+            format!(
+                "barrier_newton: {buffer} buffer overflow: more than {capacity} pairs (raise \
+                 pairs_per_primitive) or {GRID_CAP} primitives in one grid cell (set use_lbvh); \
+                 lower dhat or use longer mesh edges of similar length"
+            )
+        })
+    }
+
     /// One implicit step with input and final-geometry validation.
     pub fn step(&mut self, h: f32) -> Result<BarrierGpuStats> {
         let result = self.step_inner(h);
@@ -1236,14 +1261,10 @@ impl BarrierNewtonGpu {
                 ));
             }
             if s[10] != 0.0 {
-                return Err(Error::Solver(
-                    "barrier_newton: self-pair buffer overflow — raise pair capacity".into(),
-                ));
+                return Err(self.pair_overflow("self-pair"));
             }
             if s[11] != 0.0 {
-                return Err(Error::Solver(
-                    "barrier_newton: friction-lag buffer overflow — raise pair capacity".into(),
-                ));
+                return Err(self.pair_overflow("friction-lag"));
             }
             stats.min_gap = stats.min_gap.min(gap0);
             stats.residual = g_inf / scale;

@@ -159,30 +159,31 @@ fn gpu_zero_rest_spring_rejects_strain_limit_changes() {
 
 #[test]
 #[ignore = "requires GPU; run via make test-gpu"]
-fn lbvh_candidate_overflow_fails_closed() {
+fn pair_overflow_stops_the_step_and_names_the_settings() {
     let engine = Engine::new_gpu().unwrap();
     let positions = [[0.0, 0.0, 0.0], [0.001, 0.0, 0.0], [0.0, 0.0, 0.001]];
-    let triangles = vec![[0, 1, 2]; 100];
-    let mut gpu = BarrierNewtonGpu::new_with_mesh(
-        engine.device().unwrap(),
-        engine.queue().unwrap(),
-        &positions,
-        &vec![1.0; positions.len()],
-        &[],
-        &[],
-        &triangles,
-        &[],
-        BarrierGpuParams {
-            use_lbvh: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let error = gpu.step(1.0 / 240.0).unwrap_err();
-    assert!(
-        error.to_string().contains("self-pair buffer overflow"),
-        "{error}"
-    );
+    let triangles = vec![[0, 1, 2]; 200];
+    for (use_lbvh, setting) in [(true, "Newton iteration limit"), (false, "set use_lbvh")] {
+        let mut gpu = BarrierNewtonGpu::new_with_mesh(
+            engine.device().unwrap(),
+            engine.queue().unwrap(),
+            &positions,
+            &vec![1.0; positions.len()],
+            &[],
+            &[],
+            &triangles,
+            &[],
+            BarrierGpuParams {
+                use_lbvh,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let error = gpu.step(1.0 / 240.0).unwrap_err().to_string();
+        assert!(error.contains("self-pair buffer overflow"), "{error}");
+        assert!(error.contains(setting), "{error}");
+        assert_eq!(gpu.read_positions().unwrap(), positions);
+    }
 }
 
 fn cloth_patch(n: usize, y: f64, spacing: f64) -> (Vec<[f64; 3]>, Vec<f64>, Vec<(u32, u32)>) {
@@ -1493,4 +1494,76 @@ fn gpu_vertex_blocks_keep_conjugate_gradients_short() {
         (sag - converged).abs() < 0.08 * converged,
         "the gpu sheet sags {sag} against {converged}"
     );
+}
+
+/// A fine sheet falls in the grid search, is refused by the tree search at the default capacity
+/// and goes on from the same state once the capacity is raised.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn pair_settings_rebuild_the_buffers_between_steps() {
+    use molla_core::WorldId;
+    use molla_sim::{Contacts, ModelBuilder};
+    use molla_solvers::{BarrierSolver, Solver};
+
+    let engine = Engine::new_gpu().unwrap();
+    let mut b = ModelBuilder::new();
+    b.add_cloth_grid(
+        Vec3::new(0.0, 0.5, 0.0),
+        Vec3::X * 0.055,
+        Vec3::Z * 0.055,
+        12,
+        12,
+        0.02,
+        0.005,
+        2.5e-3,
+        1.5,
+        WorldId(0),
+    );
+    let model = b.build().unwrap();
+    let (control, contacts) = (model.control(), Contacts::with_capacity(0));
+    let (mut a, mut out) = (model.state().unwrap(), model.state().unwrap());
+    let h = 1.0 / 240.0;
+    let mut solver = BarrierSolver::new_gpu(&engine).unwrap();
+    solver
+        .step(&model, &a, &control, &contacts, h, &mut out)
+        .unwrap();
+    std::mem::swap(&mut a, &mut out);
+
+    solver.gpu_pairs.use_lbvh = true;
+    let before = out.particle_q.host().unwrap().to_vec();
+    let error = solver
+        .step(&model, &a, &control, &contacts, h, &mut out)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("raise pairs_per_primitive"), "{error}");
+    assert_eq!(out.particle_q.host().unwrap(), before);
+
+    solver.gpu_pairs.pairs_per_primitive = 256;
+    let mut grid = BarrierSolver::new_gpu(&engine).unwrap();
+    let mut other = model.state().unwrap();
+    for _ in 0..5 {
+        solver
+            .step(&model, &a, &control, &contacts, h, &mut out)
+            .unwrap();
+        grid.reset();
+        grid.step(&model, &a, &control, &contacts, h, &mut other)
+            .unwrap();
+        for (x, y) in out
+            .particle_q
+            .host()
+            .unwrap()
+            .iter()
+            .zip(other.particle_q.host().unwrap())
+        {
+            assert!(x.distance(*y) < 1.0e-6);
+        }
+        std::mem::swap(&mut a, &mut out);
+    }
+
+    solver.gpu_pairs.pairs_per_primitive = 0;
+    let error = solver
+        .step(&model, &a, &control, &contacts, h, &mut out)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("pairs_per_primitive"), "{error}");
 }
