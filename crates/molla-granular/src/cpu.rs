@@ -337,7 +337,10 @@ impl CpuGranular {
             let fx = xp - base;
             let w = bspline(fx);
             let b = base.as_ivec3();
-            let mass = self.materials[p.material as usize].density * volume;
+            let mass = self.materials[p.material as usize]
+                .varied(p.variation)
+                .density
+                * volume;
             let push = p.tau * (-dt * volume * 4.0 * inv_dx * inv_dx / mass);
             let arms = cut_arms(&blades, p.sides, p.x, w, fx, dx);
             let mut vel = Vec3::ZERO;
