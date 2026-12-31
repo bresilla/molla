@@ -295,11 +295,14 @@ impl Mud {
 
     /// Rim speeds of the left and the right rear wheel, averaged over the last half second (m/s).
     fn steady_rims(&self) -> [f64; 2] {
+        if self.turning.is_empty() {
+            return self.rims();
+        }
         let late = self.turning.iter().rev();
         let late: Vec<_> = late
             .take_while(|(t, _)| *t > self.ride.time - 0.5)
             .collect();
-        [0, 1].map(|i| late.iter().map(|(_, v)| v[i]).sum::<f64>() / late.len().max(1) as f64)
+        [0, 1].map(|i| late.iter().map(|(_, v)| v[i]).sum::<f64>() / late.len() as f64)
     }
 
     fn watch(&mut self, dt: f64) {
