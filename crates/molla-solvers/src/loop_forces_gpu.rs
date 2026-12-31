@@ -47,10 +47,8 @@ pub(crate) struct LoopGpu {
     active_buffer: wgpu::Buffer,
     active_upload: Vec<u32>,
     island_articulations: Vec<Vec<usize>>,
-    island_ranges: Vec<(usize, usize, u32)>,
     mass_buffer: wgpu::Buffer,
     has_small_islands: bool,
-    has_large_islands: bool,
     bodies: u32,
     last_stamp: Option<(SceneStamp, DynamicsStamp)>,
 }
@@ -456,12 +454,7 @@ impl LoopGpu {
                 &jacobian_buffer,
             )
         };
-        let island_ranges: Vec<(usize, usize, u32)> = gpu_islands
-            .iter()
-            .map(|isl| (isl[2] as usize, (isl[2] + isl[3]) as usize, isl[4]))
-            .collect();
         let has_small_islands = gpu_islands.iter().any(|isl| isl[4] <= 32);
-        let has_large_islands = Self::compute_has_large_islands(&island_ranges, &requests);
         let jacobians = [prepare_jacobians(0)?, prepare_jacobians(1)?];
         Ok(Some(Self {
             mass,
@@ -485,36 +478,11 @@ impl LoopGpu {
             active_buffer,
             active_upload,
             island_articulations,
-            island_ranges,
             mass_buffer,
             has_small_islands,
-            has_large_islands,
             bodies: model.body_count as u32,
             last_stamp: None,
         }))
-    }
-
-    fn compute_has_large_islands(
-        island_ranges: &[(usize, usize, u32)],
-        requests: &[CompliantLoopRequest],
-    ) -> bool {
-        island_ranges.iter().any(|&(start, end, dofs)| {
-            if dofs > 32 {
-                return true;
-            }
-            let max_engaged = requests[start..end]
-                .iter()
-                .filter(|req| {
-                    req.metadata[2] >= 0
-                        && match req.metadata[3] {
-                            0 => req.feedback[0] > 0.0,
-                            3 => true,
-                            _ => req.feedback[0] > 0.0 || req.feedback[1] > 0.0,
-                        }
-                })
-                .count();
-            max_engaged > 32
-        })
     }
 
     pub fn mass_buffer(&self) -> &wgpu::Buffer {
@@ -560,8 +528,6 @@ impl LoopGpu {
                     0,
                     bytemuck::cast_slice(&self.requests),
                 );
-                self.has_large_islands =
-                    Self::compute_has_large_islands(&self.island_ranges, &self.requests);
             }
             self.last_stamp = Some(stamp);
         }
@@ -637,10 +603,11 @@ impl LoopGpu {
             pass.dispatch_workgroups(islands, 1, 1);
             molla_core::gpu_metrics::record_dispatch();
         }
-        if self.has_large_islands {
-            if !self.has_small_islands {
-                encoder.clear_buffer(&self.scratch, 0, None);
-            }
+        // Islands the first pass leaves unsolved, for example rows at a force limit.
+        if !self.has_small_islands {
+            encoder.clear_buffer(&self.scratch, 0, None);
+        }
+        {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.solve);
             pass.set_bind_group(0, &self.groups[input], &[]);

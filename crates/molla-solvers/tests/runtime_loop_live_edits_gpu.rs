@@ -148,3 +148,56 @@ fn a_brake_edit_reaches_the_card() {
         scene.set_joint_brake(joint, JointAxis::LinX, 8.0).unwrap();
     });
 }
+
+#[test]
+#[ignore = "requires GPU"]
+fn a_motor_at_its_force_limit_keeps_pushing() {
+    let engine = Arc::new(Engine::new_gpu().unwrap());
+    let capped = JointMotor {
+        max_force: 0.25,
+        ..motor()
+    };
+    let (scene, body, _) = slider(capped);
+    let mut host = RigidWorld::from_scene(scene.fork().unwrap()).unwrap();
+    host.solver.substeps = 1;
+    let mut card = world(&engine, scene);
+    for frame in 0..30 {
+        host.step(STEP).unwrap();
+        card.step(STEP).unwrap();
+        let [host, card] =
+            [&host, &card].map(|world| world.scene.body_pose(body).unwrap().position.x);
+        assert!(
+            (host - card).abs() < 2e-5,
+            "frame={frame} processor={host} card={card}"
+        );
+    }
+    let reached = card.scene.body_pose(body).unwrap().position.x;
+    assert!(reached > 5e-3, "the motor moved the body only {reached} m");
+}
+
+/// Rows no solver can handle must stop the step and leave the scene as it was.
+#[test]
+#[ignore = "requires GPU"]
+fn unsolvable_loop_rows_are_reported() {
+    let engine = Arc::new(Engine::new_gpu().unwrap());
+    let (scene, body, joint) = slider(motor());
+    let mut world = world(&engine, scene);
+    world.step(STEP).unwrap();
+    let before = world.scene.body_pose(body).unwrap();
+    let overflowing = JointMotor {
+        stiffness: 1e30,
+        target_position: 1e30,
+        ..motor()
+    };
+    world
+        .scene
+        .set_joint_motor(joint, JointAxis::LinX, overflowing)
+        .unwrap();
+    assert!(world.step(STEP).is_err());
+    assert_eq!(world.scene.body_pose(body).unwrap(), before);
+    world
+        .scene
+        .set_joint_motor(joint, JointAxis::LinX, motor())
+        .unwrap();
+    world.step(STEP).unwrap();
+}
