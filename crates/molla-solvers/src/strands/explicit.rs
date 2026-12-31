@@ -434,6 +434,11 @@ impl Lattice {
         let mut links = Vec::with_capacity(model.bonds.len());
         let curve = config.yielding.map_or(Vec::new(), |_| Section::curve());
         for bond in &model.bonds {
+            if bond.fracture_energy.is_some() {
+                return Err(invalid(
+                    "explicit strands tear by strength and damage rate, not by a fracture energy",
+                ));
+            }
             let strength = Strength::of(bond);
             strength.validate()?;
             let ids = bond.fibers.map(|id| model.indices[&id]);
@@ -1944,6 +1949,39 @@ mod energy_tests {
             }
         }
         assert!(worst < 5.0);
+    }
+
+    #[test]
+    fn a_bond_with_a_fracture_energy_is_refused() {
+        let (weave, _) = stick(0, CORNER, 2000.0);
+        let mut bonds = weave.model.bonds().to_vec();
+        bonds[0] = bonds[0].clone().with_fracture_energy(1e9).unwrap();
+        let model = StrandModel::new(weave.model.fibers().to_vec(), bonds).unwrap();
+        let error = ExplicitStrands::new(&model, setting(0.8)).err().unwrap();
+        assert!(error.to_string().contains("fracture energy"), "{error}");
+        assert!(ExplicitStrands::new(&weave.model, setting(0.8)).is_ok());
+    }
+
+    /// The same in small, for every day.
+    #[test]
+    fn free_contacts_between_thin_bundles_give_no_energy_to_a_break() {
+        let thrown = Hand {
+            after: 0.008,
+            contacts: true,
+            thrown: 15.0,
+            ..GENTLE
+        };
+        let sum = broken(1, 2000.0, 0.8, thrown, &mut on_the_processor);
+        let share = |e: Real| 100.0 * e / sum.put_in;
+        eprintln!(
+            "{sum:.4?}, open {:.2} %, free contacts took {:.2} % and passed on {:.2} %",
+            share(sum.open()),
+            share(sum.free),
+            share(sum.passed)
+        );
+        assert!(share(sum.open()).abs() < 5.0);
+        assert!(share(sum.free) > -1.0);
+        assert!(sum.bonds > 0 && share(sum.passed) > 10.0);
     }
 
     #[test]
