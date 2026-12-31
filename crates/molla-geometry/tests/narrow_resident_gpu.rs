@@ -1394,7 +1394,9 @@ fn staggered_capsules_touch_at_their_ends_on_device() {
 
 /// Two cubes of a stack lying flat on each other 0.27 mm deep, in a pose at which the
 /// overlap search came back to the same simplices, and 4000 poses within a micrometre of it:
-/// every pair is found and has four contacts of that depth.
+/// every pair is found and has four contacts of that depth. The search takes these pairs as
+/// touching; pairs that it leaves undecided are tested by
+/// [`a_wheel_on_a_step_is_found_even_when_the_search_stays_undecided_on_device`].
 #[test]
 #[ignore = "requires GPU; run via make test-gpu"]
 fn flat_cubes_overlap_in_every_neighbouring_pose_on_device() {
@@ -4040,8 +4042,9 @@ fn round_sides_keep_their_points_on_both_shapes_on_device() {
 /// Wheels lying on the edge of a step, 0.01 to 10 mm deep and turned out of parallel by up to
 /// 0.2 rad: every pair is found, both with the usual rounds of the overlap search and with so
 /// few that many pairs stay undecided. Along the reported normal the shapes overlap by no
-/// more than the least way that the processor finds, and the points hold that overlap, both
-/// to the rounding of single precision at this size.
+/// more than the least way that the processor finds, and the points hold that overlap and lie
+/// on the box or beside it within the margin of the clipping, all to the rounding of single
+/// precision at this size.
 #[test]
 #[ignore = "requires GPU; run via make test-gpu"]
 fn a_wheel_on_a_step_is_found_even_when_the_search_stays_undecided_on_device() {
@@ -4083,7 +4086,7 @@ fn a_wheel_on_a_step_is_found_even_when_the_search_stays_undecided_on_device() {
     for i in 1..=4000_usize {
         let part = |k: f64| (i as f64 * k).fract();
         let both = |k: f64| 2.0 * part(k) - 1.0;
-        let tilt = [0.0, 1e-6, 1e-4, 1e-2, 0.2][i % 5];
+        let tilt = [0.0, 1e-6, 1e-4, 2e-4, 4e-4, 1e-2, 0.2][i % 7];
         let lean = 0.7 * both(0.414_214);
         let slope = Quat::from_rotation_x(lean);
         let turn = slope
@@ -4122,6 +4125,7 @@ fn a_wheel_on_a_step_is_found_even_when_the_search_stays_undecided_on_device() {
         let (rows, searches) = device_manifolds_after(&engine, &mut model, &pairs, None, rounds);
         let (mut lost, mut neither, mut deepest_lost) = (0, 0, 0.0_f64);
         let (mut farther, mut unheld, mut turned) = (Vec::new(), Vec::new(), Vec::new());
+        let mut astray = Vec::new();
         for (i, (row, (round, least))) in rows.iter().zip(&rounds_of).enumerate() {
             let (Some(first), Some(least)) = (row.first(), least) else {
                 lost += usize::from(row.is_empty() && least.is_some());
@@ -4144,6 +4148,11 @@ fn a_wheel_on_a_step_is_found_even_when_the_search_stays_undecided_on_device() {
             let slope = normal.y.abs().min(normal.z.abs()) / normal.y.abs().max(normal.z.abs());
             let beyond = CLIP_MARGIN * face * slope;
             unheld.push((deepest - along - beyond).max(along - held).max(0.0));
+            let outside = row.iter().map(|&(middle, _, depth)| {
+                let over = (middle + normal * (0.5 * depth)).abs() - step;
+                (over.z * normal.y.abs()).max(over.y * normal.z.abs()) - CLIP_MARGIN * face
+            });
+            astray.push(outside.fold(f64::MIN, f64::max));
             let mut points = Vec::new();
             convex_manifold(&still, round, 0.0, &mut points);
             turned.push((normal - points[0].normal).length());
@@ -4153,22 +4162,26 @@ fn a_wheel_on_a_step_is_found_even_when_the_search_stays_undecided_on_device() {
             [0.5, 0.99, 1.0].map(|share| values[((values.len() - 1) as f64 * share) as usize])
         };
         let [farther, unheld, turned] = [&mut farther, &mut unheld, &mut turned].map(shares);
+        let astray = shares(&mut astray);
         let micro = |values: [f64; 3]| values.map(|v| v * 1e6);
         let line = format!(
             "{rounds:?} rounds: {searches:?}; {lost} lost, up to {:.2} um deep, \
              {neither} without contact on both sides; median, 99 % and most: farther out \
-             {:.2?} um of {:.2}, not held {:.2?} um of {:.2}, normal turned {:.1?} urad",
+             {:.2?} um of {:.2}, not held {:.2?} um of {:.2}, normal turned {:.1?} urad, \
+             outside the box beyond the margin {:.2?} um",
             deepest_lost * 1e6,
             micro(farther),
             one_way * 1e6,
             micro(unheld),
             one_depth * 1e6,
             micro(turned),
+            micro(astray),
         );
         println!("{line}");
         let enough = rounds.is_none() || searches.undecided > 100;
         let enough = enough && searches.unplaced == 0;
         let within = farther[2] <= one_way && unheld[2] <= one_depth && deepest_lost <= one_way;
+        let within = within && astray[2] <= one_depth;
         if !(enough && within) {
             faults.push(line);
         }
