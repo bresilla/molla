@@ -1331,6 +1331,37 @@ fn injected_crossing_box_ridges_match_cpu() {
     injected.assert_device_matches(builder, 4e-5);
 }
 
+/// Two capsules side by side along Z, each half over the other, the upper one leaning: its
+/// lower end and the end of the other one carry, at their own places, in both orders.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn staggered_capsules_touch_at_their_ends_on_device() {
+    use molla_geometry::ShapePair;
+    use molla_math::Quat;
+    let (half, radius, lean, depth) = (0.1, 0.12, 0.003_f64, 1e-3);
+    let lying = Quat::from_rotation_x(0.5 * std::f64::consts::PI);
+    let turn = Quat::from_rotation_x(lean);
+    let low = (turn * Vec3::Z * half).y;
+    let mut builder = ModelBuilder::new();
+    let [below, above] = [
+        Transform::new(Vec3::Z * half, lying),
+        Transform::new(Vec3::Y * (2.0 * radius - depth - low), turn * lying),
+    ]
+    .map(|pose| {
+        let body = builder.add_body(BodyParams::new().with_pose(pose));
+        (builder.add_shape_capsule(body, half, radius, Transform::IDENTITY)).unwrap()
+    });
+    let pairs = [(below, above), (above, below)].map(|(a, b)| ShapePair { a: a.0, b: b.0 });
+    let mut model = builder.build().unwrap();
+    for mut points in device_manifolds(&mut model, &pairs, None) {
+        points.sort_by(|p, q| p.0.z.total_cmp(&q.0.z));
+        assert_eq!(points.len(), 2, "{points:?}");
+        for (point, z) in points.iter().zip([0.0, half * lean.cos()]) {
+            assert!((point.0.z - z).abs() < 1e-4, "{points:?}");
+        }
+    }
+}
+
 /// Two 2 m box ridges crossing at 0.1 rad, 1 mm deep, their overlap
 /// starting in the middle of both, and two at 7e-3 rad, 8 mm deep, with
 /// EPA's contact replaced by the box face along which they overlap least.

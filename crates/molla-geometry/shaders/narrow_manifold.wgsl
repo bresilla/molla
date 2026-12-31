@@ -304,14 +304,19 @@ fn parallel_segments(fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32, m
     let lb = length(db);
     if (!(la > 0.0 && lb > 0.0) || length(cross(da, db)) > 0.02 * la * lb) { return; }
     let axis = da / la;
-    let t0 = dot(b0 - a0, axis);
-    let t1 = dot(fb.p[1] - a0, axis);
+    let flat_a = axis - n * dot(axis, n);
+    let flat_b = db - n * dot(db, n);
+    let wide_a = dot(flat_a, flat_a);
+    let wide_b = dot(flat_b, flat_b);
+    if (!(wide_a > 0.0 && wide_b > 0.0)) { return; }
+    let t0 = dot(b0 - a0, flat_a) / wide_a;
+    let t1 = dot(fb.p[1] - a0, flat_a) / wide_a;
     let lo = max(min(t0, t1), 0.0);
     let hi = min(max(t0, t1), la);
     if (hi - lo <= 1e-6 * la) { return; }
     for (var k = 0u; k < 2u; k += 1u) {
         let qa = a0 + axis * select(lo, hi, k == 1u);
-        let s = clamp(dot(qa - b0, db) / (lb * lb), 0.0, 1.0);
+        let s = clamp(dot(qa - b0, flat_b) / wide_b, 0.0, 1.0);
         let offset = b0 + db * s - qa;
         let along = dot(offset, n);
         let lateral = length(offset - n * along);
