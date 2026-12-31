@@ -130,6 +130,8 @@ pub struct RowTotals {
     pub impacts_unconverged: u64,
     /// Substeps whose impact kept its velocities but whose position projection moved nothing.
     pub stalled_moves: u64,
+    /// Contact groups whose friction caps did not settle, as in [`RowSolveStats::unsettled_caps`].
+    pub unsettled_caps: u64,
     pub solves: u64,
     /// Solves that had an exact row; `residual` says nothing when there are none.
     pub exact: u64,
@@ -156,6 +158,7 @@ impl RowTotals {
         self.newton_unconverged += u64::from(!step.newton_converged);
         self.impacts_unconverged += u64::from(step.stalled_impacts > 0);
         self.stalled_moves += step.stalled_moves as u64;
+        self.unsettled_caps += step.unsettled_caps as u64;
         self.solves += step.solves as u64;
         self.exact += step.exact as u64;
         self.residual = self.residual.max(step.residual);

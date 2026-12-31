@@ -51,8 +51,8 @@ pub fn solves(rows: &RowTotals) -> (Vec<Check>, String) {
         )
     };
     let note = format!(
-        "{work}, {} position corrections of impacts left out",
-        rows.stalled_moves
+        "{work}, {} position corrections of impacts left out, {} contact groups with unsettled friction",
+        rows.stalled_moves, rows.unsettled_caps
     );
     (checks, note)
 }
@@ -307,6 +307,7 @@ mod tests {
             newton_unconverged: 0,
             impacts_unconverged: 0,
             stalled_moves: 3,
+            unsettled_caps: 2,
             solves,
             exact,
             residual,
@@ -325,6 +326,7 @@ mod tests {
         assert!(note.contains("no exact rows"), "{note}");
         assert!(note.contains("1 of 9 steps unconverged"), "{note}");
         assert!(note.contains("3 position corrections"), "{note}");
+        assert!(note.contains("2 contact groups with unsettled"), "{note}");
         let (checks, note) = solves(&rows(0, 0, 0.0, 0.0));
         assert!(
             checks.is_empty()
