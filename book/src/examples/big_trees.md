@@ -78,8 +78,9 @@ The tests bend and break a bundle of 19 strands and add up where the work has go
 tearing, crushing, damping and contact.
 
 * Bent by hand until a third of the strands have torn, 0.7 % of the work is left unexplained. With noise in
-  every step, as large as that of single precision, it is 2.2 %. An account on the graphics card cannot be
-  expected to close much better than that.
+  every step, as large as that of single precision, it is 2.2 %. On the graphics card it is 1.4 %: there
+  damping takes 0.218 J and not 0.121 J, and nearly all of the extra 0.7 % is this difference. The likely
+  cause is the noise of single precision, because noise raises the same item on the processor.
 * A second bundle thrown across the first at 15 m/s breaks it. Here 17 % of the energy passes through
   contacts between pieces that never were joined. 0.5 % is left unexplained, and those contacts take energy
   out and add none.
