@@ -79,5 +79,15 @@ pub struct Particle {
     pub id: u32,
 }
 
+/// What a material point has been strained by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GrainStrain {
+    pub plastic: f32,
+    /// Volume gained while the grains were apart, as a natural logarithm.
+    pub gain: f32,
+    /// Volume over that at rest, elastic only.
+    pub volume: f32,
+}
+
 /// Largest tag; tags are stored as exact `f32` integers.
 pub const MAX_TAG: u32 = (1 << 24) - 1;

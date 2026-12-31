@@ -47,8 +47,12 @@ impl GranularWorld {
 
     /// Everything the steps have changed, for [`Self::restore`]: the particles with their stress
     /// and deformation, where colliders and bodies are, and how far the emitters have come. The
-    /// configuration, the materials and the shapes are not part of it.
+    /// configuration, the materials and the shapes are not part of it. A world that a step has
+    /// stopped holds no usable state and is refused.
     pub fn save(&self) -> Result<Vec<u8>> {
+        if let Some(why) = &self.stopped {
+            return Err(Error::Solver(why.clone()));
+        }
         let mut pack = Pack::new();
         self.parts().iter().for_each(|&n| pack.whole(n));
         pack.whole(u64::from(self.count));
@@ -153,6 +157,7 @@ impl GranularWorld {
         self.body_loads = loads;
         self.emitters = emitters;
         self.blocks_stale = true;
+        self.stopped = None;
         Ok(())
     }
 }

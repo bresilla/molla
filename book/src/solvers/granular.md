@@ -24,6 +24,28 @@ until they touch again. Cohesion shifts the cone into tension, matched to
 Mohr-Coulomb in triaxial compression, and a cap on the mean stress bounds how
 hard damp sand can be pulled apart.
 
+`tear_strain` lets firm soil crumble where it is cut. Cohesion and tensile
+strength fall in a straight line with the plastic strain of a point and are gone
+at that strain; friction stays. Shear counts, and so does every new opening of
+the soil, once. The strain in a shear band depends on the cell
+size, so for the same soil on another grid set `tear_strain` to the slip that
+breaks the bond divided by the cell size. With `None`, the default, cohesion is
+constant.
+
+`tear_pressure` keeps firm soil firm where it is pressed. Plastic strain then counts towards `tear_strain`
+with the weight `1 - s / tear_pressure`, no less than 0 and no more than 1, where `s` is the normal stress on
+the plane of shear. This is a simplified rule for firm soil:
+
+- That soil opens when sheared under low pressure and packs under high pressure is known here from summaries
+  of two papers, not from the papers themselves: Kirby 1991 (Journal of Soil Science 42, 487-499), who puts the
+  change at about half the preconsolidation stress in heavy clay soils, and Hatibu and Hettiaratchi 1993
+  (Journal of Agricultural Engineering Research 54, 319-328).
+- The value in the field scenes is half of 96.8 kPa, the preconsolidation stress of a soil with 13 % clay and
+  60 % sand in table 1 of Keller et al. 2014 (Soil and Tillage Research 140, 106-117), measured 0.3 to 0.7 m
+  deep.
+- The straight line, and using a value from the subsoil for a whole bed, are assumptions made here.
+- Packed soil gains no strength.
+
 `YieldSurface::MohrCoulomb` returns onto the Mohr-Coulomb pyramid instead,
 with the face and edge returns of de Souza Neto, Peric and Owen
 (Computational Methods for Plasticity, 2008, ch. 8) at zero dilatancy. A
@@ -44,6 +66,116 @@ where heaps, runouts and cuts should stand at `phi` and `c`. Poured heaps at
 The cone is fitted to `phi` in triaxial compression. Where the sand cannot move
 sideways, as ahead of a wide blade, it is stronger than that: at 33 deg it holds
 like Mohr-Coulomb sand of 37.5 deg.
+
+`tensile_strength` caps the mean of the three principal stresses, not the largest one, so firm soil pulled in one
+direction holds about 3.5 times the value that is set (12.5 kPa at a setting of 3.6 kPa); this is going to change.
+The factor was measured on soil with 12 kPa of cohesion and 33 degrees and holds for that soil only.
+
+The length of slip after which firm soil has lost its cohesion, 2 cm in the scenes, was picked, not
+measured. It matters: a slice about 5 cm thick cut off by a blade at 45 degrees in cells of 2 cm stays in one piece
+up to 45 cm long with 2 cm of slip, and breaks into pieces of up to 12 cm with 1 cm. A slice of thickness `t` that
+sticks out past the blade breaks off by its own weight at the latest at a length of
+`sqrt(tensile strength * t / (density * g))`, 10 cm here, so with the 16 cm of the blade's face pieces longer than
+26 cm should not last, nor longer than 36 cm with the 12.5 kPa the soil really holds. With 2 cm of slip it hangs
+together too well. Finer cells do not change that: in cells of 1 cm the longest piece is 48 cm. The test
+`a_slice_breaks_where_it_can_no_longer_carry_itself` shows it and is left out of the usual runs until the length
+has been measured.
+
+With 1 cm of slip a plate pressed in a second time carries 83 % of what soil that never crumbles does, against 92 %
+with 2 cm. Soil that only swings crumbles too: a layer of 15 cm sheared by 1 mm to and fro for 10 s, 6.5 times a
+second, keeps 7 % of its cohesion with 2 cm and nothing with 1 cm; one of 50 cm keeps all of it with both.
+
+The cut itself blurs over the cells. Cohesion left after the same cut, in the middle of the bed, by depth under
+the edge of the blade:
+
+| cell | 1 to 2 cm | 2 to 3 cm | 3 to 4 cm | 4 to 5 cm |
+|---|---|---|---|---|
+| 2 cm | 1 to 5 % | 42 to 53 % | 70 to 81 % | 81 to 91 % |
+| 1.5 cm | 50 to 54 % | 84 to 87 % | 94 to 95 % | 95 to 98 % |
+| 1 cm | 84 to 86 % | 98 % | 100 % | 100 % |
+
+So the ground left behind by a tool is softer than it should be down to about two cells under its edge.
+
+### Loose soil
+
+Loose layers under about 6 cells high creep instead of falling, and more slowly with smaller steps, because the
+transfer between grains and grid takes out speed at every step. A layer 4 cells high that had to fall sank by
+26 mm in half a second with steps of 765 microseconds, and by 13 and 4.3 mm with steps of 191 and 48.
+
+A slope of soil without cohesion, 20 cm high and at 39 degrees, which has to come down to 28.6
+(`atan(sin(33))`), in steps of 58 microseconds:
+
+| cell | grains per cell | way in the first second | slope after 2 s |
+|---|---|---|---|
+| 3 cm | 8 | 3.0 mm | 38.6 degrees |
+| 2 cm | 8 | 18.5 mm | 37.5 degrees |
+| 1.5 cm | 8 | 44 mm | 29.9 degrees |
+| 1 cm | 8 | 115 mm | 26.9 degrees |
+
+How the grains lie at the start matters too. In a piece 24 cm wide, with 1.5 cm cells and 8 grains per cell,
+three beds that differ only by a shift of the lattice by less than one grain spacing went 49.6, 47.2 and 40.4 mm
+in the first second. A single run at one setting is therefore no better than about 10 percent either way, and a
+difference of that size between two settings means nothing until several placements have been compared.
+
+Such a slope of 3 cm cells stands too steep for seconds. With 1.5 cm it ends about 3 degrees steeper than with
+1 cm and needs 1.9 s instead of 0.6 to come down to 30 degrees. The way in the first second more than doubles
+with each finer cell down to 1 cm, so its true value is not known.
+
+The transfer takes out speed at every step, which slows such slopes, but how much of the whole effect that is has
+not been settled. By its formulas a layer 5 cm deep, still at its foot and free at its top, loses per step 1.6 %
+with cells of 3 cm, 0.35 % with 2 cm, 0.11 % with 1.5 cm and 0.023 % with 1 cm, about the fourth power of the
+cells across it. At 3 cm twice the step gave 2.1 to 2.5 times the speed, as such a loss would.
+
+The numbers do not fit, though. The speed over the depth, measured in the second quarter second, and the highest
+speed the loss alone would allow a layer of that depth on this slope:
+
+| cell | step | depth of the moving layer | measured at the surface | allowed by the loss |
+|---|---|---|---|---|
+| 3 cm | 117 microseconds | 7.6 cm | 6.7 mm/s | 70 mm/s |
+| 3 cm | 58 microseconds | 7.3 cm | 2.7 mm/s | 30 mm/s |
+| 2 cm | 58 microseconds | 6.7 cm | 20 mm/s | 104 mm/s |
+| 1.5 cm | 58 microseconds | 5.9 cm | 54 mm/s | 205 mm/s |
+
+The depth is that of a quarter wave with the same flow and the same speed at its top. So something else holds
+these slopes back as well, or the picture of a long even layer is wrong for a slope 20 cm high.
+
+Sand that is thrown apart and lands stays too loose. A grain remembers how far the soil around it has opened
+(`volume_gain`) from the motion that the grid shows it, and after a throw that is not the true opening. A bed
+15 cm deep in cells of 3 cm, mean height of its grains after 3 s, packed at 75 mm:
+
+| bed | dry sand |
+|---|---|
+| only lifted | 74.7 mm |
+| thrown up at up to 4 m/s | 98.5 mm |
+| thrown up at up to 8 m/s | 104.5 mm |
+
+Two beds of the same grains laid at 0.4 of the full density show the cause: the one that remembers its
+opening falls to 93 mm in 0.2 s, the one that does not stands at 188 mm and carries its whole weight. Ground
+behind a rotary tiller therefore lies higher than it would in a field.
+
+Two ways to correct the opening from the grains really there were tried and are not built in. Raising it where
+the grains lie too far apart brought thrown sand to 78.0 mm, but only for 2 of 9 pairs of its two thresholds, and
+made a wheel under 60 N sink 15 % deeper and pull 15 % more on sand that had never opened. Moving the openings
+around every grain by their mean error, without thresholds, brought it to 89.6 mm and changed the pull by 46 %.
+With two grains to a cell side an opening cannot be told from the unevenness of the grains, a surface or a body.
+
+Where the opening goes is open. Grains followed behind a rotary tiller, by the layer they end in, against the
+old surface; the opening is the logarithm of the volume, the true one counted in fixed cubes of 6 cm:
+
+| layer | grains | true opening, 0.65 s and 2.2 s after the blades | remembered |
+|---|---|---|---|
+| 5 cm under it to the surface | 6992 | 0.95, 0.72 | 0.63, 0.39 |
+| up to 5 cm over it | 2745 | 1.86, 1.29 | 1.21, 0.49 |
+| 5 to 10 cm over it | 672 | 2.62, 1.90 | 1.72, 0.47 |
+
+Only grains count that were in the same piece of ground, 0.8 m long and 1.4 m wide, and less than 0.6 m over
+the old surface in all four pictures between the two times.
+
+Most of what is missing was missing at the first of the two times already. Landing after it added nothing in the
+lowest layer, a fifth of the whole in the middle one and less than two fifths in the highest. A possible cause
+is that grains with opposite speeds share a cell when they meet, so the grid shows a closing larger than the way
+they really come together. It has not been tested: the closing summed from the grid would have to be compared
+with the true change of density, grain by grain.
 
 Each face of the domain box is a frictional wall or, with
 `GranularConfig::with_mirror`, a mirror plane: zero normal velocity both ways
@@ -156,6 +288,54 @@ grows, and the step runs again, so only running out of device memory is an
 error. `grid_usage()` reports the peak block count, the steps run again and
 the bytes held by the grid, the particles and the checkpoint.
 
+## Living ground
+
+`LivingGround` keeps ground as grains only near bodies and moving colliders.
+The rest is packed away in square tiles and acts as a solid, so memory and
+time follow the disturbed area, not the size of the field. A tile turns to
+grains before a load reaches it. It rests again once, for `rest_time` seconds, no more than a
+share `strays` of its grains go farther than `still` cells from their places without coming
+back within `swing`, and neither the whole tile nor any block of two by two cells at its top
+moves faster than `creep` cells per second. Places are renewed every `rest_time`.
+
+`rest_beyond` puts tiles farther than a given distance from every body to rest
+even while grains in them creep. It is off by default and an approximation:
+the motion left there is cut off. `counts().cut` says how many tiles it took.
+
+Known limits:
+
+- Behind a lugged wheel on dry sand 0.4 m deep up to 98 tiles were awake over 8 m, and none
+  longer than 3 s after the wheel had passed. On cohesive soil (12 kPa, 15 MPa, 0.5 m deep) it
+  was up to 86, and at most 1.3 m behind the wheel.
+- A wheel does not run on it quite as on ground that is grains throughout. For a tractor wheel of
+  0.85 m radius under 18 kN in cells of 3 cm, means of three beds over the second half of 2.5 m:
+
+  | ground | pull | depth |
+  |---|---|---|
+  | dry sand, 142 mm deep | +1.0 % | -1.0 mm |
+  | cohesive soil, 47 mm deep | -0.2 % | -0.01 mm |
+
+  On one bed of sand over 6 m the difference did not grow with the way: the depth was 0.75 mm less
+  between 2 and 4 m and 0.66 mm less between 4 and 6 m, and the pull differed by no more than it
+  scatters. 6 m were measured, longer ways were not.
+- Steep heaps in coarse cells take long to come to rest. A heap of dry sand, 24 cm high and 50 degrees
+  steep in cells of 2.5 cm, had 19 of 72 tiles awake after 40 s; all that crept faster than `creep` were
+  steeper than its friction angle of 33 degrees, at 37 to 45. Its shape was within 0.05 cells of
+  that without resting. Real sand would come down far sooner: coarse cells hold slopes too steep, see
+  [loose soil](#loose-soil), and tiles of about 48 degrees already rest there.
+- A heavy object dropped on ground at rest sinks too little when too little ground wakes around it. A steel ball
+  20 cm across, dropped 0.4 m on dry sand in cells of 2.5 cm, against ground that is grains throughout, where it
+  goes 137 mm deep, on three beds:
+
+  | `wake_margin` | in ball diameters | depth against grains throughout |
+  |---|---|---|
+  | 10 cells | 1.25 | 4.5 to 4.8 mm less |
+  | 20 cells, the default | 2.5 | 1.1 to 1.7 mm less |
+  | 30 cells | 3.75 | 0.7 to 0.9 mm more |
+
+  With 10 cells that is 3.5 % too little, with the default about 1 %. The error changes its sign between 20 and 30
+  cells, and the ground of the test ends at 40, so no margin is shown to be enough.
+
 ## Coupling with `RigidWorld`
 
 `molla::solvers::granular_coupling` (feature `gpu`) links rigid bodies to the
@@ -175,6 +355,19 @@ let mut coupling = GranularCoupling::new(&rigid, &mut sand, links, 8)?;
 coupling.step(&mut rigid, &mut sand, 1.0 / 60.0)?;
 let load = coupling.load(0);
 ```
+
+An engine, a drive or a controller that has to answer the medium within the step
+goes into `step_with`. The closure moves the rigid world over one exchange, with
+the load of the medium already on the bodies, and may take smaller steps:
+
+```rust,ignore
+coupling.step_with(&mut rigid, &mut sand, dt, |world, h| {
+    let torque = drive.torque(world, h);
+    world.step_with_forces(h, |_, _| false, |_, _, _, wrenches| wheel.push(torque, wrenches))
+})?;
+```
+
+It fails when the closure moves the world by another time than the exchange.
 
 Per exchange the proxy body takes the rigid body's pose and twist, the medium
 advances, and the proxy's mean load is added to the rigid body as a world

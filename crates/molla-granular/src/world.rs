@@ -18,7 +18,7 @@ use crate::emitter::{Emitter, EmitterState, box_lattice, nozzle_layer};
 use crate::grid::{BlockGrid, GridUsage, grown_capacity};
 use crate::material::{GranularMaterial, YieldSurface};
 use crate::sdf::{GpuSdfHead, SdfGrid, SdfId};
-use crate::{MAX_TAG, MaterialId, Particle};
+use crate::{GrainStrain, MAX_TAG, MaterialId, Particle};
 
 mod saved;
 
@@ -73,6 +73,7 @@ struct GpuMaterial {
     elastic: [f32; 4],
     hardening: [f32; 4],
     cohesion: [f32; 4],
+    tear: [f32; 4],
 }
 
 impl GpuMaterial {
@@ -88,8 +89,9 @@ impl GpuMaterial {
                 m.cohesion,
                 m.tensile_strength,
                 f32::from(u8::from(m.yield_surface == YieldSurface::DruckerPrager)),
-                0.0,
+                m.tear_strain.map_or(0.0, |q| 1.0 / q),
             ],
+            tear: [m.tear_pressure.map_or(0.0, |p| 1.0 / p), 0.0, 0.0, 0.0],
         }
     }
 }
@@ -252,6 +254,7 @@ struct Pipelines {
     body: wgpu::ComputePipeline,
     keys: wgpu::ComputePipeline,
     permute: wgpu::ComputePipeline,
+    tops: wgpu::ComputePipeline,
     activity: wgpu::ComputePipeline,
     leaving: wgpu::ComputePipeline,
 }
@@ -304,8 +307,13 @@ pub struct GranularWorld {
     time: f64,
     substeps: u64,
     wrench_time: f32,
+    /// Upward impulse on every collider and body since the last look, N s, and
+    /// the time it took; `None` while nobody asks for it.
+    pushes: Option<(Vec<f32>, f32)>,
     backup: Option<(ParticleSet, u64)>,
     redone_steps: u32,
+    /// Why no further step is possible.
+    stopped: Option<String>,
 }
 
 impl GranularWorld {
@@ -414,6 +422,7 @@ impl GranularWorld {
             body: pipeline("body_update"),
             keys: pipeline("sort_keys"),
             permute: pipeline("permute"),
+            tops: pipeline("column_tops"),
             activity: pipeline("tile_activity"),
             leaving: pipeline("leaving_keys"),
         };
@@ -531,8 +540,10 @@ impl GranularWorld {
             time: 0.0,
             substeps: 0,
             wrench_time: 0.0,
+            pushes: None,
             backup: None,
             redone_steps: 0,
+            stopped: None,
         };
         world.add_material(material)?;
         Ok(world)
@@ -910,6 +921,15 @@ impl GranularWorld {
                 "granular body needs positive mass and inertia".into(),
             ));
         }
+        if let Some((min, max)) = body.collider.bounds(&self.sdfs)
+            && let Some(where_) = body.beyond(&self.config, min, max)
+        {
+            tracing::warn!(
+                "granular body {} sticks out of the domain box and is pushed back into it: {where_}; \
+                 make the box larger or the body unconfined",
+                self.bodies.len()
+            );
+        }
         self.bodies.push(body);
         self.body_loads.push(Wrench::default());
         self.warn_thin();
@@ -1077,6 +1097,9 @@ impl GranularWorld {
                 "invalid granular substeps {n} x {substep}"
             )));
         }
+        if let Some(why) = &self.stopped {
+            return Err(Error::Solver(why.clone()));
+        }
         loop {
             if self.blocks_stale {
                 self.measure_blocks()?;
@@ -1087,7 +1110,7 @@ impl GranularWorld {
                 s.spans.clear();
             }
             if self.try_substeps(substep, n, &saved, stamps.as_deref_mut())? {
-                return Ok(());
+                return self.add_pushes();
             }
             self.rewind(saved);
         }
@@ -1096,7 +1119,7 @@ impl GranularWorld {
     /// Host state a step changes, and room on the GPU for the particles it starts from.
     fn checkpoint(&mut self) -> Checkpoint {
         let need = u64::from(self.count);
-        if self.backup.as_ref().is_none_or(|(_, len)| *len < need) {
+        if self.config.redo_steps && self.backup.as_ref().is_none_or(|(_, len)| *len < need) {
             let len = need
                 .next_power_of_two()
                 .min(u64::from(self.config.max_particles));
@@ -1307,6 +1330,19 @@ impl GranularWorld {
         self.peak_blocks = peak;
         let capacity = self.grid.capacity;
         let lost = overflow != 0 || peak > capacity;
+        if lost && !self.config.redo_steps {
+            let why = format!(
+                "granular world stopped at {:.4} s: a step needed {} grid slots and had {capacity}, and with redo_steps off there is no copy of the grains to redo it from; their number is unchanged, their places and speeds are not usable; start with a larger block_capacity, take shorter steps or turn redo_steps on",
+                saved.time,
+                if peak > capacity {
+                    peak.to_string()
+                } else {
+                    "more".into()
+                }
+            );
+            self.stopped = Some(why.clone());
+            return Err(Error::Solver(why));
+        }
         if lost || peak > capacity / 2 {
             self.grow_grid(grown_capacity(peak.max(capacity)))?;
         }
@@ -1668,6 +1704,33 @@ impl GranularWorld {
                 material: MaterialId(s[i][7] as u32),
                 tag: x[i][3] as u32,
                 id: id[i],
+            })
+            .collect())
+    }
+
+    /// Blocking readback of what each particle has been strained by, in the order of
+    /// [`GranularWorld::read_particles`].
+    pub fn read_strain(&self) -> Result<Vec<GrainStrain>> {
+        if self.count == 0 {
+            return Ok(Vec::new());
+        }
+        let n = u64::from(self.count);
+        let set = &self.sets[self.current];
+        let s = self.read_buffer(&set.s, n * 32)?;
+        let v = self.read_buffer(&set.v, n * 16)?;
+        let f = self.read_buffer(&set.f, n * 48)?;
+        let s: &[[f32; 8]] = bytemuck::cast_slice(&s);
+        let v: &[[f32; 4]] = bytemuck::cast_slice(&v);
+        let f: &[[[f32; 4]; 3]] = bytemuck::cast_slice(&f);
+        let volume = |f: &[[f32; 4]; 3]| {
+            let [a, b, c] = f.map(|c| Vec3::new(c[0], c[1], c[2]));
+            a.dot(b.cross(c))
+        };
+        Ok((0..self.count as usize)
+            .map(|i| GrainStrain {
+                plastic: s[i][3],
+                gain: v[i][3],
+                volume: volume(&f[i]),
             })
             .collect())
     }

@@ -17,7 +17,9 @@ pub mod surface;
 pub use given::weight_stress;
 pub use grain::{Grain, KeptGrain, KeptScale, stress_of_stretch, stretch_of_stress};
 pub use held::HeldGround;
-pub use living::{Activity, Disturber, GrainHost, GroundCounts, Living, LivingConfig, Owners};
+pub use living::{
+    Activity, BLOCK, Disturber, GrainHost, GroundCounts, Living, LivingConfig, Look, Owners, Unrest,
+};
 #[cfg(feature = "gpu")]
 pub use living_world::LivingGround;
 pub use load::{line_load_radius, load_radius};

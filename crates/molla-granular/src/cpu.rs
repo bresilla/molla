@@ -8,7 +8,9 @@ use molla_core::{Error, Result};
 use crate::collider::Collider;
 use crate::config::GranularConfig;
 use crate::emitter::box_lattice;
-use crate::ground::{Activity, Grain, GrainHost, HeldGround, Owners, TileKey, stretch_of_stress};
+use crate::ground::{
+    Activity, BLOCK, Grain, GrainHost, HeldGround, Look, Owners, TileKey, stretch_of_stress,
+};
 use crate::material::GranularMaterial;
 use crate::plasticity::{
     Cone, hencky_kirchhoff, kirchhoff_tensor, project, returned_gradient, svd3,
@@ -31,6 +33,8 @@ pub struct CpuParticle {
     pub sides: Sides,
     pub tag: u32,
     pub id: u32,
+    /// Place it belongs to and for how long it has been away, for ground that rests.
+    pub place: Option<(Vec3, f32)>,
 }
 
 /// Reference solver with the same transfers, boundaries and return mapping as the GPU world.
@@ -44,6 +48,8 @@ pub struct CpuGranular {
     pub particles: Vec<CpuParticle>,
     /// Resting ground whose grid nodes stand still.
     pub held: Option<HeldGround>,
+    /// Grains beyond the solid ground at the last look.
+    strays: usize,
     /// Grains at the edge of resting ground: they weigh and press on the grid but do not move.
     pub edge: Vec<CpuParticle>,
     /// Impulse the medium gave each collider in the last substep, N s.
@@ -107,6 +113,7 @@ impl CpuGranular {
         Self {
             grid: Vec::new(),
             held: None,
+            strays: 0,
             edge: Vec::new(),
             impulses: Vec::new(),
             turns: Vec::new(),
@@ -138,6 +145,7 @@ impl CpuGranular {
                 sides: Sides::default(),
                 tag: 0,
                 id: self.particles.len() as u32,
+                place: None,
             });
         }
     }
@@ -156,6 +164,7 @@ impl CpuGranular {
             sides: Sides::default(),
             tag: g.tag,
             id: g.id,
+            place: None,
         }
     }
 
@@ -347,10 +356,15 @@ impl CpuGranular {
                 .hardening
                 .map_or(m.friction_angle, |h| h.friction_angle(p.plastic));
             let s = svd3(f_trial);
-            let pr = project(s.sigma, p.volume_correction, Cone::new(&m, phi));
+            let pr = project(
+                s.sigma,
+                p.volume_correction,
+                Cone::new(&m.torn(p.plastic), phi),
+            );
             let e = pr.log_strain;
             let f = returned_gradient(f_trial, &s, e);
-            let tau = kirchhoff_tensor(s.u, hencky_kirchhoff(e, mu, lambda));
+            let stress = hencky_kirchhoff(e, mu, lambda);
+            let tau = kirchhoff_tensor(s.u, stress);
             self.particles[idx] = CpuParticle {
                 x,
                 v: vel,
@@ -358,17 +372,30 @@ impl CpuGranular {
                 f,
                 tau,
                 volume_correction: pr.volume_correction,
-                plastic: p.plastic + pr.plastic,
+                plastic: p.plastic + pr.plastic * m.tearing(stress, phi),
                 material: p.material,
                 sides: p.sides,
                 tag: p.tag,
                 id: p.id,
+                place: p.place,
             };
         }
     }
 }
 
 impl GrainHost for CpuGranular {
+    fn capacity(&self) -> usize {
+        self.config.max_particles as usize
+    }
+
+    fn extent(&self) -> [[f32; 2]; 2] {
+        [self.config.domain_min, self.config.domain_max].map(|p| [p[0], p[2]])
+    }
+
+    fn strays(&self) -> usize {
+        self.strays
+    }
+
     fn materials(&self) -> &[GranularMaterial] {
         &self.materials
     }
@@ -390,14 +417,96 @@ impl GrainHost for CpuGranular {
         Ok(())
     }
 
-    fn activity(&mut self, owners: &Owners, strip: f32) -> Result<Vec<(TileKey, Activity)>> {
+    fn activity(&mut self, owners: &Owners, look: Look) -> Result<Vec<(TileKey, Activity)>> {
         let mut tiles: BTreeMap<TileKey, Activity> = BTreeMap::new();
+        let cell = self.config.cell_size;
+        self.strays = 0;
+        let column = |x: Vec3| [x.z, x.x].map(|v| (v / cell).floor() as i32);
+        let mut tops: BTreeMap<[i32; 2], f32> = BTreeMap::new();
         for p in &self.particles {
+            let top = tops.entry(column(p.x)).or_insert(p.x.y);
+            *top = top.max(p.x.y);
+        }
+        // grains in the two topmost cells of every block of a tile
+        let many = ((owners.side / f64::from(cell)).round() as usize).div_ceil(BLOCK);
+        let mut upper: BTreeMap<TileKey, Vec<u32>> = BTreeMap::new();
+        for p in &mut self.particles {
+            let new = p.place.is_none();
+            let (place, away) = p.place.unwrap_or((p.x, 0.0));
+            let far = (p.x - place).length() / cell;
+            let away = if far > look.limit {
+                away + look.dt
+            } else {
+                0.0
+            };
+            let left = far.max(p.v.length() * look.dt / cell) > 0.4
+                || (far > look.limit && away >= look.swing);
+            p.place = Some(if left || look.renew {
+                (p.x, 0.0)
+            } else {
+                (place, away)
+            });
             let key = owners.owner(p.x);
+            let rests = |k: &TileKey| owners.awake.binary_search(k).is_err();
+            if let Some(held) = self.held.as_ref().filter(|_| rests(&key)) {
+                let Some(top) = held.top(p.x.x, p.x.z) else {
+                    self.strays += 1;
+                    continue;
+                };
+                // in the air it wakes nothing, but where it lands within two looks
+                // or two cells the ground wakes now; one look would only see the
+                // underside of a clod, and too small a blow
+                if p.x.y > top + 2.0 * cell {
+                    // time in which it stops
+                    let stop = look.dt.max(cell / p.v.length().max(1e-6));
+                    let ahead = p.x + p.v * 2.0 * stop;
+                    let landing = TileKey::of(ahead, owners.side);
+                    let lands = held
+                        .top(ahead.x, ahead.z)
+                        .is_some_and(|t| ahead.y <= t + 2.0 * cell);
+                    if lands && rests(&landing) {
+                        let tile = tiles.entry(landing).or_default();
+                        tile.grains += 1;
+                        tile.left += (-p.v.y / stop).max(0.0) as u32;
+                    }
+                    continue;
+                }
+            }
             let corner = key.corner(owners.side);
             let local = p.x - Vec3::new(corner[0], 0.0, corner[1]);
             let tile = tiles.entry(key).or_default();
-            tile.count(local, owners.side as f32, strip, p.v.length());
+            // one that is higher over the ground beyond a side does not touch it
+            let side = owners.side as f32;
+            let touches = |x: f32, z: f32| {
+                let top = self.held.as_ref().and_then(|h| h.top(x, z));
+                top.is_none_or(|t| p.x.y <= t + 2.0 * cell)
+            };
+            let near = [
+                touches(corner[0] - 0.5 * cell, p.x.z),
+                touches(corner[0] + side + 0.5 * cell, p.x.z),
+                touches(p.x.x, corner[1] - 0.5 * cell),
+                touches(p.x.x, corner[1] + side + 0.5 * cell),
+            ];
+            tile.count(local, side, look.strip, left, new, near);
+            if !left && !new {
+                let way = (p.x - place) / cell;
+                tile.way.resize(1 + many * many, Vec3::ZERO);
+                tile.way[0] += way;
+                if tops[&column(p.x)] - p.x.y <= 2.0 * cell {
+                    let [i, k] =
+                        [local.x, local.z].map(|v| ((v / cell) as usize / BLOCK).min(many - 1));
+                    tile.way[1 + k * many + i] += way;
+                    upper.entry(key).or_insert_with(|| vec![0; many * many])[k * many + i] += 1;
+                }
+            }
+        }
+        for (key, tile) in &mut tiles {
+            if let Some((whole, blocks)) = tile.way.split_first_mut() {
+                *whole /= tile.grains.saturating_sub(tile.left).max(1) as f32;
+                for (way, n) in blocks.iter_mut().zip(upper.get(key).into_iter().flatten()) {
+                    *way /= (*n).max(1) as f32;
+                }
+            }
         }
         Ok(tiles.into_iter().collect())
     }

@@ -43,6 +43,12 @@ pub struct GranularConfig {
     /// Initial slots of the sparse grid, in 4x4x4 node blocks; the world grows
     /// it to keep at least half the slots free.
     pub block_capacity: u32,
+    /// Keeps a copy of the grains from before every step, so that a step that needs more grid slots
+    /// than there are is redone on a larger grid. Without it the grains take a third less memory,
+    /// and such a step stops the world with an error: nothing after the step before can be used, and
+    /// only a state saved earlier brings it back. Give a long run a large `block_capacity` from the
+    /// start.
+    pub redo_steps: bool,
     /// Substeps between particle reorderings by grid block.
     pub sort_interval: u32,
 }
@@ -63,6 +69,7 @@ impl GranularConfig {
             cfl: 0.45,
             max_substep: 2.0e-3,
             block_capacity: 1024,
+            redo_steps: true,
             sort_interval: 16,
         }
     }

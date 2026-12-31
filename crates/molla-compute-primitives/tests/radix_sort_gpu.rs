@@ -84,6 +84,57 @@ fn parallel_retained_sort_matches_stable_reference_across_scan_tiles() {
     }
 }
 
+/// A row of workgroups ends at 65535 blocks of 256 keys; longer sorts take several rows.
+#[test]
+#[ignore = "needs a real GPU adapter"]
+fn sorts_longer_than_a_row_of_workgroups_match_stable_reference() {
+    let _lock = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let engine = Engine::new_gpu().unwrap();
+    let device = engine.device().unwrap();
+    let queue = engine.queue().unwrap();
+    let limits = device.limits();
+    println!(
+        "groups in a row {}, binding {} bytes, buffer {} bytes",
+        limits.max_compute_workgroups_per_dimension,
+        limits.max_storage_buffer_binding_size,
+        limits.max_buffer_size
+    );
+    let row = limits.max_compute_workgroups_per_dimension as usize * 256;
+    let mut kernel = RadixSortKernel::new(device.clone(), queue.clone(), 256).unwrap();
+    for n in [row - 1, row, row + 1, 28_000_000] {
+        let keys = alloc_u32_buf(device, "long keys", n);
+        let values = alloc_u32_buf(device, "long values", n);
+        let mut random = lcg(n as u64);
+        // few different keys in the upper half, so that many equal ones lie in several rows
+        let input: Vec<u32> = (0..n)
+            .map(|i| {
+                let key = random();
+                if i % 2 == 0 { key } else { key | 0xffff_ff00 }
+            })
+            .collect();
+        let payload: Vec<u32> = (0..n as u32).collect();
+        let expected = cpu_reference(&input, &payload);
+        let sort = kernel.prepare_parallel(&keys, &values, n).unwrap();
+        for retained in [true, false] {
+            queue.write_buffer(&keys, 0, bytemuck::cast_slice(&input));
+            queue.write_buffer(&values, 0, bytemuck::cast_slice(&payload));
+            let clock = std::time::Instant::now();
+            if retained {
+                let mut encoder = device.create_command_encoder(&Default::default());
+                sort.encode(&mut encoder);
+                queue.submit([encoder.finish()]);
+            } else {
+                kernel.dispatch(&keys, &values, n).unwrap();
+            }
+            let sorted = read_u32_buf(device, queue, &keys, n).unwrap();
+            let order = read_u32_buf(device, queue, &values, n).unwrap();
+            println!("{n} keys, retained {retained}: {:.0?}", clock.elapsed());
+            assert!(sorted == expected.0, "keys n={n} retained={retained}");
+            assert!(order == expected.1, "order n={n} retained={retained}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "needs a real GPU adapter"]
 #[cfg(feature = "resource-counters")]
