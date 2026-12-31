@@ -1159,7 +1159,13 @@ fn parallel_segments(
         return;
     }
     let axis = da / la;
-    let (t0, t1) = ((b0 - a0).dot(axis), (b1 - a0).dot(axis));
+    let across = |v: Vec3| v - n * v.dot(n);
+    let (flat_a, flat_b) = (across(axis), across(db));
+    let (wide_a, wide_b) = (flat_a.length_squared(), flat_b.length_squared());
+    if !(wide_a > 0.0 && wide_b > 0.0) {
+        return;
+    }
+    let [t0, t1] = [b0, b1].map(|p| (p - a0).dot(flat_a) / wide_a);
     let lo = t0.min(t1).max(0.0);
     let hi = t0.max(t1).min(la);
     if hi - lo <= 1e-9 * la {
@@ -1167,7 +1173,7 @@ fn parallel_segments(
     }
     for t in [lo, hi] {
         let qa = a0 + axis * t;
-        let s = ((qa - b0).dot(db) / (lb * lb)).clamp(0.0, 1.0);
+        let s = ((qa - b0).dot(flat_b) / wide_b).clamp(0.0, 1.0);
         let qb = b0 + db * s;
         let offset = qb - qa;
         let along = offset.dot(n);
@@ -2891,6 +2897,38 @@ mod tests {
                 .iter()
                 .all(|&(pairs, wrong, _)| pairs > 300 && wrong == 0)
         );
+    }
+
+    /// Two capsules side by side along Z, each half over the other, the upper one leaning: its
+    /// lower end and the end of the other one carry, at their own places, in either order.
+    #[test]
+    fn staggered_capsules_touch_at_their_ends_in_either_order() {
+        let (half, radius, lean, depth) = (0.1, 0.12, 0.003, 1e-3);
+        let lying = Quat::from_rotation_x(0.5 * PI);
+        let geom = ShapeGeometry::Capsule {
+            half_height: half,
+            radius,
+        };
+        let below = convex(geom, Transform::new(Vec3::Z * half, lying));
+        let turn = Quat::from_rotation_x(lean);
+        let low = (turn * Vec3::Z * half).y;
+        let at = Vec3::Y * (2.0 * radius - depth - low);
+        let above = convex(geom, Transform::new(at, turn * lying));
+        for (a, b) in [(&below, &above), (&above, &below)] {
+            let mut points = Vec::new();
+            convex_manifold(a, b, 0.0, &mut points);
+            points.sort_by(|p, q| p.midpoint().z.total_cmp(&q.midpoint().z));
+            assert_eq!(points.len(), 2, "{points:?}");
+            for (point, z) in points.iter().zip([0.0, half * lean.cos()]) {
+                assert!((point.midpoint().z - z).abs() < 1e-5, "{points:?}");
+            }
+            assert!((points[1].separation + depth).abs() < 1e-6, "{points:?}");
+            let raised = half * lean.sin();
+            assert!(
+                (points[0].separation + depth - raised).abs() < 1e-5,
+                "{points:?}"
+            );
+        }
     }
 
     #[test]
