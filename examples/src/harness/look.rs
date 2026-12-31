@@ -711,6 +711,7 @@ const TITLES: &[(&str, &str)] = &[
     ("sonar_seabed", "Mapping the seabed with sound"),
     ("sonar_survey", "Underwater robot with sonar"),
     ("suspension_course", "Bumpy course and a jump"),
+    ("suspension_rig", "Suspensions side by side"),
     ("tendon_hand", "Hand pulled by cables"),
     ("throw_to_target", "An arm learns to throw"),
     ("tracked_obstacles", "Tracked carrier on an obstacle course"),
