@@ -26,6 +26,15 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// Thrown block run on the CPU reference and the GPU; returns the CPU end
 /// positions by tag.
 fn impact_parity(engine: &Engine, material: GranularMaterial) -> Vec<[f32; 3]> {
+    impact_parity_on(engine, material, &[])
+}
+
+/// The same with `bodies` in the way.
+fn impact_parity_on(
+    engine: &Engine,
+    material: GranularMaterial,
+    bodies: &[Collider],
+) -> Vec<[f32; 3]> {
     let mut cfg = GranularConfig::new([0.0; 3], [0.3, 0.25, 0.3]);
     cfg.cell_size = 0.02;
     cfg.max_particles = 4096;
@@ -45,6 +54,8 @@ fn impact_parity(engine: &Engine, material: GranularMaterial) -> Vec<[f32; 3]> {
         })
         .collect();
     let mut gpu = GranularWorld::new(engine, cfg, material).unwrap();
+    cpu.colliders = bodies.to_vec();
+    gpu.set_colliders(bodies).unwrap();
     assert_eq!(
         gpu.spawn_particles(&particles).unwrap() as usize,
         particles.len()
@@ -191,6 +202,9 @@ fn crumbled_soil_with_a_loose_density_matches_cpu() {
     let far = far.fold(0.0, f32::max);
     println!("the given density moves a grain by up to {far:.4} m");
     assert!(far > 1e-3, "the given density changed nothing: {far} m");
+    let half_extents = [0.05, 0.02, 0.2];
+    let step = Collider::new(ColliderShape::Box { half_extents }, [0.24, 0.013, 0.15]);
+    impact_parity_on(&engine, settles, &[step.with_friction(0.4)]);
 }
 
 #[test]

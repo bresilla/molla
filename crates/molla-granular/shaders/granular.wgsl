@@ -796,6 +796,7 @@ fn grid_update(
         if x[a] <= P.domain_min[a] + eps { v = face_project(v, n, u32(a), 0u); }
         if x[a] >= P.domain_max[a] - eps { v = face_project(v, -n, u32(a), 1u); }
     }
+    var free = 1.0;
     for (var i = 0u; i < P.colliders; i++) {
         let col = colliders[i];
         let t = select(P.time, 0.0, col.angular.w > 0.5);
@@ -804,6 +805,7 @@ fn grid_update(
         let arm = x - center;
         let local = quat_rotate(vec4<f32>(-q.xyz, q.w), arm);
         let s = local_surface(u32(col.position_kind.w + 0.5), col.dims.xyz, local);
+        free *= inside(vec3<f32>(s.distance * P.inv_dx)).x;
         if s.distance > 0.0 { continue; }
         let n = quat_rotate(q, s.normal);
         let vb = col.linear_friction.xyz + cross(col.angular.xyz, arm);
@@ -826,7 +828,8 @@ fn grid_update(
         wrench_add(HELD_WRENCH + 2u, impulse.z);
         v = vec3<f32>(0.0);
     }
-    gv[idx] = vec4<f32>(v, mass);
+    // what the soil weighs where no body is; too little of it is left to tell inside one
+    gv[idx] = vec4<f32>(v, select(mass / free, -1.0, free < LEAST_FREE));
 }
 
 // ---- rigid bodies -----------------------------------------------------------
@@ -1088,6 +1091,9 @@ fn project(strain: vec3<f32>, vc: f32, mu: f32, lambda: f32, cone: Cone) -> Proj
     );
 }
 
+// share of a node's surroundings that no body fills from which its mass tells a density
+const LEAST_FREE: f32 = 0.25;
+
 // share of the soil around a node, weighted as the grains are, on its side of a face `s` cells away
 fn inside(s: vec3<f32>) -> vec3<f32> {
     let c = clamp(s, vec3<f32>(-1.5), vec3<f32>(1.5));
@@ -1120,6 +1126,7 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     let b = vec3<i32>(base);
     var vel = vec3<f32>(0.0);
     var around = 0.0;
+    var seen = 0.0;
     var bm = mat3x3<f32>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
     let slots = stencil_slots(b);
     for (var i = 0; i < 3; i++) {
@@ -1129,7 +1136,10 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
                 let dpos = (vec3<f32>(f32(i), f32(j), f32(k)) - fx) * P.dx;
                 let n = stencil_node(slots, b, b + vec3<i32>(i, j, k));
                 if n == NO_SLOT { continue; }
-                around += gv[n].w * weight;
+                if gv[n].w >= 0.0 {
+                    around += gv[n].w * weight;
+                    seen += weight;
+                }
                 let g = gv[n].xyz * weight;
                 vel += g;
                 bm += mat3x3<f32>(g * dpos.x, g * dpos.y, g * dpos.z);
@@ -1159,8 +1169,8 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     let strain = log(max(abs(svd.s), vec3<f32>(1e-4)));
     let left = clamp(1.0 - mat.cohesion.w * s0.w, 0.0, 1.0);
     var open = pv[p].w;
-    if mat.tear.y > 0.0 && mat.cohesion.w > 0.0 && left <= 0.0 {
-        let density = around * P.inv_dx * P.inv_dx * P.inv_dx / room(P.origin + base * P.dx, w);
+    if mat.tear.y > 0.0 && mat.cohesion.w > 0.0 && left <= 0.0 && seen > 0.0 {
+        let density = around * P.inv_dx * P.inv_dx * P.inv_dx / (seen * room(P.origin + base * P.dx, w));
         open = max(open, log(mat.tear.y / density));
     }
     let pr = project(strain, open, mu, lambda, cone_of(phi, vec4<f32>(mat.cohesion.xy * left, mat.cohesion.zw)));

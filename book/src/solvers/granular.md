@@ -205,8 +205,9 @@ have reached the value, so it comes to lie 4 to 6 % denser: 0.826 in the middle 
 that when you enter a measured density. The soil creeps on for seconds, ever more slowly, as soil without the value
 does too: with 0.78 the middle sinks at 1.7 mm/s after 1 s, 0.5 after 2 s and 0.25 after 2.75 s.
 
-Where the walls of the domain cut off part of what a grain sees, that part is taken out. A body is not taken out
-yet, so crumbled soil touching a tyre or a blade packs too densely in a layer about one cell thick.
+Where the walls of the domain or a body cut off part of what a grain sees, that part is taken out, or crumbled soil
+would pack too densely in a layer about one cell thick on a tyre or a wall. A body counts as flat within a cell and
+a half, and thin colliders are not taken out.
 
 Each face of the domain box is a frictional wall or, with
 `GranularConfig::with_mirror`, a mirror plane: zero normal velocity both ways

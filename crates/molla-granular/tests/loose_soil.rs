@@ -3,7 +3,7 @@
 use glam::Vec3;
 use molla_granular::cpu::{CpuGranular, CpuParticle};
 use molla_granular::plasticity::svd3;
-use molla_granular::{GranularConfig, GranularMaterial, YieldSurface};
+use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, YieldSurface};
 
 const CELL: f32 = 0.015;
 const WIDE: f32 = 0.12;
@@ -117,6 +117,36 @@ fn crumbled_soil_comes_to_lie_at_its_loose_density() {
     println!("density {dense:.3}, largest gain of energy in a step {gained:.1e} of all");
     assert!((0.74..0.86).contains(&dense), "{dense} of the full density");
     assert!(gained < 1e-5, "a step added {gained} of the energy");
+}
+
+/// Density between two heights as a share of the full one.
+fn between(sim: &CpuGranular, low: f32, high: f32) -> f32 {
+    let inside = |p: &&CpuParticle| (low..high).contains(&p.x.y);
+    let n = sim.particles.iter().filter(inside).count() as f32;
+    n * sim.config.particle_volume() / (WIDE * WIDE * (high - low))
+}
+
+/// A body fills half of what the grains at its surface see. They must not take that for loose soil
+/// and pack more densely than the others.
+#[test]
+fn crumbled_soil_lies_no_denser_on_a_body() {
+    let top = 0.0525;
+    let mut sim = space(soil(Some(0.78)));
+    let plate = ColliderShape::Box {
+        half_extents: [WIDE, 0.03, WIDE],
+    };
+    let middle = [0.5 * WIDE, top - 0.03, 0.5 * WIDE];
+    sim.colliders
+        .push(Collider::new(plate, middle).with_friction(0.4));
+    lay(&mut sim, [top, top + 0.2], THROWN, 0.0, 0.0);
+    for _ in 0..(0.5 / DT) as usize {
+        sim.substep(DT, 0.0);
+    }
+    let on = between(&sim, top - 0.25 * CELL, top + CELL);
+    let over = between(&sim, top + CELL, top + 3.0 * CELL);
+    println!("density in the first cell on the plate {on:.3}, in the next two {over:.3}");
+    assert!(over > 0.74, "the soil over it lies at {over}");
+    assert!(on < 1.1 * over, "{on} on the plate, {over} over it");
 }
 
 fn same(a: &CpuGranular, b: &CpuGranular) -> bool {
