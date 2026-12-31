@@ -1624,3 +1624,31 @@ mod gpu {
         }
     }
 }
+
+#[test]
+fn the_other_solvers_refuse_a_strength_by_direction() {
+    use molla_solvers::strands::{
+        CoupledConfig, RigidCoupling, StepConfig, step_coupled, step_coupled_exact, step_cpu,
+    };
+    let wood = bundle(0, 0.01, Vec3::X * 0.3, 0.1, beech(), true).model;
+    let mut bonds = wood.bonds().to_vec();
+    bonds.iter_mut().for_each(|b| b.strength = None);
+    let plain = StrandModel::new(wood.fibers().to_vec(), bonds).unwrap();
+    let config = StepConfig {
+        coupled: Some(CoupledConfig::default()),
+        ..Default::default()
+    };
+    let step = |which: usize, model: &StrandModel| {
+        let (mut model, mut coupling) = (model.clone(), RigidCoupling::default());
+        match which {
+            0 => step_cpu(&mut model, config).map(|_| ()),
+            1 => step_coupled(&mut model, config, &mut coupling).map(|_| ()),
+            _ => step_coupled_exact(&mut model, config, &mut coupling).map(|_| ()),
+        }
+    };
+    for which in 0..3 {
+        let error = step(which, &wood).unwrap_err();
+        assert!(error.to_string().contains("strength"), "{which}: {error}");
+        step(which, &plain).unwrap();
+    }
+}
