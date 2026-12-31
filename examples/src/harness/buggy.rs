@@ -74,6 +74,8 @@ pub struct Build {
     pub cargo: Option<Cargo>,
     /// Wheels with drive, front and rear.
     pub driven: [bool; 2],
+    /// Open differentials between the driven wheels, instead of a motor for each.
+    pub differentials: bool,
     pub engine: Engine,
     /// Bars across the tread that act on the ground as well: their number and height (m).
     pub lugs: Option<(usize, f64)>,
@@ -226,8 +228,12 @@ impl Car {
                 JointType::Fixed
             };
             let turn = rigid::joint(world, Some(strut), carrier, kind, hub, Vec3::Y)?;
-            // Wheels never stand in step.
-            let ahead = (0.6 * wheels.len() as f64).fract() * TAU / LUGS;
+            // Wheels with lugs never stand in step.
+            let ahead = if build.lugs.is_some() {
+                (0.6 * wheels.len() as f64).fract() * TAU / LUGS
+            } else {
+                0.0
+            };
             let pose = Transform::new(hub, Quat::from_rotation_z(ahead));
             let round = WHEEL_MASS * RADIUS * RADIUS;
             let body = rigid::body(world, pose, WHEEL_MASS, round * Vec3::new(0.4, 0.4, 0.7))?;
@@ -313,7 +319,8 @@ impl Car {
     }
 
     /// Hands the driver's wishes to the engine, brakes and steering. Open differentials give every
-    /// driven wheel the same torque and hold only the mean of their speeds.
+    /// driven wheel the same torque and hold only the mean of their speeds; without them each wheel
+    /// has a motor of its own that holds the speed of that wheel.
     pub fn drive(&self, world: &mut RigidWorld, pedals: Pedals) -> Result<()> {
         let driven = self
             .wheels
@@ -322,6 +329,7 @@ impl Car {
         let rates: Vec<f64> = driven.map(|w| self.spin(world, w)).collect();
         let count = rates.len() as f64;
         let mean = rates.iter().sum::<f64>() / count.max(1.0);
+        let open = self.build.differentials;
         for w in &self.wheels {
             let end = usize::from(!w.front);
             let brake = pedals.brake[end];
@@ -331,6 +339,14 @@ impl Car {
                     mode: JointTargetMode::Velocity,
                     damping: 40.0 * brake,
                     max_force: brake,
+                    ..Default::default()
+                }
+            } else if let (Some(speed), true, false) = (pedals.gas, self.build.driven[end], open) {
+                JointMotor {
+                    mode: JointTargetMode::Velocity,
+                    target_velocity: speed / RADIUS,
+                    damping: GOVERNOR,
+                    max_force: self.build.engine.pull(rate) / count,
                     ..Default::default()
                 }
             } else if let (Some(speed), true) = (pedals.gas, self.build.driven[end]) {
@@ -629,6 +645,7 @@ mod tests {
             centre: Vec3::ZERO,
             cargo: None,
             driven: [false, true],
+            differentials: true,
             engine: ENGINE,
             lugs: None,
             ride: 0.16,

@@ -5,7 +5,7 @@ use crate::harness::prelude::*;
 use crate::harness::sand::{GrainView, Sand, seeds};
 use crate::render::draw::Camera;
 use crate::render::studio::WET;
-use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial};
+use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, Variation};
 use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
@@ -57,6 +57,7 @@ const EMPTY: Build = Build {
     centre: Vec3::new(0.0, 0.05, 0.0),
     cargo: None,
     driven: [false, true],
+    differentials: true,
     engine: Engine {
         torque: 200.0,
         power: 110e3,
@@ -111,6 +112,7 @@ fn clay() -> GranularMaterial {
         friction_angle: 0.0,
         cohesion: strength,
         tensile_strength: strength,
+        variation: Some(Variation::natural(0)),
         ..GranularMaterial::dry_sand()
     }
 }

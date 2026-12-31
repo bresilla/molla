@@ -46,6 +46,7 @@ const BUGGY: Build = Build {
     centre: Vec3::new(-0.12, 0.05, 0.0),
     cargo: None,
     driven: [false, true],
+    differentials: false,
     engine: Engine {
         torque: 75.0,
         power: 45e3,
