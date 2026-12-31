@@ -38,7 +38,7 @@ There are two kinds of example:
 |---|---|
 | `joints` | pendulum, double_pendulum, cartpole, four_bar, gear_train, differential, gear_shift, planetary_modes, cardan_shafts, cone_variator, worm_hoist, geneva_drive, pendulum_clock, flyball_governor, chain_stairs, chain_whip, long_chain |
 | `contact` | box_pyramid, brick_wall, collision_pour, friction_race |
-| `vehicles` | vehicle_terrain, car_slalom, car_abs, car_fleet_gpu, tractor_pull, diff_split_mu, tracked_skid_steer, soft_field_ruts, truck_trailer, tracked_obstacles, bale_loader, suspension_course, rover_climb, rover_course, rover_rocks |
+| `vehicles` | vehicle_terrain, car_slalom, car_abs, car_fleet_gpu, tractor_pull, diff_split_mu, tracked_skid_steer, soft_field_ruts, truck_trailer, tracked_obstacles, bale_loader, suspension_course, rover_climb, rover_course, rover_rocks, six_turns |
 | `engines` | engine_cycle, engine_rotary, engine_layouts, diesel_pto, fuel_to_wheels, tractor_plough, [motor_field](./motor_field.md), [battery_to_wheels](./battery_to_wheels.md), [wind_lifts](./wind_lifts.md), [hydrogen_cell](./hydrogen_cell.md), [tractor_hydrogen](./tractor_hydrogen.md) |
 | `rods` | vbd_cable, rope_bridge, cargo_bridge, cargo_bridge_gpu, cord_fringe, net_catch, cantilever_beams, app [cable_lab](./cable_lab.md) |
 | `cloth` | hammock, cloth_table, cloth_snap, flags, silk_over_sphere, trampoline, cloth_swing |

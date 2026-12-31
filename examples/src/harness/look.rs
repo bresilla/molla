@@ -685,6 +685,7 @@ const TITLES: &[(&str, &str)] = &[
     ("sensor_wall", "One moment in six pictures"),
     ("shape_morph", "Morphing solid"),
     ("silk_over_sphere", "Silk sliding off a ball"),
+    ("six_turns", "Six ways to turn"),
     ("slosh_tank", "Sloshing tanks"),
     ("soft_drop", "Soft cubes"),
     ("soft_field_ruts", "Tracks in soft sand"),

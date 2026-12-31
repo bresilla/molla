@@ -10,6 +10,7 @@ pub mod diff_split_mu;
 mod rover;
 pub mod rover_climb;
 pub mod rover_course;
+pub mod six_turns;
 pub mod soft_field_ruts;
 pub mod suspension_course;
 pub mod tracked_obstacles;
@@ -40,6 +41,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&rover_climb::SPEC),
     Entry::Scene(&rover_course::SPEC),
     Entry::Scene(&rover_course::rocks::SPEC),
+    Entry::Scene(&six_turns::SPEC),
     Entry::Scene(&tracked_obstacles::SPEC),
     Entry::Scene(&car_fleet_gpu::SPEC),
 ];
