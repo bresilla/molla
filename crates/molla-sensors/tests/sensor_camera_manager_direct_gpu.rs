@@ -536,7 +536,10 @@ fn maximum_camera_and_group_counts_preserve_ids_and_preflight_output_capacity() 
     let submitted = batch.submit().unwrap();
     assert_eq!(submitted.stats.encoded_frames, 64);
     assert_eq!(submitted.stats.kernel_dispatches, 0);
-    assert_eq!(submitted.stats.output_clears, 320);
+    assert_eq!(
+        submitted.stats.output_clears,
+        64 * u64::from(Ch::ALL.bits().count_ones())
+    );
 }
 
 #[test]
@@ -550,9 +553,11 @@ fn invalid_later_group_budgets_foreign_pools_empty_batches_and_loss_are_explicit
     let mut specs = specs()[..2].to_vec();
     specs[0].config.channels = Ch::NONE;
     let mut cameras = CameraBatch::new(&engine, &specs, Default::default()).unwrap();
+    // Depth 4, colour 4, normal 16, albedo 4, shape 4, bright colour 16, motion 8 and body 4 bytes.
+    let pixel = 4 + 4 + 16 + 4 + 4 + 16 + 8 + 4;
     let bytes = specs
         .iter()
-        .map(|s| s.config.width as u64 * s.config.height as u64 * 32 * 2)
+        .map(|s| s.config.width as u64 * s.config.height as u64 * pixel * 2)
         .sum::<u64>();
     assert!(
         cameras

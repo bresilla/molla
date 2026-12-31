@@ -5,8 +5,9 @@ use molla_core::BodyId;
 use molla_math::{Real, Transform, Vec3};
 use molla_sensors::{
     AerialScanMetadata, CloudPoint, CloudProcessor, CloudProcessorConfig, EncodedLidarBatch,
-    LidarBatch, LidarPattern, LidarScan, PendingCloudInput, PendingCloudJob, ScanMetadata,
-    SensorCommandBatch, SensorFrame, SensorFramePoolConfig, SensorScene, SensorSceneOptions,
+    LIDAR_CHANNELS, LidarBatch, LidarPattern, LidarScan, PendingCloudInput, PendingCloudJob,
+    ScanMetadata, SensorCommandBatch, SensorFrame, SensorFramePoolConfig, SensorScene,
+    SensorSceneOptions,
     readback::{ReadbackConfig, ReadbackFrame, ReadbackRing, ReadbackSource, ReadbackStamp},
 };
 use molla_sim::{BodyParams, Model, ModelBuilder, State, TriMesh};
@@ -269,11 +270,12 @@ fn independent_mixed_scans_feed_clouds_in_one_submission_and_match_legacy() {
         .unwrap()
         .unwrap();
     assert_eq!(batch.stats().submissions, 0);
-    assert_eq!(batch.stats().input_upload_bytes, 4 * 192);
+    // A scan is 52 numbers of four bytes, its dropout settings included.
+    assert_eq!(batch.stats().input_upload_bytes, 4 * 52 * 4);
     let submitted = batch.submit().unwrap();
     assert_eq!(submitted.stats.submissions, 1);
     assert_eq!(submitted.stats.kernel_dispatches, 11);
-    assert_eq!(submitted.stats.output_clears, 26);
+    assert_eq!(submitted.stats.output_clears, 2 * LIDAR_CHANNELS as u64 + 2);
     assert_eq!(ra.scene_stamp, scene.stamp());
     let fa = submitted.frame(&ra.frame).unwrap().clone();
     let fb = submitted.frame(&rb.frame).unwrap().clone();
@@ -431,7 +433,7 @@ fn warm_output_slots_follow_current_body_poses_without_rebuilding_bindings() {
     assert_eq!(lidar.query_stats().scene_builds, 1);
     assert_eq!(lidar.query_stats().scene_preparations, 12);
     assert_eq!(lidar.query_stats().refit_preparations, 2);
-    assert_eq!(pool.stats().buffer_allocations, 48);
+    assert_eq!(pool.stats().buffer_allocations, 4 * LIDAR_CHANNELS as u64);
     assert_eq!(lidar.stats().encoded_batches, 24);
     assert_eq!(lidar.stats().submissions, 0);
 }

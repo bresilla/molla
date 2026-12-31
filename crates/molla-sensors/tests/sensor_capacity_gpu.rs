@@ -191,12 +191,23 @@ fn camera_storage_budget_covers_all_channels_optics_and_heterogeneous_groups() {
         )
         .is_err()
     );
-    let mut camera = TiledCamera::new_with_limits(&engine, config, 1, exact).unwrap();
+    // Motion vectors and body ids get their own arrays once a picture asks for them.
+    let with_motion = TiledCameraLimits {
+        max_storage_bytes: usage.lazy_total_bytes(false, true),
+        ..exact
+    };
+    let too_small = TiledCameraLimits {
+        max_storage_bytes: with_motion.max_storage_bytes - 1,
+        ..exact
+    };
+    let mut small = TiledCamera::new_with_limits(&engine, config, 1, too_small).unwrap();
+    let mut camera = TiledCamera::new_with_limits(&engine, config, 1, with_motion).unwrap();
     let mut active = config;
     active.channels = CameraChannels::ALL;
     active.optics.lens_diameter_m = 0.01;
     active.optics.aperture_samples = 4;
     camera.set_config(active).unwrap();
+    small.set_config(active).unwrap();
     assert_eq!(camera.storage_usage(), usage);
     let mut builder = ModelBuilder::new();
     builder
@@ -209,6 +220,7 @@ fn camera_storage_budget_covers_all_channels_optics_and_heterogeneous_groups() {
     camera
         .set_camera_look_at(0, Vec3::new(0.0, 2.0, 2.0), Vec3::ZERO, Vec3::Y)
         .unwrap();
+    assert!(small.dispatch_scene(&engine, &scene, &state).is_err());
     camera.dispatch_scene(&engine, &scene, &state).unwrap();
     assert!(
         camera

@@ -111,11 +111,13 @@ poses and pose-packing scratch, the empty color and shadow-mask fallbacks, and
 reserved aperture sums/uniform. The shadow pass (a second ray set and a 4-byte
 mask per pixel, `shadow_host_bytes` and `shadow_device_bytes`) is allocated with
 the first frame that has a shadow-casting light. Construction and `set_config`
-reject such a light when `with_shadows_bytes()` exceeds the budget. All channels
-count even with `CameraChannels::NONE`; aperture storage counts even in pinhole
-mode. Changing channels or optics therefore does
-not bypass the fixed-array limit. `storage_usage()` returns this estimate, not
-current driver memory usage.
+reject such a light when `with_shadows_bytes()` exceeds the budget. Motion vectors
+and body ids (`motion_host_bytes`, `motion_device_bytes`) get their own arrays with
+the first `dispatch` or `dispatch_scene` that draws one of them; that call fails when
+`lazy_total_bytes(shadows, true)` exceeds the budget. The six other channels count
+even with `CameraChannels::NONE`, and aperture storage counts even in pinhole mode,
+so changing them does not bypass the fixed-array limit. `storage_usage()` returns
+this estimate, not current driver memory usage.
 
 `TiledCamera::new_with_limits` accepts `TiledCameraLimits` with
 `max_storage_bytes` and a separate `ray_limits` sub-budget. Both default to
@@ -413,14 +415,15 @@ otherwise `EncodedCamera` contains a receipt, dimensions, camera count, channel
 mask and actual scene stamp. The caller's frame stamp remains separate metadata.
 
 Pool channels are **depth `Real`, color `u32`, normal `Vec3`, albedo `u32`,
-shape ID `u32`**, in that order. This order is not the numeric bit order of
+shape ID `u32`, HDR color `Vec3`, motion `MotionVector`, body ID `u32`**, in that
+order. This order is not the numeric bit order of
 `CameraChannels` (COLOR is bit zero). Enabled channels have active range
 `0..width*height*camera_count`; disabled channels are empty and their storage
 is cleared, not inherited from previous frames. A NONE mask reserves a fresh
 empty frame with no pose upload or kernels. Legacy dispatch still preserves
 disabled-channel buffers and their last-write stamps.
 
-Each slot reserves `32 * width * height * camera_count` bytes, separately
+Each slot reserves `60 * width * height * camera_count` bytes, separately
 budgeted from camera scratch and legacy outputs. Ray generation and scene
 queries use retained private scratch; shading writes directly into leased
 channels. Aperture accumulation shares retained sums/uniforms and caches
@@ -587,9 +590,9 @@ render in one dispatch. Take it from the mount body with `body_world`; see
 `CameraBatch::output_pool(engine, config)` creates a `CameraBatchOutputPool`
 with one independent leased pool per homogeneous group. `config.slots` applies
 to every group; `max_total_bytes` covers **all groups together**:
-`32 * aggregate_pixels * slots`. This excludes original camera buffers, ray
-scratch, aperture storage and driver allocations. Empty managers need no output
-storage and accept a zero-byte budget, but still require 1–64 slots.
+`60 * aggregate_pixels * slots`, the sum of all eight channels, drawn or not. This
+excludes original camera buffers, ray scratch, aperture storage and driver
+allocations. Empty managers need no output storage and accept a zero-byte budget, but still require 1–64 slots.
 
 ```rust
 use molla_math::Real;
