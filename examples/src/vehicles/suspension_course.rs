@@ -1,46 +1,42 @@
-use crate::harness::outdoor;
 use crate::harness::prelude::*;
-use molla_sim::joint_control::{JointAxis, JointMotor};
-use molla_sim::{Heightfield, JointTargetMode};
-use molla_solvers::wheel_forces::WheelDesc;
-use molla_vehicle::BrushTire;
+use crate::harness::sheet::{Area, Axes, Sheet};
+use crate::harness::sprung_buggy::{self as buggy, Rear};
+use crate::harness::{outdoor, tone};
+use molla_sim::Heightfield;
+use molla_solvers::suspension::{BumpRubber, Linkage};
+use molla_solvers::vehicle::{Ride, Vehicle, VehicleInput};
 use std::f64::consts::TAU;
-use std::sync::Arc;
 
 pub const SPEC: Spec = Spec {
     name: "suspension_course",
-    about: "A sprung car crosses speed bumps, a washboard and one-sided bumps, then flies off a ramp at 11 m/s.",
-    look_for: "the wheels dance under a nearly level body on the washboard, as a quarter-car model predicts; one-sided bumps twist the axles, and all four wheels leave the ground at the jump.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 9.0, 0.75, 0.24)),
-    seconds: 15.5,
+    about: "An open buggy on double wishbones takes bumps, a washboard and a jump.",
+    look_for: "arms swing and springs work while the body stays nearly level; one-sided bumps lift one wheel and drop the other, and the springs go deep at the landing.",
+    view: View::Fixed(camera([0.0, 0.0, 0.0], CLOSE[0], CLOSE[1], CLOSE[2])),
+    seconds: 17.5,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
 
+const STEP: f64 = 1.0 / 240.0;
 const SPEED: f64 = 8.0;
-const SUBSTEPS: usize = 16;
-const RADIUS: f64 = 0.4;
-const WIDTH: f64 = 0.28;
-const WHEELBASE: f64 = 2.6;
-const TRACK: f64 = 1.7;
-const CHASSIS_MASS: f64 = 1200.0;
-const CHASSIS_HALF: Vec3 = Vec3::new(1.7, 0.35, 0.8);
-const WHEEL_MASS: f64 = 24.0;
-const STRUT_MASS: f64 = 10.0;
-const KNUCKLE_MASS: f64 = 4.0;
+const WHEELBASE: f64 = buggy::FRONT - buggy::REAR;
 /// Undamped bounce frequency of the body on its springs alone.
 const RIDE_HZ: f64 = 1.5;
-const RIDE_DAMPING: f64 = 0.28;
-const TYRE_STIFFNESS: f64 = 2.4e5;
-const TYRE_DAMPING: f64 = 300.0;
-/// Chassis centre above the hubs at ride height.
-const HUB_DROP: f64 = 0.28;
+const RIDE_DAMPING: f64 = 0.35;
+/// Wheel travel down and up from rest before a stop touches (m).
 const TRAVEL: [f64; 2] = [-0.17, 0.15];
+/// Free height of the bump rubber on each damper rod (m), and two points of its measured
+/// curve: relative squeeze and force (N), the last one fully squeezed. Example E1 of
+/// US 10,737,543 B2.
+const RUBBER: f64 = 0.0294;
+const RUBBER_CURVE: [[f64; 2]; 2] = [[0.5, 603.0], [0.769, 10_000.0]];
 /// Downward speed the body starts with.
 const PUSH: f64 = 0.45;
+/// Time the buggy stands before the film, to find its height at rest (s).
+const SETTLE: f64 = 2.5;
 
-const COURSE: f64 = 150.0;
+const COURSE: f64 = 190.0;
 const START: f64 = -66.0;
 const CELL: f64 = 0.08;
 const LANE: f64 = 9.0;
@@ -62,10 +58,15 @@ const DASH_FROM: f64 = 25.5;
 const KICKER: f64 = 8.0;
 const LANDING: f64 = 9.0;
 const CREST: f64 = 0.8;
-/// Stretch of the course (x, m) over which the camera turns from the front view to the side of the jump.
-const SWING: [f64; 2] = [-2.0, 35.0];
-/// Camera yaw beside the jump (rad).
-const SIDE_YAW: f64 = 0.25;
+/// Distance, yaw and pitch of the camera at the front axle, at one spring and at the jump.
+const CLOSE: [f64; 3] = [3.7, 1.27, 0.19];
+const SPRING: [f64; 3] = [1.75, 1.36, 0.12];
+const FAR: [f64; 3] = [5.0, 0.77, 0.13];
+/// Stretch of the washboard (x, m) over which the camera is at the near front spring.
+const LOOK: [f64; 4] = [-48.0, -29.0, -14.0, 3.0];
+/// Stretches (x, m) over which the camera draws back for the jump and comes close again.
+const DRAW_BACK: [f64; 2] = [11.0, 41.0];
+const COME_CLOSE: [f64; 2] = [55.0, 88.0];
 
 /// Paint of the raised ground in each part of the course: speed bumps, washboard, one-sided
 /// bumps and the jump.
@@ -89,6 +90,18 @@ fn hump(s: f64) -> f64 {
     }
 }
 
+/// Whether a place lies on the footprint of an obstacle.
+fn raised(x: f64, z: f64) -> bool {
+    let twist = (0..TWISTS).any(|k| {
+        let side = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
+        (0.0..2.0).contains(&(x - TWIST - k as f64 * 3.4)) && z * side > 0.0
+    });
+    twist
+        || BUMPS.iter().any(|b| (0.0..BUMP.1).contains(&(x - b)))
+        || (0.0..WAVES * WAVE).contains(&(x - WASHBOARD)) && terrain(x, 0.0) > 0.2 * RIPPLE
+        || (0.0..KICKER + LANDING).contains(&(x - JUMP))
+}
+
 fn terrain(x: f64, z: f64) -> f64 {
     let mut h = 0.0;
     for b in BUMPS {
@@ -99,7 +112,7 @@ fn terrain(x: f64, z: f64) -> f64 {
         h += RIPPLE * (1.0 - (TAU * s).cos());
     }
     for k in 0..TWISTS {
-        let side = if k % 2 == 0 { 1.0 } else { -1.0 };
+        let side = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
         let across = ((z * side - 0.15) / 0.4).clamp(0.0, 1.0);
         h += TWIST_HEIGHT * hump((x - TWIST - k as f64 * 3.4) / 2.0) * across;
     }
@@ -138,22 +151,39 @@ fn div(a: Complex, b: Complex) -> Complex {
 }
 
 impl QuarterCar {
+    /// Masses at a wheel, and its spring and damper through the lever of the arms.
     fn new() -> Self {
-        let sprung = CHASSIS_MASS / 4.0;
-        let spring = sprung * (TAU * RIDE_HZ).powi(2);
+        let sprung = buggy::MASS / 4.0;
+        let bones = buggy::wishbones();
+        let arms = bones.lower.mass + bones.upper.mass;
+        let unsprung = bones.wheel.mass + bones.upright_mass;
+        let bones = bones
+            .with_wheel_rates(ride().rates(sprung * 9.81))
+            .expect("wishbones that reach their travel");
+        let ratio = bones.motion_ratio(0.0).expect("motion ratio at rest");
+        let spring = bones
+            .wheel_rate(&bones.coil, 0.0)
+            .expect("wheel rate at rest");
+        // An arm carries a third of its mass at either end.
         Self {
-            sprung,
-            unsprung: WHEEL_MASS + STRUT_MASS,
+            sprung: sprung + arms / 3.0,
+            unsprung: unsprung + arms / 3.0,
             spring,
-            damper: 2.0 * RIDE_DAMPING * (spring * sprung).sqrt(),
+            damper: bones.coil.bump * ratio * ratio,
         }
     }
 
-    /// Dynamic stiffnesses at the complex rate `s`: body, strut and wheel with tyre.
+    fn natural(&self) -> f64 {
+        (self.spring / self.sprung).sqrt()
+    }
+
     fn stiffness(&self, s: Complex) -> [Complex; 3] {
         let s2 = mul(s, s);
         let strut = [self.spring + self.damper * s[0], self.damper * s[1]];
-        let tyre = [TYRE_STIFFNESS + TYRE_DAMPING * s[0], TYRE_DAMPING * s[1]];
+        let tyre = [
+            buggy::TYRE_RATE + buggy::TYRE_DAMPING * s[0],
+            buggy::TYRE_DAMPING * s[1],
+        ];
         let body = add([self.sprung * s2[0], self.sprung * s2[1]], strut);
         let wheel = add([self.unsprung * s2[0], self.unsprung * s2[1]], strut);
         [body, strut, add(wheel, tyre)]
@@ -167,7 +197,7 @@ impl QuarterCar {
 
     /// Damped bounce frequency from the characteristic root nearest the body mode (Hz).
     fn ride_frequency(&self) -> f64 {
-        let w = TAU * RIDE_HZ;
+        let w = self.natural();
         let mut s = [-RIDE_DAMPING * w, w];
         for _ in 0..50 {
             let f = self.characteristic(s);
@@ -184,22 +214,12 @@ impl QuarterCar {
     fn gains(&self, hz: f64) -> (f64, f64) {
         let s = [0.0, TAU * hz];
         let [body, strut, _] = self.stiffness(s);
-        let tyre = [TYRE_STIFFNESS, TYRE_DAMPING * s[1]];
+        let tyre = [buggy::TYRE_RATE, buggy::TYRE_DAMPING * s[1]];
         let denominator = self.characteristic(s);
         let zs = div(mul(tyre, strut), denominator);
         let zu = div(mul(tyre, body), denominator);
         (zs[0].hypot(zs[1]), (zs[0] - zu[0]).hypot(zs[1] - zu[1]))
     }
-}
-
-struct Wheel {
-    body: BodyHandle,
-    spin: JointHandle,
-    carrier: BodyHandle,
-    strut: BodyHandle,
-    steer: Option<JointHandle>,
-    /// Hub position in the chassis frame at ride height.
-    mount: Vec3,
 }
 
 /// Fourier sums of one signal over the washboard phase.
@@ -224,11 +244,15 @@ impl Harmonic {
 struct Course {
     world: RigidWorld,
     field: Heightfield,
-    chassis: BodyHandle,
-    wheels: Vec<Wheel>,
+    car: Vehicle,
     time: f64,
     ride_height: f64,
     heave: f64,
+    /// Travel of the wheels at rest and in the last step, right before left, front first.
+    rest: [f64; 4],
+    squeeze: [f64; 4],
+    /// Time and travel of every wheel for every frame.
+    trace: Vec<(f64, [f64; 4])>,
     /// Times the body crossed its ride height during the opening bounce.
     crossings: Vec<f64>,
     body_wave: Harmonic,
@@ -239,13 +263,32 @@ struct Course {
     airborne: f64,
     widest_twist: f64,
     drift: f64,
+    gap: f64,
+    /// Time a hard stop was touched before the ramp's crest (s).
+    early_stops: f64,
+    /// Wheel travel at which a rubber is first touched (m).
+    touch: f64,
 }
 
-fn tyre_load() -> f64 {
-    (CHASSIS_MASS + 4.0 * (WHEEL_MASS + STRUT_MASS)) * 9.81 / 4.0
+fn ride() -> Ride {
+    Ride {
+        frequency: RIDE_HZ,
+        damping_ratio: RIDE_DAMPING,
+        travel: [-TRAVEL[0], TRAVEL[1]],
+    }
+}
+
+/// From 0 to 1 over the stretch `ends`, without a jerk.
+fn ease(x: f64, ends: [f64; 2]) -> f64 {
+    let s = ((x - ends[0]) / (ends[1] - ends[0])).clamp(0.0, 1.0);
+    s.powi(3) * (10.0 + s * (6.0 * s - 15.0))
 }
 
 fn build() -> Result<Box<dyn Scene>> {
+    Ok(Box::new(course()?))
+}
+
+fn course() -> Result<Course> {
     let mut world = RigidWorld::new()?;
     let (nx, nz) = ((COURSE / CELL) as usize + 1, 37);
     let mut heights = Vec::with_capacity(nx * nz);
@@ -263,119 +306,33 @@ fn build() -> Result<Box<dyn Scene>> {
     let ground = world.scene.insert_collider(ground)?;
     world.wheels.register_ground(&world.scene, ground, None)?;
 
-    let quarter = QuarterCar::new();
-    let hub_height = RADIUS - tyre_load() / TYRE_STIFFNESS;
-    let ride_height = hub_height + HUB_DROP;
-    let at = Vec3::new(START, ride_height, 0.0);
-    let chassis = rigid::body(
-        &mut world,
-        Transform::from_translation(at),
-        CHASSIS_MASS,
-        rigid::box_inertia(CHASSIS_MASS, CHASSIS_HALF),
-    )?;
-    let mut wheels = Vec::new();
-    for (front, side) in [(true, -1.0), (true, 1.0), (false, -1.0), (false, 1.0)] {
-        let along = if front { 0.5 } else { -0.5 } * WHEELBASE;
-        let mount = Vec3::new(along, -HUB_DROP, side * 0.5 * TRACK);
-        let hub = at + mount;
-        let pose = Transform::from_translation(hub);
-        let unsprung = if front { KNUCKLE_MASS } else { 0.0 };
-        let strut = rigid::body(&mut world, pose, STRUT_MASS - unsprung, Vec3::splat(0.12))?;
-        let slide = rigid::joint(
-            &mut world,
-            Some(chassis),
-            strut,
-            JointType::Prismatic,
-            hub,
-            Vec3::Y,
-        )?;
-        world.scene.set_joint_motor(
-            slide,
-            JointAxis::LinX,
-            JointMotor {
-                mode: JointTargetMode::Position,
-                target_position: -quarter.sprung * 9.81 / quarter.spring,
-                stiffness: quarter.spring,
-                damping: quarter.damper,
-                ..Default::default()
-            },
-        )?;
-        world
-            .scene
-            .set_joint_limits(slide, JointAxis::LinX, Some(TRAVEL))?;
-        let (carrier, steer) = if front {
-            let knuckle = rigid::body(&mut world, pose, KNUCKLE_MASS, Vec3::splat(0.06))?;
-            let joint = rigid::joint(
-                &mut world,
-                Some(strut),
-                knuckle,
-                JointType::Revolute,
-                hub,
-                Vec3::Y,
-            )?;
-            (knuckle, Some(joint))
-        } else {
-            (strut, None)
-        };
-        let spin_inertia = WHEEL_MASS * RADIUS * RADIUS * Vec3::new(0.4, 0.4, 0.7);
-        let body = rigid::body(&mut world, pose, WHEEL_MASS, spin_inertia)?;
-        let spin = rigid::joint(
-            &mut world,
-            Some(carrier),
-            body,
-            JointType::Revolute,
-            hub,
-            -Vec3::Z,
-        )?;
-        world.wheels.insert(
-            &world.scene,
-            WheelDesc {
-                body,
-                spin_joint: spin,
-                heading_body: carrier,
-                local_heading: Vec3::X,
-                local_hub: Vec3::ZERO,
-                spin_sign: 1.0,
-                radius: RADIUS,
-                normal_stiffness: TYRE_STIFFNESS,
-                normal_damping: TYRE_DAMPING,
-                tire: Arc::new(BrushTire::from_slip_stiffness(
-                    RADIUS,
-                    tyre_load(),
-                    0.2 * RADIUS,
-                    12.0,
-                    10.0,
-                    1.0,
-                )),
-            },
-        )?;
-        wheels.push(Wheel {
-            body,
-            spin,
-            carrier,
-            strut,
-            steer,
-            mount,
-        });
+    let spec = buggy::spec(ride(), Rear::Wishbones, None);
+    let mut car = buggy::insert(&mut world, &spec, Vec3::X * START)?;
+    let rubber = BumpRubber::through(RUBBER, RUBBER_CURVE)?;
+    for corner in car.axles().iter().flat_map(|a| &a.corners) {
+        corner.set_rubber(&mut world, Some(rubber))?;
     }
-    let roll = Vec3::X * SPEED;
-    for w in &wheels {
-        for (b, spin) in [(w.strut, 0.0), (w.carrier, 0.0), (w.body, SPEED / RADIUS)] {
-            world
-                .scene
-                .set_body_velocity(b, SpatialVector::new(roll, -Vec3::Z * spin))?;
-        }
+    let touch = touching_travel(&rubber)?;
+    for _ in 0..(SETTLE / STEP) as usize {
+        car.step(&mut world, VehicleInput::default(), STEP)?;
     }
-    let pushed = SpatialVector::new(roll - Vec3::Y * PUSH, Vec3::ZERO);
-    world.scene.set_body_velocity(chassis, pushed)?;
-    Ok(Box::new(Course {
+    let ride_height = buggy::pose(&world, &car).position.y;
+    let rest = travels(&world, &car)?;
+    buggy::launch(&mut world, &car, SPEED)?;
+    if let Some(chassis) = car.chassis() {
+        let down = SpatialVector::new(Vec3::new(SPEED, -PUSH, 0.0), Vec3::ZERO);
+        world.scene.set_body_velocity(chassis, down)?;
+    }
+    Ok(Course {
         world,
         field,
-        chassis,
-        wheels,
+        car,
         time: 0.0,
         ride_height,
         heave: 0.0,
+        rest,
+        squeeze: [0.0; 4],
+        trace: Vec::new(),
         crossings: Vec::new(),
         body_wave: Harmonic::default(),
         travel_wave: Harmonic::default(),
@@ -385,89 +342,105 @@ fn build() -> Result<Box<dyn Scene>> {
         airborne: 0.0,
         widest_twist: 0.0,
         drift: 0.0,
-    }))
+        gap: 0.0,
+        early_stops: 0.0,
+        touch,
+    })
+}
+
+/// Wheel travel at which a rubber is first touched (m).
+fn touching_travel(rubber: &BumpRubber) -> Result<f64> {
+    let bones = buggy::wishbones();
+    let length = bones.at(TRAVEL[1])?.spring_length + rubber.travel();
+    let [mut low, mut high] = [0.0, TRAVEL[1]];
+    for _ in 0..50 {
+        let middle = 0.5 * (low + high);
+        if bones.at(middle)?.spring_length > length {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    Ok(low)
+}
+
+/// Travel of the wheels, right before left, front first.
+fn travels(world: &RigidWorld, car: &Vehicle) -> Result<[f64; 4]> {
+    let mut out = [0.0; 4];
+    let corners = car.axles().iter().flat_map(|a| &a.corners);
+    for (travel, corner) in out.iter_mut().zip(corners) {
+        *travel = corner.reading(world)?.travel;
+    }
+    Ok(out)
 }
 
 impl Course {
-    /// How far the camera has turned from the front-side view to the side view of the jump,
-    /// from 0 to 1 over the one-sided bumps.
-    fn side_on(&self) -> f64 {
-        let at = self.pose(self.chassis).position;
-        let s = ((at.x - SWING[0]) / (SWING[1] - SWING[0])).clamp(0.0, 1.0);
-        s * s * (3.0 - 2.0 * s)
+    fn pose(&self) -> Transform {
+        buggy::pose(&self.world, &self.car)
     }
 
-    /// Point the camera follows: ahead of the car with a third of its heave, moving over to
-    /// three tenths of the way from the car to the middle of the jump.
+    /// Share of the far view beside the jump, from 0 to 1.
+    fn far(&self) -> f64 {
+        let x = self.pose().position.x;
+        ease(x, DRAW_BACK) - ease(x, COME_CLOSE)
+    }
+
+    /// Share of the view of one spring, from 0 to 1.
+    fn near(&self) -> f64 {
+        let x = self.pose().position.x;
+        let [a, b, c, d] = LOOK;
+        ease(x, [a, b]) - ease(x, [c, d])
+    }
+
+    /// Point the camera follows: the front axle with a little of the body's heave, or the
+    /// near front spring.
     fn aim(&self) -> Vec3 {
-        let at = self.pose(self.chassis).position;
-        let ahead = Vec3::new(at.x + 2.5, 0.55 + 0.35 * at.y, 0.0);
-        let middle = JUMP + 0.5 * (KICKER + LANDING);
-        let jump = Vec3::new(at.x + 0.3 * (middle - at.x), 0.9, 0.0);
-        ahead.lerp(jump, self.side_on())
+        let pose = self.pose();
+        let at = pose.position;
+        let axle = Vec3::new(at.x + 0.75, 0.26 + 0.25 * at.y, 0.1);
+        let spring = Vec3::new(at.x + buggy::FRONT, 0.12 + 0.6 * at.y, 0.52);
+        let far = Vec3::new(at.x + 0.6, 0.4 + 0.5 * at.y, 0.0);
+        axle.lerp(spring, self.near()).lerp(far, self.far())
     }
 
-    fn pose(&self, b: BodyHandle) -> Transform {
-        self.world.scene.body_pose(b).unwrap_or(Transform::IDENTITY)
-    }
-
-    /// Strut compression of each wheel from ride height (m), positive when compressed.
-    fn compression(&self) -> [f64; 4] {
-        let chassis = self.pose(self.chassis);
-        std::array::from_fn(|i| {
-            let w = &self.wheels[i];
-            chassis
-                .inverse_transform_point(self.pose(w.body).position)
-                .y
-                - w.mount.y
-        })
-    }
-
-    fn drive(&mut self) -> Result<()> {
-        let pose = self.pose(self.chassis);
-        let v = self.world.scene.body_velocity(self.chassis)?;
+    fn driver(&self) -> Result<VehicleInput> {
+        let pose = self.pose();
+        let twist = match self.car.chassis() {
+            Some(body) => self.world.scene.body_velocity(body)?,
+            None => SpatialVector::ZERO,
+        };
         let heading = pose.rotation * Vec3::X;
-        let left = -pose.position.z;
         let yaw = (-heading.z).atan2(heading.x);
-        let speed = if pose.position.x < DASH_FROM {
+        let wanted = if pose.position.x < DASH_FROM {
             SPEED
         } else {
             DASH
         };
-        let steer = (-0.12 * left - 0.9 * yaw - 0.12 * v.angular.y).clamp(-0.4, 0.4);
-        for w in &self.wheels {
-            if let Some(joint) = w.steer {
-                self.world.scene.set_joint_motor(
-                    joint,
-                    JointAxis::AngX,
-                    JointMotor {
-                        mode: JointTargetMode::Position,
-                        target_position: steer,
-                        stiffness: 9000.0,
-                        damping: 300.0,
-                        ..Default::default()
-                    },
-                )?;
-            }
-            self.world.scene.set_joint_motor(
-                w.spin,
-                JointAxis::AngX,
-                JointMotor {
-                    mode: JointTargetMode::Velocity,
-                    target_velocity: speed / RADIUS,
-                    damping: 160.0,
-                    max_force: 500.0,
-                    ..Default::default()
-                },
-            )?;
-        }
-        Ok(())
+        let miss = wanted - twist.linear.x;
+        Ok(VehicleInput {
+            throttle: (0.12 + 0.6 * miss).clamp(0.0, 1.0),
+            brake: (-0.3 * (miss + 0.5)).clamp(0.0, 0.5),
+            steer: (0.12 * pose.position.z - 0.9 * yaw - 0.12 * twist.angular.y).clamp(-0.3, 0.3),
+            ..Default::default()
+        })
     }
 
-    fn measure(&mut self, h: f64) {
-        let pose = self.pose(self.chassis);
+    fn measure(&mut self, h: f64) -> Result<()> {
+        let pose = self.pose();
         let x = pose.position.x;
-        let squeeze = self.compression();
+        let mut stopped = false;
+        let corners = self.car.axles().iter().flat_map(|a| &a.corners);
+        for (i, corner) in corners.enumerate() {
+            let r = corner.reading(&self.world)?;
+            self.squeeze[i] = r.travel - self.rest[i];
+            self.travel = [self.travel[0].min(r.travel), self.travel[1].max(r.travel)];
+            self.gap = self.gap.max(r.gap);
+            stopped |= r.stop_force != 0.0;
+        }
+        if stopped && x + buggy::FRONT < JUMP + KICKER {
+            self.early_stops += h;
+        }
+        let squeeze = self.squeeze;
         let heave = pose.position.y - self.ride_height;
         if x + 0.5 * WHEELBASE < BUMPS[0] - 0.5 {
             if (self.heave < 0.0) != (heave < 0.0) && self.time > 0.05 {
@@ -476,21 +449,17 @@ impl Course {
             }
             self.heave = heave;
         }
-        let phase = (x - 0.5 * WHEELBASE - WASHBOARD) / WAVE;
+        let phase = (x + buggy::REAR - WASHBOARD) / WAVE;
         if (4.0..WAVES - 2.0).contains(&phase) {
             let mean = squeeze.iter().sum::<f64>() / 4.0;
             self.body_wave.add(TAU * phase, heave - RIPPLE);
             self.travel_wave.add(TAU * phase, mean);
-            let v = self
-                .world
-                .scene
-                .body_velocity(self.chassis)
-                .map_or(f64::NAN, |v| v.linear.x);
-            self.wave_speed.0 += v;
+            let speed = match self.car.chassis() {
+                Some(body) => self.world.scene.body_velocity(body)?.linear.x,
+                None => f64::NAN,
+            };
+            self.wave_speed.0 += speed;
             self.wave_speed.1 += 1;
-        }
-        for s in squeeze {
-            self.travel = [self.travel[0].min(s), self.travel[1].max(s)];
         }
         let twist = 0.5 * ((squeeze[0] - squeeze[1]) - (squeeze[2] - squeeze[3])).abs();
         self.widest_twist = self.widest_twist.max(twist);
@@ -499,13 +468,13 @@ impl Course {
             .wheels
             .samples(&self.world.scene)
             .iter()
-            .filter(|s| s.dt > 0.0 && s.output.in_contact)
-            .count();
-        if touching == 0 {
+            .any(|s| s.dt > 0.0 && s.output.in_contact);
+        if !touching {
             self.airborne += h;
         }
         self.lowest_up = self.lowest_up.min((pose.rotation * Vec3::Y).y);
         self.drift = self.drift.max(pose.position.z.abs());
+        Ok(())
     }
 
     fn wave_hz(&self) -> f64 {
@@ -529,10 +498,16 @@ impl Course {
                 let Some(cells) = field.cell_triangles(i, j) else {
                     continue;
                 };
+                let corner = cells[0][0];
+                let (x, z) = cells
+                    .iter()
+                    .flatten()
+                    .fold((corner.x, corner.z), |(x, z), p| (x.min(p.x), z.min(p.z)));
+                // One colour for both triangles of a cell keeps the edges straight.
+                let painted = raised(x + 0.5 * CELL, z + 0.125);
                 for t in cells {
-                    let top = t.iter().map(|p| p.y).fold(0.0, f64::max);
-                    let colour = if top > 2e-3 {
-                        section((t[0].x + t[1].x + t[2].x) / 3.0)
+                    let colour = if painted {
+                        section(x + 0.5 * CELL)
                     } else {
                         outdoor::TILE
                     };
@@ -553,12 +528,12 @@ impl Course {
                 }
             }
         });
-        for k in 0..40 {
+        for k in 0..48_usize {
             let x = -0.5 * COURSE + 4.0 * k as f64;
             if (x - at.x).abs() > 30.0 {
                 continue;
             }
-            let colour = if k % 2 == 0 {
+            let colour = if k.is_multiple_of(2) {
                 palette::LIME
             } else {
                 palette::ROSE
@@ -568,148 +543,88 @@ impl Course {
         }
     }
 
-    fn draw_car(&self, canvas: &mut Canvas) {
-        let pose = self.pose(self.chassis);
-        let paint = Color32::from_rgb(232, 146, 44);
-        let dark = palette::GRAPHITE;
-        let tub = [
-            [-1.75, -0.12],
-            [1.7, -0.12],
-            [1.95, 0.08],
-            [1.9, 0.26],
-            [0.75, 0.42],
-            [-1.75, 0.42],
+    /// Travel of every spring over the last seconds, between its stops.
+    fn sheet(&self) -> Panel {
+        const SPAN: f64 = 6.0;
+        let (width, height) = (560, 960);
+        let mut sheet = Sheet::new(width, height).with_letters(22.0);
+        let from = (self.time - SPAN).max(0.0);
+        let first = self.trace.partition_point(|s| s.0 < from);
+        let rows = [
+            ("front, near side", palette::CORAL),
+            ("front, far side", palette::SKY),
+            ("rear, near side", palette::CORAL),
+            ("rear, far side", palette::SKY),
         ];
-        outdoor::prism(canvas, pose, &tub, 0.62, paint);
-        outdoor::block(
-            canvas,
-            pose,
-            Vec3::new(-0.1, -0.16, 0.0),
-            Vec3::new(1.65, 0.05, 0.66),
-            dark,
-        );
-        for side in [-1.0, 1.0] {
-            let at = |x: f64, y: f64| pose.transform_point(Vec3::new(x, y, side * 0.6));
-            for (a, b) in [
-                ([0.75, 0.42], [0.25, 1.12]),
-                ([0.25, 1.12], [-0.85, 1.12]),
-                ([-0.85, 1.12], [-1.7, 0.42]),
-                ([-0.85, 1.12], [-0.8, 0.42]),
-            ] {
-                canvas.capsule(at(a[0], a[1]), at(b[0], b[1]), 0.035, dark);
+        for (i, (name, colour)) in rows.into_iter().enumerate() {
+            let area = Area(70, 44 + 226 * i, width - 92, 160);
+            sheet.text(70, area.1 - 34, name, tone::INK);
+            let value = format!("{:+4.0} mm", 1e3 * self.squeeze[i]);
+            sheet.text(width - 140, area.1 - 34, value, tone::INK);
+            let axes = Axes {
+                x: (from, from + SPAN),
+                y: (-190.0, 190.0),
+                x_ticks: &[],
+                y_ticks: &[-100.0, 0.0, 100.0],
+            };
+            let map = sheet.axes(area, &axes);
+            for stop in TRAVEL {
+                let stop = 1e3 * (stop - self.rest[i]);
+                let ends = [(from, stop), (from + SPAN, stop)];
+                sheet.curve(area, &map, ends, 3.0, palette::GRAPHITE);
             }
-            let lamp = pose.transform_point(Vec3::new(1.9, 0.17, side * 0.42));
-            canvas.ball(lamp, 0.07, palette::IVORY);
+            let rubber = 1e3 * (self.touch - self.rest[i]);
+            let ends = [(from, rubber), (from + SPAN, rubber)];
+            sheet.curve(area, &map, ends, 3.0, palette::ROSE);
+            let points = self.trace[first..].iter().map(|s| (s.0, 1e3 * s.1[i]));
+            sheet.curve(area, &map, points, 4.0, colour);
         }
-        for x in [0.25, -0.85] {
-            let at = |z: f64| pose.transform_point(Vec3::new(x, 1.12, z));
-            canvas.capsule(at(-0.6), at(0.6), 0.035, dark);
-        }
-        for x in [0.05, -0.75] {
-            outdoor::block(
-                canvas,
-                pose,
-                Vec3::new(x - 0.2, 0.6, 0.0),
-                Vec3::new(0.06, 0.3, 0.45),
-                dark,
-            );
-        }
-        let spare = pose.compose(&Transform::from_translation(Vec3::new(-1.35, 0.62, 0.0)));
-        let lying = Transform::new(
-            spare.position,
-            spare.rotation * Quat::from_rotation_x(0.25 * TAU),
-        );
-        outdoor::wheel(canvas, lying, 0.8 * RADIUS, 0.22, palette::STEEL);
-        for (w, squeeze) in self.wheels.iter().zip(self.compression()) {
-            let hub = self.pose(w.body);
-            outdoor::wheel(canvas, hub, RADIUS, WIDTH, palette::STEEL);
-            outdoor::lugs(canvas, hub, RADIUS, WIDTH, 18);
-            self.draw_strut(canvas, pose, w, squeeze);
-        }
-    }
-
-    /// Damper, coil and lower arm of one wheel; the coil reddens in compression.
-    fn draw_strut(&self, canvas: &mut Canvas, chassis: Transform, w: &Wheel, squeeze: f64) {
-        let inward = -w.mount.z.signum();
-        let hub = self.pose(w.strut).position;
-        let foot = hub + chassis.rotation * Vec3::new(0.0, 0.04, inward * 0.2);
-        let head = chassis.transform_point(Vec3::new(w.mount.x, 0.38, w.mount.z + inward * 0.3));
-        canvas.cylinder(foot, head, 0.03, palette::STEEL);
-        let colour = palette::mix(
-            palette::SKY,
-            palette::CORAL,
-            0.5 + squeeze / (TRAVEL[1] - TRAVEL[0]),
-        );
-        let axis = head - foot;
-        let u = axis.cross(Vec3::X).normalize_or(Vec3::Z);
-        let v = axis.cross(u).normalize_or(Vec3::X);
-        let coil: Vec<Vec3> = (0..=72)
-            .map(|k| {
-                let s = k as f64 / 72.0;
-                let a = TAU * 6.0 * s;
-                foot + axis * (0.12 + 0.8 * s) + (u * a.cos() + v * a.sin()) * 0.08
-            })
-            .collect();
-        for pair in coil.windows(2) {
-            canvas.cylinder(pair[0], pair[1], 0.016, colour);
-        }
-        for x in [-0.25, 0.25] {
-            let inner =
-                chassis.transform_point(Vec3::new(w.mount.x + x, -0.1, w.mount.z + inward * 0.5));
-            canvas.capsule(hub, inner, 0.028, palette::GRAPHITE);
-        }
+        sheet.text(70, 922, "dark: hard end, pink: rubber", tone::INK);
+        sheet.into_panel("How far each spring gives way")
     }
 }
 
 impl Scene for Course {
     fn step(&mut self, dt: f64) -> Result<()> {
-        let h = dt / SUBSTEPS as f64;
-        for _ in 0..SUBSTEPS {
-            self.drive()?;
-            self.world.step(h)?;
+        let steps = (dt / STEP).round().max(1.0) as usize;
+        let h = dt / steps as f64;
+        for _ in 0..steps {
+            let input = self.driver()?;
+            self.car.step(&mut self.world, input, h)?;
             self.time += h;
-            self.measure(h);
+            self.measure(h)?;
         }
+        self.trace.push((self.time, self.squeeze));
         Ok(())
     }
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::VEHICLE);
+        canvas.side = Some(0.3);
         self.draw_track(canvas);
-        canvas.hero(|canvas| self.draw_car(canvas));
-        let squeeze = self.compression().map(|s| s * 1e3);
-        canvas.text(format!(
-            "springs pressed in (mm)   front {:+4.0} {:+4.0}   rear {:+4.0} {:+4.0}",
-            squeeze[0], squeeze[1], squeeze[2], squeeze[3]
-        ));
-        let quarter = QuarterCar::new();
-        let bounce = self.bounce_hz();
-        let washboard = |[body, body_theory, wheels, wheels_theory]: [f64; 4]| {
-            format!(
-                "washboard: body {body:4.1} mm (theory {body_theory:4.1}), wheels {wheels:4.1} mm (theory {wheels_theory:4.1})"
-            )
-        };
-        canvas.reserve(["", &washboard([0.0; 4])]);
-        canvas.text(if self.airborne > 0.0 {
-            format!("in the air    {:4.2} s", self.airborne)
-        } else if self.wave_speed.1 > 0 {
-            let (body, travel) = quarter.gains(self.wave_hz());
-            let [moved, rode] = [&self.body_wave, &self.travel_wave].map(|w| w.amplitude());
-            washboard([moved, body * RIPPLE, rode, travel * RIPPLE].map(|a| a * 1e3))
+        canvas.hero(|canvas| buggy::draw(canvas, &self.world, &self.car, palette::LIME));
+        canvas.panel_with(|| self.sheet());
+        let x = self.pose().position.x;
+        let part = if x < WASHBOARD - 3.0 {
+            "speed bumps"
+        } else if x < TWIST - 3.0 {
+            "washboard"
+        } else if x < JUMP - 3.0 {
+            "one-sided bumps"
         } else {
-            format!(
-                "body bounce   {} Hz   predicted {:4.2} Hz",
-                reading(Some(bounce).filter(|hz| hz.is_finite()), 4, 2),
-                quarter.ride_frequency()
-            )
-        });
+            "jump"
+        };
+        canvas.reserve(["one-sided bumps"]);
+        canvas.text(part);
         canvas.focus = Some(self.aim());
         let View::Fixed(view) = SPEC.view else { return };
-        let side = self.side_on();
+        let (near, far) = (self.near(), self.far());
+        let [distance, yaw, pitch] =
+            [0, 1, 2].map(|i| CLOSE[i] + (SPRING[i] - CLOSE[i]) * near + (FAR[i] - CLOSE[i]) * far);
         canvas.camera = Some(crate::render::draw::Camera {
-            distance: view.distance + 6.0 * side,
-            yaw: view.yaw + (SIDE_YAW - view.yaw) * side,
-            pitch: view.pitch - 0.06 * side,
+            distance,
+            yaw,
+            pitch,
             ..view
         });
     }
@@ -775,6 +690,13 @@ impl Scene for Course {
             ),
             Check::at_least("lowest chassis up.y", self.lowest_up, 0.95, ""),
             Check::at_most("drift off the course line", self.drift, 0.4, "m"),
+            Check::at_most("closing gap of the linkages", 1e3 * self.gap, 0.05, "mm"),
+            Check::at_most(
+                "hard stops touched before the jump",
+                self.early_stops,
+                0.0,
+                "s",
+            ),
         ]
     }
 }
@@ -782,6 +704,8 @@ impl Scene for Course {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::harness::run::rehearse;
+    use eframe::egui::{Pos2, Rect, pos2};
 
     #[test]
     fn quarter_car_gains_have_their_static_and_resonant_limits() {
@@ -792,5 +716,44 @@ mod tests {
         assert!(quarter.gains(6.0).0 < 0.2);
         let hz = quarter.ride_frequency();
         assert!(hz > 1.2 && hz < RIDE_HZ);
+    }
+
+    /// Rims and arms of the near front wheel and the ends of its spring.
+    fn near_corner(scene: &Course) -> Vec<Vec3> {
+        let corner = &scene.car.axles()[0].corners[0];
+        let parts = corner.points(&scene.world).unwrap();
+        let hub = scene.world.scene.body_pose(corner.wheel).unwrap();
+        let rims = (0..48).map(|i| {
+            let turn = TAU * f64::from(i / 2) / 24.0;
+            let side = if i % 2 == 0 { 0.5 } else { -0.5 };
+            let arm = Vec3::new(turn.cos(), turn.sin(), 0.0) * buggy::RADIUS;
+            hub.transform_point(arm + Vec3::Z * (side * buggy::WIDTH))
+        });
+        let arms = parts.arms.into_iter().flatten();
+        rims.chain(arms).chain(parts.spring).collect()
+    }
+
+    #[test]
+    fn the_camera_glides_and_keeps_the_near_corner_in_the_picture() {
+        let picture = Rect::from_min_max(Pos2::ZERO, pos2(0.7 * 1920.0, 1080.0));
+        let mut scene = course().unwrap();
+        let mut margin = (f32::INFINITY, 0.0);
+        let path = rehearse(&SPEC, &mut scene, |scene, _, camera, time| {
+            let x = scene.pose().position.x;
+            if x > LOOK[0] && x < LOOK[3] {
+                for p in near_corner(scene) {
+                    let at = camera.project(p, picture).0;
+                    let low = at.x.min(at.y);
+                    let high = (picture.max.x - at.x).min(picture.max.y - at.y);
+                    if low.min(high) < margin.0 {
+                        margin = (low.min(high), time);
+                    }
+                }
+            }
+        });
+        println!("{}", path.report());
+        println!("least margin {:.0} px at {:.2} s", margin.0, margin.1);
+        assert!(!path.report().contains("WARNING"), "{}", path.report());
+        assert!(margin.0 > 0.0, "{margin:?}");
     }
 }

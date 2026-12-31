@@ -152,6 +152,14 @@ fn unit_sphere() -> Vec<[Vec3; 3]> {
     faces
 }
 
+/// A word at a place in the scene, from invisible at strength 0 to full at 1.
+#[derive(Clone, Debug)]
+pub struct Tag {
+    pub place: Vec3,
+    pub word: String,
+    pub strength: f32,
+}
+
 /// Triangles, HUD text and image panels of one frame.
 #[derive(Default)]
 pub struct Canvas {
@@ -161,6 +169,8 @@ pub struct Canvas {
     /// Leaves, drawn as instances.
     pub leaves: Vec<LeafInstance>,
     pub hud: Vec<String>,
+    /// Words in the picture.
+    pub tags: Vec<Tag>,
     pub panels: Vec<Panel>,
     /// Share of the picture's width that the panels take, in place of one half.
     pub side: Option<f32>,
@@ -287,6 +297,7 @@ impl Canvas {
                 })
                 .collect(),
             hud: self.hud.clone(),
+            tags: self.tags.clone(),
             panels: self.panels.clone(),
             side: self.side,
             focus: self.focus,
@@ -640,6 +651,7 @@ const TITLES: &[(&str, &str)] = &[
     ("imu_dead_reckoning", "Finding the way by feel alone"),
     ("incline_rest", "Resting on a slope"),
     ("jelly_stairs", "Jelly on the stairs"),
+    ("leaf_springs", "Springs made of leaves"),
     ("learned_policy", "Learning to reach"),
     ("lidar_mapping", "Mapping a yard with a lidar"),
     ("lidar_presets", "Six laser scanners in one hall"),
@@ -700,6 +712,8 @@ const TITLES: &[(&str, &str)] = &[
     ("sonar_seabed", "Mapping the seabed with sound"),
     ("sonar_survey", "Underwater robot with sonar"),
     ("suspension_course", "Bumpy course and a jump"),
+    ("suspension_rig", "Suspensions side by side"),
+    ("suspension_setups", "One car, three set-ups"),
     ("tendon_hand", "Hand pulled by cables"),
     ("throw_to_target", "An arm learns to throw"),
     ("tracked_obstacles", "Tracked carrier on an obstacle course"),
@@ -927,6 +941,33 @@ impl Studio {
     }
 }
 
+/// A plain word with a pale outline, centred on a place in the scene; none where it would leave
+/// the view.
+fn tag(painter: &egui::Painter, view: egui::Rect, camera: &Camera, tag: &Tag) {
+    let (at, depth) = camera.project(tag.place, view);
+    let write = |color: Color32, shift: egui::Vec2| {
+        let color = color.gamma_multiply(tag.strength);
+        let line = painter.layout_no_wrap(tag.word.clone(), FontId::proportional(34.0), color);
+        let area = egui::Rect::from_center_size(at, line.size());
+        if depth > 0.2 && view.contains_rect(area.expand(4.0)) {
+            painter.galley(area.min + shift, line, color);
+        }
+    };
+    for k in 0..16 {
+        write(
+            tone::GROUND,
+            4.0 * egui::Vec2::angled(TAU as f32 * k as f32 / 16.0),
+        );
+    }
+    for k in 0..8 {
+        write(
+            tone::GROUND,
+            2.0 * egui::Vec2::angled(TAU as f32 * k as f32 / 8.0),
+        );
+    }
+    write(tone::INK, egui::Vec2::ZERO);
+}
+
 /// Paint one example frame: scene on the tiled floor of `setup`, caption and HUD. Returns the
 /// title box and the value panel.
 pub fn paint(
@@ -966,6 +1007,9 @@ pub fn paint(
         setup.sun,
         Some(floor),
     );
+    for word in &canvas.tags {
+        tag(&painter, view, camera, word);
+    }
     if let Some(area) = panels {
         let boxes = caption.paint(&painter, view, &canvas.hud, &canvas.reserved, 1.0);
         panel::paint(ui, &painter, &canvas.panels, area);

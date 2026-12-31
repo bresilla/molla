@@ -6,7 +6,7 @@ use molla_sim::runtime::{
     BodyDesc, BodyHandle, BodyKind, ColliderDesc, ColliderGeometry, JointDesc, JointHandle,
 };
 use molla_sim::{BodyParams, JointType, MassProperties};
-use molla_solvers::devices::{Coil, SpringId, SpringSpec};
+use molla_solvers::devices::{BumpRubber, Coil, SpringId, SpringSpec};
 use molla_solvers::rigid_world::{RigidWorld, SleepSettings};
 
 const DT: Real = 1.0 / 300.0;
@@ -144,6 +144,46 @@ fn springs_keep_their_forces_and_lost_energy() {
     }
     assert_eq!(reading(&whole), reading(&again));
     assert_eq!(bits(&whole, &[body]), bits(&again, &[body]));
+}
+
+/// A box that lands on a bump rubber goes on bit for bit from every state on the way, and a
+/// world without the same rubber refuses the state.
+#[test]
+fn springs_keep_their_bump_rubbers() {
+    let rubber = BumpRubber::through(0.1, [[0.3, 40.0], [0.7, 400.0]]).unwrap();
+    let build = |rubber| {
+        let (mut world, body, spring) = bouncing();
+        world.devices.springs.set_rubber(spring, rubber).unwrap();
+        (world, body, spring)
+    };
+    let (mut whole, body, spring) = build(Some(rubber));
+    let reading = |w: &RigidWorld| w.devices.springs.reading(spring).unwrap();
+    let mut run = Vec::new();
+    for _ in 0..240 {
+        whole.step(DT).unwrap();
+        let state = whole.save().unwrap();
+        run.push((state, bits(&whole, &[body]), reading(&whole)));
+    }
+    let squeezed = run.iter().filter(|r| r.2.rubber_force > 0.0).count();
+    assert!((5..235).contains(&squeezed), "{squeezed}");
+    for start in (0..200).step_by(5) {
+        let (mut again, ..) = build(Some(rubber));
+        again.restore(&run[start].0).unwrap();
+        assert_eq!(reading(&again), run[start].2);
+        for _ in 0..30 {
+            again.step(DT).unwrap();
+        }
+        assert_eq!(bits(&again, &[body]), run[start + 30].1, "from {start}");
+        assert_eq!(reading(&again), run[start + 30].2);
+    }
+    let harder = BumpRubber {
+        soft: 1.01 * rubber.soft,
+        ..rubber
+    };
+    for other in [None, Some(harder)] {
+        let told = build(other).0.restore(&run[0].0).unwrap_err().to_string();
+        assert!(told.contains("bump rubber"), "{told}");
+    }
 }
 
 /// Every state on the way, saved while bodies fall, hit, slide and sleep, leads to the same steps.

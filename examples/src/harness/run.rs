@@ -773,6 +773,30 @@ pub fn record(
     Ok(outcome)
 }
 
+/// Steps `scene` as a recording of `spec` does and hands on every frame with its film time and
+/// camera. The camera counts the seconds of the film, not the simulated ones of slow motion.
+#[cfg(test)]
+pub fn rehearse<S: super::Scene>(
+    spec: &Spec,
+    scene: &mut S,
+    mut look: impl FnMut(&S, &Canvas, &Camera, f64),
+) -> CameraPath {
+    let dt = 1.0 / f64::from(FPS);
+    let (mut operator, mut path) = (Operator::default(), CameraPath::new(dt));
+    for frame in 0..(spec.seconds / dt).round() as usize {
+        if frame > 0 {
+            scene.step(dt / scene.slowdown()).unwrap();
+        }
+        let mut canvas = Canvas::default();
+        scene.draw(&mut canvas);
+        let time = frame as f64 * dt;
+        let camera = operator.camera(spec, &canvas, time, 1.0);
+        path.add(&camera);
+        look(scene, &canvas, &camera, time);
+    }
+    path
+}
+
 /// Render the state of `spec` at `at` seconds of video to the PNG `path`, the camera `zoom_out`
 /// times farther than the scene view.
 pub fn still(
@@ -1364,7 +1388,11 @@ mod tests {
             }
             Ok(())
         }
-        fn draw(&self, _canvas: &mut Canvas) {}
+        fn draw(&self, canvas: &mut Canvas) {
+            let slow = self.steps.clamp(9, 19) - 9;
+            let frames = (self.steps - slow) as f64 + slow as f64 / 4.0;
+            canvas.focus = Some(Vec3::X * (0.2 * frames));
+        }
         fn sample(&self) -> Result<Sample> {
             Ok(Sample {
                 finite: true,
@@ -1492,5 +1520,32 @@ mod tests {
         assert_eq!(whole.len(), 12);
         assert_eq!(pieces, whole);
         std::fs::remove_file(file).unwrap();
+    }
+
+    /// Every recording and every rehearsal smooths its camera over the seconds of the film; the
+    /// simulated seconds would give another path through slow motion.
+    #[test]
+    fn a_camera_counts_the_seconds_of_the_film() {
+        let spec = &SLOWED;
+        let film = |simulated: bool| {
+            let (mut operator, mut aims) = (Operator::default(), Vec::new());
+            let note = |canvas: Canvas, video: f64, clock: f64| {
+                let time = if simulated { clock } else { video };
+                aims.push(operator.camera(spec, &canvas, time, 1.0).target);
+                Ok(())
+            };
+            drive(spec, spec.seconds, BUDGET, note, true).unwrap();
+            aims
+        };
+        let mut aims = Vec::new();
+        let mut scene = Slowed { steps: 0, fault: 0 };
+        rehearse(spec, &mut scene, |_, _, camera, _| aims.push(camera.target));
+        let apart = |other: Vec<Vec3>| {
+            assert_eq!(aims.len(), other.len());
+            let far = aims.iter().zip(other).map(|(a, b)| (*a - b).length());
+            far.fold(0.0, f64::max)
+        };
+        assert!(apart(film(false)) < 1e-12);
+        assert!(apart(film(true)) > 0.02);
     }
 }

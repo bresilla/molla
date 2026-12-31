@@ -99,6 +99,15 @@ static floor seen from a frame moving at `−u`. A belt's motor has position or
 velocity control of its travel. `RigidScene::set_collider_surface_velocity`
 changes the speed without a rebuild.
 
+## Driven rollers and platforms
+
+A kinematic body stands still while the world takes a step, whatever its
+velocity. Setting its pose after every step moves it in jumps: contacts then see
+a wrong speed, and so does a damper behind them.
+`RigidScene::set_kinematic_acceleration` lets it move by itself in every substep,
+from its velocity and the given acceleration. `Some(SpatialVector::ZERO)` keeps
+its speed, which suits rollers of a test rig, platforms and shakers.
+
 ## Connectors
 
 - **Presence:** a compatible peer (same model; symmetric–symmetric or
