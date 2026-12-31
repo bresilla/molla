@@ -896,3 +896,114 @@ fn faults_are_sticky_and_counts_clear_old_solutions() {
     harness.write(0, &[0f32; 9]);
     assert_eq!(harness.run(1).0, IMPACT_FAULT_CONVERGENCE);
 }
+
+/// Bilateral rows along directions in a plane, scaled to unit length. The matrix has rank two
+/// plus the rounding of about 1e-6 that whitened rows leave in their products.
+fn plane_rows(angles: &[f64], rounding: impl Fn(usize, usize) -> f64) -> Fixture {
+    let count = angles.len();
+    let n = 3 * count;
+    let axis = |i: usize| [angles[i].cos(), angles[i].sin()];
+    let speed = [0.3, -0.4];
+    let mut gram = vec![0.0; n * n];
+    let mut free = vec![0.0; n];
+    for i in 0..count {
+        let a = axis(i);
+        free[3 * i] = (a[0] * speed[0] + a[1] * speed[1]) as f32;
+        for j in 0..count {
+            let b = axis(j);
+            let extra = if i == j {
+                0.0
+            } else {
+                rounding(i.max(j), i.min(j))
+            };
+            gram[3 * i * n + 3 * j] = (a[0] * b[0] + a[1] * b[1] + extra) as f32;
+        }
+    }
+    Fixture {
+        gram,
+        free,
+        blocks: vec![
+            ImpactGpuBlock {
+                contact: [0.0; 4],
+                metadata: [1, 0, 0, 0],
+            };
+            count
+        ],
+    }
+}
+
+/// Repeatable numbers between zero and one.
+fn unit(seed: usize) -> f64 {
+    let mut s = (seed as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    s = (s ^ (s >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    s = (s ^ (s >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((s ^ (s >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn almost_parallel_rows_of_a_singular_matrix_are_solved() {
+    let fixtures: Vec<_> = (0..512)
+        .map(|case| {
+            let turn = |i: usize| std::f64::consts::TAU * unit(100 * case + i);
+            let mut angles: Vec<_> = (0..6).map(turn).collect();
+            angles[1] = angles[0] + 0.0105;
+            angles[2] = angles[0] + 1.4;
+            plane_rows(&angles, |i, j| {
+                1e-6 * (2.0 * unit(100 * case + 10 + 6 * i + j) - 1.0)
+            })
+        })
+        .collect();
+    let harness = Harness::new(&fixtures, 4096);
+    let (status, result) = harness.run(1);
+    assert_eq!(status, 0);
+    for (fixture, result) in fixtures.iter().zip(result.chunks_exact(6)) {
+        for row in 0..6 {
+            let after = f64::from(fixture.free[3 * row])
+                + (0..6)
+                    .map(|j| {
+                        f64::from(fixture.gram[3 * row * 18 + 3 * j])
+                            * f64::from(result[j].impulse[0])
+                    })
+                    .sum::<f64>();
+            assert!(after.abs() < 3e-5, "row {row} keeps {after}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn matrices_with_a_negative_eigenvalue_are_refused_in_any_row_order() {
+    // Unit rows a, b and c: a and b are almost parallel, so their products with c must be almost
+    // equal. With 0.6 and 0.3 the smallest eigenvalue is -0.043.
+    let rows = |order: [usize; 3], across: f32| {
+        let products = [[1.0, 0.99, 0.6], [0.99, 1.0, across], [0.6, across, 1.0]];
+        let mut fixture = plane_rows(&[0.0, 1.0, 2.0], |_, _| 0.0);
+        for i in 0..3 {
+            for j in 0..3 {
+                fixture.gram[3 * i * 9 + 3 * j] = products[order[i]][order[j]];
+            }
+        }
+        fixture
+    };
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        assert_eq!(
+            Harness::new(&[rows(order, 0.3)], 4096).run(1).0,
+            IMPACT_FAULT_PSD,
+            "{order:?}"
+        );
+        // 0.6 and 0.55 are possible.
+        assert_eq!(
+            Harness::new(&[rows(order, 0.55)], 4096).run(1).0,
+            0,
+            "{order:?}"
+        );
+    }
+}
