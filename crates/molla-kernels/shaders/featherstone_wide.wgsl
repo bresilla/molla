@@ -707,6 +707,15 @@ fn wide_mass_response(j_begin: u32, n: u32) {
     }
 }
 
+// Per articulation behind the feedback blocks: solves of the speed motors together, those that
+// ran out of sweeps, and the largest speed error one ended with.
+fn count_motor_solve(art: u32, settled: bool, error: f32) {
+    let slot = uniforms.joint_count * SCRATCH_STRIDE + uniforms.articulation_count * ART_FB_STRIDE + 4u * art;
+    wide_scratch[slot] += 1.0;
+    if (!settled) { wide_scratch[slot + 1u] += 1.0; }
+    wide_scratch[slot + 2u] = max(wide_scratch[slot + 2u], error);
+}
+
 fn wide_apply_all_feedback(art: u32, j_begin: u32, n: u32) -> bool {
     let fb_base = select(uniforms.joint_count * SCRATCH_STRIDE + art * ART_FB_STRIDE, WG_MAX_JOINTS * SCRATCH_STRIDE, use_workgroup_scratch);
     let fb_mat = fb_base + FB_OFF_MAT;
@@ -844,6 +853,7 @@ fn wide_apply_all_feedback(art: u32, j_begin: u32, n: u32) -> bool {
                         sc_set(fb_mat + r * probe_count + r, diag);
                     }
                     // Box-constrained Projected Gauss-Seidel on the strictly SPD velocity matrix.
+                    var settled = false;
                     for (var iter = 0u; iter < 64u; iter = iter + 1u) {
                         var max_diff = 0.0;
                         var max_mag = 1.0;
@@ -864,8 +874,22 @@ fn wide_apply_all_feedback(art: u32, j_begin: u32, n: u32) -> bool {
                             max_diff = max(max_diff, abs(new_x - old_x));
                             max_mag = max(max_mag, abs(new_x));
                         }
-                        if (max_diff <= 1e-6 * max_mag) { break; }
+                        if (max_diff <= 1e-6 * max_mag) { settled = true; break; }
                     }
+                    var error = 0.0;
+                    for (var r = 0u; r < probe_count; r = r + 1u) {
+                        let lim = sc_get(fb_lim + r);
+                        if (lim == 0.0) { continue; }
+                        let trq = sc_get(fb_trq + r);
+                        var left = sc_get(fb_rhs + r);
+                        for (var c = 0u; c < probe_count; c = c + 1u) {
+                            left -= sc_get(fb_mat + r * probe_count + c) * sc_get(fb_trq + c);
+                        }
+                        if (trq == lim) { left = min(left, 0.0); }
+                        if (trq == -lim) { left = max(left, 0.0); }
+                        error = max(error, abs(left));
+                    }
+                    count_motor_solve(art, settled, error);
                     for (var r = 0u; r < probe_count; r = r + 1u) {
                         let trq = sc_get(fb_trq + r);
                         if (!(abs(trq) <= 3.402823e38)) { return false; }

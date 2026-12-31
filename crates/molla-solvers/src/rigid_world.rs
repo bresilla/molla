@@ -46,7 +46,9 @@ pub use coupled::CoupledStep;
 #[path = "rigid_world_gpu.rs"]
 mod gpu;
 #[cfg(feature = "gpu")]
-pub use gpu::{GpuBodyRenderView, GpuContactCapacity, GpuRuntimeDiagnostics};
+pub use gpu::{
+    GpuBodyRenderView, GpuContactCapacity, GpuJointSolves, GpuRuntimeDiagnostics, JointSolveCounts,
+};
 
 #[cfg(test)]
 #[path = "rigid_bounds_tests.rs"]

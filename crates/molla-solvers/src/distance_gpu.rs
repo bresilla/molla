@@ -259,6 +259,7 @@ pub(crate) struct DistanceGpu {
     groups: [wgpu::BindGroup; 2],
     row_buffer: wgpu::Buffer,
     rows: Vec<Row>,
+    scratch: wgpu::Buffer,
     params: wgpu::Buffer,
     pub samples: wgpu::Buffer,
     pub row_forces: wgpu::Buffer,
@@ -444,6 +445,13 @@ impl DistanceGpu {
     #[cfg(test)]
     pub(crate) fn retained_rotations(&self) -> &[wgpu::Buffer; 2] {
         &self.rotations
+    }
+
+    /// Scratch and the offset of its per-island counts of solves with an angle limit over several
+    /// axes, four `f32`s each: solves, those accepted past the limit, largest excess, unused.
+    pub fn limit_solve_counts(&self) -> (&wgpu::Buffer, u64) {
+        let bytes = 16 * u64::from(self.island_count);
+        (&self.scratch, self.scratch.size() - bytes)
     }
 
     pub fn bind_groups_created(&self) -> u64 {
@@ -1283,6 +1291,8 @@ impl DistanceGpu {
                 "distance GPU capacity or f32 range exceeded".into(),
             ));
         }
+        // Four counts per island behind the working memory.
+        scratch_size += 4 * gpu_islands.len() as u64;
         let mass_buffer = mass.create_output_buffer(device);
         let jacobian_buffer = jacobian.create_output_buffer(device, jacobian_size as usize);
         let islands_buffer = buffer(device, queue, bytemuck::cast_slice(&gpu_islands), 32);
@@ -1517,6 +1527,7 @@ impl DistanceGpu {
                 directions: scalar_directions,
             }),
             row_buffer: rows_buffer,
+            scratch,
             rows,
         }))
     }

@@ -2040,12 +2040,12 @@ impl FeatherstoneKernel {
                     label: Some("molla::featherstone scratch"),
                     size: if program.wide_scratch {
                         ((model.joint_count.max(1) as u64) * 192
-                            + (articulation_count.max(1) as u64) * 640)
+                            + (articulation_count.max(1) as u64) * 644)
                             * 4
                     } else {
                         program.pass_scratch_stride.max(16) * u64::from(articulation_count.max(1))
                     },
-                    usage: wgpu::BufferUsages::STORAGE,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                     mapped_at_creation: false,
                 }
             ),
@@ -2085,6 +2085,13 @@ impl FeatherstoneKernel {
     /// Sticky failures: scalar solve bit 5 and nonfinite position displacement bit 31.
     pub fn status_buffer(&self) -> &wgpu::Buffer {
         &self.stop_status
+    }
+
+    /// Scratch and the offset of its per-articulation counts of joint speed-motor solves, four
+    /// `f32`s each: solves, those that ran out of sweeps, largest speed error, unused.
+    pub fn motor_solve_counts(&self) -> Option<(&wgpu::Buffer, u64)> {
+        let bytes = 16 * u64::from(self.articulation_count.max(1));
+        (self.wide_scratch).then(|| (&self.scratch, self.scratch.size() - bytes))
     }
 
     /// Clears the status word and any failure [`Self::dispatch`] has reported.
