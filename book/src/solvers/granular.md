@@ -251,9 +251,79 @@ A smooth plate at rest is the test that shows a faulty contact. With a friction 
 smooth plate they gathered against the face.
 
 Thin blades are not for long pushes yet. A blade pushed through dry sand at 1.4 m/s on
-the reference solver gathers sand in the first cell ahead of it: after 31 cells of
-travel the density there reaches 1.7 times that at the start, where a board four
-cells thick keeps 1.0 to 1.1. The cause is open.
+the reference solver gathers sand in the first cell ahead of it. The density there, with
+1 at the start, averages 1.53 over cells 31 to 40 of travel and reaches 1.62 at cell 40,
+where a board four cells thick keeps 1.05. An earlier count gave 1.7 after 31 cells, with
+a lower lid on the box and over another range of heights. The blade also needs 14 % more
+force than the board. Counting the way a grain is put back as compression takes away only
+a third of it (1.37 over cells 31 to 40), so the cause is open.
+
+### Boards and shares in firm soil
+
+An ordinary collider holds the grid nodes inside it, so soil lies up to half a cell deep
+in its faces and some slips past its lower edge. The numbers are from the reference solver
+in soil with 12 kPa of cohesion, 33 degrees of friction and 1700 kg/m3 that crumbles over
+20 mm of slip, at 1.8 m/s and 19 cm depth; one run each, and stretches of 0.3 m scatter by
+about 5 %.
+
+A straight board 12 cm thick, over 0.9 to 1.2 m of travel:
+
+| cells, grains per cell | skin in the face | new soil slipping under the edge | pull per metre |
+|---|---|---|---|
+| 3 cm, 8 | 2.1 cm | 6.3 % | 20.6 kN |
+| 2 cm, 8 | 1.4 cm | 4.1 % | 22.9 kN |
+| 1.5 cm, 8 | 1.1 cm | 3.0 % | 23.0 kN |
+
+A plough share of the same thickness at 3 cm cells misses its limit: 10.1 % of the soil it
+newly displaces passes it, where 5 % were allowed, and 8 % if the size of the cells
+explains them. Two thirds of that slip past the lower edge, 2.1 % leave at the back and
+1.3 % along the inner side. Another 4.9 % of the soil in
+its way got behind it without having lain in its faces. A first count had 11.3 %, most of
+it at the face: it took grains that rub on the face for grains behind the share, and the
+guess that they went over the top edge was wrong.
+
+At 1.5 cm cells about 7 % is to be expected: an estimate that carries the halving at the
+straight board's edge over to the share, which was not run that fine.
+
+Nearly all the soil that slips past the lower edge started within one cell above it or
+below it, so the size of the cells explains it. At the straight board that is 99.8 % of it
+at 3 cm cells and 96 % at 1.5 cm; 28 and 38 % of it started below the edge, so it
+was never in the board's way. At the share it is 91 %, both after 0.6 m and
+after 0.9 m of travel; 4 % started more than two cells above the edge.
+
+What changes the pull of the straight board at 3 cm cells, each change on its own; they do
+not add up:
+
+| change | pull per metre | against 20.6 kN |
+|---|---|---|
+| 35 cm wide with soil beside it instead of endless | 26.0 kN | +26 % |
+| down to the floor of the bed | 14.7 kN | -29 % |
+| cohesion of 6 kPa | 14.9 kN | -28 % |
+| friction on the board 0.2 instead of 0.4 | 17.0 kN | -17 % |
+| sharp underside rising at 30 degrees | 19.0 kN | -8 % |
+| crumbling at any pressure | 19.6 kN | -5 % |
+| crumbling over 10 mm of slip | 19.8 kN | -4 % |
+| 36 cm of soil below the edge instead of 12 | 20.4 kN | -1 % |
+
+Two shares pull about 15 kN, 1.9 times what ASABE D497 gives for medium soil and 2.9 times
+that for coarse soil; the standard itself is good to 40 %. None of the changes explains it.
+The cohesion is that of a light soil measured in the field (Schjønning 1991).
+
+### Grains per cell
+
+With few grains in a cell their arrangement matters. Density in the first two cells ahead
+of the straight board, 1.5 cm cells, by two counts:
+
+| grains per cell | 0 to 0.3 m | 0.3 to 0.6 m |
+|---|---|---|
+| 8, regular | 0.99, 1.01 | 1.01, 1.03 |
+| 3.1, regular | 1.05, 1.10 | 1.34, 1.37 |
+| 3.4, each at a random place in its own cube | 1.01, 1.03 | 1.03, 1.06 |
+
+The regular 3.1 pack together without recording it. Whether the random places or the
+slightly higher number prevents that is open. The random places keep the density over a
+longer way too: 1.04 and 1.07 over both 0.6 to 0.9 m and 0.9 to 1.2 m, one run. In single
+cells of travel the top third of the depth reached 1.18.
 
 ### Volume drift and gaps
 
@@ -268,6 +338,8 @@ the grains record. Far ahead of the board the two agree within 0.3 %.
 | 21 to 40 | 1.026 | 1.055 |
 
 The cause is open, and so is whether the drift levels off on a longer way.
+Taking the recorded volume from the space instead changed the force on the board by no more
+than the scatter of about 5 % between stretches of the way.
 
 Two bodies of sand that move towards each other stop about one cell apart,
 because both already share the grid nodes between them. The gap stays open as a
