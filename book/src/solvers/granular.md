@@ -101,6 +101,11 @@ with 0.6 cm of slip, broke into 8 bands over 1.2 m in cells of 1.5 cm and into 6
 apart both times. With 0.6, 1.0 and 2.0 cm of slip the bands were about as far apart. A slice of 12 cm kept almost no
 clods. This was one run each on the reference solver; do not read clod sizes from it.
 
+A slice breaks into slabs, and the crumbled bands between them are about as wide as three cells, wider than cracks
+in a real field. Cut 19 cm deep by a blade at 45 degrees in cells of 1.5 cm with 1 cm of slip, the longest piece
+stays at about 35 cm over the first metre and is 26 cm after 1.2 m, and half of the lifted soil has lost all its
+cohesion. Whether the bands get narrower with the cells has not been tested. `loose_density` changes none of this.
+
 ### Loose soil
 
 Loose layers under about 6 cells high creep instead of falling, and more slowly with smaller steps, because the
@@ -208,10 +213,16 @@ and density from 10 cm under it to the top:
 The value is a lower limit. The density differs from grain to grain and the soil rests only when most of them
 have reached the value, so it comes to lie 4 to 6 % denser: 0.826 in the middle at a value of 0.78. Reckon with
 that when you enter a measured density. The soil creeps on for seconds, ever more slowly, as soil without the value
-does too: with 0.78 the middle sinks at 1.7 mm/s after 1 s, 0.5 after 2 s and 0.25 after 2.75 s.
+does too: with 0.78 the middle sinks at 1.7 mm/s after 1 s and about 0.5 after 2 s.
 
-Where the walls of the domain cut off part of what a grain sees, that part is taken out. A body is not taken out
-yet, so crumbled soil touching a tyre or a blade packs too densely in a layer about one cell thick.
+The places of grains are single precision numbers, so a very slow grain moves in rounding steps or not at all. With
+steps of 48 microseconds a grain 0.5 to 1 m from the origin stands still below 0.6 mm/s, and one 16 to 32 m away
+below 20 mm/s. Slow creep along a long strip is lost.
+
+Where the walls of the domain or a body cut off part of what a grain sees, that part is taken out, or crumbled soil
+would pack too densely in a layer about one cell thick on a tyre or a wall. A body counts as flat within a cell and
+a half, so at an edge thinner than a cell, as on a plough share, too much is taken out and crumbled soil carries a
+little too early. Thin colliders are not taken out.
 
 Each face of the domain box is a frictional wall or, with
 `GranularConfig::with_mirror`, a mirror plane: zero normal velocity both ways

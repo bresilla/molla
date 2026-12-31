@@ -83,18 +83,23 @@ fn friction_project(v: Vec3, n: Vec3, mu: f32) -> Vec3 {
     vt * (1.0 + mu * vn / lt)
 }
 
+/// Share of a node's surroundings that no body fills from which its mass tells a density.
+const LEAST_FREE: f32 = 0.25;
+
+/// Share of the soil around a node, weighted as the grains are, on its side of a face `s` cells away.
+fn inside(s: f32) -> f32 {
+    let s = s.clamp(-1.5, 1.5);
+    let far = 1.5 - s.abs();
+    match s {
+        _ if s > 0.5 => 1.0 - far * far * far / 6.0,
+        _ if s < -0.5 => far * far * far / 6.0,
+        _ => 0.5 + 0.75 * s - s * s * s / 3.0,
+    }
+}
+
 /// Share of a grain's surroundings that lies inside the domain, for its weights `w` on the nodes from
-/// `first` on. Each node counts for the soil within 1.5 cells of it, weighted as the grains are.
+/// `first` on.
 fn room(cfg: &GranularConfig, first: Vec3, w: [Vec3; 3]) -> f32 {
-    let inside = |s: f32| {
-        let s = s.clamp(-1.5, 1.5);
-        let far = 1.5 - s.abs();
-        match s {
-            _ if s > 0.5 => 1.0 - far * far * far / 6.0,
-            _ if s < -0.5 => far * far * far / 6.0,
-            _ => 0.5 + 0.75 * s - s * s * s / 3.0,
-        }
-    };
     let axis = |a: usize| {
         let part = |i: usize| {
             let x = first[a] + i as f32 * cfg.cell_size;
@@ -272,6 +277,7 @@ impl CpuGranular {
                     v = face_project(&cfg, v, -n, a, 1);
                 }
             }
+            let mut free = 1.0;
             for (col, impulse) in self.colliders.iter().zip(&mut self.impulses) {
                 if col.thin {
                     continue;
@@ -282,6 +288,7 @@ impl CpuGranular {
                 let spin = glam::Quat::from_scaled_axis(Vec3::from(col.angular_velocity) * time);
                 moved.rotation = (spin * glam::Quat::from_array(col.rotation)).to_array();
                 let (d, n) = moved.distance_in(&self.grids, x);
+                free *= inside(d * inv_dx);
                 if d > 0.0 {
                     continue;
                 }
@@ -304,7 +311,9 @@ impl CpuGranular {
                 self.held_impulse += mass * v;
                 v = Vec3::ZERO;
             }
-            *g = [v.x, v.y, v.z, mass];
+            // what the soil weighs where no body is; too little of it is left to tell inside one
+            let weighs = if free < LEAST_FREE { -1.0 } else { mass / free };
+            *g = [v.x, v.y, v.z, weighs];
         }
 
         for idx in 0..self.particles.len() {
@@ -318,7 +327,7 @@ impl CpuGranular {
             let push = p.tau * (-dt * volume * 4.0 * inv_dx * inv_dx / mass);
             let arms = cut_arms(&blades, p.sides, p.x, w, fx, dx);
             let mut vel = Vec3::ZERO;
-            let mut around = 0.0;
+            let (mut around, mut seen) = (0.0, 0.0);
             let mut bm = Mat3::ZERO;
             for i in 0..3 {
                 for j in 0..3 {
@@ -345,7 +354,10 @@ impl CpuGranular {
                         } else {
                             Vec3::from_slice(&self.grid[n][..3])
                         };
-                        around += weight * self.grid[n][3];
+                        if self.grid[n][3] >= 0.0 {
+                            around += weight * self.grid[n][3];
+                            seen += weight;
+                        }
                         let g = v * weight;
                         vel += g;
                         bm += Mat3::from_cols(g * dpos.x, g * dpos.y, g * dpos.z);
@@ -381,9 +393,9 @@ impl CpuGranular {
                 .hardening
                 .map_or(m.friction_angle, |h| h.friction_angle(p.plastic));
             let s = svd3(f_trial);
-            let opening = if m.settles(p.plastic) {
+            let opening = if m.settles(p.plastic) && seen > 0.0 {
                 let first = origin + base * dx;
-                let density = around * inv_dx.powi(3) / room(&cfg, first, w);
+                let density = around * inv_dx.powi(3) / (seen * room(&cfg, first, w));
                 m.loose_opening(p.volume_correction, density)
             } else {
                 p.volume_correction
