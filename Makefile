@@ -1162,6 +1162,7 @@ test-granular:
 	@$(CARGO) test -p molla-granular $(A)
 
 test-granular-gpu:
+	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --lib -- --ignored --nocapture --test-threads=1 $(A)
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test gpu -- --ignored --nocapture --test-threads=1 $(A)
 
 test-granular-repose:

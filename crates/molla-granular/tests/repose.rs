@@ -167,64 +167,41 @@ fn sectors(material: GranularMaterial) -> Vec<f32> {
         .collect()
 }
 
-/// Dry sand with patches of 4 cm whose properties scatter `strength` times as much as in nature.
-fn patchy(seed: u32, strength: f32) -> GranularMaterial {
-    let natural = Variation::natural(seed);
-    GranularMaterial {
-        variation: Some(Variation {
-            cohesion: strength * natural.cohesion,
-            friction: strength * natural.friction,
-            density: strength * natural.density,
-            length: 8.0 * BASE_CELL,
-            ..natural
-        }),
-        ..GranularMaterial::dry_sand()
-    }
-}
-
-/// Which of the two limits the heaps of six seeds break: the steepest sector, the mean slope.
-fn broken(strength: f32) -> [bool; 2] {
-    // 33 deg of friction and 9 % of it, 3.0 deg, as standard deviation: 33 + 3 * 3.0 = 41.9 deg.
-    let (friction, deviation) = (33.0, 0.09);
-    assert_eq!(GranularMaterial::dry_sand().friction_angle, friction);
-    assert_eq!(Variation::natural(0).friction, deviation);
-    let steepest = friction * (1.0 + 3.0 * deviation);
-    let mean = |x: &[f32]| x.iter().sum::<f32>() / x.len() as f32;
-    let even = mean(&sectors(GranularMaterial::dry_sand()));
-    let mut heaps = Vec::new();
-    let mut highest = 0.0f32;
-    for seed in 11..=16 {
-        let slopes = sectors(patchy(seed, strength));
-        let top = slopes.iter().copied().fold(0.0, f32::max);
-        println!(
-            "seed {seed}: {:.1} deg, steepest sector {top:.1}",
-            mean(&slopes)
-        );
-        heaps.push(mean(&slopes));
-        highest = highest.max(top);
-    }
-    let all = mean(&heaps);
-    println!(
-        "{strength} x the scatter: {highest:.1} of {steepest:.1} deg, mean {all:.1}, even {even:.1}"
-    );
-    [highest > steepest, all < even - 1.0]
-}
-
-/// No sector of a heap of patchy sand is steeper than the friction angle of its strongest grains,
-/// which are cut at three standard deviations, and patches do not make heaps flatter on average.
+/// No sector of a heap of sand with patches of 4 cm is steeper than the friction angle of its
+/// strongest grains, and patches do not make heaps flatter on average. A heap does not tell how
+/// strong the variation is: with twice the scatter the steepest sector was 41.0 deg. The tests of
+/// drawn grains do.
 ///
-/// Set after measurements: the first version asked for a mean within 2 deg of even sand and failed
-/// with 2.8 deg more. Seeds 2 to 10 were known when these limits were chosen, with 41.2 deg as the
-/// steepest sector; the seeds used here were not.
+/// The limits were set after measurements: at first the mean had to lie within 2 deg of even sand,
+/// and it lay 2.8 deg above. Seeds 2 to 10 were known by then, with a steepest sector of 41.2 deg;
+/// the six used here were not.
 #[test]
 #[ignore = "needs a GPU"]
 fn patchy_heaps_stay_below_their_strongest_grains() {
-    assert_eq!(broken(1.0), [false; 2]);
-}
-
-/// The same limits with twice the scatter.
-#[test]
-#[ignore = "needs a GPU"]
-fn twice_the_scatter_breaks_a_limit() {
-    assert!(broken(2.0).contains(&true));
+    // 33 deg of friction with a standard deviation of 9 %, 3.0 deg, cut at three of them: 41.9 deg.
+    let (friction, deviation) = (33.0, 0.09);
+    let steepest = friction * (1.0 + 3.0 * deviation);
+    assert_eq!(GranularMaterial::dry_sand().friction_angle, friction);
+    let mean = |x: &[f32]| x.iter().sum::<f32>() / x.len() as f32;
+    let even = mean(&sectors(GranularMaterial::dry_sand()));
+    let mut heaps = Vec::new();
+    for seed in 11..=16 {
+        let variation = Variation {
+            length: 8.0 * BASE_CELL,
+            ..Variation::natural(seed)
+        };
+        assert_eq!(variation.friction, deviation);
+        let slopes = sectors(GranularMaterial {
+            variation: Some(variation),
+            ..GranularMaterial::dry_sand()
+        });
+        let top = slopes.iter().copied().fold(0.0, f32::max);
+        let slope = mean(&slopes);
+        println!("seed {seed}: {slope:.1} deg, steepest sector {top:.1} of {steepest:.1}");
+        assert!(top <= steepest, "seed {seed}: a sector of {top} deg");
+        heaps.push(slope);
+    }
+    let slope = mean(&heaps);
+    println!("patchy {slope:.1} deg, even {even:.1}");
+    assert!(slope >= even - 1.0, "{slope} against {even} deg");
 }

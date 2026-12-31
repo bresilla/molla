@@ -5,6 +5,8 @@ mod ground;
 mod off_card;
 #[cfg(test)]
 mod sort_tests;
+#[cfg(test)]
+mod variation_tests;
 
 use std::sync::Arc;
 

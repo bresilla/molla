@@ -243,7 +243,10 @@ Patches of ground with a friction of their own give 1.5 to 3.5 degrees more than
 even sand; friction that differs from grain to grain changes nothing. Probably
 the strong spots hold the slope up while the weak ones run off; that was not
 measured. Three seeds a case say little about the size of the effect: with
-patches of 8 cm they lie 6 degrees apart.
+patches of 8 cm they lie 6 degrees apart. Six further seeds with all three in
+patches of 4 cm gave 33.7 to 35.8 degrees, 34.7 on average, and 35.6 with twice
+the scatter. No sector was steeper than 42 degrees, the friction angle of the
+strongest grains.
 
 ## Stepping
 

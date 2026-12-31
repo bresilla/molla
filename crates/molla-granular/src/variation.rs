@@ -146,6 +146,109 @@ pub fn deviates(code: u16) -> [f32; 2] {
     [code & 0xff, code >> 8].map(|b| (f32::from(b) - MIDDLE) / STEPS)
 }
 
+/// Many grains drawn far apart, and what their properties say of the variation they follow.
+#[cfg(test)]
+pub(crate) mod drawn {
+    use super::Variation;
+    use crate::material::GranularMaterial;
+
+    const SIDE: usize = 40;
+    pub const COUNT: usize = SIDE * SIDE * SIDE;
+    /// Distances between the two grains of a pair, in scales of fluctuation.
+    const APART: [f64; 3] = [0.25, 0.5, 1.0];
+    /// Standard errors that a property may be off. Each follows from the number of grains.
+    const ERRORS: f64 = 4.0;
+
+    pub fn material(variation: Variation) -> GranularMaterial {
+        GranularMaterial {
+            cohesion: 5000.0,
+            tensile_strength: 5000.0,
+            variation: Some(variation),
+            ..GranularMaterial::dry_sand()
+        }
+    }
+
+    /// Places 2.5 scales of fluctuation apart, where grains know nothing of each other; then the
+    /// partners of all of them at each of the distances.
+    pub fn places(v: &Variation) -> Vec<[f64; 3]> {
+        let d = f64::from(v.length);
+        let first: Vec<[f64; 3]> = (0..COUNT)
+            .map(|i| {
+                [i % SIDE, i / SIDE % SIDE, i / SIDE / SIDE]
+                    .map(|k| 2.5 * d * (k as f64 - 0.5 * SIDE as f64))
+            })
+            .collect();
+        let mut all = first.clone();
+        for apart in APART {
+            all.extend(first.iter().enumerate().map(|(i, p)| {
+                let mut q = *p;
+                q[i % 3] += apart * d;
+                q
+            }));
+        }
+        all
+    }
+
+    /// Properties not as `v` sets them, for the shares of the material's strength, friction angle
+    /// and density that the grains at [`places`] have.
+    pub fn wrong(v: &Variation, shares: &[[f32; 3]]) -> Vec<String> {
+        assert_eq!(shares.len(), COUNT * (1 + APART.len()));
+        let n = COUNT as f64;
+        let mean = |x: &[f64]| x.iter().sum::<f64>() / x.len() as f64;
+        let spread = |x: &[f64]| {
+            let m = mean(x);
+            (x.iter().map(|a| (a - m).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
+        };
+        let mut wrong = Vec::new();
+        let mut look = |what: String, got: f64, set: f64, error: f64| {
+            let off = (got - set) / error;
+            println!("{what}: {got:.5} for {set:.5}, {off:.1} standard errors off");
+            if off.abs() > ERRORS {
+                wrong.push(what);
+            }
+        };
+        let columns: [Vec<f64>; 3] =
+            std::array::from_fn(|k| shares.iter().map(|s| f64::from(s[k])).collect());
+        for (k, (name, set)) in [
+            ("strength", v.cohesion),
+            ("friction", v.friction),
+            ("density", v.density),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let set = f64::from(set);
+            // Fourth moment over the square of the second, of a lognormal and of a normal number.
+            let w = 1.0 + set * set;
+            let peak = match k {
+                0 => w.powi(4) + 2.0 * w.powi(3) + 3.0 * w * w - 3.0,
+                _ => 3.0,
+            };
+            let x = &columns[k][..COUNT];
+            look(format!("{name}, mean"), mean(x), 1.0, set / n.sqrt());
+            let error = set * ((peak - 1.0) / (4.0 * n)).sqrt();
+            look(format!("{name}, scatter"), spread(x), set, error);
+        }
+        let logs: Vec<f64> = columns[0].iter().map(|s| s.ln()).collect();
+        let correlation = |a: &[f64], b: &[f64]| {
+            let (ma, mb) = (mean(a), mean(b));
+            let both: f64 = a.iter().zip(b).map(|(x, y)| (x - ma) * (y - mb)).sum();
+            both / n / spread(a) / spread(b)
+        };
+        for (name, x) in [("strength", &logs), ("friction", &columns[1])] {
+            for (i, r) in APART.into_iter().enumerate() {
+                let set = (1.0 - f64::from(v.grain_share)) * (-std::f64::consts::PI * r * r).exp();
+                let got = correlation(&x[..COUNT], &x[COUNT * (i + 1)..][..COUNT]);
+                let error = (1.0 - set * set) / n.sqrt();
+                look(format!("{name}, likeness {r} apart"), got, set, error);
+            }
+        }
+        let got = correlation(&logs[..COUNT], &columns[1][..COUNT]);
+        look("strength with friction".into(), got, 0.0, 1.0 / n.sqrt());
+        wrong
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,37 +275,74 @@ mod tests {
             .collect()
     }
 
-    /// Properties over a bed 30 scales of fluctuation wide, against those asked for.
+    /// Shares of their material that grains drawn from `v` have.
+    fn drawn_from(v: Variation) -> Vec<[f32; 3]> {
+        let m = drawn::material(v);
+        let share = |c| {
+            let g = m.varied(c);
+            assert_eq!(g.cohesion, g.tensile_strength);
+            [
+                g.cohesion / m.cohesion,
+                g.friction_angle / m.friction_angle,
+                g.density / m.density,
+            ]
+        };
+        let codes = v.codes_at(&drawn::places(&Variation::natural(1)));
+        codes.into_iter().map(share).collect()
+    }
+
+    /// Mean, scatter and scale of fluctuation of 64 000 grains are those set.
     #[test]
-    fn a_large_bed_keeps_its_mean_and_scatters_as_asked() {
-        let v = Variation::natural(7);
-        let clay = GranularMaterial {
-            cohesion: 5000.0,
-            tensile_strength: 5000.0,
-            variation: Some(v),
-            ..GranularMaterial::dry_sand()
-        };
-        let codes = v.codes_at(&block(60, 0.1, [-3.0, 0.0, 11.0]));
-        let of = |f: fn(&GranularMaterial) -> f32| {
-            let x: Vec<f64> = codes
-                .iter()
-                .map(|&c| f64::from(f(&clay.varied(c))))
-                .collect();
-            let (m, s) = spread(&x);
-            (m / f64::from(f(&clay)), s / m)
-        };
-        for (name, (mean, cv), asked) in [
-            ("cohesion", of(|m| m.cohesion), v.cohesion),
-            ("tension", of(|m| m.tensile_strength), v.cohesion),
-            ("friction", of(|m| m.friction_angle), v.friction),
-            ("density", of(|m| m.density), v.density),
+    fn drawn_grains_follow_the_variation_set() {
+        let v = Variation::natural(1);
+        assert_eq!(drawn::wrong(&v, &drawn_from(v)), [""; 0]);
+    }
+
+    /// Grains with twice the scatter, with another mean or with patches of another size are found.
+    #[test]
+    fn a_variation_other_than_set_is_found() {
+        let v = Variation::natural(1);
+        for (what, other) in [
+            (
+                "strength, scatter",
+                Variation {
+                    cohesion: 2.0 * v.cohesion,
+                    ..v
+                },
+            ),
+            (
+                "friction, scatter",
+                Variation {
+                    friction: 2.0 * v.friction,
+                    ..v
+                },
+            ),
+            (
+                "density, scatter",
+                Variation {
+                    density: 2.0 * v.density,
+                    ..v
+                },
+            ),
+            (
+                "friction, likeness 0.5 apart",
+                Variation {
+                    length: 2.0 * v.length,
+                    ..v
+                },
+            ),
         ] {
-            println!("{name}: mean {mean:.4} of the material's, scatter {cv:.4} of {asked}");
-            assert!((mean - 1.0).abs() < 0.01, "{name} mean {mean}");
-            assert!(
-                (cv / f64::from(asked) - 1.0).abs() < 0.05,
-                "{name} scatter {cv}"
-            );
+            let wrong = drawn::wrong(&v, &drawn_from(other));
+            assert!(wrong.iter().any(|w| w == what), "{what}: {wrong:?}");
+        }
+        for (k, what) in ["strength, mean", "friction, mean", "density, mean"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut shares = drawn_from(v);
+            shares.iter_mut().for_each(|s| s[k] *= 1.03);
+            let wrong = drawn::wrong(&v, &shares);
+            assert!(wrong.iter().any(|w| w == what), "{what}: {wrong:?}");
         }
     }
 

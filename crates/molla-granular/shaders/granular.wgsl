@@ -131,6 +131,14 @@ fn deviates(word: f32) -> vec2<f32> {
     return (vec2<f32>(f32(code & 0xffu), f32(code >> 8u)) - 128.0) * (3.0 / 127.0);
 }
 
+// Shares of its material's that a grain has of the strengths, the friction angle and the density.
+fn natural(mat: Material, word: f32) -> vec3<f32> {
+    let z = deviates(word);
+    let spread = mat.spread.x;
+    let hold = exp(spread * z.x - 0.5 * spread * spread);
+    return vec3<f32>(hold, 1.0 + mat.spread.y * z.y, 1.0 + mat.spread.z * z.y);
+}
+
 fn thread_index(gid: vec3<u32>, nwg: vec3<u32>) -> u32 {
     return gid.x + gid.y * nwg.x * WG;
 }
@@ -336,7 +344,7 @@ fn p2g(
         let s1 = ps[2u * p + 1u];
         let mat = material_of(s1.w);
         mass = mat.elastic.z * P.particle_volume;
-        if s1.w >= 256.0 { mass *= 1.0 + mat.spread.z * deviates(s1.w).y; }
+        if s1.w >= 256.0 { mass *= natural(mat, s1.w).z; }
         xp = (px[p].xyz - P.origin) * P.inv_dx;
         let tau = symmetric(ps[2u * p], s1);
         affine = tau * (-P.dt * P.particle_volume * 4.0 * P.inv_dx * P.inv_dx) + pc[p] * mass;
@@ -1149,11 +1157,9 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     }
     var hold = mat.cohesion;
     if material >= 256.0 {
-        let z = deviates(material);
-        let spread = mat.spread.x;
-        let more = exp(spread * z.x - 0.5 * spread * spread);
-        hold = vec4<f32>(hold.xy * more, hold.zw);
-        phi *= 1.0 + mat.spread.y * z.y;
+        let own = natural(mat, material);
+        hold = vec4<f32>(hold.xy * own.x, hold.zw);
+        phi *= own.y;
     }
     let svd = svd3(f_trial);
     let strain = log(max(abs(svd.s), vec3<f32>(1e-4)));
