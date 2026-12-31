@@ -1386,6 +1386,49 @@ fn a_wheel_on_a_roller_keeps_both_ends_through_tiny_turns_on_device() {
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
 }
 
+/// A wheel with a round tread, tilted on a roller, touches where its round edge is lowest,
+/// in both orders.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn a_tilted_round_tread_touches_below_its_rim_on_device() {
+    use molla_geometry::{ContactPoint, EPA_STATUS_OK, ShapePair};
+    use molla_math::Quat;
+    let (rim, edge, roller, half, depth) = (0.3, 0.12, 0.3, 1e-3, 1e-3);
+    let lying = Quat::from_rotation_x(0.5 * std::f64::consts::PI);
+    let mut builder = ModelBuilder::new();
+    let ground = builder.add_body(BodyParams::new());
+    let below = builder
+        .add_shape_cylinder(ground, 0.17, roller, Transform::from_rotation(lying))
+        .unwrap();
+    let (mut pairs, mut contacts, mut places) = (Vec::new(), Vec::new(), Vec::new());
+    for tilt in [0.0, 0.005, 0.01, 0.019, 0.077_f64] {
+        let low = rim * tilt.cos() + edge + half * tilt.sin();
+        let at = Vec3::Y * (roller + low - depth);
+        let pose = Transform::new(at, Quat::from_rotation_x(-tilt) * lying);
+        let body = builder.add_body(BodyParams::new().with_pose(pose));
+        let above = builder
+            .add_shape_round_cylinder(body, half, rim, edge, Transform::IDENTITY)
+            .unwrap();
+        let point = on_device(Vec3::new(0.0, roller, rim * tilt.sin()));
+        let contact = ContactPoint {
+            point_a: point,
+            point_b: on_device(point - Vec3::Y * depth),
+            normal: Vec3::Y,
+            separation: -depth,
+        };
+        pairs.extend([(below, above), (above, below)].map(|(a, b)| ShapePair { a: a.0, b: b.0 }));
+        contacts.extend([contact, contact.flipped()].map(|c| (c, EPA_STATUS_OK)));
+        places.extend([(tilt, rim * tilt.sin()); 2]);
+    }
+    let mut model = builder.build().unwrap();
+    let device = device_manifolds(&mut model, &pairs, Some(&contacts));
+    assert_eq!(device.len(), places.len());
+    for (points, (tilt, z)) in device.iter().zip(places) {
+        let held = points.iter().all(|p| (p.0.z - z).abs() < 1.2 * half);
+        assert!(held && !points.is_empty(), "{tilt}: {points:?} not at {z}");
+    }
+}
+
 /// Two 2 m box ridges crossing at 0.1 rad, 1 mm deep, their overlap
 /// starting in the middle of both, and two at 7e-3 rad, 8 mm deep, with
 /// EPA's contact replaced by the box face along which they overlap least.
@@ -3792,4 +3835,138 @@ fn box_faces_a_millimetre_apart_do_not_touch_on_device() {
     for (pair, points) in apart.iter().zip(device_manifolds(&mut model, &pairs, None)) {
         assert!(points.is_empty(), "{}: {points:?}", pair.label);
     }
+}
+
+/// A wheel, a roll and a capsule lying on a log and on the edge of a step, turned out of
+/// parallel by up to 0.2 rad, with the normal and the depth injected: in both orders every
+/// point the device reports lies on or in both shapes, and none is deeper than the overlap.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn round_sides_keep_their_points_on_both_shapes_on_device() {
+    use molla_geometry::{ContactPoint, Convex, EPA_STATUS_OK, ShapePair, convex_manifold};
+    use molla_math::Quat;
+    use molla_sim::ShapeGeometry::{self, Box, Capsule, Cylinder};
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let outside = |geom: ShapeGeometry, xf: &Transform, p: Vec3| {
+        let q = xf.inverse_transform_point(p);
+        let (ring, height) = (q.x.hypot(q.z), q.y.abs());
+        match geom {
+            Box { half_extents } => (q.abs() - half_extents).max_element(),
+            Cylinder {
+                radius,
+                half_height,
+            } => (ring - radius).max(height - half_height),
+            Capsule {
+                radius,
+                half_height,
+            } => ring.hypot((height - half_height).max(0.0)) - radius,
+            _ => unreachable!(),
+        }
+    };
+    let cylinder = |radius, half_height| Cylinder {
+        radius,
+        half_height,
+    };
+    let capsule = Capsule {
+        radius: 0.08,
+        half_height: 0.3,
+    };
+    let step = Vec3::new(1.0, 0.28, 0.25);
+    let grounds = [
+        (cylinder(0.09, 0.95), Quat::from_rotation_z(quarter), 0.09),
+        (Box { half_extents: step }, Quat::IDENTITY, 0.0),
+    ];
+    let mut builder = ModelBuilder::new();
+    let mut add = |geom: ShapeGeometry, xf: Transform| {
+        let body = builder.add_body(BodyParams::new().with_pose(xf));
+        let at = Transform::IDENTITY;
+        match geom {
+            Box { half_extents } => builder.add_shape_box(body, half_extents, at),
+            Cylinder {
+                radius,
+                half_height,
+            } => builder.add_shape_cylinder(body, half_height, radius, at),
+            Capsule {
+                radius,
+                half_height,
+            } => builder.add_shape_capsule(body, half_height, radius, at),
+            _ => unreachable!(),
+        }
+        .unwrap()
+    };
+    let (mut pairs, mut contacts, mut shapes) = (Vec::new(), Vec::new(), Vec::new());
+    for (ground, stand, round) in grounds {
+        for (body, radius) in [
+            (cylinder(0.2, 0.05), 0.2),
+            (cylinder(0.08, 0.4), 0.08),
+            (capsule, 0.08),
+        ] {
+            for i in 1..=48 {
+                let both = |k: f64| 2.0 * (f64::from(i) * k).fract() - 1.0;
+                let turn = [0.0, 1e-6, 1e-4, 1e-2, 0.05, 0.2][i as usize % 6];
+                let depth = [1e-4, 1e-3, 4e-3][i as usize / 6 % 3];
+                let lean = Quat::from_rotation_x(0.2 + 0.4 * both(0.618_034).abs());
+                let edge = match ground {
+                    Box { .. } => Vec3::new(0.0, step.y, step.z),
+                    _ => lean * Vec3::Y * round,
+                };
+                let place =
+                    edge + Vec3::X * 0.4 * both(0.414_214) + lean * Vec3::Y * (radius - depth);
+                let lying = lean
+                    * Quat::from_rotation_y(turn * both(0.732_051))
+                    * Quat::from_rotation_z(quarter + turn * both(0.236_068));
+                let single = |v: Vec3| on_device(v);
+                let quat = |q: Quat| {
+                    let f = |x: f64| x as f32 as f64;
+                    Quat::from_xyzw(f(q.x), f(q.y), f(q.z), f(q.w)).normalize()
+                };
+                let low = (ground, Transform::new(Vec3::ZERO, quat(stand)));
+                let high = (body, Transform::new(single(place), quat(lying)));
+                let ids = [low, high].map(|(geom, xf)| add(geom, xf));
+                for order in [[0, 1], [1, 0]] {
+                    let two = order.map(|k| [low, high][k]);
+                    let [a, b] = two.map(|(geom, xf)| Convex::new(geom, xf, &[], None));
+                    let mut points = Vec::new();
+                    convex_manifold(&a, &b, 0.0, &mut points);
+                    let Some(first) = points.first() else {
+                        continue;
+                    };
+                    let normal = first.normal;
+                    let overlap =
+                        (a.surface_support(normal) - b.surface_support(-normal)).dot(normal);
+                    let contact = ContactPoint {
+                        point_b: first.point_a - normal * overlap,
+                        separation: -overlap,
+                        ..*first
+                    };
+                    let [a, b] = order.map(|k| ids[k].0);
+                    pairs.push(ShapePair { a, b });
+                    contacts.push((contact, EPA_STATUS_OK));
+                    shapes.push((turn, two, overlap));
+                }
+            }
+        }
+    }
+    let mut model = builder.build().unwrap();
+    let device = device_manifolds(&mut model, &pairs, Some(&contacts));
+    assert!(device.len() > 500, "{} touching pairs", device.len());
+    let mut wrong = Vec::new();
+    for (points, (turn, two, overlap)) in device.iter().zip(shapes) {
+        let far = (points.iter())
+            .flat_map(|&(middle, normal, depth)| {
+                let half = normal * (0.5 * depth);
+                let [(ga, xa), (gb, xb)] = two;
+                [
+                    outside(ga, &xa, middle + half),
+                    outside(gb, &xb, middle - half),
+                    depth - overlap,
+                ]
+            })
+            .fold(0.0, f64::max);
+        if points.is_empty() || far > 1e-5 {
+            wrong.push(format!("{turn:e} {far:e} {two:?}: {points:?}"));
+        }
+    }
+    let most = wrong.iter().take(6).collect::<Vec<_>>();
+    assert!(wrong.is_empty(), "{} wrong: {most:#?}", wrong.len());
 }

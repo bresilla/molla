@@ -295,24 +295,175 @@ fn clip_against(incident: Feature, reference: Feature, reference_normal: vec3<f3
     }
 }
 
-// Radius of the round side of a framed cylinder core, 0 for other cores.
+// Radius of the round side of a framed cylinder core, that of a cone halfway up, 0 for other
+// cores.
 fn side_radius(c: Core) -> f32 {
+    if (c.kind == KIND_CONE) { return 0.5 * c.data.y * length(vec2<f32>(0.5 * c.data.y / c.data.x, 1.0)); }
     return select(0.0, c.data.y, c.kind == KIND_CYLINDER);
 }
 
+// Radius of the round side of a framed core beside `p`.
+fn radius_beside(c: Core, p: vec3<f32>) -> f32 {
+    if (c.kind != KIND_CONE) { return side_radius(c); }
+    let height = dot(p - c.position, quat_rotate(c.rotation, vec3<f32>(0.0, 1.0, 0.0)));
+    return side_radius(c) * max(1.0 - height / c.data.x, 0.0);
+}
+
+// Surface of a round body met along a direction: the way to it, how far that place lies past a
+// flat cap, along the axis, and how far the body reaches back from it.
+struct RoundExit { way: f32, past: vec3<f32>, room: f32, hit: bool }
+// A place along two round sides: the surface of A, the gap to that of B, the step back from a
+// flat cap, and how far each body reaches back from its surface.
+struct SideEnd { point: vec3<f32>, separation: f32, back: f32, rooms: vec2<f32>, hit: bool }
+// Where the sides come nearest, and the sum of the depths of the ends, -1 without an overlap.
+struct SideLine { lowest: SideEnd, held: f32 }
+
+// Way along `n` from `w` to where a circle or sphere of radius `r` about the origin ends.
+fn leave_round(w: vec3<f32>, n: vec3<f32>, r: f32) -> vec3<f32> {
+    return leave_quadric(dot(n, n), dot(w, n), dot(w, w) - r * r);
+}
+
+// The place where `square * t^2 + 2 * along * t + over` rises through zero, 1 if there is
+// one, and the way it was below zero before.
+fn leave_quadric(square: f32, along: f32, over: f32) -> vec3<f32> {
+    let inside = along * along - square * over;
+    if (inside < 0.0 || square <= 0.0) { return vec3<f32>(0.0); }
+    let root = sqrt(inside);
+    if (along > 0.0) { return vec3<f32>(-over / (along + root), 1.0, 2.0 * root / square); }
+    return vec3<f32>((root - along) / square, 1.0, 2.0 * root / square);
+}
+
+// The surface of a framed round body along unit `n` from `p`. The body is a cone core, a cylinder core with its
+// edges rounded by `grow`, or the segment `f` grown by it; without a radius it ends at `p`.
+fn round_exit(c: Core, f: Feature, grow: f32, p: vec3<f32>, n: vec3<f32>) -> RoundExit {
+    let cone = c.kind == KIND_CONE;
+    var centre = c.position;
+    var axis = vec3<f32>(0.0, 1.0, 0.0);
+    var half_length = c.data.x;
+    let rim = select(0.0, c.data.y, c.kind == KIND_CYLINDER);
+    if (cone || rim > 0.0) {
+        axis = quat_rotate(c.rotation, axis);
+    } else if (grow > 0.0) {
+        let along = f.p[1] - f.p[0];
+        half_length = 0.5 * length(along);
+        centre = 0.5 * (f.p[0] + f.p[1]);
+        axis = along / (2.0 * half_length);
+    } else {
+        return RoundExit(0.0, vec3<f32>(0.0), 0.0, true);
+    }
+    let w = p - centre;
+    let height = dot(w, axis);
+    let rise = dot(n, axis);
+    let out = w - axis * height;
+    let aside = n - axis * rise;
+    var side = leave_round(out, aside, rim + grow);
+    if (cone) {
+        let taper = 0.5 * c.data.y / c.data.x;
+        let room = half_length - height;
+        if (max(room, length(out)) <= 1e-6 * half_length) { return RoundExit(0.0, vec3<f32>(0.0), 0.0, true); }
+        side = leave_quadric(dot(aside, aside) - taper * taper * rise * rise,
+            dot(out, aside) + taper * taper * room * rise, dot(out, out) - taper * taper * room * room);
+    }
+    if (side.y == 0.0) { return RoundExit(0.0, vec3<f32>(0.0), 0.0, false); }
+    let past = height + side.x * rise;
+    let over = abs(past) - half_length;
+    var room = side.z;
+    if (grow > 0.0) {
+        room = grow;
+    } else if (rise != 0.0) {
+        room = min(room, (clamp(past, -half_length, half_length) + select(-half_length, half_length, rise > 0.0)) / rise);
+    }
+    if (over <= 0.0) { return RoundExit(side.x, vec3<f32>(0.0), room, true); }
+    let end = select(-half_length, half_length, past > 0.0);
+    if (grow > 0.0) {
+        for (var k = 0u; k < 4u; k += 1u) {
+            let there = w + n * side.x;
+            side = leave_round(w - axis * end - unit_or_zero(there - axis * dot(there, axis)) * rim, n, grow);
+            if (side.y == 0.0 || rim == 0.0) { break; }
+        }
+        return RoundExit(side.x, vec3<f32>(0.0), room, side.y > 0.0);
+    }
+    return RoundExit(side.x, axis * select(-over, over, past > 0.0), room, true);
+}
+
+// The point of A for a contact at `end` that carries only `separation`: both surfaces draw back
+// alike, neither farther than its body reaches.
+fn shared_point(end: SideEnd, n: vec3<f32>, separation: f32) -> vec3<f32> {
+    let way = separation - end.separation;
+    let least = way - end.rooms.y;
+    let half_way = 0.5 * way;
+    let drawn = 0.5 * (min(max(half_way, least), end.rooms.x) + max(min(half_way, end.rooms.x), least));
+    return end.point - n * drawn;
+}
+
+// Change of a place moving by `pace` that takes it back by `past`.
+fn way_back(past: vec3<f32>, pace: vec3<f32>) -> f32 {
+    let square = dot(past, past);
+    let rate = dot(pace, past);
+    if (square == 0.0 || rate == 0.0) { return 0.0; }
+    return square / rate;
+}
+
+// Both surfaces along `n` at the place `qa` of the segment `fa`, with `offset` to the other
+// segment. The place between the segments shares the sideways way by the radii and moves by
+// `pace` along them.
+fn read_side(ca: Core, cb: Core, fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32,
+    qa: vec3<f32>, offset: vec3<f32>, pace: vec3<f32>) -> SideEnd {
+    let round_a = ra + radius_beside(ca, qa);
+    let round_b = rb + radius_beside(cb, qa + offset);
+    let aside = offset - n * dot(offset, n);
+    var share = 0.5;
+    if (round_a + round_b > 0.0) { share = round_a / (round_a + round_b); }
+    let on_a = qa + aside * share;
+    let on_b = qa + offset - aside * (1.0 - share);
+    let exit_a = round_exit(ca, fa, ra, on_a, n);
+    let exit_b = round_exit(cb, fb, rb, on_b, -n);
+    let back_a = way_back(exit_a.past, pace);
+    let back_b = way_back(exit_b.past, pace);
+    let separation = dot(on_b - on_a, n) - exit_b.way - exit_a.way;
+    return SideEnd(on_a + n * exit_a.way, separation, select(back_b, back_a, abs(back_a) > abs(back_b)),
+        vec2<f32>(exit_a.room, exit_b.room), exit_a.hit && exit_b.hit);
+}
+
+// Where in 0 to `len` the gap `rise * t + |aside + twist * t|^2 / 2r` between two round sides is
+// least, for a radius `r` that grows from `round_lo` at the rate `growth`; the middle when it
+// is the same everywhere.
+fn lowest_side(rise: f32, aside: vec3<f32>, twist: vec3<f32>, round_lo: f32, growth: f32, len: f32) -> f32 {
+    let bend = 2.0 * rise * growth + dot(twist, twist);
+    let start = 2.0 * round_lo * (rise * round_lo + dot(aside, twist)) - growth * dot(aside, aside);
+    if (start == 0.0) { return select(0.5 * len, 0.0, bend > 1e-20 || growth != 0.0); }
+    if (!(bend > 1e-20)) { return select(len, 0.0, start > 0.0); }
+    let first = round_lo * bend;
+    let root = sqrt(max(first * first - growth * bend * start, 0.0));
+    return clamp(-start / (first + root), 0.0, len);
+}
+
 // Ends of the overlap of two segments lying on round sides, or one on a round side and one
-// straight. `bend` is the sum of the side radii; the sides curve apart from each other by
-// the square of the sideways distance between the segments. Returns the place on the side of
-// A where the sides come nearest along `n`, and the sum of the depths, -1 without an overlap.
-fn round_side_ends(fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32, bend: f32, max_dist: f32) -> vec4<f32> {
+// straight, each read on both surfaces along `n` and moved inwards from a flat cap that it
+// would pass. Places on both segments are matched along their mean direction across `n`.
+// `bend` is the sum of the side radii.
+fn round_side_ends(fa: Feature, fb: Feature, ca: Core, cb: Core, n: vec3<f32>, ra: f32, rb: f32, bend: f32,
+    max_dist: f32) -> SideLine {
+    var line: SideLine;
+    line.held = -1.0;
     let a0 = fa.p[0];
     let b0 = fb.p[0];
     let da = fa.p[1] - a0;
     let db = fb.p[1] - b0;
-    let length_b = dot(db, db);
-    if (!(dot(da, da) > 0.0 && length_b > 0.0)) { return vec4<f32>(a0, -1.0); }
-    let first = dot(a0 - b0, db) / length_b;
-    let slope = dot(da, db) / length_b;
+    let flat_a = da - n * dot(da, n);
+    let flat_b = db - n * dot(db, n);
+    if (!(dot(flat_a, flat_a) > 0.0 && dot(flat_b, flat_b) > 0.0)) { return line; }
+    let unit_a = normalize(flat_a);
+    let unit_b = normalize(flat_b);
+    let way = unit_a + select(-unit_b, unit_b, dot(unit_a, unit_b) >= 0.0);
+    let first = dot(a0 - b0, way) / dot(db, way);
+    let slope = dot(da, way) / dot(db, way);
+    let start = b0 + db * first - a0;
+    let change = db * slope - da;
+    let start_aside = start - n * dot(start, n);
+    let twist = change - n * dot(change, n);
+    let reach = ra + rb + bend;
+    let pace = da + twist * ((ra + side_radius(ca)) / reach);
     var lo = 0.0;
     var hi = 1.0;
     if (abs(slope) > 1e-20) {
@@ -321,35 +472,29 @@ fn round_side_ends(fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32, ben
         lo = max(min(t0, t1), lo);
         hi = min(max(t0, t1), hi);
     }
-    if (!(hi - lo > 1e-6)) { return vec4<f32>(a0, -1.0); }
-    let reach = ra + rb + bend;
-    var held = 0.0;
-    for (var k = 0u; k < 2u; k += 1u) {
-        let t = select(lo, hi, k == 1u);
-        let qa = a0 + da * t;
-        let offset = b0 + db * clamp(first + slope * t, 0.0, 1.0) - qa;
-        let along = dot(offset, n);
-        let aside = offset - n * along;
-        let square = dot(aside, aside);
-        if (square > reach * reach) { continue; }
-        let sag = square / (reach + sqrt(reach * reach - square));
-        let separation = along - ra - rb + sag;
-        if (separation <= max_dist) {
-            push_contact(qa + n * ra, n, separation);
-            held += max(-separation, 0.0);
+    if (!(hi - lo > 1e-6)) { return line; }
+    let round_lo = ra + rb + radius_beside(ca, a0 + da * lo) + radius_beside(cb, b0 + db * (first + slope * lo));
+    let round_hi = ra + rb + radius_beside(ca, a0 + da * hi) + radius_beside(cb, b0 + db * (first + slope * hi));
+    let growth = (round_hi - round_lo) / (hi - lo);
+    let lowest = lo + lowest_side(dot(change, n), start_aside + twist * lo, twist, round_lo, growth, hi - lo);
+    line.held = 0.0;
+    for (var k = 0u; k < 3u; k += 1u) {
+        var t = select(select(lo, hi, k == 1u), lowest, k == 2u);
+        var end: SideEnd;
+        for (var pass_index = 0u; pass_index < 3u; pass_index += 1u) {
+            let qa = a0 + da * t;
+            end = read_side(ca, cb, fa, fb, n, ra, rb, qa, b0 + db * clamp(first + slope * t, 0.0, 1.0) - qa, pace);
+            if (!end.hit || end.back == 0.0) { break; }
+            t = clamp(t - end.back, lo, hi);
+        }
+        if (k == 2u) {
+            line.lowest = end;
+        } else if (end.hit && end.separation <= max_dist) {
+            push_contact(end.point, n, end.separation);
+            line.held += max(-end.separation, 0.0);
         }
     }
-    let start = b0 + db * first - a0;
-    let change = db * slope - da;
-    let aside = start - n * dot(start, n);
-    let turn = change - n * dot(change, n);
-    var t = 0.5 * (lo + hi);
-    if (dot(turn, turn) > 1e-20) {
-        t = clamp(-(reach * dot(change, n) + dot(aside, turn)) / dot(turn, turn), lo, hi);
-    } else if (dot(change, n) != 0.0) {
-        t = select(lo, hi, dot(change, n) < 0.0);
-    }
-    return vec4<f32>(a0 + da * t + n * ra, held);
+    return line;
 }
 
 // Ends of the overlap of two near-parallel segments, where they pass within reach of each
@@ -363,14 +508,19 @@ fn parallel_segments(fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32, m
     let lb = length(db);
     if (!(la > 0.0 && lb > 0.0) || length(cross(da, db)) > 0.02 * la * lb) { return; }
     let axis = da / la;
-    let t0 = dot(b0 - a0, axis);
-    let t1 = dot(fb.p[1] - a0, axis);
+    let flat_a = axis - n * dot(axis, n);
+    let flat_b = db - n * dot(db, n);
+    let wide_a = dot(flat_a, flat_a);
+    let wide_b = dot(flat_b, flat_b);
+    if (!(wide_a > 0.0 && wide_b > 0.0)) { return; }
+    let t0 = dot(b0 - a0, flat_a) / wide_a;
+    let t1 = dot(fb.p[1] - a0, flat_a) / wide_a;
     let lo = max(min(t0, t1), 0.0);
     let hi = min(max(t0, t1), la);
     if (hi - lo <= 1e-6 * la) { return; }
     for (var k = 0u; k < 2u; k += 1u) {
         let qa = a0 + axis * select(lo, hi, k == 1u);
-        let s = clamp(dot(qa - b0, db) / (lb * lb), 0.0, 1.0);
+        let s = clamp(dot(qa - b0, flat_b) / wide_b, 0.0, 1.0);
         let offset = b0 + db * s - qa;
         let along = dot(offset, n);
         let lateral = length(offset - n * along);
@@ -396,12 +546,13 @@ fn feature_contacts(fa: Feature, fb: Feature, ca: Core, cb: Core, n: vec3<f32>, 
     var exact = false;
     let bend = side_radius(ca) + side_radius(cb);
     if (fa.count == 2u && fb.count == 2u && bend > 0.0) {
-        let lowest = round_side_ends(fa, fb, n, ra, rb, bend, max_dist);
-        if (lowest.w >= 0.0) {
-            let left = witness_sep + lowest.w;
-            if (raw_count == 0u || (lowest.w > 0.0 && left < 0.0)
-                || (lowest.w == 0.0 && witness_sep < deepest_raw() - MANIFOLD_EPS)) {
-                push_contact(lowest.xyz, n, left);
+        let line = round_side_ends(fa, fb, ca, cb, n, ra, rb, bend, max_dist);
+        if (line.held >= 0.0) {
+            let left = witness_sep + line.held;
+            if (raw_count == 0u || (line.held > 0.0 && left < 0.0)
+                || (line.held == 0.0 && witness_sep < deepest_raw() - MANIFOLD_EPS)) {
+                push_contact(select(witness_a - n * (0.5 * line.held), shared_point(line.lowest, n, left), line.lowest.hit),
+                    n, left);
             }
             return;
         }

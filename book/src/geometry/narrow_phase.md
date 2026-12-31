@@ -155,11 +155,17 @@ geometry routines themselves don't touch them.
 
 ### Contact along a round side
 
-A cylinder lying on a cylinder, or a capsule on a cylinder, touches along a
-line. `round_side_ends` (`manifold.rs`) reports both ends of the stretch where
+A cylinder lying on a cylinder, a capsule on a cylinder, or a cone on its side
+touches along a line. `round_side_ends` (`manifold.rs`) reports both ends of the stretch where
 the two sides overlap. The sides curve apart from each other, so an end that
 lies sideways by `s` is higher by about `s² / 2R`, with `R` the sum of the
-radii.
+radii. Each end is read on both real surfaces along the normal (`round_exit`),
+so its points lie on both shapes and its depth never exceeds the overlap. The
+sideways way is shared between the shapes by their radii, and an end moves
+inwards when it would pass a flat cap. Places on the two lines are matched
+along their mean direction, so the pair gives the same contacts in either
+order. `tests/either_order.rs` checks this for 25 pairs of shapes,
+turned freely and nearly parallel.
 
 When the axes turn apart, both ends rise and fade out. A third point at the
 lowest place of the line then takes over, with only the depth by which it
