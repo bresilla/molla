@@ -139,18 +139,20 @@ The new points come first in the sweep and the touching ones after them. When
 there is no room, a new point's push and a touching point's hold contradict
 each other. A small conflict stalls below `1e-4` and is kept: the touching
 point holds and the rest of the depth stays with the new point's spring. A
-larger one fails to converge and the substep takes the path below.
+larger one fails to converge: the impact then stands, but the bodies stay
+where they are.
 
 ## Stalled impacts
 
-When the velocity response or the position projection of an impact does not
-converge, the substep keeps neither. The impacting articulations restart that
+When the velocity response of an impact does not converge, the substep drops
+the impact. The impacting articulations restart that
 substep from the integrator's end state and are corrected by the resting rows
 (joints, limits, distance ties and contact friction), together with every
 other articulation. The impact's restitution is lost, and the contact gets no
 normal response on that substep: contact normals are springs, outside the
-resting rows. Each such substep is counted in
-`RowSolveStats::stalled_impacts` (`RigidWorld::row_stats()`).
+resting rows. Each such substep is
+counted in `RowSolveStats::stalled_impacts` (`RigidWorld::row_stats()`), and the step does not
+count as converged. `stalled_moves` counts the substeps whose projection moves nothing.
 
 ## Stalls above `1e-4` on tall stacks
 

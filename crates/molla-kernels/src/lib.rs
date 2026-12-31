@@ -98,6 +98,10 @@ mod integrate_bodies;
 #[cfg(feature = "gpu")]
 mod jacobian;
 #[cfg(feature = "gpu")]
+mod layout_need;
+#[cfg(feature = "gpu")]
+pub use layout_need::LayoutNeed;
+#[cfg(feature = "gpu")]
 mod lidar_scan;
 #[cfg(feature = "gpu")]
 pub mod momentum;

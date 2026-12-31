@@ -20,33 +20,33 @@ pub const SPEC: Spec = Spec {
 };
 
 /// Teeth of the escape wheel, its radius (m) and the depth of a tooth (m).
-const TEETH: usize = 15;
-const WHEEL: f64 = 0.2;
-const DEPTH: f64 = 0.055;
+pub const TEETH: usize = 15;
+pub const WHEEL: f64 = 0.2;
+pub const DEPTH: f64 = 0.055;
 /// Angles of the front and the back of a tooth behind its tip, at the foot (rad).
 const LEAN: [f64; 2] = [6.0 * PI / 180.0, 9.5 * PI / 180.0];
 /// Teeth between the two pallets, and the thickness of a pallet (m).
 const SPAN: f64 = 3.5;
 const PALLET: f64 = 0.036;
 /// Turn of the anchor while a tooth pushes it, and how deep a tooth is locked (rad).
-const LIFT: f64 = 4.0 * PI / 180.0;
+pub const LIFT: f64 = 4.0 * PI / 180.0;
 const LOCK: f64 = 0.5 * PI / 180.0;
 /// Turn of the anchor for which the locking faces reach (rad), and their facets.
-const REST: f64 = 20.0 * PI / 180.0;
+pub const REST: f64 = 20.0 * PI / 180.0;
 const FACETS: usize = 10;
-const HALF: f64 = 0.012;
+pub const HALF: f64 = 0.012;
 /// Steel ball at the end of a light rod: its radius (m), mass (kg) and distance (m).
-const BALL: f64 = 0.07;
-const MASS: f64 = 11.3;
-const LENGTH: f64 = 0.6;
+pub const BALL: f64 = 0.07;
+pub const MASS: f64 = 11.3;
+pub const LENGTH: f64 = 0.6;
 /// Friction of each pendulum (N m s/rad), and the swing it starts with (rad). There the pushes
 /// and friction balance in a model of two rigid bodies with a hard contact, within `SPREAD`
-/// from a dead to a full rebound of the teeth.
-const FRICTION: f64 = 0.15;
-const START: f64 = 11.0 * PI / 180.0;
-const SPREAD: f64 = 0.015;
+/// for teeth that keep none to 0.73 of their speed.
+pub const FRICTION: f64 = 0.15;
+pub const START: f64 = 11.0 * PI / 180.0;
+const SPREAD: f64 = 0.018;
 /// Escape wheel (kg m^2), the drum its rope winds on (m) and the weight that drives it (kg).
-const WHEEL_INERTIA: f64 = 0.003;
+pub const WHEEL_INERTIA: f64 = 0.003;
 const DRUM: f64 = 0.02;
 const WEIGHT: f64 = 1.53;
 const LOAD: Rope = Rope {
@@ -73,7 +73,7 @@ const SUBSTEPS: usize = 16;
 
 /// A Graham deadbeat escapement: the locking faces are arcs about the anchor's axis, so a
 /// waiting tooth neither pushes nor brakes the pendulum.
-struct Escapement;
+pub struct Escapement;
 
 impl Escapement {
     /// Half the angle at the wheel between the two pallets.
@@ -83,36 +83,36 @@ impl Escapement {
 
     /// Distance of the anchor's axis from the wheel's: a tooth's path meets the middle of a
     /// pallet at a right angle.
-    fn apart() -> f64 {
+    pub fn apart() -> f64 {
         WHEEL / Self::reach().cos()
     }
 
     /// Radii of the inner and outer pallet face about the anchor's axis.
-    fn faces() -> [f64; 2] {
+    pub fn faces() -> [f64; 2] {
         let arm = WHEEL * Self::reach().tan();
         [arm - 0.5 * PALLET, arm + 0.5 * PALLET]
     }
 
     /// Angle at the wheel where a tooth tip crosses the radius `r` about the anchor's axis, on
     /// the entry side (-1) or the exit side (1).
-    fn tip(r: f64, side: f64) -> f64 {
+    pub fn tip(r: f64, side: f64) -> f64 {
         let apart = Self::apart();
         let cos = (apart * apart + WHEEL * WHEEL - r * r) / (2.0 * apart * WHEEL);
         0.5 * PI - side * cos.acos()
     }
 
     /// Direction of a tooth tip at the wheel angle `t` seen from the anchor's axis.
-    fn seen(t: f64) -> f64 {
+    pub fn seen(t: f64) -> f64 {
         (WHEEL * t.sin() - Self::apart()).atan2(WHEEL * t.cos())
     }
 
     /// Swing at which a tooth leaves the locking face and starts to push (rad).
-    fn unlock() -> f64 {
+    pub fn unlock() -> f64 {
         0.5 * LIFT - LOCK
     }
 
     /// Convex prisms of the two pallets about the anchor's axis.
-    fn pallets() -> Vec<Vec<Vec3>> {
+    pub fn pallets() -> Vec<Vec<Vec3>> {
         let [inner, outer] = Self::faces();
         let at = |r: f64, a: f64| Vec3::new(r * a.cos(), r * a.sin(), 0.0);
         let mut parts = Vec::new();
@@ -139,7 +139,7 @@ impl Escapement {
 
     /// Convex prisms of the teeth about the wheel's axis, tooth 0 with its tip on the entry
     /// pallet's locking face. The wheel turns clockwise, tips first.
-    fn wheel() -> Vec<Vec<Vec3>> {
+    pub fn wheel() -> Vec<Vec<Vec3>> {
         let entry = Self::tip(Self::faces()[1], -1.0);
         let at = |r: f64, a: f64| Vec3::new(r * a.cos(), r * a.sin(), 0.0);
         (0..TEETH)
@@ -419,6 +419,10 @@ impl Scene for PendulumClock {
         let milli = |v: fn(&Mean) -> f64| last.as_ref().map_or(0.0, |m| 1000.0 * v(m));
         canvas.text(format!("friction takes    {:4.1} mJ", milli(|m| m.lost)));
         canvas.text(format!("the wheel gives   {:4.1} mJ", milli(|m| m.given)));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

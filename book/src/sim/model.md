@@ -279,6 +279,8 @@ pub struct Contacts {
     pub torsional_friction: Buffer<Real>,
     pub restitution:        Buffer<Real>,
 
+    pub impacting: Vec<bool>,        // taken by an impact in this substep
+
     // CSR per-body indexing (built after each broad+narrow pass)
     pub body_contact_offsets: Buffer<u32>,    // length body_count + 1
     pub body_contact_indices: Buffer<u32>,    // length 2·count
@@ -287,6 +289,12 @@ pub struct Contacts {
 
 `count` is the number of valid entries; the per-contact arrays are
 sized to `capacity` and only `0..count` is meaningful.
+
+`impacting` lives on the host and marks the contacts that a velocity impact
+takes in this substep ([Rigid impacts](../solvers/impacts.md#onset)). No
+contact force acts on them until the impact has set their speed. The CPU
+step of `RigidWorld` fills it. The collision pipeline empties it, and an
+empty vector means that no contact is marked.
 
 The CSR `body_contact_offsets` + `body_contact_indices` is the
 per-body index built so the XPBD GPU kernel can dispatch one thread

@@ -24,6 +24,8 @@ pub struct ConvexSolveStats {
     /// Scaled gradient norm (primal) at the returned iterate.
     pub gradient: Real,
     pub converged: bool,
+    /// The solve stopped because the decrement was within the rounding error of the gradient.
+    pub rounded: bool,
     pub warm_start_used: bool,
     pub line_search_evaluations: usize,
     pub noslip_iterations: usize,
@@ -592,7 +594,8 @@ fn primal(
             }
         }
         // Stop unconverged once the decrement is within the gradient's roundoff.
-        if stats.iterations >= cfg.iterations || stats.decrement <= p.roundoff(a, s) {
+        stats.rounded = stats.decrement <= p.roundoff(a, s);
+        if stats.rounded || stats.iterations >= cfg.iterations {
             break;
         }
         let alpha = p.line_search(cfg, a, s, &mut stats.line_search_evaluations);

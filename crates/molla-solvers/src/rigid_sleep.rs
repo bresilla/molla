@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use molla_core::{Error, Result};
+use molla_core::{Error, Pack, Result, Unpack};
 use molla_math::{Mat3, Real, SpatialVector};
 use molla_sim::runtime::{
     BodyActivationStamp, BodyHandle, BodyKind, ColliderHandle, RigidScene, SceneStamp,
@@ -8,6 +8,8 @@ use molla_sim::runtime::{
 use molla_sim::{Contacts, ShapeFlags, State};
 
 use super::RigidWorld;
+use super::saved::Order;
+use super::settling::{Loads, Settling, by_body, gather, watched};
 use crate::rigid_islands::RigidIslands;
 use crate::wheel_forces::{WheelForces, WheelSample};
 
@@ -20,6 +22,7 @@ struct SleepingGroup {
     wheel_geometry: std::sync::Arc<crate::wheel_forces::SleepWheelGeometry>,
     geometry_stamp: SceneStamp,
     contacts: BTreeSet<[ColliderHandle; 2]>,
+    rest: Loads,
 }
 
 impl SleepingGroup {
@@ -94,6 +97,42 @@ impl SleepingGroups {
                 self.owners.remove(&body);
             }
         }
+    }
+
+    /// Set the callback loads a group rests on.
+    pub(super) fn rest_on(&mut self, owner: BodyHandle, rest: Loads) {
+        if let Some(group) = self.groups.get_mut(&owner) {
+            group.rest = rest;
+        }
+    }
+
+    fn rest_of(&self, bodies: &[BodyHandle]) -> Loads {
+        bodies
+            .iter()
+            .filter_map(|body| {
+                let group = self.groups.get(self.owners.get(body)?)?;
+                group.rest.get(body).map(|&load| (*body, load))
+            })
+            .collect()
+    }
+
+    /// Wake the groups whose callback loads have left the ones they rest on.
+    pub(super) fn wake_disturbed(
+        &mut self,
+        scene: &RigidScene,
+        settling: &Settling,
+        now: &Loads,
+    ) -> Result<()> {
+        let mut woken = Vec::new();
+        for (&owner, group) in &self.groups {
+            if settling.disturbed(scene, &group.bodies, &group.rest, now)? {
+                woken.push(owner);
+            }
+        }
+        for owner in woken {
+            self.wake(owner);
+        }
+        Ok(())
     }
 
     pub(super) fn selection(
@@ -264,6 +303,7 @@ impl RigidWorld {
                     wheel_geometry: geometries[&owner].clone(),
                     geometry_stamp: self.scene.stamp(),
                     contacts,
+                    rest: self.settling.applied_to(&group.bodies),
                 },
             );
             for &body in &group.bodies {
@@ -298,8 +338,12 @@ impl RigidWorld {
                 if island.bodies.iter().any(|body| affected.contains(body))
                     && island.bodies.iter().all(|&body| self.is_sleeping(body))
                 {
-                    self.settling
-                        .retain_sleep_eligibility(&self.scene, &self.wheels, island);
+                    self.settling.retain_sleep_eligibility(
+                        &self.scene,
+                        &self.wheels,
+                        island,
+                        self.sleeping.rest_of(&island.bodies),
+                    );
                 }
             }
         }
@@ -313,6 +357,7 @@ impl RigidWorld {
         &mut self,
         dt: Real,
         mut excluded: impl FnMut(Option<BodyHandle>, Option<BodyHandle>) -> bool,
+        mut forces: impl FnMut(&RigidScene, &State, Real, &mut [SpatialVector]) -> Result<()>,
     ) -> Result<()> {
         self.contact_revision = None;
         self.wheels.invalidate();
@@ -385,6 +430,8 @@ impl RigidWorld {
         let devices = std::cell::RefCell::new(&mut self.devices);
         let weight = 1.0 / self.solver.substeps.max(1) as Real;
         let mut substep = 0usize;
+        let settling = &self.settling;
+        let mut loads = Vec::new();
         let mut next = scene.model().state()?;
         let mut readings = super::ConstraintReadings::default();
         let capture = self.reaction_readout;
@@ -411,6 +458,8 @@ impl RigidWorld {
                 )
             },
             |state, contacts, sub_dt, wrenches, mass_seed| {
+                gather(scene, state, sub_dt, &mut loads, &mut forces)?;
+                sleeping.wake_disturbed(scene, settling, &by_body(scene, &loads))?;
                 let mut edges = connections.clone();
                 let present = contact_edges(scene, contacts, &handles, &mut edges, &mut sleeping)?;
                 let changed: Vec<_> = sleeping
@@ -482,6 +531,11 @@ impl RigidWorld {
                     *compliant.borrow_mut() = reactions;
                 }
                 substep += 1;
+                for ((wrench, &load), &awake) in wrenches.iter_mut().zip(&loads).zip(&selected) {
+                    if awake && load != SpatialVector::ZERO {
+                        *wrench = *wrench + load;
+                    }
+                }
                 if contact_impacts {
                     impacts.borrow_mut().prepare(scene, state, contacts)?;
                 }
@@ -560,6 +614,7 @@ impl RigidWorld {
         }
         sleeping.acknowledge(&self.scene);
         self.sleeping = sleeping;
+        self.settling.set_applied(by_body(&self.scene, &loads));
         self.wheels.publish(&self.scene, wheel_step);
         self.contacts_current();
         Ok(())
@@ -659,4 +714,62 @@ fn damping(
 
 fn invalid(message: &str) -> Error {
     Error::Solver(message.into())
+}
+
+impl SleepingGroups {
+    /// The groups that sleep now, and what they rest on.
+    pub(super) fn save(
+        &self,
+        scene: &RigidScene,
+        wheels: &WheelForces,
+        order: &Order,
+        pack: &mut Pack,
+    ) {
+        let groups: Vec<_> = self
+            .groups
+            .values()
+            .filter(|group| group.valid(scene, wheels))
+            .collect();
+        pack.whole(groups.len() as u64);
+        for group in groups {
+            order.put_bodies(pack, group.bodies.iter());
+            order.put_bodies(pack, group.watched.keys());
+            order.put_pairs(pack, &group.contacts);
+            order.put_loads(pack, &group.rest);
+        }
+    }
+
+    /// Let the groups of [`Self::save`] sleep in `scene`.
+    pub(super) fn restore(
+        &mut self,
+        scene: &RigidScene,
+        wheels: &WheelForces,
+        order: &Order,
+        unpack: &mut Unpack<'_>,
+    ) -> Result<()> {
+        self.clear();
+        for _ in 0..unpack.whole()? {
+            let bodies = order.bodies(unpack)?;
+            let owner = *bodies
+                .first()
+                .ok_or_else(|| invalid("saved sleeping group without bodies"))?;
+            for &body in &bodies {
+                self.owners.insert(body, owner);
+            }
+            self.groups.insert(
+                owner,
+                SleepingGroup {
+                    watched: watched(scene, order.bodies(unpack)?),
+                    wheels: wheels.activation_stamp(),
+                    wheel_samples: Vec::new(),
+                    wheel_geometry: std::sync::Arc::new(wheels.sleep_geometry(scene, &bodies)?),
+                    geometry_stamp: scene.stamp(),
+                    contacts: order.pairs(unpack)?,
+                    rest: order.loads(unpack)?,
+                    bodies,
+                },
+            );
+        }
+        Ok(())
+    }
 }

@@ -199,7 +199,7 @@ fn verify_mobile(state: &State, residues: &[f32], cases: &[MobileCase], precise:
         let coordinate_tolerance = if precise { 1e-12 } else { 1e-6 };
         assert!(rotation_error.is_finite() && rotation_error <= coordinate_tolerance);
         assert!(translation_error.is_finite() && translation_error <= coordinate_tolerance);
-        assert!(cap_error.is_finite() && cap_error <= 1e-9);
+        assert_eq!(cap_error, 0.);
     }
 }
 
@@ -671,7 +671,7 @@ fn cpu_runtime_redundant_points_and_zero_caps_hold_under_load() {
 
 #[cfg(feature = "gpu")]
 #[test]
-#[ignore = "GPU solver fault 512 from runtime_distance.wgsl; same site as radial_point_zero_cap on develop; these two tests not yet compared with develop."]
+#[ignore = "requires a hardware GPU"]
 fn gpu_runtime_redundant_points_and_zero_caps_hold_under_load() {
     let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
     let adapter = engine.adapter_info().unwrap();
@@ -736,11 +736,18 @@ fn cpu_runtime_redundant_points_and_caps_preserve_permitted_physical_motion() {
 }
 
 fn incompatible_radial_point_scene() -> (RigidScene, BodyHandle) {
+    cap_conflict_scene(1e-7, 0)
+}
+
+/// A body pinned by zero caps on every D6 axis and held by a unit distance
+/// row it misses by `gap`, with `chain` free D6 bodies hung from it by exact
+/// distance rows in the same island.
+fn cap_conflict_scene(gap: f64, chain: usize) -> (RigidScene, BodyHandle) {
     let mut scene = RigidScene::new().unwrap();
     scene.set_gravity(Vec3::ZERO).unwrap();
     let body = scene
         .insert_body(BodyDesc {
-            params: BodyParams::new().with_pose(Transform::from_translation(Vec3::X * (1. + 1e-7))),
+            params: BodyParams::new().with_pose(Transform::from_translation(Vec3::X * (1. + gap))),
             additional_mass: Some(MassProperties {
                 mass: 1.,
                 local_com: Vec3::ZERO,
@@ -783,10 +790,56 @@ fn incompatible_radial_point_scene() -> (RigidScene, BodyHandle) {
             },
         )
         .unwrap();
+    let mut parent = body;
+    for link in 1..=chain {
+        let child = scene
+            .insert_body(BodyDesc {
+                params: BodyParams::new().with_pose(Transform::from_translation(
+                    Vec3::X * (1. + gap) + Vec3::Y * (0.5 * link as f64),
+                )),
+                additional_mass: Some(MassProperties {
+                    mass: 1.,
+                    local_com: Vec3::ZERO,
+                    inertia: Mat3::IDENTITY,
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        scene
+            .insert_joint(JointDesc {
+                parent: None,
+                child,
+                kind: JointType::D6,
+                axis: Vec3::X,
+                frame_parent: Transform::IDENTITY,
+                frame_child: Transform::IDENTITY,
+            })
+            .unwrap();
+        let link_joint = scene
+            .insert_joint(JointDesc {
+                parent: Some(parent),
+                child,
+                kind: JointType::Distance,
+                axis: Vec3::X,
+                frame_parent: Transform::IDENTITY,
+                frame_child: Transform::IDENTITY,
+            })
+            .unwrap();
+        scene
+            .set_distance_limits(
+                link_joint,
+                DistanceLimits {
+                    min: Some(0.5),
+                    max: Some(0.5),
+                },
+            )
+            .unwrap();
+        parent = child;
+    }
     (scene, body)
 }
 
-fn verify_incompatible_radial_point(mut world: RigidWorld, body: BodyHandle) {
+fn verify_incompatible_radial_point(mut world: RigidWorld, body: BodyHandle) -> molla_core::Error {
     let pose = world.scene.body_pose(body).unwrap();
     let velocity = world.scene.body_velocity(body).unwrap();
     world.solver.substeps = 1;
@@ -797,6 +850,313 @@ fn verify_incompatible_radial_point(mut world: RigidWorld, body: BodyHandle) {
     assert_eq!(world.scene.body_pose(body).unwrap(), pose);
     assert_eq!(world.scene.body_velocity(body).unwrap(), velocity);
     assert!(world.joint_break_events().is_empty());
+    error
+}
+
+/// Distance-cap contradictions `gap / DT` five times the GPU acceptance of
+/// the distance row: `2e-5` m/s in a 6-dof island, `2e-3` m/s in a 36-dof one.
+const ABOVE_ACCEPTANCE: [(f64, usize); 2] = [(1e-9, 0), (1e-7, 5)];
+/// Contradictions at half and at 0.4 times that acceptance.
+const BELOW_ACCEPTANCE: [(f64, usize); 2] = [(1e-10, 0), (8e-9, 5)];
+
+#[test]
+fn cpu_runtime_distance_cap_contradictions_fail() {
+    for (gap, chain) in ABOVE_ACCEPTANCE.into_iter().chain(BELOW_ACCEPTANCE) {
+        println!("cap_contradiction gap={gap:e} chain={chain}");
+        let (scene, body) = cap_conflict_scene(gap, chain);
+        verify_incompatible_radial_point(RigidWorld::from_scene(scene).unwrap(), body);
+    }
+}
+
+/// The projection ends each sweep with the cap rows, ordered after the
+/// distance rows, satisfied, so the whole contradiction stays on the distance
+/// row and only its acceptance judges it; the zero-cap rate check sees it
+/// only when a row ordered after a cap conflicts with it.
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires a hardware GPU"]
+fn gpu_runtime_distance_cap_contradictions_fail_above_acceptance() {
+    let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
+    let adapter = engine.adapter_info().unwrap();
+    assert!(!adapter.is_software, "requires a hardware GPU");
+    println!("adapter={adapter:?} dt={DT}");
+    for (gap, chain) in ABOVE_ACCEPTANCE {
+        println!("cap_contradiction gap={gap:e} chain={chain}");
+        let (scene, body) = cap_conflict_scene(gap, chain);
+        let error = verify_incompatible_radial_point(
+            RigidWorld::from_scene_gpu(scene, engine.clone()).unwrap(),
+            body,
+        );
+        assert!(matches!(&error, molla_core::Error::Solver(m) if m.contains("fault 512")));
+    }
+    for (gap, chain) in BELOW_ACCEPTANCE {
+        println!("cap_contradiction gap={gap:e} chain={chain}");
+        let (scene, body) = cap_conflict_scene(gap, chain);
+        let mut world = RigidWorld::from_scene_gpu(scene, engine.clone()).unwrap();
+        let pose = world.scene.body_pose(body).unwrap();
+        world.solver.substeps = 1;
+        world.step(DT).unwrap();
+        assert_eq!(world.completed_steps(), 1);
+        let velocity = world.scene.body_velocity(body).unwrap();
+        assert_eq!(velocity.linear, Vec3::ZERO);
+        assert_eq!(velocity.angular, Vec3::ZERO);
+        let pair = 2. * (f32::EPSILON as f64).powi(2) * pose.position.length();
+        assert!((world.scene.body_pose(body).unwrap().position - pose.position).length() <= pair);
+    }
+}
+
+/// Two bodies in series along X, each joint held by a zero LinX cap, and a unit distance row that
+/// the outer body misses by `gap`.
+fn series_cap_scene(gap: f64) -> (RigidScene, BodyHandle) {
+    let mut scene = RigidScene::new().unwrap();
+    scene.set_gravity(Vec3::ZERO).unwrap();
+    let mut parent = None;
+    for x in [0.5, 1. + gap] {
+        let child = scene
+            .insert_body(BodyDesc {
+                params: BodyParams::new().with_pose(Transform::from_translation(Vec3::X * x)),
+                additional_mass: Some(MassProperties {
+                    mass: 1.,
+                    local_com: Vec3::ZERO,
+                    inertia: Mat3::IDENTITY,
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let joint = scene
+            .insert_joint(JointDesc {
+                parent,
+                child,
+                kind: JointType::D6,
+                axis: Vec3::X,
+                frame_parent: Transform::IDENTITY,
+                frame_child: Transform::IDENTITY,
+            })
+            .unwrap();
+        scene
+            .set_joint_velocity_limit(joint, JointAxis::LinX, Some(0.))
+            .unwrap();
+        parent = Some(child);
+    }
+    let body = parent.unwrap();
+    let distance = scene
+        .insert_joint(JointDesc {
+            parent: None,
+            child: body,
+            kind: JointType::Distance,
+            axis: Vec3::X,
+            frame_parent: Transform::IDENTITY,
+            frame_child: Transform::IDENTITY,
+        })
+        .unwrap();
+    scene
+        .set_distance_limits(
+            distance,
+            DistanceLimits {
+                min: Some(1.),
+                max: Some(1.),
+            },
+        )
+        .unwrap();
+    (scene, body)
+}
+
+/// A contradiction of `1e-5` m/s: half the GPU acceptance of a row, a hundred times the projection
+/// tolerance a zero cap is held to.
+const SERIES_GAP: f64 = 1e-10;
+
+#[test]
+fn cpu_runtime_zero_caps_in_series_reject_a_shared_contradiction() {
+    let (scene, body) = series_cap_scene(SERIES_GAP);
+    verify_incompatible_radial_point(RigidWorld::from_scene(scene).unwrap(), body);
+}
+
+/// The outer cap is solved after the inner one and moves its rate, so a part of the contradiction
+/// stays on the inner cap, where the zero-cap rate check judges it.
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires a hardware GPU"]
+fn gpu_runtime_zero_caps_in_series_reject_a_shared_contradiction() {
+    let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
+    let adapter = engine.adapter_info().unwrap();
+    assert!(!adapter.is_software, "requires a hardware GPU");
+    println!("adapter={adapter:?} dt={DT}");
+    let (scene, body) = series_cap_scene(SERIES_GAP);
+    let error = verify_incompatible_radial_point(
+        RigidWorld::from_scene_gpu(scene, engine.clone()).unwrap(),
+        body,
+    );
+    assert!(matches!(&error, molla_core::Error::Solver(m) if m.contains("fault 512")));
+
+    let (scene, body) = series_cap_scene(0.);
+    let mut world = RigidWorld::from_scene_gpu(scene, engine).unwrap();
+    world.solver.substeps = 1;
+    world.step(DT).unwrap();
+    let velocity = world.scene.body_velocity(body).unwrap();
+    assert_eq!(velocity.linear, Vec3::ZERO);
+    assert_eq!(velocity.angular, Vec3::ZERO);
+}
+
+/// A body hanging 0.2 rad off the bottom of a circle cut from a distance
+/// sphere by a zero LinX cap; returns the scene, the body, the capped D6
+/// joint, the world anchor and the row length.
+fn capped_pendulum_scene() -> (RigidScene, BodyHandle, JointHandle, Vec3, f64) {
+    let mut scene = RigidScene::new().unwrap();
+    scene.set_gravity(Vec3::new(0., -9.81, 0.)).unwrap();
+    let anchor = Vec3::new(0.3, 1.2, -0.4);
+    let angle = 0.2f64;
+    let start = anchor + Vec3::new(0.6, -0.8 * angle.cos(), 0.8 * angle.sin());
+    let body = scene
+        .insert_body(BodyDesc {
+            params: BodyParams::new().with_pose(Transform::from_translation(start)),
+            additional_mass: Some(MassProperties {
+                mass: 1.,
+                local_com: Vec3::ZERO,
+                inertia: Mat3::IDENTITY,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let tree = scene
+        .insert_joint(JointDesc {
+            parent: None,
+            child: body,
+            kind: JointType::D6,
+            axis: Vec3::X,
+            frame_parent: Transform::IDENTITY,
+            frame_child: Transform::IDENTITY,
+        })
+        .unwrap();
+    scene
+        .set_joint_velocity_limit(tree, JointAxis::LinX, Some(0.))
+        .unwrap();
+    let distance = scene
+        .insert_joint(JointDesc {
+            parent: None,
+            child: body,
+            kind: JointType::Distance,
+            axis: Vec3::X,
+            frame_parent: Transform::from_translation(anchor),
+            frame_child: Transform::IDENTITY,
+        })
+        .unwrap();
+    let length = (start - anchor).length();
+    scene
+        .set_distance_limits(
+            distance,
+            DistanceLimits {
+                min: Some(length),
+                max: Some(length),
+            },
+        )
+        .unwrap();
+    (scene, body, tree, anchor, length)
+}
+
+/// Steps the capped pendulum 5 s at `step` and returns the largest distance
+/// error of the first and last half second, read from the world pose, with
+/// the curvature `peak² step² / (2 length)` one step at the peak speed leaves.
+/// Checks that the last half second stays within 1.5 times the first plus
+/// `floor`, a few `eps` times the lengths involved; this finds a drift that
+/// accumulates to a few `floor` over 5 s. The capped coordinate is read
+/// joint-local from `joint_q`; the first step may store it within 4 ulp of the
+/// low part of its `eps` pair, and from there on it must not move at all. The
+/// world-pose X drift is only printed.
+fn verify_capped_pendulum(
+    mut world: RigidWorld,
+    body: BodyHandle,
+    tree: JointHandle,
+    anchor: Vec3,
+    length: f64,
+    eps: f64,
+    step: f64,
+) -> (f64, f64) {
+    let steps = (5. / step).round() as usize;
+    let window = (0.5 / step).round() as usize;
+    let start = world.scene.body_pose(body).unwrap().position;
+    let floor = 4. * eps * (anchor.length() + start.length() + length);
+    let j = world.scene.joint_index(tree).unwrap().index();
+    let coordinate = world.scene.model().joint_coord_offset.host().unwrap()[j] as usize;
+    let initial_q = world.scene.state().joint_q.host().unwrap()[coordinate];
+    let mut held_q = None;
+    world.solver.substeps = 1;
+    let mut first = 0.0f64;
+    let mut last = 0.0f64;
+    let mut drift_q = 0.0f64;
+    let mut drift_x = 0.0f64;
+    let mut speed = 0.0f64;
+    for index in 0..steps {
+        world.step(step).unwrap();
+        assert!(world.quarantined_bodies().is_empty());
+        let position = world.scene.body_pose(body).unwrap().position;
+        let error = ((position - anchor).length() - length).abs();
+        assert!(error.is_finite(), "step={index}");
+        if index < window {
+            first = first.max(error);
+        }
+        if index >= steps - window {
+            last = last.max(error);
+        }
+        let q = world.scene.state().joint_q.host().unwrap()[coordinate];
+        let held = *held_q.get_or_insert(q);
+        drift_q = drift_q.max((q - held).abs());
+        drift_x = drift_x.max((position.x - start.x).abs());
+        speed = speed.max(world.scene.body_velocity(body).unwrap().linear.length());
+    }
+    let error = first.max(last);
+    let curvature = speed * speed * step * step / (2. * length);
+    println!(
+        "capped_pendulum step={step:e} first_max={first:.6e} last_max={last:.6e} curvature={curvature:.6e} excess={:.3e} floor={floor:.3e} stored_q={:.3e} drift_q={drift_q:.6e} drift_x={drift_x:.6e} peak_speed={speed:.6e}",
+        error - curvature,
+        held_q.unwrap() - initial_q
+    );
+    assert!(speed > 0.3);
+    assert!((held_q.unwrap() - initial_q).abs() <= 2. * eps * eps * initial_q.abs());
+    assert_eq!(drift_q, 0.);
+    assert!(last <= 1.5 * first + floor);
+    (error, curvature)
+}
+
+/// Steps of the capped pendulum; halving the step quarters the curvature.
+const PENDULUM_STEPS: [f64; 2] = [1e-3, 5e-4];
+
+#[test]
+fn cpu_runtime_zero_cap_pendulum_keeps_its_distance() {
+    for step in PENDULUM_STEPS {
+        let (scene, body, tree, anchor, length) = capped_pendulum_scene();
+        let (error, curvature) = verify_capped_pendulum(
+            RigidWorld::from_scene(scene).unwrap(),
+            body,
+            tree,
+            anchor,
+            length,
+            f64::EPSILON,
+            step,
+        );
+        assert!((error - curvature).abs() <= 1e-10);
+    }
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires a hardware GPU"]
+fn gpu_runtime_zero_cap_pendulum_keeps_its_distance() {
+    let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
+    let adapter = engine.adapter_info().unwrap();
+    assert!(!adapter.is_software, "requires a hardware GPU");
+    println!("adapter={adapter:?}");
+    for step in PENDULUM_STEPS {
+        let (scene, body, tree, anchor, length) = capped_pendulum_scene();
+        verify_capped_pendulum(
+            RigidWorld::from_scene_gpu(scene, engine.clone()).unwrap(),
+            body,
+            tree,
+            anchor,
+            length,
+            f32::EPSILON as f64,
+            step,
+        );
+    }
 }
 
 #[test]
@@ -820,7 +1180,7 @@ fn gpu_runtime_incompatible_radial_point_and_zero_caps_fail_without_advancing() 
 
 #[cfg(feature = "gpu")]
 #[test]
-#[ignore = "GPU solver fault 512 from runtime_distance.wgsl; same site as radial_point_zero_cap on develop; these two tests not yet compared with develop."]
+#[ignore = "requires a hardware GPU"]
 fn gpu_runtime_redundant_points_and_caps_preserve_permitted_physical_motion() {
     let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
     let adapter = engine.adapter_info().unwrap();

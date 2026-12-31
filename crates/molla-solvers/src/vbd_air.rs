@@ -1,16 +1,19 @@
-//! Quadratic air drag on cloth triangles in a uniform wind.
+//! Quadratic air drag on cloth triangles in the wind.
 
 use crate::Result;
 use crate::math::{Real, Vec3};
 use crate::sim::Model;
+use molla_wind::Wind;
 
 /// Air around the cloth: density, wind and the drag coefficients of a triangle.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Air {
     /// Density (kg/m³); zero turns the drag off.
     pub density: Real,
-    /// Wind velocity (m/s, world).
-    pub wind: Vec3,
+    /// A velocity (m/s, world) or a field.
+    pub wind: Wind,
+    /// Time at which the wind is sampled (s); a solver moves it on with every step.
+    pub time: Real,
     /// Pressure drag coefficient of the flow across a triangle.
     pub normal_drag: Real,
     /// Friction drag coefficient of the flow along a triangle, both faces together.
@@ -21,7 +24,8 @@ impl Air {
     /// No air.
     pub const NONE: Self = Self {
         density: 0.0,
-        wind: Vec3::ZERO,
+        wind: Wind::uniform(Vec3::ZERO),
+        time: 0.0,
         normal_drag: 0.0,
         skin_friction: 0.0,
     };
@@ -29,10 +33,11 @@ impl Air {
     /// Sea-level air blowing at `wind`, with the drag of a flat plate across the flow (1.2)
     /// and of fabric along it (0.01).
     #[must_use]
-    pub fn new(wind: Vec3) -> Self {
+    pub fn new(wind: impl Into<Wind>) -> Self {
         Self {
             density: 1.225,
-            wind,
+            wind: wind.into(),
+            time: 0.0,
             normal_drag: 1.2,
             skin_friction: 0.01,
         }
@@ -42,6 +47,16 @@ impl Air {
     #[must_use]
     pub fn is_still(&self) -> bool {
         self.density == 0.0
+    }
+
+    /// Whether the wind is finite and the density and coefficients are finite and not negative.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.wind.is_finite()
+            && self.time.is_finite()
+            && [self.density, self.normal_drag, self.skin_friction]
+                .iter()
+                .all(|v| v.is_finite() && *v >= 0.0)
     }
 }
 
@@ -71,7 +86,8 @@ pub(crate) fn velocity_change(
             continue;
         }
         let n = cross / twice_area;
-        let u = (v[a] + v[b] + v[c]) / 3.0 - air.wind;
+        let wind = air.wind.at((x[a] + x[b] + x[c]) / 3.0, air.time);
+        let u = (v[a] + v[b] + v[c]) / 3.0 - wind;
         let un = u.dot(n);
         let ut = u - n * un;
         let scale = air.density * twice_area / 12.0;

@@ -21,6 +21,7 @@ mod gpu;
 mod model;
 mod patch;
 mod rigid;
+mod saved;
 mod splinter;
 mod topology;
 mod weave;
@@ -37,7 +38,7 @@ pub use model::{Bond, BondMaterial, Fiber, Pin, StrandModel};
 pub use patch::BondPatch;
 pub use rigid::{
     BodyFeedback, BodyPin, CoupledReport, PinLoad, ProxyCollider, ProxyShape, RigidCoupling,
-    RigidProxy, step_coupled,
+    RigidProxy, step_coupled, step_coupled_exact,
 };
 pub use splinter::{SplinterReport, SplinterTransaction};
 pub use topology::{CutReport, CutTransaction};

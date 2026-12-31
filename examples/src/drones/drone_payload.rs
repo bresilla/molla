@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     about: "A quadrotor flies a 1 kg load on a 1.4 m rope through four gates, then stops dead.",
     look_for: "the load swings out in every turn and lags behind each change of speed; after the hard stop it swings below the hovering drone at a pendulum's period.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 13.0, 0.5, 0.24)),
-    seconds: 20.0,
+    seconds: 21.5,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -365,6 +365,10 @@ impl Scene for Delivery {
             yaw: view.yaw - 0.03 * self.time,
             ..view
         });
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.drone.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

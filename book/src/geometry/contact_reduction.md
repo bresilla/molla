@@ -26,6 +26,15 @@ contacts, signed-distance samples) go through
 Ties go to the deeper, then the earlier point, so the result does
 not depend on hash order.
 
+## Stiffness per point
+
+`ContactMaterial::stiffness` and `damping` belong to one contact point,
+not to a pair or an area. A box resting flat on four points is four times
+as stiff as on one. A pair of shapes has at most four points, but a body
+made of several shapes gets up to four for each touching pair, so a shape
+cut into more pieces makes a harder contact. Choose the stiffness for the
+number of points that share the load.
+
 ## Contact ids
 
 `CollisionPipeline::collide` writes `Contacts::id` next to each

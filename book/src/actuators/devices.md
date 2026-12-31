@@ -68,6 +68,28 @@ Q = q1·|ω|·ω − q2·|ω|·V     clamped to the rotor motor's torque
 
 The body takes the thrust and `−Q` about the shaft, as in Webots.
 
+The law is `molla_wind::propeller::Propeller`, which a fan without a rigid body can use on its own.
+`Propeller::new` takes measured coefficients, a diameter and the density of the air.
+`Coefficients::PITCH_12_OF_19` holds those of a two-bladed propeller, 19 inches across, from the UIUC
+propeller database. Compared with that database:
+
+| | Off by at most | Limit |
+|---|---|---|
+| Standing, 1500 to 3000 rpm, thrust | 7.8 % | 8 %, met |
+| Standing, torque | 2.3 % | 8 %, met |
+| Moving forward, torque | 2.9 % | 10 %, met |
+| Moving forward, thrust | 5.6 % | 5 %, **missed** |
+
+The limits were set before the table was opened. The law holds up to about half the advance at which the
+thrust is gone; beyond that it was not compared.
+
+With `PropellerSpec::air` the loads of [moving air](../solvers/wind.md) act on top: the law gives thrust
+and torque in still air, and `RotorAir` turns them into those in wind from any side. The law must then
+have no terms with `V`, or the loss of thrust at speed would count twice; `insert` refuses such a
+propeller. So take `Propeller::new` as it is for a propeller that flies or blows along its shaft, with
+`air: None`, and `Propeller::new(..).standing()` together with `RotorAir` when wind comes from the side or
+at a slant, as on a drone.
+
 ## Belts
 
 `ColliderDesc::surface_velocity` gives a collider's surface a velocity in its
@@ -116,7 +138,11 @@ sets every rotor's speed:
     tilt limit across. Setpoint changes never pass through it, so there is no
     overshoot.
 - **Attitude mode:** roll (right side down), pitch (nose down), yaw rate and
-  climb rate.
+  climb rate. Nothing holds the height: in wind the copter sinks or rises,
+  because the disturbance is not cancelled here.
+- **Attitude and height mode:** the same with a height instead of the climb
+  rate, like a drone with a barometer. The disturbance along up is cancelled.
+  The place is not held.
 - **Attitude loop:** the geometric error `½·vee(R_dᵀR − RᵀR_d)` sets body
   rates, with a critically damped cascade at `attitude_frequency`. The yaw
   rate is fed straight in.

@@ -5,26 +5,75 @@ use super::Result;
 use super::checks::Check;
 use super::look::{Canvas, UNIT_SPHERE, palette};
 use super::rigid;
+use super::sand::{in_parts, threads};
 use crate::render::draw::{Surface, Triangle};
 use eframe::egui::Color32;
 use molla_compute::Engine;
 use molla_geometry::{SdfGrid, marching_cubes};
-use molla_math::{Transform, Vec3};
+use molla_math::dense3::eig3_sym;
+use molla_math::{Mat3, Transform, Vec3};
 use molla_sim::runtime::{BodyHandle, ColliderDesc, ColliderGeometry};
 use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::sph::{DfsphSettings, PressureSolver};
 use molla_solvers::sph_scene::SphRigidBody;
 use molla_solvers::{SphConfig, SphSimulation};
-use std::collections::HashMap;
 
 pub const WATER: Color32 = Color32::from_rgb(38, 112, 150);
 pub const FOAM: Color32 = Color32::from_rgb(226, 238, 242);
+/// Water less than about a particle thick, which hardly darkens what is behind it.
+const CLEAR: Color32 = Color32::from_rgb(128, 184, 208);
 const WATER_MATERIAL: f32 = 17.0;
-/// Radius at which the faces of a droplet enclose the volume of one particle (spacings).
-const DROPLET: f64 = 0.64;
-/// Crowding up to which a particle shows as a whole droplet, and from which it shows none.
-/// A film one particle thick has 2.2, its edge 1.52.
-const SPRAY: [f64; 2] = [0.75, 1.5];
+/// Mesh cell of the surface (spacings).
+const MESH: f64 = 0.7;
+/// Crowding, the kernel weight of the others within two spacings, over which a particle starts to
+/// count in the averaged spheres. A film one particle thick has 2.2, deep water 4.2.
+const DENSE: [f64; 2] = [0.4, 1.5];
+/// Crowding over which the patches of thin water fade out.
+const THIN: [f64; 2] = [2.4, 3.0];
+/// Distance at which particles of a thin sheet or stream still join (spacings).
+const SIGHT: f64 = 3.0;
+/// Weight of the others within [`SIGHT`] from which a particle is no longer a drop: one other
+/// 2.5 spacings away.
+const JOINED: f64 = 0.03;
+/// Half thickness of a patch (spacings), largest ratio of its axes, and the part of its radius at
+/// which a patch on its own ends.
+const THICK: f64 = 1.5;
+const STRETCH: f64 = 2.5;
+const EDGE: f64 = 0.45;
+/// Variance added to all axes of a patch, and offset along the motion of one at [`FAST`] or more.
+const ROUND: f64 = 0.12;
+const RUN: f64 = 1.3;
+const FAST: f64 = 2.0;
+/// Way that a patch moves to the middle of its neighbours.
+const SMOOTH: f64 = 0.5;
+/// Spread of the neighbours across a sheet or stream (spacings) up to which it is clear, and from
+/// which it is as dark as deep water.
+const DEPTH: [f64; 2] = [0.2, 0.6];
+/// Mean radius of the largest drop (spacings), the smallest over the largest, the speeds at which
+/// drops are round and at which they are longest (m/s), and their length over their width then.
+const DROP: f64 = 0.5;
+const LEAST_DROP: f64 = 0.5;
+const DROP_SPEED: [f64; 2] = [0.4, 4.0];
+const LONG: f64 = 2.5;
+/// Spreads the sizes of drops evenly over their numbers.
+const GOLDEN: f64 = 0.618_033_988_749_895;
+
+/// Farthest that the surface of thin water moves inwards to draw no more water than there is
+/// (spacings).
+const SHRINK: f64 = 0.22;
+/// Particles in a block two spacings wide from which it is full. At rest it holds 8.
+const FULL: usize = 7;
+/// Distance to the surface past which a node counts as dry (spacings).
+const FAR: f64 = 1.3;
+/// Cells along a side of the cubes the surface is meshed in.
+const BRICK: usize = 8;
+/// Part of the smoothing that water one particle thick is spared, as it would vanish.
+const KEEP: f64 = 0.7;
+/// Radius of the averaged spheres (spacings).
+const SPHERE: f64 = 0.5;
+/// Foam taken off clear water, and how far its colour goes to [`CLEAR`].
+const DULL: f64 = 0.6;
+const PALE: f64 = 0.8;
 
 pub fn point(p: [f32; 3]) -> Vec3 {
     Vec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]))
@@ -159,152 +208,573 @@ pub fn draw_tank(canvas: &mut Canvas, size: [f32; 3]) {
     }
 }
 
-/// Zhu-Bridson averaged-sphere field of the particles on a grid of `cell`, empty past the plane
-/// z = `cut`, with mean speed.
-fn field(
-    look: &Look,
-    cut: f64,
-    positions: &[[f32; 3]],
-    velocities: &[[f32; 3]],
-    cell: f64,
-) -> (SdfGrid, Vec<f64>) {
-    let radius = 2.0 * look.spacing;
-    let sphere = 0.6 * look.spacing;
-    let origin = look.min - Vec3::splat(2.0 * cell);
-    let span = (look.max - look.min).to_array();
-    let dims = span.map(|t| ((t + 4.0 * cell) / cell).ceil() as usize + 1);
-    let index = |x: usize, y: usize, z: usize| x + dims[0] * (y + dims[1] * z);
-    let count = dims[0] * dims[1] * dims[2];
-    let (mut weight, mut centre, mut speed) =
-        (vec![0.0; count], vec![Vec3::ZERO; count], vec![0.0; count]);
-    let reach = (radius / cell).ceil() as i64;
-    for (p, v) in positions.iter().zip(velocities) {
-        let p = point(*p);
-        let v = point(*v).length();
-        let g = ((p - origin) / cell).round();
-        for dz in -reach..=reach {
-            for dy in -reach..=reach {
-                for dx in -reach..=reach {
-                    let (x, y, z) = (g.x as i64 + dx, g.y as i64 + dy, g.z as i64 + dz);
-                    if x < 0
-                        || y < 0
-                        || z < 0
-                        || x >= dims[0] as i64
-                        || y >= dims[1] as i64
-                        || z >= dims[2] as i64
-                    {
-                        continue;
-                    }
-                    let node = origin + Vec3::new(x as f64, y as f64, z as f64) * cell;
-                    let q = (node - p).length_squared() / (radius * radius);
-                    if q >= 1.0 {
-                        continue;
-                    }
-                    let w = (1.0 - q).powi(3);
-                    let i = index(x as usize, y as usize, z as usize);
-                    weight[i] += w;
-                    centre[i] += p * w;
-                    speed[i] += v * w;
-                }
-            }
-        }
-    }
-    let mut data = vec![radius; count];
-    for z in 0..dims[2] {
-        for y in 0..dims[1] {
-            for x in 0..dims[0] {
-                let i = index(x, y, z);
-                if weight[i] > 0.0 {
-                    let node = origin + Vec3::new(x as f64, y as f64, z as f64) * cell;
-                    data[i] = (node - centre[i] / weight[i]).length() - sphere;
-                    speed[i] /= weight[i];
-                }
-                data[i] = data[i].max(origin.z + z as f64 * cell - cut);
-            }
-        }
-    }
-    let grid = SdfGrid {
-        nx: dims[0] as u32,
-        ny: dims[1] as u32,
-        nz: dims[2] as u32,
-        origin,
-        cell_size: cell,
-        data,
-    };
-    (grid, speed)
+/// Particles sorted into cells one spacing wide; lengths in spacings.
+struct Neighbours {
+    dims: [usize; 3],
+    start: Vec<usize>,
+    order: Vec<usize>,
+    points: Vec<Vec3>,
 }
 
-/// Trilinear sample of node values `values` of `grid` at `p`.
-fn trilinear(grid: &SdfGrid, values: &[f64], p: Vec3) -> f64 {
-    let g = ((p - grid.origin) / grid.cell_size).max(Vec3::ZERO);
-    let (nx, ny, nz) = (grid.nx as usize, grid.ny as usize, grid.nz as usize);
-    let base = [
-        (g.x as usize).min(nx - 2),
-        (g.y as usize).min(ny - 2),
-        (g.z as usize).min(nz - 2),
-    ];
-    let f = g - Vec3::new(base[0] as f64, base[1] as f64, base[2] as f64);
-    let mut value = 0.0;
-    for corner in 0..8 {
-        let o = [corner & 1, (corner >> 1) & 1, (corner >> 2) & 1];
-        let w = (0..3)
-            .map(|k| if o[k] == 1 { f[k] } else { 1.0 - f[k] })
-            .product::<f64>();
-        value += w * values[(base[0] + o[0]) + nx * ((base[1] + o[1]) + ny * (base[2] + o[2]))];
-    }
-    value
-}
-
-/// Kernel weight of the other particles within two spacings of each particle.
-fn crowding(look: &Look, positions: &[[f32; 3]]) -> Vec<f64> {
-    let radius = 2.0 * look.spacing;
-    let cell = |p: &[f32; 3]| {
-        ((point(*p) - look.min) / radius)
-            .floor()
+impl Neighbours {
+    fn new(look: &Look, positions: &[[f32; 3]]) -> Self {
+        let scaled = |p: Vec3| (p - look.min) / look.spacing;
+        let dims = scaled(look.max)
             .to_array()
-            .map(|x| x as i32)
-    };
-    let mut cells: HashMap<[i32; 3], Vec<usize>> = HashMap::new();
-    for (i, p) in positions.iter().enumerate() {
-        cells.entry(cell(p)).or_default().push(i);
-    }
-    let weight = |i: usize, j: usize| {
-        let q = (point(positions[i]) - point(positions[j])).length_squared() / (radius * radius);
-        if i == j {
-            0.0
-        } else {
-            (1.0 - q).max(0.0).powi(3)
+            .map(|t| t.ceil().max(1.0) as usize);
+        let points: Vec<Vec3> = positions.iter().map(|&p| scaled(point(p))).collect();
+        let cells: Vec<usize> = points
+            .iter()
+            .map(|&p| {
+                let [x, y, z] = Self::cell(dims, p);
+                x + dims[0] * (y + dims[1] * z)
+            })
+            .collect();
+        let mut start = vec![0; dims[0] * dims[1] * dims[2] + 1];
+        cells.iter().for_each(|&c| start[c + 1] += 1);
+        for c in 1..start.len() {
+            start[c] += start[c - 1];
         }
+        let mut next = start.clone();
+        let mut order = vec![0; points.len()];
+        for (i, &c) in cells.iter().enumerate() {
+            order[next[c]] = i;
+            next[c] += 1;
+        }
+        Self {
+            dims,
+            start,
+            points: order.iter().map(|&i| points[i]).collect(),
+            order,
+        }
+    }
+
+    fn cell(dims: [usize; 3], p: Vec3) -> [usize; 3] {
+        let p = p.to_array();
+        std::array::from_fn(|a| (p[a].max(0.0) as usize).min(dims[a] - 1))
+    }
+
+    /// Blocks two spacings wide with water on all sides, at least a block away from the surface,
+    /// and which particles lie in them.
+    fn deep(&self) -> (Vec<[usize; 3]>, Vec<bool>) {
+        let size = self.dims.map(|n| n.div_ceil(2));
+        let at = |b: [usize; 3]| b[0] + size[0] * (b[1] + size[1] * b[2]);
+        let block = |p: Vec3| Self::cell(self.dims, p).map(|c| c / 2);
+        let mut count = vec![0; size[0] * size[1] * size[2]];
+        self.points.iter().for_each(|&p| count[at(block(p))] += 1);
+        let mut inside = vec![false; count.len()];
+        let mut blocks = Vec::new();
+        for z in 1..size[2].saturating_sub(1) {
+            for y in 1..size[1].saturating_sub(1) {
+                for x in 1..size[0].saturating_sub(1) {
+                    let around = |k: usize| [x + k % 3 - 1, y + k / 3 % 3 - 1, z + k / 9 - 1];
+                    if (0..27).all(|k| count[at(around(k))] >= FULL) {
+                        inside[at([x, y, z])] = true;
+                        blocks.push([x, y, z]);
+                    }
+                }
+            }
+        }
+        let particles = self.points.iter().map(|&p| inside[at(block(p))]).collect();
+        (blocks, particles)
+    }
+
+    /// Call `visit` with the particles at most `radius` from `p` and their kernel weights, until
+    /// these add up to `enough`. Returns the sum.
+    fn each(&self, p: Vec3, radius: f64, enough: f64, mut visit: impl FnMut(Vec3, f64)) -> f64 {
+        let mut total = 0.0;
+        let at = Self::cell(self.dims, p);
+        let reach = radius.ceil() as usize;
+        let first = at.map(|c| c.saturating_sub(reach));
+        let last: [usize; 3] = std::array::from_fn(|a| (at[a] + reach).min(self.dims[a] - 1));
+        for z in first[2]..=last[2] {
+            for y in first[1]..=last[1] {
+                let row = self.dims[0] * (y + self.dims[1] * z);
+                for &other in
+                    &self.points[self.start[row + first[0]]..self.start[row + last[0] + 1]]
+                {
+                    let q = (other - p).length_squared() / (radius * radius);
+                    if q < 1.0 {
+                        let w = (1.0 - q).powi(3);
+                        total += w;
+                        visit(other, w);
+                    }
+                }
+                if total >= enough {
+                    return total;
+                }
+            }
+        }
+        total
+    }
+}
+
+/// Water around one particle: an ellipsoid stretched along the sheet or stream its neighbours form
+/// (Yu and Turk 2010, anisotropic kernels), or the plain ball of the averaged spheres.
+struct Splat {
+    centre: Vec3,
+    /// Takes an offset to the unit ball the ellipsoid came from.
+    to_ball: Mat3,
+    /// Half size of the box around the ellipsoid.
+    reach: Vec3,
+    /// What it adds to the [`Sums`] of a node at its centre.
+    adds: Sums,
+}
+
+/// Kernel sums at a node: weight and weighted centre of dense water, weight of thin water, then
+/// speed and clearness weighted by both. The last one marks deep water.
+type Sums = [f32; 8];
+
+impl Splat {
+    /// Add to the nodes in `sums`, the planes of `nodes` from z = `first` on, and to their `wet`
+    /// rows.
+    fn add(&self, nodes: &Nodes, first: usize, sums: &mut [Sums], wet: &mut [[usize; 2]]) {
+        let [nx, ny, _] = nodes.dims;
+        let [_, ys, zs] = nodes.within(self.centre, self.reach);
+        let step = self.to_ball.col(0) * nodes.cell;
+        let bend = step.length_squared();
+        for z in zs.start.max(first)..zs.end.min(first + wet.len() / ny) {
+            for y in ys.clone() {
+                let start = self.to_ball * (nodes.at(0, y, z) - self.centre);
+                let middle = -start.dot(step) / bend;
+                let room = middle * middle - (start.length_squared() - 1.0) / bend;
+                if room <= 0.0 {
+                    continue;
+                }
+                let xs = (middle - room.sqrt()).ceil().max(0.0) as usize
+                    ..((middle + room.sqrt()).floor() + 1.0).clamp(0.0, nx as f64) as usize;
+                if xs.is_empty() {
+                    continue;
+                }
+                let row = y + ny * (z - first);
+                wet[row] = [wet[row][0].min(xs.start), wet[row][1].max(xs.end)];
+                for x in xs {
+                    let away = x as f64 - middle;
+                    let w = (bend * (room - away * away)) as f32;
+                    let w = w * w * w;
+                    let node = &mut sums[nx * row + x];
+                    node.iter_mut()
+                        .zip(&self.adds)
+                        .for_each(|(s, a)| *s += w * a);
+                }
+            }
+        }
+    }
+}
+
+/// Particles sorted by how the water around them is drawn.
+#[derive(Default)]
+struct Parts {
+    dense: Vec<Splat>,
+    thin: Vec<Splat>,
+    /// Particles alone in the air and the share of a drop each one shows.
+    drops: Vec<(usize, f64)>,
+}
+
+fn parts(look: &Look, positions: &[[f32; 3]], velocities: &[[f32; 3]]) -> (Parts, Vec<[usize; 3]>) {
+    let near = Neighbours::new(look, positions);
+    let (deep, inside) = near.deep();
+    let radius = 2.0 * look.spacing;
+    let ball = Mat3::IDENTITY * (1.0 / radius);
+    let all: Vec<usize> = (0..positions.len()).filter(|&k| !inside[k]).collect();
+    let shares = in_parts(&all, 1024, |share, out: &mut Vec<Parts>| {
+        let mut parts = Parts::default();
+        for &k in share {
+            let (i, p) = (near.order[k], near.points[k]);
+            let (at, motion) = (point(positions[i]), point(velocities[i]));
+            let speed = motion.length();
+            let crowd = near.each(p, 2.0, 1.0 + THIN[1], |_, _| {}) - 1.0;
+            let dense = ramp(crowd, DENSE);
+            if dense > 0.0 {
+                let adds = [1.0, at.x, at.y, at.z, 0.0, speed, 0.0, 0.0];
+                parts.dense.push(Splat {
+                    centre: at,
+                    to_ball: ball,
+                    reach: Vec3::splat(radius),
+                    adds: adds.map(|a| (a * dense) as f32),
+                });
+            }
+            let thin = 1.0 - ramp(crowd, THIN);
+            if thin <= 0.0 {
+                continue;
+            }
+            let (mut mean, mut spread) = (Vec3::ZERO, Mat3::ZERO);
+            let total = near.each(p, SIGHT, f64::INFINITY, |other, w| {
+                let d = other - p;
+                mean += d * w;
+                spread += Mat3::from_cols(d * d.x, d * d.y, d * d.z) * w;
+            });
+            let joined = ((total - 1.0) / JOINED).clamp(0.0, 1.0);
+            if joined < 1.0 {
+                parts.drops.push((i, 1.0 - joined));
+            }
+            if joined <= 0.0 {
+                continue;
+            }
+            mean /= total;
+            let outer = |v: Vec3| Mat3::from_cols(v * v.x, v * v.y, v * v.z);
+            let along = motion.normalize_or_zero() * RUN * (speed / FAST).min(1.0);
+            let around = spread * (1.0 / total) - outer(mean);
+            let across = eig3_sym(around).0.min_element().max(0.0).sqrt();
+            let (variance, axes) = eig3_sym(around + outer(along));
+            let size = variance.to_array().map(|v| (v.max(0.0) + ROUND).sqrt());
+            let least = size.iter().copied().fold(f64::INFINITY, f64::min);
+            let half = size.map(|s| look.spacing * THICK * (s / least).min(STRETCH));
+            let [a, b, c] = [0, 1, 2].map(|k| axes.col(k));
+            let shrink = Mat3::from_cols(a / half[0], b / half[1], c / half[2]);
+            let (u, v, w) = (a * half[0], b * half[1], c * half[2]);
+            let clear = 1.0 - ramp(across, DEPTH);
+            let adds = [0.0, 0.0, 0.0, 0.0, 1.0, speed, clear, 0.0];
+            parts.thin.push(Splat {
+                centre: at + mean * SMOOTH * look.spacing,
+                to_ball: shrink.transpose(),
+                reach: (u * u + v * v + w * w).powf(0.5),
+                adds: adds.map(|a| (a * thin * joined) as f32),
+            });
+        }
+        out.push(parts);
+    });
+    let mut parts = Parts::default();
+    for share in shares {
+        parts.dense.extend(share.dense);
+        parts.thin.extend(share.thin);
+        parts.drops.extend(share.drops);
+    }
+    (parts, deep)
+}
+
+fn ramp(x: f64, [low, high]: [f64; 2]) -> f64 {
+    ((x - low) / (high - low)).clamp(0.0, 1.0)
+}
+
+/// How far the surface of thin water moves inwards for the drawn volume to match `own`, at most
+/// `limit`. `depths` holds the distance to the surface at every node that thin water reaches,
+/// without and with that water, and `rest` the volume drawn elsewhere.
+fn shrink(depths: &[[f64; 2]], rest: f64, own: f64, cell: f64, limit: f64) -> f64 {
+    let drawn = |shift: f64| {
+        let parts = depths.iter().map(|&[a, b]| filled(a.min(b + shift), cell));
+        rest + parts.sum::<f64>()
     };
-    (0..positions.len())
-        .map(|i| {
-            let c = cell(&positions[i]);
-            (0..27)
-                .filter_map(|k| {
-                    cells.get(&[c[0] + k % 3 - 1, c[1] + k / 3 % 3 - 1, c[2] + k / 9 - 1])
-                })
-                .flatten()
-                .map(|&j| weight(i, j))
-                .sum()
+    let (mut low, mut high) = (0.0, limit);
+    if drawn(low) <= own {
+        return low;
+    }
+    for _ in 0..7 {
+        let middle = 0.5 * (low + high);
+        if drawn(middle) > own {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    high
+}
+
+/// Volume of the water in the cube of side `cell` around a node at distance `d` from the surface.
+fn filled(d: f64, cell: f64) -> f64 {
+    (0.5 - d / cell).clamp(0.0, 1.0) * cell.powi(3)
+}
+
+struct Nodes {
+    origin: Vec3,
+    cell: f64,
+    dims: [usize; 3],
+}
+
+impl Nodes {
+    fn at(&self, x: usize, y: usize, z: usize) -> Vec3 {
+        self.origin + Vec3::new(x as f64, y as f64, z as f64) * self.cell
+    }
+
+    /// Nodes in the box `reach` around `p`, as ranges per axis.
+    fn within(&self, p: Vec3, reach: Vec3) -> [std::ops::Range<usize>; 3] {
+        let [low, high] =
+            [p - reach, p + reach].map(|p| ((p - self.origin) / self.cell).to_array());
+        std::array::from_fn(|a| {
+            let end = (high[a].floor() + 1.0).clamp(0.0, self.dims[a] as f64) as usize;
+            (low[a].ceil().max(0.0) as usize).min(end)..end
         })
-        .collect()
+    }
 }
 
-/// Loose particles and the radius of the droplet each one shows, shrinking to none as others
-/// crowd in.
-fn spray(look: &Look, positions: &[[f32; 3]]) -> Vec<(usize, f64)> {
-    let [whole, none] = SPRAY;
-    crowding(look, positions)
-        .into_iter()
-        .map(|crowd| ((none - crowd) / (none - whole)).clamp(0.0, 1.0))
-        .enumerate()
-        .filter(|&(_, share)| share > 0.0)
-        .map(|(i, share)| (i, share * DROPLET * look.spacing))
-        .collect()
+/// Nodes that water reaches: for every row along x of a grid, the first one and the one past the
+/// last.
+struct Wet {
+    dims: [usize; 3],
+    rows: Vec<[usize; 2]>,
 }
 
-/// Draw the water surface over the particles, whitened where it moves fast, and loose particles
-/// as droplets.
+impl Wet {
+    /// The same with one more node on every side, short of the outermost nodes of the grid.
+    fn grown(&self) -> Self {
+        let [nx, ny, nz] = self.dims;
+        let mut rows = vec![[usize::MAX, 0]; self.rows.len()];
+        for z in 1..nz - 1 {
+            for y in 1..ny - 1 {
+                let row = y + ny * z;
+                for near in [row, row - 1, row + 1, row - ny, row + ny] {
+                    let [first, past] = self.rows[near];
+                    if first < past {
+                        let [low, high] = rows[row];
+                        rows[row] = [
+                            low.min(first.saturating_sub(1).max(1)),
+                            high.max((past + 1).min(nx - 1)),
+                        ];
+                    }
+                }
+            }
+        }
+        Self {
+            dims: self.dims,
+            rows,
+        }
+    }
+
+    /// Indices of the wet nodes of every row with water.
+    fn each(&self) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        let rows = self.rows.iter().enumerate().filter(|(_, r)| r[0] < r[1]);
+        rows.map(|(k, r)| k * self.dims[0] + r[0]..k * self.dims[0] + r[1])
+    }
+
+    /// One pass of the weights 1, 2, 1 along every axis over the wet nodes.
+    fn blur(&self, shown: &mut Vec<Shown>) {
+        let [nx, ny, nz] = self.dims;
+        let deck = nz.div_ceil(threads());
+        let mut other = vec![[0.0; 4]; shown.len()];
+        for stride in [1, nx, nx * ny] {
+            std::thread::scope(|scope| {
+                let decks = other
+                    .chunks_mut(nx * ny * deck)
+                    .zip(self.rows.chunks(ny * deck));
+                for (k, (out, rows)) in decks.enumerate() {
+                    let shown = &shown[..];
+                    scope.spawn(move || {
+                        let first = nx * ny * deck * k;
+                        for (row, &[from, past]) in rows.iter().enumerate() {
+                            for i in nx * row + from.min(past)..nx * row + past {
+                                let [a, b, c] = [first + i - stride, first + i, first + i + stride]
+                                    .map(|i| shown[i]);
+                                out[i] = std::array::from_fn(|k| 0.25 * (a[k] + 2.0 * b[k] + c[k]));
+                            }
+                        }
+                    });
+                }
+            });
+            std::mem::swap(shown, &mut other);
+        }
+    }
+}
+
+/// What the water shows at a node: how much nearer to the surface than [`FAR`] it is, past which
+/// it counts from inside, then its mean speed and clearness.
+type Shown = [f32; 4];
+
+/// The water on a grid.
+struct Shape {
+    nodes: Nodes,
+    wet: Wet,
+    shown: Vec<Shown>,
+    /// [`FAR`] in metres.
+    far: f64,
+}
+
+impl Shape {
+    /// Averaged spheres of Zhu and Bridson where water is dense, joined with the stretched kernels
+    /// of thin water. Empty past the plane z = `cut`.
+    fn new(look: &Look, cut: f64, parts: &Parts, deep: &[[usize; 3]], count: usize) -> Self {
+        let cell = MESH * look.spacing;
+        let span = (look.max - look.min).to_array();
+        let nodes = Nodes {
+            origin: look.min - Vec3::splat(3.0 * cell),
+            cell,
+            dims: span.map(|t| ((t + 6.0 * cell) / cell).ceil() as usize + 1),
+        };
+        let [nx, ny, nz] = nodes.dims;
+        let mut wet = Wet {
+            dims: nodes.dims,
+            rows: vec![[usize::MAX, 0]; ny * nz],
+        };
+        let mut sums: Vec<Sums> = vec![[0.0; 8]; nx * ny * nz];
+        let deck = nz.div_ceil(threads());
+        std::thread::scope(|scope| {
+            let decks = sums.chunks_mut(nx * ny * deck);
+            for (k, (sums, rows)) in decks.zip(wet.rows.chunks_mut(ny * deck)).enumerate() {
+                let nodes = &nodes;
+                scope.spawn(move || {
+                    let all = parts.dense.iter().chain(&parts.thin);
+                    all.for_each(|splat| splat.add(nodes, k * deck, sums, rows));
+                });
+            }
+        });
+        for block in deep {
+            let middle = Vec3::from_array(block.map(|b| 2.0 * b as f64 + 1.0));
+            let reach = Vec3::splat(2.0 * look.spacing);
+            let [xs, ys, zs] = nodes.within(look.min + middle * look.spacing, reach);
+            for z in zs {
+                for y in ys.clone() {
+                    let row = y + ny * z;
+                    let [first, past] = wet.rows[row];
+                    wet.rows[row] = [first.min(xs.start), past.max(xs.end)];
+                    sums[nx * row + xs.start..nx * row + xs.end]
+                        .iter_mut()
+                        .for_each(|s| s[7] = 1.0);
+                }
+            }
+        }
+        let far = FAR * look.spacing;
+        let sphere = SPHERE * look.spacing;
+        let mut shown: Vec<Shown> = vec![[0.0; 4]; sums.len()];
+        let (mut depths, mut places, mut rest) = (Vec::new(), Vec::new(), 0.0);
+        for i in wet.each().flatten() {
+            let [dense, x, y, z, thin, speed, clear, inside] = sums[i].map(f64::from);
+            let mut depth = if inside > 0.0 { -sphere } else { far };
+            if dense > 0.0 {
+                let node = nodes.at(i % nx, i / nx % ny, i / (nx * ny));
+                depth = depth.min((node - Vec3::new(x, y, z) / dense).length() - sphere);
+            }
+            if thin > 0.0 {
+                let level = (1.0 - EDGE * EDGE - thin.cbrt()) / (2.0 * EDGE);
+                depths.push([depth, level * THICK * look.spacing]);
+                places.push(i);
+            } else {
+                rest += filled(depth, cell);
+            }
+            let total = (dense + thin).max(f64::MIN_POSITIVE);
+            shown[i] = [far - depth, speed / total, clear / total, 0.0].map(|v| v as f32);
+        }
+        let own = count as f64 * look.spacing.powi(3);
+        let shift = shrink(&depths, rest, own, cell, SHRINK * look.spacing);
+        // Thin water ends at the box the particles stay in, as dense water does by itself.
+        for (&i, [_, thin]) in places.iter().zip(&depths) {
+            let node = nodes.at(i % nx, i / nx % ny, i / (nx * ny));
+            let outside = (look.min - node).max(node - look.max).max_element();
+            shown[i][0] = shown[i][0].max((far - (thin + shift).max(outside)) as f32);
+        }
+        let wet = wet.grown();
+        let sharp: Vec<[f32; 2]> = places.iter().map(|&i| [shown[i][0], shown[i][2]]).collect();
+        wet.blur(&mut shown);
+        for (&i, [near, clear]) in places.iter().zip(sharp) {
+            let blurred = shown[i][0];
+            shown[i][0] += (near - blurred) * clear * KEEP as f32;
+        }
+        if cut.is_finite() {
+            for i in wet.each().flatten() {
+                let past = nodes.origin.z + (i / (nx * ny)) as f64 * cell - cut;
+                shown[i][0] = shown[i][0].min((far - past) as f32);
+            }
+        }
+        Self {
+            nodes,
+            wet,
+            shown,
+            far,
+        }
+    }
+
+    /// The surface as triangles facing outwards, coloured by `tint` from speed and clearness.
+    fn mesh(&self, tint: impl Fn(f64, f64) -> Color32 + Sync) -> Vec<Triangle> {
+        let bricks = self.nodes.dims.map(|n| (n - 1).div_ceil(BRICK));
+        let all: Vec<[usize; 3]> = (0..bricks[0] * bricks[1] * bricks[2])
+            .map(|k| {
+                [
+                    k % bricks[0],
+                    k / bricks[0] % bricks[1],
+                    k / bricks[0] / bricks[1],
+                ]
+            })
+            .collect();
+        in_parts(&all, 64, |share, out| {
+            for grid in share.iter().filter_map(|&brick| self.brick(brick)) {
+                let mesh = marching_cubes(&grid, 0.0);
+                for t in &mesh.indices {
+                    let p = t.map(|k| mesh.vertices[k as usize]);
+                    let seen = p.map(|p| self.vertex(p));
+                    let n = seen.map(|(n, _)| n);
+                    let mean =
+                        |k: usize| seen.iter().map(|(_, s)| f64::from(s[k])).sum::<f64>() / 3.0;
+                    let facing = (p[1] - p[0]).cross(p[2] - p[0]).dot(n[0] + n[1] + n[2]) >= 0.0;
+                    let turn = |v: [Vec3; 3]| if facing { v } else { [v[0], v[2], v[1]] };
+                    out.push(Triangle {
+                        p: turn(p),
+                        color: tint(mean(1), mean(2)),
+                        material: WATER_MATERIAL,
+                        surface: Some(Surface {
+                            normals: turn(n),
+                            uv: [[0.0; 2]; 3],
+                        }),
+                    });
+                }
+            }
+        })
+    }
+
+    /// Distances to the surface in the cube of [`BRICK`] cells at `brick`, if it passes through.
+    fn brick(&self, brick: [usize; 3]) -> Option<SdfGrid> {
+        let [nx, ny, _] = self.nodes.dims;
+        let low = brick.map(|b| b * BRICK);
+        let size: [usize; 3] =
+            std::array::from_fn(|a| (BRICK + 1).min(self.nodes.dims[a] - low[a]));
+        let rows = || {
+            (low[2]..low[2] + size[2])
+                .flat_map(move |z| (low[1]..low[1] + size[1]).map(move |y| y + ny * z))
+        };
+        let meets = |row: usize| {
+            let [first, past] = self.wet.rows[row];
+            first < past && first < low[0] + size[0] && past > low[0]
+        };
+        if !rows().any(meets) {
+            return None;
+        }
+        let far = self.far as f32;
+        let data: Vec<f64> = rows()
+            .flat_map(|row| &self.shown[nx * row + low[0]..nx * row + low[0] + size[0]])
+            .map(|shown| f64::from(far - shown[0]))
+            .collect();
+        let inside = data.iter().filter(|&&d| d < 0.0).count();
+        (inside > 0 && inside < data.len()).then(|| SdfGrid {
+            nx: size[0] as u32,
+            ny: size[1] as u32,
+            nz: size[2] as u32,
+            origin: self.nodes.at(low[0], low[1], low[2]),
+            cell_size: self.nodes.cell,
+            data,
+        })
+    }
+
+    /// Outward direction at `p`, a point on an edge between two nodes, and what it shows.
+    fn vertex(&self, p: Vec3) -> (Vec3, Shown) {
+        let dims = self.nodes.dims;
+        let g = ((p - self.nodes.origin) / self.nodes.cell).to_array();
+        let low: [usize; 3] = std::array::from_fn(|a| ((g[a] + 1e-6) as usize).min(dims[a] - 1));
+        let part: [f64; 3] = std::array::from_fn(|a| (g[a] - low[a] as f64).max(0.0));
+        let strides = [1, dims[0], dims[0] * dims[1]];
+        let along = (0..3)
+            .max_by(|&a, &b| part[a].total_cmp(&part[b]))
+            .unwrap_or(0);
+        let start = low[0] + strides[1] * low[1] + strides[2] * low[2];
+        let end = start
+            + if low[along] + 1 < dims[along] {
+                strides[along]
+            } else {
+                0
+            };
+        let fall = |i: usize| {
+            Vec3::from_array(strides.map(|s| {
+                f64::from(self.shown[i.saturating_sub(s)][0])
+                    - f64::from(self.shown[(i + s).min(self.shown.len() - 1)][0])
+            }))
+        };
+        let t = part[along];
+        let shown = std::array::from_fn(|k| {
+            let [a, b] = [start, end].map(|i| self.shown[i][k]);
+            a + (b - a) * t as f32
+        });
+        (fall(start).lerp(fall(end), t).normalize_or(Vec3::Y), shown)
+    }
+}
+
+/// Draw the water surface over the particles, whitened where it moves fast, and particles alone in
+/// the air as small drops stretched along their motion.
 pub fn draw_water(
     canvas: &mut Canvas,
     look: &Look,
@@ -322,62 +792,33 @@ pub fn draw_cut_water(
     positions: &[[f32; 3]],
     velocities: &[[f32; 3]],
 ) {
-    let cell = 1.2 * look.spacing;
-    let (grid, speed) = field(look, cut, positions, velocities, cell);
-    let mesh = marching_cubes(&grid, 0.0);
-    let normal = |p: Vec3| {
-        let e = 0.5 * cell;
-        let d = |axis: Vec3| {
-            trilinear(&grid, &grid.data, p + axis * e) - trilinear(&grid, &grid.data, p - axis * e)
-        };
-        Vec3::new(d(Vec3::X), d(Vec3::Y), d(Vec3::Z)).normalize_or(Vec3::Y)
-    };
-    let normals: Vec<Vec3> = mesh.vertices.iter().map(|&p| normal(p)).collect();
+    let (parts, deep) = parts(look, positions, velocities);
+    let shape = Shape::new(look, cut, &parts, &deep, positions.len());
     let [calm, white] = look.foam;
-    let tint = |speed: f64| {
-        let foam = ((speed - calm) / (white - calm)).clamp(0.0, 1.0);
-        palette::mix(WATER, FOAM, foam * foam)
-    };
-    for t in &mesh.indices {
-        let i = t.map(|k| k as usize);
-        let p = i.map(|k| mesh.vertices[k]);
-        let n = i.map(|k| normals[k]);
-        let centre = (p[0] + p[1] + p[2]) / 3.0;
-        let color = tint(trilinear(&grid, &speed, centre));
-        let outward = n[0] + n[1] + n[2];
-        let (front, front_n) = if (p[1] - p[0]).cross(p[2] - p[0]).dot(outward) >= 0.0 {
-            (p, n)
-        } else {
-            ([p[0], p[2], p[1]], [n[0], n[2], n[1]])
-        };
-        let back = [front[0], front[2], front[1]];
-        let back_n = [-front_n[0], -front_n[2], -front_n[1]];
-        for (points, normals) in [(front, front_n), (back, back_n)] {
-            canvas.triangles.push(Triangle {
-                p: points,
-                color,
-                material: WATER_MATERIAL,
-                surface: Some(Surface {
-                    normals,
-                    uv: [[0.0; 2]; 3],
-                }),
-            });
-        }
-    }
-    for (i, radius) in spray(look, positions) {
+    canvas.triangles.extend(shape.mesh(|speed, clear| {
+        let foam = ramp(speed, [calm, white]) * (1.0 - DULL * clear);
+        let water = palette::mix(WATER, CLEAR, PALE * clear);
+        palette::mix(water, FOAM, foam * foam)
+    }));
+    for &(i, share) in &parts.drops {
         let centre = point(positions[i]);
         if centre.z > cut {
             continue;
         }
-        let color = tint(point(velocities[i]).length());
+        let v = point(velocities[i]);
+        let along = v.normalize_or(Vec3::Y);
+        let long = 1.0 + (LONG - 1.0) * ramp(v.length(), DROP_SPEED);
+        let size = LEAST_DROP + (1.0 - LEAST_DROP) * (i as f64 * GOLDEN).fract();
+        let wide = share * size * DROP * look.spacing / long.cbrt();
         canvas
             .triangles
-            .extend(UNIT_SPHERE.iter().map(|&normals| Triangle {
-                p: normals.map(|n| centre + n * radius),
-                color,
+            .extend(UNIT_SPHERE.iter().map(|&ball| Triangle {
+                p: ball.map(|n| centre + (n + along * (long - 1.0) * n.dot(along)) * wide),
+                color: palette::mix(WATER, CLEAR, 0.5),
                 material: WATER_MATERIAL,
                 surface: Some(Surface {
-                    normals,
+                    normals:
+                        ball.map(|n| (n - along * (1.0 - 1.0 / long) * n.dot(along)).normalize()),
                     uv: [[0.0; 2]; 3],
                 }),
             }));
@@ -602,62 +1043,121 @@ mod tests {
         foam: [1.0, 2.0],
     };
 
+    fn drawn(positions: &[[f32; 3]], velocity: [f32; 3]) -> Vec<Triangle> {
+        let mut canvas = Canvas::default();
+        let velocities = vec![velocity; positions.len()];
+        draw_water(&mut canvas, &FILM, positions, &velocities);
+        canvas.triangles
+    }
+
+    /// Whether a line along `z` through `(x, y)` meets water.
+    fn covered(water: &[Triangle], x: f64, y: f64) -> bool {
+        water.iter().any(|t| {
+            let side = |a: Vec3, b: Vec3| (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+            let w = [(0, 1), (1, 2), (2, 0)].map(|(a, b)| side(t.p[a], t.p[b]));
+            w.iter().all(|&w| w >= 0.0) || w.iter().all(|&w| w <= 0.0)
+        })
+    }
+
     #[test]
-    fn a_lone_particle_shows_wherever_it_sits_on_the_grid() {
+    fn a_lone_particle_is_a_small_drop_stretched_along_its_motion() {
         for k in 0..64 {
-            let step = [k % 4, k / 4 % 4, k / 16].map(|n| 0.2 + 0.006 * n as f32);
-            let mut canvas = Canvas::default();
-            draw_water(&mut canvas, &FILM, &[step], &[[0.0; 3]]);
-            let centre = point(step);
-            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
-                for side in [axis, -axis] {
-                    let reach = canvas
-                        .triangles
-                        .iter()
-                        .flat_map(|t| t.p)
-                        .map(|p| (p - centre).dot(side))
-                        .fold(0.0, f64::max);
-                    assert!((reach - 0.0128).abs() < 1e-3, "{reach} m at {step:?}");
+            let at = [k % 4, k / 4 % 4, k / 16].map(|n| 0.2 + 0.006 * n as f32);
+            let water = drawn(&[at], [0.0, -3.0, 0.0]);
+            let reach = |side: Vec3| {
+                water
+                    .iter()
+                    .flat_map(|t| t.p)
+                    .map(|p| (p - point(at)).dot(side))
+                    .fold(0.0, f64::max)
+            };
+            for side in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
+                assert!((reach(side) - 0.00392).abs() < 1e-4, "{}", reach(side));
+            }
+            for side in [Vec3::Y, -Vec3::Y] {
+                assert!((reach(side) - 0.00816).abs() < 1e-4, "{}", reach(side));
+            }
+            let volume: f64 = water
+                .iter()
+                .map(|t| t.p.map(|p| p - point(at)))
+                .map(|[a, b, c]| a.cross(b).dot(c) / 6.0)
+                .sum();
+            assert!((volume / 0.005_f64.powi(3) - 3.83).abs() < 0.1, "{volume}");
+        }
+    }
+
+    /// Particles of a torn, slanted film up to 2.2 spacings apart along the film.
+    #[test]
+    fn a_thin_falling_film_has_no_holes_and_no_drops() {
+        for gap in [1.0, 1.6, 2.2] {
+            let step = 0.02 * gap;
+            let count = (0.25 / step) as usize;
+            let end = step * (count - 1) as f64;
+            for tilt in [0.0, 0.4, 0.8] {
+                let right = Vec3::new(1.0, 0.0, tilt).normalize();
+                let up = Vec3::new(-0.3 * tilt, 1.0, 0.3).normalize();
+                let up = (up - right * up.dot(right)).normalize();
+                let at = |a: f64, b: f64| Vec3::new(0.09, 0.05, 0.03) + right * a + up * b;
+                let film: Vec<[f32; 3]> = (0..count * count)
+                    .map(|k| at((k % count) as f64 * step, (k / count) as f64 * step))
+                    .map(|p| p.to_array().map(|x| x as f32))
+                    .collect();
+                let velocities = vec![[0.0, -2.0, 0.0]; film.len()];
+                assert!(parts(&FILM, &film, &velocities).0.drops.is_empty());
+                let water = drawn(&film, [0.0, -2.0, 0.0]);
+                for k in 0..900 {
+                    let p = at(end * (k % 30) as f64 / 29.0, end * (k / 30) as f64 / 29.0);
+                    assert!(covered(&water, p.x, p.y), "hole at {p}, {gap}, {tilt}");
                 }
             }
         }
     }
 
     #[test]
-    fn droplets_fade_out_as_particles_crowd_in() {
-        let radii = |positions: &[[f32; 3]]| spray(&FILM, positions);
-        let line = |gap: f32| {
-            [
-                [0.1, 0.1, 0.1],
-                [0.1 + gap, 0.1, 0.1],
-                [0.1 - gap, 0.1, 0.1],
-            ]
-        };
-        assert_eq!(radii(&line(0.05)), [(0, 0.0128), (1, 0.0128), (2, 0.0128)]);
-        let close = radii(&line(0.015));
-        assert!(
-            close[0].0 == 0 && close[0].1 < 0.0045 && close[0].1 > 0.003,
-            "{close:?}"
-        );
-        let block = lattice([0.0; 3], [0.4, 0.2, 0.3], 0.02, |_| true);
-        assert!(radii(&block).is_empty());
-        let film = lattice([0.0; 3], [0.4, 0.02, 0.3], 0.02, |_| true);
-        assert_eq!(film.len(), 300);
-        assert_eq!(radii(&film).len(), 4);
+    fn a_film_on_a_wall_ends_at_the_wall() {
+        let film = lattice([0.1, 0.1, 0.0], [0.3, 0.3, 0.02], 0.02, |_| true);
+        let water = drawn(&film, [0.0, -2.0, 0.0]);
+        let least = water.iter().flat_map(|t| t.p).map(|p| p.z);
+        let least = least.fold(f64::INFINITY, f64::min);
+        assert!(least.abs() < 0.003, "{least}");
     }
 
     #[test]
-    fn a_droplet_faces_outward_and_holds_one_particle() {
-        let (_, radius) = spray(&FILM, &[[0.2; 3]])[0];
-        let volume: f64 = UNIT_SPHERE
+    fn a_thread_of_particles_is_one_stream() {
+        let thread: Vec<[f32; 3]> = (0..8)
+            .map(|k| [0.203, 0.03 + 0.044 * k as f32, 0.155])
+            .collect();
+        let water = drawn(&thread, [0.0, -2.0, 0.0]);
+        for k in 0..200 {
+            let y = 0.03 + 0.308 * f64::from(k) / 199.0;
+            assert!(covered(&water, 0.203, y), "gap at {y}");
+        }
+        let widest = water
             .iter()
-            .map(|t| t.map(|n| n * radius))
-            .map(|[a, b, c]| a.cross(b).dot(c) / 6.0)
-            .sum();
-        assert!(
-            (volume / FILM.spacing.powi(3) - 1.0).abs() < 0.01,
-            "{volume}"
-        );
+            .flat_map(|t| t.p)
+            .map(|p| p.x - 0.203)
+            .fold(0.0, f64::max);
+        assert!(widest < 0.02, "{widest}");
+    }
+
+    #[test]
+    fn thin_water_shrinks_to_the_volume_it_has() {
+        let depths: Vec<[f64; 2]> = (-10..=10)
+            .map(|k| [FAR, 0.01 * (f64::from(k).abs() - 2.3)])
+            .collect();
+        let shift = |own: f64| shrink(&depths, 0.0, own * 1e-6, 0.01, 0.004);
+        assert_eq!(shift(4.7), 0.0);
+        assert!((shift(4.2) - 0.002).abs() < 1e-4, "{}", shift(4.2));
+        assert_eq!(shift(1.0), 0.004);
+    }
+
+    #[test]
+    fn deep_water_has_no_patches_inside() {
+        let block = lattice([0.0; 3], [0.4, 0.2, 0.3], 0.02, |_| true);
+        let (parts, _) = parts(&FILM, &block, &vec![[0.0; 3]; block.len()]);
+        assert!(parts.drops.is_empty());
+        let inside = |p: Vec3| p.x > 0.02 && p.x < 0.38 && p.z > 0.02 && p.z < 0.28;
+        assert!(!parts.thin.iter().any(|patch| inside(patch.centre)));
     }
 
     #[test]

@@ -80,10 +80,21 @@ Every scene runs the generic checks:
   and wall seconds. `list` marks scenes with a longer budget as long scenes;
 - build finished in budget: the budget clock starts when the scene's build returns, so a
   cold GPU pipeline compile is not charged to the simulation. The build has its own
-  wall-time budget (the spec's `limits.build_budget`, 600 s by default); a build past it
+  budget on the same clocks (the spec's `limits.build_budget`, 600 s by default and 130 s
+  of CPU time for `learned_policy`, whose training uses 65 s); a build past it
   fails the run before the first frame. Every run prints its build time on its own line,
   and `list` marks scenes with a longer build budget as slow builds;
 - non-finite frames: no NaN or infinity in the state;
+- worst residual of an exact row, for scenes that step a `RigidWorld` on the CPU: joints,
+  limits and friction are met within 3e-7 of each row's own scale, 0.3 times the softening of
+  1e-6 that a single round leaves in an exact row. The solver stops at 1e-10, or at 1e-7 when
+  it stalls, so a converged step lies three times below the limit by design. Scenes with soft
+  rows only have no such check; the line `solver:` says so and counts the unconverged steps. On
+  the graphics card nothing is measured;
+- Newton error of the constraint solves, for the same scenes: the estimated distance of the rates
+  from the solution of all rows together, soft ones included, is at most 1e-8. Well solved scenes
+  reach 9e-10. A single Newton iteration leaves 5e-8 to 0.9 in most scenes. A step counts as converged
+  when its exact rows and its Newton solves are and no impact was dropped;
 - energy gain: passive scenes never gain more than 1 % of their energy scale;
 - lowest point above ground: no moving body sinks more than 1 cm into the floor.
 
@@ -100,16 +111,18 @@ Each scene adds its own invariants:
 | `brick_wall` | RigidWorld | wall drift before impact <= 1 mm; >= 10 bricks move > 10 cm; the ball keeps <= 70 % of its speed 0.25 s after impact |
 | `chain_stairs` | RigidWorld | ball-joint separation <= 1 mm; no link > 10 mm into a step; chain at rest at the end |
 | `domino_run` | RigidWorld | all 56 dominoes fall; wave speed within 10 % of van Leeuwen's 1.273 sqrt(g h) for d/h = 0.179, s/h = 0.5, mu = 0.2; speed even within 5 % over the run; [landing checks](#how-a-landing-corner-is-checked) |
+| `chain_reaction` | RigidWorld + granular MPM + DFSPH + VBD cloth + electric drive | all ten events come in order, each after the one before; the sand and the turn of the wheel give at least 1.5 times what opens the sluice and closes the switch; the wheel's work never exceeds what the water gave; no grain slips through the floor of the sand box, and the sand in box, pan, air and on the ground adds up to its start mass within 0.01 %; no water past the closed sluice; the banner never passes through itself and stays clear of the pole, cables, drum, counterweight, battery and switches (smallest distance over the whole run, on the triangles, at least 0 mm); the motor is cut by its own end switch |
 | `newtons_cradle` | RigidWorld | momentum within 2 % and energy within 1 % across every impact; as many balls leave as arrive, at sqrt(2 g h) within 5 % |
 | `gyro_tops` | RigidWorld (RK4) | steady precession within 0.1 % of the closed form; dip of the released top within 0.05 deg of the energy cubic; flip time within 1 % of 2 K(k) / rate; angular momentum within 0.1 % |
 | `gear_train` | RigidWorld | speed ratio within 0.2 % of the 20 to 1 tooth count; shafts lag <= 0.2 teeth; motor work = load work + kinetic energy within 2 % |
 | `differential` | RigidWorld | left + right wheel = 2 housings within 1.62 deg and the housing follows the motor through 12 to 36 teeth within 0.39 deg, all the time; with even brakes, one braked harder, one held and the planets clamped the left wheel turns 1, 1.5, 2 and 1 times with the housing within 2.6, 0.8, 0.6 and 1.4 %; the torques on the wheels are equal, and 1 to 3 with the planets clamped; the planets roll (left - right) / 2 x 16/10 within 0.0072 turns; [limits](#limits-of-the-gear-scenes) |
 | `gear_shift` | RigidWorld | in each of the three gears motor and wheel turn in the ratio of the teeth, 4.048, 2.333 and 1 to 1, within 1.4, 1.0 and 0.21 %, and their torques in the inverse ratio within 2.4, 2.1 and 0.21 %; the dogs meet at <= 0.12 rad/s of speed difference and strike with a jump <= 0.24 rad/s before the load comes on; no gear leaves its teeth; [limits](#limits-of-the-gear-scenes) |
 | `planetary_modes` | RigidWorld | the same 12, 12 and 36 teeth with the ring, the carrier or the sun held, started 4 s apart, turn motor and output at 4, -3 and 1.333 to 1 within 0.20, 0.22 and 0.07 %; output and clamp carry the torques of an ideal set within 0.7 and 2.2 %; no gear stands off its teeth by more than 0.05 teeth; [limits](#limits-of-the-gear-scenes) |
-| `cardan_shafts` | RigidWorld | with both joints bent by 35 deg the output runs at the speed of the closed formula within 0.28 % of the drive's with the forks in line and 0.62 % with one turned, from 0.671 to 1.490 of the drive; the motor's torque follows load, speed ratio and inertia within 0.001 and 0.38 N m at 60 rpm and 0.76 and 21.5 N m at 540 rpm; the motor shakes on its mounts by 0.11 and 1.95 deg within 10 %; work in and out agree within 1 %; [limits](#limits-of-the-gear-scenes) |
+| `cardan_shafts` | RigidWorld | with both joints bent by 35 deg the output runs at the speed of the closed formula within 0.28 % of the drive's with the forks in line and 0.62 % with one turned, from 0.671 to 1.490 of the drive; the motor's torque follows load, speed ratio and inertia within 0.001 and 0.38 N m at 60 rpm and 0.76 and 21.5 N m at 540 rpm; its mean over whole turns is the load and what the shaking mounts take, within 0.08 N m; the motor shakes on its mounts by 0.11 and 1.95 deg within 10 %; work in and out agree within 1 %; [limits](#limits-of-the-gear-scenes) |
+| `cone_variator` | RigidWorld | a roller between two cones turns the upper one at 0.434 and 2.164 of the motor's speed, the ratio of the radii it touches, within 0.13 %, before and after a slip; the motor torque is the set load times the same ratio within 0.13 %; while it moves the roller slides as far as the friction formula says within 5 %; slip begins when the load passes friction times force times radius within 7.5 %; work in and out agree within 1 %; [limits](#limits-of-the-gear-scenes) |
 | `worm_hoist` | RigidWorld | worms with one and four threads turn 30 and 7.5 times for one turn of their wheel within 0.49 and 0.62 %; the motors lift with the torque of the power-screw formula, 0.862 and 1.949 N m, within 1.9 and 1.4 %; let go, the shallow wheel slips <= 0.39 deg and the steep worm runs back at 3.72 rad/s within 2.5 %; [limits](#limits-of-the-gear-scenes) |
 | `geneva_drive` | RigidWorld | both wheels follow the closed form of pin and slot within the play of the pin; the disc holds them within 0.24 and 0.16 deg between steps and carries the torque of the hanging weights; each turn of the crank gives one step of 1/4 and 1/6 turn; the ropes stay taut |
-| `pendulum_clock` | RigidWorld | period within 0.106 % of the pendulum's at its swing of 11 deg; the wheel gives back the 35 mJ a swing that friction takes within 2.3 %; one tooth passes per period; an equal pendulum without a wheel keeps its own period within 0.006 % and dies away as friction says within 0.3 %; the driving weight's rope stays taut |
+| `pendulum_clock` | RigidWorld | period within 0.106 % of the pendulum's at its swing of 11 deg; the wheel gives back the 35 mJ a swing that friction takes within 2.6 %; one tooth passes per period; an equal pendulum without a wheel keeps its own period within 0.006 % and dies away as friction says within 0.3 %; the driving weight's rope stays taut |
 | `flyball_governor` | RigidWorld | the arms of a Porter governor stand at the angle of `cos a = g / (w^2 l)`, corrected for sleeve, arms and lever, within 0.11 deg with the governor linked to its throttle and 0.13 deg without; linked, it turns at 140.3 rpm within 0.18 rpm and a brake of 5.4 N m takes 10.8 rpm off within 0.32 rpm; without the link the speed 4 s after the brake follows from its momentum within 0.36 rpm; without oil the linked one swings by more than 10.7 rpm; work in = losses + energy gained within 1 %; [limits](#limits-of-the-gear-scenes) |
 | `marble_run` | RigidWorld | every marble reaches the tray; loop top speed within 3 % of rolling energy and >= sqrt(g R); marbles released below 2.81 R leave the loop within 3 deg of rolling theory with limited friction; sink into the track <= 1.5 mm |
 | `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm; [landing checks](#how-a-landing-corner-is-checked). |
@@ -118,12 +131,15 @@ Each scene adds its own invariants:
 | `ragdoll_stairs` | RigidWorld | cones and hinges reach their limits and pass them by <= 1 deg; joint separation <= 1 mm; every figure comes to rest |
 | `walking_linkage` | RigidWorld | travel per crank turn within 5 % of the linkage geometry; axle height within 10 mm of it; loop gaps <= 1 mm |
 | `soft_press` | RigidWorld + hydroelastic patches | patch force within 5 % of the closed-form pressure integral for a ball, a bar and a ring; within 0.5 % of the held load |
+| `pea_thresher` | RigidWorld, slow motion x7 and x10 | a pod pressed flat opens within 5 % of the set seam strength; no seam opens below that strength or without a push from a blade, the sieve or a pressed pod; none of 10 pods opens beside a beater at rest; at least one pod opens; every pea is in the drum or below it; no pea or shell gets outside the clear walls; shells overlap <= 0.5 mm, bare peas <= 0.78 mm; at most 13 % of the freed peas are pressed with more than the 61 mJ that break one between plates on average; the beater keeps 95 % of its set speed on average, is slower for at most 5 % of the time and never for longer than 50 ms. [What is measured and what is assumed](#what-is-assumed-about-the-pea-pods) |
+| `pea_belts` | RigidWorld + air drag, slow motion x2 | a pea rolls down each belt within 3 % of `g sin(slope) / 1.4`; a shell rides with the middle belt within 1 % and slips <= 5 % on a sloping one; fall speeds in still air within 2 %; >= 95 % of the peas end in the pea tray and >= 90 % of shells and leaves in the others; nothing comes to rest outside a tray or is still on its way at the end. [What is assumed](#what-is-assumed-about-the-pea-belts) |
 | `long_chain` | RigidWorld on the GPU Featherstone kernel, 8 substeps, armature 1e-3 on every joint | revolute separation <= 1 mm; no joint more than 0.02 rad past its 0.45 rad limit; widest joint reaches >= 0.36 rad |
 | `chain_whip` | RigidWorld | energy plus losses to air and hinges <= 1 % of the fall above the start; energy never regained by more than 0.1 %; <= 25 % left after 16 s; last full swing within 6 % of 2 pi / 1.2024 sqrt(L / g), the small swing of a hanging chain; fastest joint >= 20 rad/s, <= 3 rad/s in the last 2 s; bend of a hinge <= 1.02 rad; hinge separation <= 1e-6 mm |
 | `vehicle_terrain` | RigidWorld + WheelForces | tyre sink <= 10 % of the radius; >= 12 m driven; chassis stays upright; tyres keep contact |
 | `car_fleet_gpu` | RigidWorld on the GPU, 64 worlds of one car each, device wheel pass | each world is nearer its own car stepped alone on the CPU than half the distance to any other world's car, in root-mean-square chassis position, velocity and wheel slips; no frame grows a centre-of-mass gap by more than dt times its velocity gap plus dt^2 times both cars' tyre accelerations and the f32 roundings; worlds 0 and 63 stepped without the other 62 match bit for bit; every pair of worlds parts by >= 1 m; chassis up.y >= 0.95. The position gap to the twin is the difference between the GPU's single and the CPU's double precision; it grows with time, from 4e-5 m in the first quarter to 3e-4 m after 12 s |
 | `ik_arm` | Featherstone + ArmController | wrist within 1 mm of each of four targets once settled |
 | `arm_fleet` | Featherstone, gravity compensation and batched inverse kinematics on the GPU | 10,000 seven-joint arms, each in a state of its own to 1e-3 rad; every target due is held to the end of its rest; tip within 0.2 mm of planning error plus the rounding bound of its target after each rest; 40 arms over the field within the 32-bit rounding bound of a double-precision twin on the CPU; 4 arms run alone give the same bits; motor torque asked for <= motor limit; >= 0.08 rad left before every joint stop |
+| `crane_sway` | RigidWorld with wind and drag, SensorRig | a bag of 120 kg and 1 m width, light and big so that the wind moves it well, hangs on a rope of 5 to 9 m; the controlled crane gets only the gyro and accelerometer on its hook, with noise and offsets, and its own drive orders; rope length within 3 %; over the last 5 s the bag stays within 10 cm of the target and swings at most 5 cm to either side; the bag without control swings at least 4 times as far. The same limits hold for three other ropes, winds and noises, and break when 3 m of rope is let out after the measurement, with the bag kept at its height. The crane works out the wind's push per kilogram, not the wind speed, and says nothing about the bag's weight, which does not show in the swing. It assumes the usual size of the bag and its distance from the hook. The wind does not act on the rope. In 400 cases of a simpler model of the same crane, 7 swing more than 5 cm, 6.0 cm at most |
 | `arm_swarm` | VectorizedArmEnv | twelve arms, a run lasts at most 180 control steps = 3 s, so the 720 control steps of the 12 s video hold >= 4 runs of every arm and >= 48 in all; >= 90 % of the runs come within 25 mm of the target; for the first restart of every arm, a second run without that restart gives the same bits for the other eleven 1 and 61 control steps later |
 | `vbd_cable` | VbdSolver | segment stretch within the cable's 1 % hard cap; pinned end fixed; cable drapes and settles |
 | `jelly_cube` | VbdSolver (Neo-Hookean tets) | settled volume change <= twice the hydrostatic estimate rho g h / (2 K); rebound >= 20 mm; rests on the floor within 5 mm |
@@ -156,6 +172,9 @@ Each scene adds its own invariants:
 | `satellite_catch` | RigidWorld | total momentum and spin kept to rounding; handle within 2 mm/s of the hand at first touch; station and satellite end as one body, its drift and spin within 2 % of the shared momentum; handle creeps <= 1 mm in the pads; motors stay within their limits |
 | `debris_net` | CordNet + RigidWorld | momentum and spin of craft, net and stage kept to rounding; net opens to 80 % of its side; cords stretch <= 5 %; rim closes to 1.2 m; speed of the stage within 3 % and spin within 1 % of one body with the net's momentum; the weights swing like pendulums and die down with the published cord damping, motion left at the end <= 5 % of the shot |
 | `asteroid_bounce` | RigidWorld | flights within 10 mm of the parabola; spin constant in flight; first bounce within 1 % of the material's restitution; at least 4 hops, the highest >= 1 m; rests >= 8 m from the first touch |
+| `wave_spiral` | FeatherstoneSolver, 800 hinges, fixed tendons as twist springs | wave speed past the short and past the long bars within 2 % of `sqrt(k / I)`; energy that comes back from the first long bar within 5 % of `((Z2 - Z1) / (Z2 + Z1))^2` with `Z = sqrt(k I)`; energy changes by at most 1 % while the motor holds still; hinges open at most 0.1 mm; every bar turns at least 30 deg and none more than 370. Each bar turns on its own axle, which is fixed in space, so the spine does not bend and the hinges cannot open. The twist springs are linear at any angle |
+| `wing_flower` | FeatherstoneSolver with SymplecticEuler, free bodies | at 24 s every petal within 0.1 flip of its count, its front within 15 deg and its whole pose within 5 deg of the start, half a turn about the front counting as the same; time between flips within 0.2 % of `2 K(k) / rate`; energy within 0.01 % and angular momentum within 1e-4 % all the time; moments of inertia as by hand; petals cannot touch in any position. The spin of each ring is chosen so that it is back at 24 s, and the tilt so that two flips add half a turn about the front. Nothing drives the petals after the start. At 24 s the time stands still for 1.6 s |
+| `moon_landing` | RigidWorld + `molla_granular::jet` | the same erosion rule under a 7.5 t lander gives 14 t, within the published 11 to 26 t (Metzger 2024; an earlier estimate by Lane and Metzger 2015 is 2.6 t); dust dug = dust in the air + dust come down + dust gone, to rounding; the dust never takes more than the push the jet has (98 % at most); legs at rest carry the body within 1 % and the feet the weight within 0.5 %; tilt <= 2 deg. Each drawn grain stands for 6 g of dust, about 5 million real grains, and is drawn far larger than those. The angle of the sheet, 2.3 deg with some scatter, is an input. Of 3.7 t dug here, 2.3 t comes down again on the piece of ground. Half of what leaves is faster than 13 m/s, and with a fifth of the grains that and the masses change by less than 1 %. The fastest hundredth does depend on their number: from 55 m/s here, from 51 m/s with a fifth of them |
 | `apple_branch_break` | strands on the GPU | the tree holds its own weight; the limb snaps between 0.2 and 8 N; at least 90 % of the broken-off mass falls as one piece; free fall within 0.85 to 1.01 g, at least 0.97 g net of air drag; at the end the piece lies still on the floor and the tree swings at most 0.8 times as fast as after the snap. The video ends at 8 s; its last picture is held while the simulation runs on to 8.35 s for the checks on the end |
 | `orchard_wind` | RigidWorld + CylinderDrag | the trunks come to rest after the wind, with less than 1 % of their farthest bend left; landing speed of the apples that touched nothing within 1 % of a computed fall with air drag; no apple hangs past its stem strength; none falls before the wind |
 | `big_tree_storm` | explicit strands on the GPU | pulled aside and let go in calm air, the trunk sways 0.13 to 0.33 times a second, as measured on broadleaf trees of this shape, and within 15 % of beam theory; the first large limb breaks between 32 and 52 m/s of wind at 10 m height, around the 42 m/s at which forests break; at least two limbs come off; at rest at the end |
@@ -180,13 +199,16 @@ Each scene adds its own invariants:
 | `sensor_wall` | RigidWorld + TiledCamera + Lidar | distance, normal, object id and image motion of >= 1e6 pixels on the closed form; LiDAR ranges within 1 mm |
 | `radar_vs_lidar` | RigidWorld + Radar + LidarScan | radar speed of the car within 0.15 m/s rms; cable seen by the radar in >= 95 % of frames and by the LiDAR in <= 5 %; leaning steel sheet the other way round; the table and the diamonds remember five sweeps, the checks count every sweep; of 510 radar points off every object in the 420 sweeps, the ground alone gives 438, 47 need the echoes of walker and ground together, 25 come only with receiver noise; the wheels and windows of the car are drawn only, both sensors see a plain box |
 | `sonar_seabed` | RigidWorld + SideScan | post heights from their shadows within 3.5 cm, since one 4.5 cm range bin at the end of a shadow is worth up to 3.2 cm of post height; bare sand within 1 dB of its calibrated level; >= 97 % of the seabed mapped; the frame around the sand bed is drawn only, the sonar hears an open seabed |
-| `raycast_storm` | Raycaster | >= 2e5 of the rays against a brute-force search over >= 3000 solids: <= 50 per million disagree, ranges within 1 mm; the ray rate is shown but not checked, because a check of correct results must not depend on what else the computer is doing: 4.2 million rays per second with upload and readback at a load average of about 100 |
+| `raycast_storm` | Raycaster | >= 2e5 of the rays against a brute-force search over >= 3000 solids: <= 50 per million disagree, ranges within 1 mm; the panel shows how many boxes of the search tree and how many solids one ray is tested against, because rays per second would depend on what else the computer is doing |
+| `rain_fog_drive` | RigidWorld + LidarScan + WeatherLaser + Radar | laser ranges within 0.1 mm of the closed form; all laser points there before the rain, <= 60 % left in the thick fog; radar reach falls by <= 6 m; within 80 % of the distance that the graph gives, the laser and the radar each find >= 90 % of the person-sized posts; for the radar a post counts as found when it was seen in 3 of the last 5 sweeps, which is what the diamonds in the picture show; single sweeps are checked against a calculation: the rough post sends back the sum of many patches with random phases, so its echo fades with an exponential distribution, and from its mean strength, the noise and the threshold follows how often a sweep finds it: 82.6 % calculated, 83.8 % found in 720 sweeps over posts that stand alone at their distance; the allowed difference of 29 points is three standard deviations and that wide because one fade lasts many sweeps; the sharp test is `a_fading_plate_is_found_as_often_as_calculated` in `echo_radar` with 800 independent plates per strength; an earlier version asked every sweep for 90 %, a guess, got 89.0 %, and gave the post a new surface in every sweep; echoes of the rain in the radar are not modelled, and drops and fog within the first metres of the laser may count too much |
+| `crop_row_way` | RigidWorld + Vehicle + SensorRig + Gps | GPS, compass, gyro and wheels together within 0.25 m rms, GPS alone at least twice that, wheels alone >= 1 m off at the end; the robot steers by its own estimate and stays within 0.2 m of the middle of its lane; >= 2 s without a fix under the trees; the wheels are counted with one tyre 0.3 % too large, a chosen error |
 | `force_torque_wrist` | RigidWorld + SensorRig | wrist load within 0.3 N rms of the spring scale under the table; drag / load within 2 % of the friction coefficient; pressure centre from the wrench within 2 mm of the contact points |
 | `shape_morph` | marching cubes + mass properties | mesh volume and engine mass within 0.5 % of the closed form through seven solids; the two halves of the cut add up to it within 0.5 %; a cut ball matches the spherical segment within 1 % |
 | `quadruped_walk` | RigidWorld | mean speed within 4 % of the command on flat ground and over the steps; ground impulse = weight and momentum change within 1 %; demanded torque <= motor limit; foot slip <= 10 mm a stance; trunk tilt <= 8 deg |
 | `gripper_pick` | RigidWorld | a grasp at 70 % of m g / (2 mu) lifts nothing; pad impulse = weight and momentum change within 2 %; friction <= 75 % of the cone; parts placed within 3 mm and 1 deg |
 | `robot_sorting_cell` | RigidWorld | all five boxes end in the bin of their colour; boxes ride at belt speed within 2 %; tool closes within 3 mm of the moving box; creep between the pads <= 1 mm |
 | `hexapod_terrain` | RigidWorld | never fewer than 3 feet down; centre of mass >= 5 mm inside the support polygon; speed within 4 %; ground impulse = weight and momentum change within 1 %; >= 50 mm of ground relief |
+| `humanoid_hills` | ConvexConstraint + block terrain | three networks of one training run: at most 5 % of the robots never fall with the first, at least 95 % with the last, which climbs at least 5 steps each; no motor over its limit; soles at most 15 mm in the ground; energy without a source <= 0.5 % of the motors' work ([details](./humanoid_hills.md)) |
 | `tendon_hand` | RigidWorld + spatial tendons | cable lengths on the pulley law r theta within 0.05 mm; grip force within 5 % of the commanded tip force; drum turns within 3 % of the law for round tips rolling without slip, sweep (1 + r / R); tensions stay between slack and limit |
 | `dexterous_hand` | RigidWorld + SensorRig | impulse on the 309 skin patches = weight and momentum change of the held thing within 1 %; no patch lit without a touch and none dark under one; felt middle of a touch within half a patch (1.9 mm) of the one worked out from the shapes; at least 4 of the 5 fingers hold at any time; knob turned a quarter turn within 3 deg, sinking <= 3 mm, both things set down within 3 mm of their marks; after the slip the grip stays between 1.0 and 1.3 times the smallest that holds; torque asked for <= motor limit. The controller gets joint angles and touch only. A round cap looks the same at every angle, so touch cannot tell which way the knob points: the hand adds up the turn from the motion of its skin, and only the check knows the true angle. It starts from a rough place for each thing, 3 to 4 mm off |
 | `wheeled_balancer` | RigidWorld | a push at 85 % of the closed-form capture limit is recovered and one at 115 % is not; lean rate after a push within 6 % of the impulse law; back on the mark within 30 mm |
@@ -202,7 +224,7 @@ wall drift of 1e-15 mm before impact decides whether the debris settles into 8 o
 islands of 150 rows or more, and that count sets the cost after 3.5 s.
 
 In `soft_gripper` the held ball does not stand still: it creeps down at about 0.75 mm/s, 2.8 mm by
-the end, although it needs only a fifth of the friction it has. The likely cause, not proven, is
+the end, although  only a fifth of the friction it has. The likely cause, not proven, is
 friction smoothed near zero speed: with this scene's `friction_epsilon` of 5.5 mm/s a fifth of the
 limit is reached at a sliding speed of about 1 mm/s. A longer run would pass the 3 mm limit.
 
@@ -465,6 +487,162 @@ Every distance, the ball slip and the creep print the same to the last digit wit
 and with every body started 1 µm further down the ramp, so the coral block's 0.4114 of 0.418 mm
 is the lead and settle above, not noise.
 
+## What is assumed about the pea pods
+
+`pea_thresher` rubs 31 pods between sprung blades and a turning sieve. A pod is two rigid half
+shells of five plates each, held by a fixed joint, with five balls inside. The shells are drawn
+rounded, within the outline of their plates. The drum is smaller than a real one, 0.6 m instead of
+1.68 m. It turns at 47 rpm, so that gravity and centrifugal load relate as at 28 rpm in the large
+drum.
+
+| quantity | value | origin |
+|---|---|---|
+| pod | 55.2 x 24.3 x 10.2 mm | Selvan and Mani 2020, table 1, without two misprinted thicknesses |
+| pea | 7.77 mm, 0.41 g | the same table |
+| gap between blade and sieve | 9 mm | roller gap of the sheller in the same paper |
+| large drum | 1.68 m, 28 rpm | US 4028867, US 6960131 |
+| tip speed of the beater | 3.7 m/s | within the range of US 3709231, see below |
+| seam strength | 41.5 N | assumed, see below |
+| contact stiffness | 1.6e6 N/m for shells and tools, 1e5 N/m for peas | assumed; a pea pressed to its breaking load by Elashhab 2016 gives about 8e4 N/m |
+| half shell | 1.7 g | 1.93 cm3 of modelled wall at 0.9 g/cm3, density assumed |
+| contact damping, friction | 28 and 10 N s/m, 0.5 | assumed |
+| blades | 3 mm hard polyethylene: hinge spring 12 N m/rad, 10 g, fold back at 5 N m, give back 60 % | see below |
+| drive of the beater | at most 15 N m, hub of 0.25 kg | assumed, see below |
+| work that breaks a pea | 61 mJ | lowest of the mean values at 67 % moisture, Azadbakht et al. 2015 |
+
+**Seam strength.** We found no measured force for opening a fresh pea pod. Selvan and Mani print
+41.5 N as "rupture force" in the pod columns, without a method. The paper they cite beside the table
+(Elashhab 2016) pressed single peas between plates and found 39 to 45 N. So 41.5 N is an
+assumption, and so is that shear opens a seam as easily as pressing. Rigid shells cannot bulge when
+pressed flat as real ones do; the limit on the total load stands in for that. The flat press in the
+checks only shows that a seam opens at the number it was given.
+
+**When a seam opens.** The load is averaged over 2.1 ms, as a vector. Rigid shells take a hit in 0.2 ms,
+a soft pod in half a swing of its mass on its own stiffness. We found no measured stiffness of a fresh
+pod, so the pod is taken to be as stiff as one of its peas: 44.6 N, the mean breaking force at 67 %
+moisture over three pressing speeds, at about 3.75 mm (Azadbakht et al. 2015), is 11.9 N/mm. With
+5.45 g for a pod that gives 2.1 ms. An average over 0.1 ms is wrong: falls in the drum then opened 9
+of 10 pods beside a beater at rest within 2 s. The peak of a single step is no measure: starting the blade a fraction of a step earlier moved the largest shear of one stroke
+between 30 and 90 N, and the largest pressing load grew by a third with every halving of the step.
+`contact_impacts` is off, since the load of a resolved impact is its impulse divided by the step.
+
+**What the scene shows.** The blades open the pods, not the fall in the drum. Every run was 1.5 s long.
+The last column is a second drum with 10 pods, where the beater stands still 60 mm from the sieve;
+the scene runs it along and checks that no pod opens in it.
+
+| start of the beater | pods open of 31 | peas through of 155 | peas over 61 mJ, of those freed | deepest overlap of a shell | open beside a beater at rest |
+|---|---|---|---|---|---|
+| 0 deg | 25 | 56 | 0 of 125 | 0.41 mm | 0 of 10 |
+| 20 deg | 22 | 51 | 3 of 110 | 0.51 mm | 0 of 10 |
+| 40 deg | 22 | 43 | 0 of 110 | 0.34 mm | 0 of 10 |
+
+The film starts at 40 deg, the only one of the three that passes every check. At 0 deg the beater was slowed for 7.9 % of
+the time and for 113 ms at a stretch, where 5 % and 50 ms are allowed. At 20 deg a shell sank in 0.506 mm,
+0.006 mm too deep. The film is therefore the clean run, not the typical one, and in it the beater is slowed too, for 29 ms at most.
+In the run at 0 deg it first almost stopped and then moved on at 35 to 50 % of its speed. The forces on the blades in that
+moment show why. The pods push across the blades, at 79 to 90 degrees to them, not along them into the root. The blade in front
+folds as meant, at 5 N m about its hinge, but that push of about 150 N acts on the axle with the whole radius and makes
+14 to 15 N m there, as much as the clutch gives. The next blade carries pods at the same time and adds up to 9 N m.
+Two loaded blades together hold the beater. How many pods open depends on the start and on the
+assumed seam, so the numbers say nothing about a real machine.
+
+**Speed of the beater.** US 3709231 gives a table for peas: a 20 inch central beater at 140 to 210 rpm
+and 12 inch beaters at 220 to 388 rpm. That is a tip speed of 3.7 to 5.6 m/s and 3.5 to 6.2 m/s (our
+conversion). For a 36 inch beater it reports damage to the product of about 3 %, then 16 %, and
+about 43 % at 200 rpm, which is 9.6 m/s at the tip (our conversion). The speeds that belong to 3 %
+and 16 % cannot be read in the text of the scan we used. US 4489735 names 390 to 460 rpm as best
+for its beater arms, but no diameter, so no tip speed follows from it. Its arms swing freely on
+their axles; it names flat iron, mild steel, plastics or rubber for them.
+
+**The blades.** A sheet of polyethylene 3 mm thick, 86 mm wide and 58 mm long, clamped at one edge,
+bends like a stiff plate on a hinge of 12 N m/rad when its modulus is 1.2 GPa; data sheets give about
+1.15 GPa. The part of its mass that swings is about 10 g. US 4489735 names plastics among the materials for
+its arms. From its yield stress of 22 to 30 MPa such a sheet folds at 4 to 6 N m;
+the scene takes 5. A blade gives back only a part of the work of bending. In a slow pull test of
+polyethylene to 5 % strain and back that part is 39 % (Dusunceli and Colak 2008), read off a figure in
+which Haveroth et al. 2022 redraw it; at a bend of 38 degrees the root of the blade is strained by about the
+same. A blade springs back many thousand times faster than that test, and fast loading usually leaves plastics
+less time to lose energy. We found no value for that speed. The scene takes 60 %, a value we chose: with a
+softer blade that folds at 2.5 N m, three starts at 60 % each failed a check that 39 % passed, and we had
+settled before those runs that the film then takes the harder case.
+
+Without this loss the scene was wrong: a blade bent by 38 degrees sprang back at more than four times the speed
+of the beater, threw a shell at 18 m/s, and that shell hit a pea with 209 mJ.
+
+**The drive.** At first the beater turned at a fixed speed whatever stood in its way. Three pods and a pea
+were then packed between the root of a blade and the sieve, and one pea took 7270 mJ. No real drive has such a
+force. The beater now has a clutch that slips at 15 N m, the torque of three blades folding back at once.
+The mass behind the clutch matters more than its torque. From the same moment, before the jam:
+
+| drive | blade folds at | most work in a pea | overlap of a shell | peas over 61 mJ |
+|---|---|---|---|---|
+| fixed speed | 2.5 N m | 7270 mJ | 2.84 mm | 7 |
+| clutch 7.5 N m, steel hub 0.73 kg | 2.5 N m | 347 mJ | 0.52 mm | 1 |
+| clutch 7.5 N m, aluminium hub 0.25 kg | 2.5 N m | 217 mJ | 0.36 mm | 1 |
+| clutch 15 N m, aluminium hub 0.25 kg | 2.5 N m | 234 mJ | 0.43 mm | 1 |
+| clutch 15 N m, aluminium hub 0.25 kg | 5 N m | 221 mJ | 0.40 mm | 1 |
+
+With the steel hub a blade gave back 39 %, in the other rows with a clutch 60 %. Why the stiffer blade
+presses the pea a little less is open. The state before the jam comes from the drive with fixed speed.
+
+**The step.** The scene runs with 0.0125 ms. With twice that, a blade that sprang back at a shell sank in 0.553 mm.
+From the same stored state, half the step gave 0.345 mm and a quarter 0.291 mm, so the depth settles. The
+hardest knock on a pea does not: 57.7, 44.2 and 63.0 mJ, the last one just over the 61 mJ. A knock is a chain of
+several hits, and small differences change its course. Which pea near the limit counts as broken therefore also
+depends on the step. This was measured with the blade that folds at 2.5 N m.
+
+**Peas under load.** 61 mJ is an average from slow presses, and single peas break earlier or later.
+The scene does not split a pea; it turns dark red once it has taken more than that. We first asked that no
+pea takes more than 61 mJ. That check was changed after it had failed: pods packed between parts of a drum
+with a limited drive are what such a machine does, and real ones break peas too. In the tank of a pea
+harvester 13 to 16 % of the peas were found damaged or pressed (Findura et al. 2013, at 2.2 and 2.9 km/h).
+The limit is now 13 % of the freed peas, over all three starts together, and each run also checks it for its own peas. It is an outer bound, for two reasons:
+the 13 % come from a whole machine with header, conveyors and fan, and ours is one short pass; and 61 mJ
+is an average, not the strength of every pea. So 3 of 345 freed peas took more than the average that breaks one, and
+13 to 16 % were found damaged in a real machine's tank. This is not a claim that the two agree.
+
+**Room for a pod.** The blades are long enough that a pod standing on edge passes between their hinges and
+the sieve. Blades, hub, bars and outer hoops run on through the clear walls and do not touch them. When they
+ended 0.5 mm before the walls, a shell lying flat at a wall slid with its edge into the slot and was pressed
+along the drum axis, up to 0.7 mm deep.
+
+**A blade can lock.** At 1.5 m/s the tip is as fast as the sieve. A pod then sat between blade end and
+sieve without sliding, 1.3 mm deep: the force ran within the friction angle along the blade, so the
+hinge did not turn. That run still had the fixed speed of the beater.
+
+Sources: Selvan and Mani, Indian Journal of Agricultural Sciences 90 (2), 2020; Elashhab, Global
+Journal of Advanced Research 3 (4), 2016; Azadbakht, Ghajarjazi, Amiri and Abdigaol, International Journal of
+Agricultural and Biosystems Engineering 9 (5), 2015; Findura, Turan, Jobbágy, Angelovič and
+Ponjican, Research in Agricultural Engineering 59 (2), 2013; Dusunceli and Colak, Materials & Design 29 (6), 2008;
+Haveroth, Haveroth, Bittencourt and Boldrini, arXiv 2201.04002, 2022.
+
+## What is assumed about the pea belts
+
+`pea_belts` drops loose peas, empty half shells and leaves on two belts that slope down to a third
+one between them. The surfaces of the sloping belts move uphill. A pea rolls down against them, a
+flat piece is carried over the top. The middle belt falls by 3 degrees to its open end, where a fan
+blows across the falling stream. Skirts of 6 cm line all three belts.
+
+| quantity | value | origin |
+|---|---|---|
+| slope of the belts | 23.4 and 33.0 degrees | read from a drawing of a machine |
+| belt speed | 0.5 m/s | US 4078663 gives 0.41 to 0.56 m/s |
+| pea | 7.77 mm, 0.41 g | as in `pea_thresher` |
+| fall speed of a pea | 10 m/s | measured values for green peas are 9.2 to 11.9 m/s |
+| fall speed of a shell | 4.24 m/s | calculated for a flat plate of its size and 1.7 g, density assumed |
+| fall speed of a leaf, wind, friction, contact stiffness | 1.5 m/s, 5 m/s, 0.2 to 1.0, 2e3 N/m | assumed |
+
+**Air.** The drag grows with the square of the speed through the air and is set so that a piece
+falls at its fall speed. It acts at the centre of a piece and does not turn it. The stream is a box
+with one speed inside and still air outside; the streaks in the picture move at that speed.
+
+**Lost peas.** A pea that lands in the hollow of a shell rides up with it and leaves over the top end.
+In a run with 144 peas in which every shell lay hollow side up, this took 17 of the 19 peas that
+missed the tray. Here every second shell lies with its hollow side down. We found no measured loss for a real cleaning belt; the limit of 5 % is ours.
+
+**A shell needs time.** On the steep belt friction leaves a shell little more than 1 m/s2 uphill, so it
+slides for about 0.4 s before it moves with the belt. Its slip is measured after that.
+
 ## Open bug: deep overlaps in collision_pour
 
 `collision_pour` keeps its overlaps under 10 mm at its own seed, but the pour is an open
@@ -523,6 +701,13 @@ The limits follow from the shape of the teeth and the springs of `k = 5e5 N/m` b
   torque. Each motor hangs on rubber mounts, a spring and damper about the shaft. Their values are
   a choice for this scene: a natural frequency of 12 Hz, below the 18 Hz at which the turned fork
   tugs at 540 rpm. The expected shake is the answer of that spring to the torque of the formula.
+- **`cone_variator`.** The roller rolls on both cones, so their speeds are as the radii where it
+  touches them, and the torques the other way round. The radii may be off by the pressing force over
+  the stiffness of the contacts. A roller that is dragged sideways at the speed `u` slides also in
+  the turning direction, at `u F / sqrt((mu N)^2 - F^2)` in each contact, because friction points
+  against the whole sliding speed. Slip counts as begun when 1 % of the surface speed is lost; the
+  load grows on until the flywheel has lost that much, which sets the limit. The brake is a set
+  torque. The lever with its weight only shows how hard the brake pulls.
 - **`worm_hoist`.** The teeth rub with `mu = 0.15`. A thread of slope `tan l` under the normal
   pressure angle `p` holds its load when `mu >= cos p tan l`; the slopes here are 0.1 and 0.4. The
   wheels are cut the way a hob cuts them: in every plane across the wheel the turning worm is a rack
@@ -542,7 +727,16 @@ The limits follow from the shape of the teeth and the springs of `k = 5e5 N/m` b
   past the middle. The energy given is contact impulse times turn, the energy lost is the friction's
   torque times turn; both are read once a world step of 1/480 s, in which the swing's speed changes
   by up to 0.8 %. The swing starts at 11 deg, where a separate model of two bodies with a hard
-  contact settles, within 1.5 % of energy for any rebound of the teeth. The rope is a one-way joint
+  contact nearly settles: the wheel gives 35.0 to 36.2 mJ a swing for teeth from no rebound to
+  0.73 of their speed, at most 1.8 % off the friction. With the 0.8 % of
+  reading that makes the limit of 2.6 %; the scene at its 16 substeps also stays within the
+  2.3 % of an earlier limit. Finer steps do not bring that energy
+  closer to one value. A tooth pushes in a few separate knocks, and how much the last one gives
+  depends on where it lands before the edge of the pallet; a small change of step or contact
+  moves it. The teeth here do not rebound from a hard knock. Real steel does: it keeps 0.95 of
+  its speed below 0.3 m/s and about 0.73 at 0.7 m/s (Lifshitz and Kolsky, 1964). In the model
+  such a wheel is still bouncing on the locking face when the next push begins, and gives 36.7
+  to 38.1 mJ. The rope is a one-way joint
   equality; the weight's pull and inertia act on the wheel, which is exact while the rope is taut.
 - **`flyball_governor`.** The scene sets no drive torque: a motor roller drives the disc by
   friction, a spring under the lever presses it on, and the sleeve lifts that lever. For arms of

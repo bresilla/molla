@@ -863,6 +863,8 @@ and Two-Way Rigid Body Coupling_. ACM Transactions on Graphics 37(4).**
 The momentum the grid loses at a body is given to the body. Molla passes it on
 once per exchange to a body of a jointed machine, and hands the load of the
 joints back to the body the grains see.
+Thin blades follow its transfer that keeps the two faces of a body apart; the mean
+arm of the cut nodes and the hold half a cell above the face are Molla's own.
 
 **Yoshida, K. and Ishigami, G. (2004). _Steering Characteristics of a Rigid
 Wheel for Exploration on Loose Soil_. Proc. IEEE/RSJ IROS, 3995–4000.**
@@ -870,12 +872,293 @@ Wheel for Exploration on Loose Soil_. Proc. IEEE/RSJ IROS, 3995–4000.**
 The side force of a wheel is the shear under it plus the resistance of the
 soil its side pushes away; the `sand_drift` example is checked in that form.
 
-**Wismer, R. D. and Luth, H. J. (1973). _Off-road traction prediction for
-wheeled vehicles_. Journal of Terramechanics 10, 49–61.** Read in Schreiber, M.
-and Kutzbach, H. D. (2008), Research in Agricultural Engineering 54(2), 43–49,
-[PDF](https://rae.agriculturejournals.cz/pdfs/rae/2008/02/02.pdf).
-Pull of a wheel from soil strength, size and load, compared with the
-`mud_stuck` example.
+**ASTM D2573. _Standard Test Method for Field Vane Shear Test in Saturated
+Fine-Grained Soils_.** Read in the notes
+[_Vane Shear Test_](https://insitusoil.com/wp-content/uploads/2021/12/Vane-Shear-Test.pdf).
+The torque on a drum of clay is the undrained strength over its side and its
+two ends. The `mud_stuck` example compares the torque on a churning wheel with
+that, over the buried part of the wheel.
+
+**Vardanega, P. J. and Gan, J. S. (2023). _Comparison of data from fall-cone and
+laboratory vane tests to investigate undrained shear strength for some
+fine-grained materials_. Proc. 17th Danube-European Conference on Geotechnical
+Engineering 1, 35-42.**
+[Record](https://research-information.bris.ac.uk/en/publications/ebeb1e37-caae-4034-8b9f-548fee611d7e).
+Clay at its liquid limit holds about 1 to 3 kPa. The clay of `mud_stuck` has
+5 kPa, stiffer than that and well inside what is called very soft; the value is
+chosen, not measured.
+
+**Schjønning, P. (1991). _Soil mechanical properties of seven Danish soils_
+(Jordmekaniske egenskaber for syv danske jorde). Tidsskrift for Planteavls
+Specialserie, Beretning S 2176, Statens Planteavlsforsøg.**
+[Report](https://dcapub.au.dk/pub/S_beretning_2176_1991.pdf).
+Its field measurements give 9.7 to 16.8 kPa of cohesion in the plough layer; the
+firm soil of the board and share checks has 12 kPa.
+
+**ASABE D497. _Agricultural Machinery Management Data_.**
+Its draft formula for ploughs, good to 40 %, is what the pull of the shares is
+compared with.
+
+### [48] Drawing water from particles
+
+**Yongning Zhu and Robert Bridson (2005). _Animating Sand as a Fluid_. ACM
+Transactions on Graphics 24(3), 965–972.**
+**Jihun Yu and Greg Turk (2010). _Reconstructing Surfaces of Particle-Based
+Fluids Using Anisotropic Kernels_. ACM SIGGRAPH/Eurographics Symposium on
+Computer Animation, 217–225.**
+
+`examples/src/harness/water.rs` draws dense water as the averaged spheres of the
+first paper. For thin sheets and streams it follows the second: kernels stretched
+along the spread of the neighbours and centres moved towards their mean. The
+stretch along the motion, the blend of the two fields, the limits on the axes and
+the fit to the simulated volume are Molla's own. It is an independent Rust
+implementation; no source code or figures were copied.
+
+### [49] Electric motors, inverters and batteries
+
+**Burress, T. A., Campbell, S. L., Coomer, C. L., Ayers, C. W., Wereszczak, A. A.,
+Cunningham, J. P., Marlino, L. D., Seiber, L. E. and Lin, H. T. (2011). _Evaluation of the
+2010 Toyota Prius Hybrid Synergy Drive System_. ORNL/TM-2010/253, Oak Ridge National
+Laboratory.** [Report](https://info.ornl.gov/sites/publications/files/Pub26762.pdf).
+Sizes, winding, resistance, back-emf, torque at standstill, peak torque and efficiency maps of a
+60 kW motor and its inverter, and the times in which it gets hot. The curves were read from the
+drawings of the report. Source of the constants of `Motor::traction_60kw` and
+`Inverter::traction_60kw` and of the values their tests compare with.
+
+**Zhu, S., Dong, J., Li, Y. and Hua, W. (2020). _Fast calculation of carrier harmonic iron
+losses caused by pulse width modulation in interior permanent magnet synchronous motors_. IET
+Electric Power Applications 14(7), 1163–1176.**
+[doi:10.1049/iet-epa.2019.0837](https://doi.org/10.1049/iet-epa.2019.0837).
+Torque from finite elements at given currents for the same motor (table 2), used as a check,
+and loss coefficients of electrical steel (table 3).
+
+**Lelli, F., Hinkkanen, M. and Giulii Capponi, F. (2024). _A saturation model based on a
+simplified equivalent magnetic circuit for permanent magnet machines_. ICEM 2024.**
+[doi:10.1109/ICEM60801.2024.10700403](https://doi.org/10.1109/ICEM60801.2024.10700403).
+Currents as powers of the flux linkages with a shared term for both axes that keeps the field
+free of gains and losses. Molla uses a shorter form with fewer terms.
+
+**Awan, H. A. A., Saarakkala, S. E. and Hinkkanen, M. (2018). _Current control of saturated
+synchronous motors_. ECCE 2018.**
+[doi:10.1109/ECCE.2018.8558120](https://doi.org/10.1109/ECCE.2018.8558120).
+Consulted for control with the flux linkage as the state.
+
+**Chen, C.-H., Brosa Planella, F., O'Regan, K., Gastol, D., Widanage, W. D. and Kendrick, E.
+(2020). Experimental data for _Development of Experimental Techniques for Parameterization of
+Multi-scale Lithium-ion Battery Models_. Zenodo 4032561, CC BY 4.0.**
+[Data](https://zenodo.org/records/4032561).
+Discharges of three LG M50 cells at four currents, with their temperature. Molla's cell is fitted
+to three of these runs; tests hold thinned copies of eight. The paper itself
+([doi:10.1149/1945-7111/ab9050](https://doi.org/10.1149/1945-7111/ab9050)) was not read.
+
+Reviewed 2026-12-27. The report and the papers were read in part, in the sections named here.
+The equations of the synchronous motor in the frame of its rotor, space-vector modulation, the
+equivalent circuit of a cell, the ring that breathes and the point source of sound are common
+textbook knowledge, written without a particular source. No source code is copied.
+
+### [50] Fuel cells, hydrogen tanks and hydrogen engines
+
+**Vetter, R. and Schumacher, J. O. (2019). _Free open reference implementation of a two-phase
+PEM fuel cell model_. Computer Physics Communications 234, 223–234.**
+[Preprint](https://arxiv.org/abs/1811.09811). Source of the coefficients of the cell model:
+exchange currents, conductivity and diffusion of water in the membrane, gas diffusion,
+saturation pressure. No code is taken from their program.
+
+**Springer, T. E., Zawodzinski, T. A. and Gottesfeld, S. (1991). _Polymer electrolyte fuel cell
+model_. Journal of The Electrochemical Society 138, 2334.** Water uptake and drag of the membrane.
+**Neyerlin, K. C. et al. (2006).** Exchange current of the oxygen reaction. Neither paper was
+available: their formulas are quoted from Vetter and Schumacher.
+
+**Zawodzinski, T. A. et al. _Water transport properties of fuel cell ionomers_. Los Alamos
+National Laboratory** ([OSTI 5413080](https://www.osti.gov/servlets/purl/5413080)). Measured
+conductivity of the membrane, used for comparison.
+
+**Vetter, R. and Schumacher, J. O. (2018). _Experimental parameter uncertainty in PEM fuel cell
+modeling. Part I: Scatter in material parameterization_.** [Preprint](https://arxiv.org/abs/1811.10091). Exchange
+currents with their reference pressure.
+
+**García-Salaberri, P. A. et al. (2024). _Local oxygen transport resistance in polymer electrolyte
+fuel cells: origin, dependencies and mitigation_. Frontiers in Energy Research 12, 1357325.**
+[doi:10.3389/fenrg.2024.1357325](https://doi.org/10.3389/fenrg.2024.1357325). Resistance of the
+ionomer film on the platinum.
+
+**Takahashi, T. et al. (2022). _Accelerated durability testing of fuel cell stacks for commercial
+automotive applications: a case study_. Journal of The Electrochemical Society 169, 044523.**
+[doi:10.1149/1945-7111/ac662d](https://doi.org/10.1149/1945-7111/ac662d). Voltage, platinum,
+resistance and conditions of a vehicle stack, read from its figure 8 and table III.
+
+**Lohse-Busch, H. et al. _Automotive fuel cell stack and system efficiency and fuel consumption
+based on vehicle testing on a chassis dynamometer at minus 18 °C to positive 35 °C
+temperatures_** (accepted manuscript, [OSTI 1606353](https://www.osti.gov/servlets/purl/1606353)).
+Efficiency of the stack and of the system and power of the compressor, read from its figure 5.
+
+**Sery, J. and Leduc, P. (2022). _Fuel cell behavior and energy balance on board a Hyundai Nexo_.
+International Journal of Engine Research 23, 709–720** ([open copy](https://ifp.hal.science/hal-03694551)).
+Voltage, efficiency and power of the compressor of a second car, read from its figures 7 to 9.
+
+**Schwämmlein, J. N. et al. (2018). _Activity and stability of carbon supported PtxY alloys for the
+ORR determined by RDE and single-cell PEMFC measurements_. Journal of The Electrochemical Society 165,
+J3173.** [doi:10.1149/2.0221815jes](https://doi.org/10.1149/2.0221815jes). Activity of platinum
+alloys as quoted there.
+
+**Borup, R. et al. (2018). _FC-PAD: Fuel Cell Performance and Durability Consortium_. United
+States Department of Energy, Annual Merit Review, FC135.**
+[Slides](https://www.hydrogen.energy.gov/pdfs/review18/fc135_borup_2018_o.pdf). One measured
+curve of a single cell, to which two numbers are fitted, and the thickness of the membrane,
+platinum content and grain size of the cell of a production car.
+
+**Thompson, S. T. et al. (2018). _Direct hydrogen fuel cell electric vehicle cost analysis_.
+Journal of Power Sources** ([OSTI 1489250](https://www.osti.gov/servlets/purl/1489250)).
+Total area of the cells of that car.
+
+**Lemmon, E. W., Huber, M. L. and Leachman, J. W. (2008). _Revised standardized equation for
+hydrogen gas densities for fuel consumption applications_. Journal of Research of the National
+Institute of Standards and Technology 113, 341–350.**
+[doi:10.6028/jres.113.028](https://doi.org/10.6028/jres.113.028). Density of hydrogen.
+**NIST Chemistry WebBook, SRD 69.** Tabulated density, energy and entropy, used for comparison.
+
+**Mohamed, M. et al. (2024). _A comprehensive experimental investigation of NOx emission
+characteristics in hydrogen engine using an ultra-fast crank domain measurement_. Energies 17, 4141.**
+[doi:10.3390/en17164141](https://doi.org/10.3390/en17164141). Cylinder pressure of an engine
+running on hydrogen, read from its figure 7. **Mohamed, M. et al. (2024). _Hydrogen engine
+insights_. SAE 2024-01-2611**
+(accepted manuscript). Burning times of the same engine over the excess air.
+
+The seepage of hydrogen through the membrane follows a formula from general knowledge that was
+not checked against its source.
+
+### [51] Ground that is grains only where something disturbs it
+
+**Huzaifa Unjhawala, Luning Bakke, Harry Zhang, Michael Taylor, Ganesh
+Arivoli, Radu Serban and Dan Negrut (2025). _A Physics-Based Continuum Model for
+Versatile, Scalable, and Fast Terramechanics Simulation_. arXiv:2507.05643.**
+**Daniel Holz, Thomas Beer and Torsten Kuhlen (2009). _Soil Deformation Models
+for Real-Time Simulation: A Hybrid Approach_. VRIPHYS, 21–30.**
+**Martin Servin, Tomas Berglund and Samuel Nystedt (2021). _A multiscale model
+of terrain dynamics for real-time earthmoving simulation_. Advanced Modeling and
+Simulation in Engineering Sciences 8, 11.**
+
+`crates/molla-granular/src/ground` computes grains only in tiles near a tool, as
+the active boxes of the first paper do, and treats soil at rest as a boundary, as
+the other two do. The reach of a load uses the classical point and line loads on
+an elastic half-space (Boussinesq 1885, Flamant 1892). The packed grains, their
+stress on waking, the held border and the rules for rest are Molla's own. It is
+an independent Rust implementation; no source code or figures were copied.
+
+### [52] Pea pods, threshing beaters and pressed peas
+
+**Muthamil Selvan, M. and Mani, I. (2020). Indian Journal of Agricultural Sciences 90(2).**
+Sizes and masses of pea pods and peas, the roller gap of a sheller, and the 41.5 N
+used as seam strength.
+
+**Azadbakht, M., Ghajarjazi, E., Amiri, E. and Abdigaol, F. (2015). _Determination of
+Some Physical and Mechanical Properties of Pofaki Variety of Pea_. International
+Journal of Agricultural and Biosystems Engineering 9(5).**
+[Record](https://zenodo.org/records/1100769). Force, deformation and work at which
+fresh peas break between plates.
+
+**Findura, P., Turan, J., Jobbágy, J., Angelovič, M. and Ponjican, O. (2013).
+Research in Agricultural Engineering 59(2), 56–60.**
+Share of damaged and pressed peas in the tank of a pea harvester at two speeds.
+
+**Dusunceli, N. and Colak, O. U. (2008). Materials & Design 29(6), 1117–1124**, as
+redrawn in **da Costa Haveroth, T. C., Haveroth, G. A., Bittencourt, M. L. and Boldrini, J. L.
+(2022), [arXiv 2201.04002](https://arxiv.org/abs/2201.04002)**. Pull test of hard polyethylene to
+5 % strain and back; the share of work given back is our own reading of that figure.
+
+**Patents US 3709231, _Multi-beater thresher_ (O. L. Looker and others), and
+US 4489735, _Threshing machine_ (Y. R. Akesson).**
+[US 3709231](https://patents.google.com/patent/US3709231A/en) ·
+[US 4489735](https://patents.google.com/patent/US4489735A/en).
+Speeds of the beaters and the damage to the crop at three speeds; beater arms that
+swing on their axles. Read as text of the scans; some numbers there cannot be read.
+
+Used by `pea_thresher` for sizes, loads and speeds only. No drawing or design of a
+machine is copied.
+
+### [55] Wind
+
+**Jakob Mann (1994). _The spatial structure of neutral atmospheric surface-layer
+turbulence_. Journal of Fluid Mechanics 273, 141–168.**
+[doi:10.1017/S0022112094001886](https://doi.org/10.1017/S0022112094001886).
+Read in **Abhijit Chougule, Jakob Mann, Antonio Segalini and Ebba Dellwik (2015).
+_Spectral tensor parameters for wind turbine load modeling from forested and
+agricultural landscapes_. Wind Energy.**
+[doi:10.1002/we.1709](https://doi.org/10.1002/we.1709).
+
+**J. C. R. Hunt and J. M. R. Graham (1978). _Free-stream turbulence near plane
+boundaries_. Journal of Fluid Mechanics 84, 209–235.**
+[doi:10.1017/S0022112078000130](https://doi.org/10.1017/S0022112078000130).
+The flow without rotation that keeps the ground closed to every wave.
+
+**S. Sun (2020). _Quadrotor Fault Tolerant Flight Control and Aerodynamic Model
+Identification_. Dissertation, Delft University of Technology.**
+[doi:10.4233/uuid:f0bdac3d-376d-4b24-9241-3a1e35731373](https://doi.org/10.4233/uuid:f0bdac3d-376d-4b24-9241-3a1e35731373).
+Chapter 3: the loads of a small rotor in moving air (`RotorAir::sun_2020`) and the
+lean of a drone in a wind tunnel, read from figure 3.9 for a test.
+
+**Mark K. R. Docton (1996). _The simulation of transient cross winds on passenger
+vehicles_. Doctoral thesis, Durham University.** Table 9.2: coefficients of a car at
+full scale over the yaw angle of the wind (`DOCTON_1996`); its roll moments are read
+from figure 9.6.
+
+`molla-wind` draws the waves of its turbulence from Mann's tensor, with the eddy
+length and shear of IEC 61400-1. The random choice of waves and the single gusts
+are Molla's own. It is an independent Rust and WGSL implementation; no source
+code or figures were copied.
+
+### [56] Wind turbine rotors
+
+**Hand, M. M., Simms, D. A., Fingersh, L. J., Jager, D. W., Cotrell, J. R., Schreck, S. and
+Larwood, S. M. (2001). _Unsteady Aerodynamics Experiment Phase VI: Wind Tunnel Test
+Configurations and Available Data Campaigns_. NREL/TP-500-29955.**
+Shape of the test rotor, and lift and drag of the blade profile S809 (table A-7).
+
+**Simms, D., Schreck, S., Hand, M. and Fingersh, L. J. (2001). _NREL Unsteady Aerodynamics
+Experiment in the NASA-Ames Wind Tunnel: A Comparison of Predictions to Measurements_.
+NREL/TP-500-29494.** Measured torque at 10 m/s, read from figure 8.
+
+**Ning, S. A. (2014). _A simple solution method for the blade element momentum equations with
+guaranteed convergence_. Wind Energy 17, 1327–1345.**
+[doi:10.1002/we.1636](https://doi.org/10.1002/we.1636).
+The one equation whose root is the angle of the flow.
+
+**Viterna, L. A. and Corrigan, R. D. (1982). _Fixed pitch rotor performance of large horizontal
+axis wind turbines_. NASA Lewis Research Center.**
+Lift and drag beyond the measured angles.
+
+`molla_wind::rotor` is an independent Rust implementation; no source code or figures were
+copied.
+
+### [57] Propellers
+
+**Brandt, J. B., Deters, R. W., Ananda, G. K., Dantsker, O. D. and Selig, M. S. _UIUC Propeller
+Data Site_, volume 1. University of Illinois at Urbana-Champaign.**
+[Data](https://m-selig.ae.illinois.edu/props/propDB.html).
+Thrust and power of a propeller of 19 by 12 inches, standing and in a wind tunnel. Source of
+`Coefficients::PITCH_12_OF_19` in `molla_wind::propeller` and of the values its tests compare with.
+
+### [58] Rocket jets on dusty ground
+
+**Philip Metzger. _Erosion rate of lunar soil under a landing rocket_, part 1: _identifying the
+rate-limiting physics_, and part 2: _benchmarking and predictions_. 2024.**
+[arXiv:2403.18583](https://arxiv.org/abs/2403.18583), [arXiv:2403.18584](https://arxiv.org/abs/2403.18584).
+Erosion rule, soil values and the eroded masses that `molla_granular::erosion` is tested against.
+
+**Robert E. Hutton. _Comparison of Soil Erosion Theory with Scaled LM Jet Erosion Tests_. NASA CR-66704,
+1968.** [NTRS 19690001354](https://ntrs.nasa.gov/citations/19690001354).
+Leonard Roberts' equations for the gas under a descent engine, used in `molla_granular::jet`.
+
+**John E. Lane and Philip T. Metzger. _Estimation of Apollo lunar dust transport using optical
+extinction measurements_. 2015.** [arXiv:1503.00154](https://arxiv.org/abs/1503.00154).
+The earlier estimate of 2.6 t for one landing, given in the book beside the newer one.
+
+**Christopher Immer et al. _Apollo video photogrammetry estimation of plume impingement effects_.
+2008.** [NTRS 20130012063](https://ntrs.nasa.gov/citations/20130012063).
+Angle of the dust sheet over the ground in `moon_landing`.
+
+Reviewed 2026-12-27. Equations and values only. The sharing of momentum between gas and dust, the
+drawing of the dust and the lander are Molla's own.
 
 ### [48] Explicit bonded cells, green wood and wind on trees
 

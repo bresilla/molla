@@ -28,6 +28,8 @@ pub struct RaycastKernel {
     layout_rays: wgpu::BindGroupLayout,
     layout_hits: wgpu::BindGroupLayout,
     layout_uniforms: wgpu::BindGroupLayout,
+    /// Zeroed pose-sized stand-in for model arrays without elements.
+    empty: wgpu::Buffer,
 }
 
 /// Retained bindings for one primitive query input/output buffer set.
@@ -181,12 +183,23 @@ impl RaycastKernel {
             cache: None,
         });
 
+        let empty = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::raycast empty array"),
+                size: 32,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }
+        );
+
         Self {
             pipeline,
             layout_model,
             layout_rays,
             layout_hits,
             layout_uniforms,
+            empty,
         }
     }
 
@@ -208,10 +221,7 @@ impl RaycastKernel {
         hit_normal: &mut Buffer<molla_math::Vec3>,
         max_distance: f32,
     ) -> Result<()> {
-        let body_q = model
-            .initial_body_q
-            .device_buffer()
-            .ok_or_else(missing_buf("initial_body_q"))?;
+        let body_q = model.initial_body_q.device_buffer_or(&self.empty)?;
         self.dispatch_with_body_q(
             device,
             queue,
@@ -266,22 +276,24 @@ impl RaycastKernel {
             label: Some("molla::raycast model bg"),
             layout: &self.layout_model,
             entries: &[
-                buffer_entry(0, model.shape_geom_kind.device_buffer())?,
-                buffer_entry(1, model.shape_geom_data.device_buffer())?,
-                buffer_entry(2, model.shape_body.device_buffer())?,
-                buffer_entry(3, model.shape_transform.device_buffer())?,
+                buffer_entry(
+                    0,
+                    Some(model.shape_geom_kind.device_buffer_or(&self.empty)?),
+                )?,
+                buffer_entry(
+                    1,
+                    Some(model.shape_geom_data.device_buffer_or(&self.empty)?),
+                )?,
+                buffer_entry(2, Some(model.shape_body.device_buffer_or(&self.empty)?))?,
+                buffer_entry(
+                    3,
+                    Some(model.shape_transform.device_buffer_or(&self.empty)?),
+                )?,
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: body_q.as_entire_binding(),
                 },
-                buffer_entry(
-                    5,
-                    model
-                        .body_world
-                        .device_buffer()
-                        .filter(|_| model.body_count != 0)
-                        .or(model.shape_body.device_buffer()),
-                )?,
+                buffer_entry(5, Some(model.body_world.device_buffer_or(&self.empty)?))?,
             ],
         });
         let bg_rays = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -367,14 +379,6 @@ fn buffer_entry<'a>(
         binding,
         resource: buf.as_entire_binding(),
     })
-}
-
-fn missing_buf(name: &'static str) -> impl FnOnce() -> Error {
-    move || {
-        Error::Gpu(format!(
-            "missing device buffer for {name} — call upload_to_device first"
-        ))
-    }
 }
 
 fn storage_entries(count: u32, read_only: bool) -> Vec<wgpu::BindGroupLayoutEntry> {

@@ -161,6 +161,7 @@ impl StrandModel {
                     remaining.material.rotation /= moments;
                     remaining.material.force_limit *= fraction;
                     remaining.material.torque_limit *= fraction;
+                    remaining.fracture_energy = bond.fracture_energy.map(|e| e * fraction);
                     for i in 0..2 {
                         if let Some(ids) = replacements.get(&bond.fibers[i]) {
                             remaining.fibers[i] = ids[side];

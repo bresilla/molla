@@ -406,6 +406,10 @@ impl Scene for Delta {
         canvas.text(format!("top speed        {:6.2} m/s", self.top_speed));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.world),

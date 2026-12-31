@@ -85,6 +85,9 @@ which is `value` times the luminance of an optional texture of its own
 (`with_texture(ShapeTexture)`). A reflectivity texture can paint retro-reflective lane
 markings that the camera does not show.
 
+A scan of a plain `Model` reads its shape colours on the device. Colours that were changed
+and not uploaded are an error, not white.
+
 `LidarScan::with_dropout(LidarDropout)` loses returns before echo selection and range
 noise:
 
@@ -110,6 +113,30 @@ ray channels. Flags are output channel 12 (`Scan::flags`). `cast_host` applies n
 dropout.
 `RangeNoise` adds seeded Gaussian range noise along each ray, the same sequence on the
 GPU and in `cast_host`; points move with the noisy range.
+
+## Rain and fog
+
+`Weather { rain_mm_per_h, visibility, temperature_c }` says what is in the air, and
+`WeatherLaser::new(weather, optics, seed)` what the receiver of a laser scanner makes of it.
+`receive(pulse, target)` takes the range and reflectivity (with the incidence cosine) that a scan
+found for a pulse and returns the strongest echo:
+
+| `LaserReturn` | Meaning |
+|---|---|
+| `Target` | the surface was found |
+| `Drop` | a single rain drop near the scanner answered, a false point |
+| `Fog` | the fog itself answered, a false point |
+| `Lost` | nothing came over the detection limit |
+
+- Light fades by Koschmieder's law, 5 % left over the `visibility`, and in rain by
+  `1.45 R^0.64` dB/km (Kilic et al. 2021, LISA) with Marshall-Palmer drop sizes.
+- Fog answers as a soft target (Rasshofer et al. 2011, Hahner et al. 2021).
+- `LaserOptics` sets window, beam divergence, pulse length, the overlap of beam and receiver,
+  the datasheet range and the noise of the receiver.
+
+`Weather::radio_medium` gives the medium for a `RadarSpec`, attenuated by rain (ITU-R P.838-3) and
+fog (ITU-R P.840-8). Echoes of the rain in the radar and wet surfaces are not modelled.
+The overlap distances of real scanners are not published, so near false points may count too much.
 
 ## One scan: `Lidar`
 

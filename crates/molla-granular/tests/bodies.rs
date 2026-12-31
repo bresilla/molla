@@ -1,7 +1,7 @@
 //! Rigid bodies coupled two ways with a sand bed. Each case uses the quarter
 //! of a symmetric setup in the corner of frictionless walls, so a body carries
 //! a quarter of its mass and the walls act as mirror planes. Free bodies
-//! also stay inside the domain box.
+//! also stay inside the domain box, which is open at the top.
 //!
 //! Run with `make test-granular-bodies`.
 
@@ -355,4 +355,39 @@ fn free_bodies_stay_inside_the_domain() {
         (y - (0.05 - 0.1 * 1.5)).abs() < 1e-3,
         "driven body left its path at y {y}"
     );
+}
+
+/// A body taller than the domain box stands on the sand with its own weight:
+/// the top of the box does not press on it.
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn the_top_of_the_box_does_not_press_on_a_tall_body() {
+    let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
+    let mut cfg = GranularConfig::new([0.0; 3], [0.4, 0.3, 0.4]);
+    cfg.cell_size = 0.01;
+    let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    world
+        .spawn_box([0.0; 3], [0.4, 0.1, 0.4], MaterialId(0), 0, [0.0; 3])
+        .unwrap();
+    let half_extents = [0.06, 0.25, 0.06];
+    let column = Collider::new(ColliderShape::Box { half_extents }, [0.2, 0.355, 0.2]);
+    let mass = 4.0;
+    let body = Body::new(column, mass, [1.0; 3]).with_free_axes([false, true, false], [false; 3]);
+    let id = world.add_body(body).unwrap();
+    let (mut sum, mut n) = (0.0, 0);
+    for frame in 0..90 {
+        world.step(1.0 / 60.0).unwrap();
+        if frame >= 60 {
+            sum += world.body_load(id).unwrap().force[1];
+            n += 1;
+        }
+    }
+    let (load, weight) = (sum / n as f32, 9.81 * mass);
+    let y = world.body(id).unwrap().collider.position[1];
+    println!(
+        "load {load:.2} N of {weight:.2} N, bottom at {:.1} mm",
+        1e3 * (y - 0.25)
+    );
+    assert!((load / weight - 1.0).abs() < 0.03);
+    assert!(y > 0.3);
 }

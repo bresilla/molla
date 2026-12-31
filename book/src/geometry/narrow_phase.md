@@ -171,6 +171,12 @@ random box and hull pairs in both shape orders, and
 `face_separated_box_pairs_reach_their_exact_depth_on_device` checks it on
 the GPU.
 
+Corners that stick out of the prism by less than a rounding tolerance are kept.
+A point where an edge crosses the prism's side always lies between the edge's two
+corners. Computed without that bound, an edge with one corner just inside the
+tolerance and one just outside gave a point up to 36 m away from two 40 cm cubes,
+and real corners were dropped in its place.
+
 When an edge pair is the separating axis, the clipped face points are
 not the deepest: the deepest point is where the two edges cross, which
 is the GJK/EPA witness. Clipping counts as exact only when the reference
@@ -300,6 +306,34 @@ points with roundoff tilt. The WGSL `reduce_contacts` uses the same tie.
 The guarantee is therefore: the deepest point is kept to within
 `1e-3 × spread`. On a contact patch a metre wide, the reported depth can
 be up to a millimetre short of the deepest point.
+
+## Touching faces
+
+Two faces that touch exactly have a separation of zero plus rounding, and
+the rounding differs from corner to corner. A strict test against the
+detection distance keeps some corners and drops others, or drops the whole
+pair. Two flat-faced shapes therefore count as touching up to a small
+tolerance beyond their margin:
+
+- on the CPU, `TOUCH` (1e-9) of the larger shape's size;
+- on the device, 1e-6 of that size, plus 4.8e-7 of the shapes' distance
+  from the origin, because world positions are `f32` there.
+
+The tolerance is added to the detection distance in `pair_contact` and in
+`pair_skin` (`narrow_common.wgsl`), so every test inside the manifold code
+sees the same one. The broad phase inflates its bounds by the same rule.
+A contact in this band keeps its true `separation`, and its `depth` is
+zero instead of a negative rounding error. Boxes, triangles
+and hulls are flat-faced, and so are planes, height fields and meshes, which
+have no size of their own: the shape resting on them sets the tolerance, and
+two meshes have none. On the device it applies to boxes and planes. Round
+shapes, cylinders and cones included, keep the strict test.
+
+`box_faces_touching_to_rounding_give_four_points` and its device twin
+place box pairs 1e-12 m apart, touching, and 1e-12 m deep, at four places
+and in four orientations, and require four points from each.
+`every_pair_of_a_touching_stack_is_found_with_four_points` runs both
+phases on stacks of twelve cubes along each axis, touching or 1e-12 m apart.
 
 ## Known gap: position residues on Mesa software Vulkan
 

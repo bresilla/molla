@@ -3,12 +3,14 @@
 use super::checks::{Check, Monitor, Sample};
 use super::follow::{CameraPath, Operator};
 use super::framing::{Shot, Subject, Tally};
+use super::holds::Holds;
 use super::look::{self, Canvas, Caption, Moment, Studio};
 use super::{Result, Spec};
 use crate::render::draw::Camera;
 use crate::render::video_capture::{Capture, FPS};
 use eframe::egui;
 use molla_math::Vec3;
+use molla_solvers::RowTotals;
 use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
@@ -21,7 +23,8 @@ use std::time::{Duration, Instant};
 /// scenes, counted from the moment the scene's build returns.
 pub const BUDGET: f64 = 300.0;
 
-/// Default wall-time budget of a scene's build (s), cold pipeline compiles included.
+/// Default budget of a scene's build (s): process CPU time, or wall time for GPU scenes, cold
+/// pipeline compiles included.
 pub const BUILD_BUDGET: f64 = 600.0;
 
 /// Default wall time a CPU-budgeted run may take, as a multiple of its budget, before it halts
@@ -57,7 +60,11 @@ pub struct Outcome {
     pub cpu: f64,
     pub wall: f64,
     pub halted: Option<String>,
+    /// Whether the hold ended before the run: its state is written, and the scene not yet checked.
+    pub held: bool,
     pub checks: Vec<Check>,
+    /// Line about the constraint solves of a rigid world.
+    pub solves: Option<String>,
     /// Samples for the left and the right ear.
     pub sound: Vec<[f32; 2]>,
 }
@@ -115,11 +122,20 @@ impl Outcome {
             "    build {:.1} s CPU, {:.1} s wall",
             self.build_cpu, self.build_wall
         );
+        if self.held {
+            println!(
+                "    HELD after {} frames, to go on; the scene is not checked yet",
+                self.frames
+            );
+        }
         if let Some(reason) = &self.halted {
             println!("    halted: {reason}");
         }
         for check in &self.checks {
             println!("    {}", check.line());
+        }
+        if let Some(solves) = &self.solves {
+            println!("    solver: {solves}");
         }
     }
 }
@@ -130,6 +146,10 @@ const HELD: usize = 6;
 /// What the stepping thread reports to the run.
 enum Event {
     Built,
+    /// Frames shown and time simulated by the holds before this one.
+    Resumed(usize, f64),
+    /// The hold is over and the state written.
+    Held,
     Frame {
         canvas: Option<Box<Canvas>>,
         sample: Sample,
@@ -139,13 +159,20 @@ enum Event {
         last: bool,
     },
     Halted(String),
-    /// Checks and the sound of the film.
-    Checks(Vec<Check>, Vec<[f32; 2]>),
+    /// Checks, constraint solves and the sound of the film.
+    Checks(Vec<Check>, Option<RowTotals>, Vec<[f32; 2]>),
     Failed(String),
 }
 
 /// Build and step the scene on its own thread, sending one event per frame.
-fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: SyncSender<Event>) {
+fn worker(
+    spec: &Spec,
+    frames: usize,
+    draw: bool,
+    holds: Option<Holds>,
+    stop: Arc<AtomicBool>,
+    tx: SyncSender<Event>,
+) {
     let _save = super::gpu::SaveOnDrop;
     let dt = 1.0 / f64::from(FPS);
     let mut scene = match (spec.build)() {
@@ -158,10 +185,20 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
     if stop.load(Ordering::Relaxed) || tx.send(Event::Built).is_err() {
         return;
     }
-    let mut simulated = 0.0;
+    let resumed = holds.as_ref().map(|h| h.resume(scene.as_mut()));
+    let (begin, mut simulated) = match resumed.transpose() {
+        Ok(place) => place.unwrap_or_default(),
+        Err(error) => {
+            let _ = tx.send(Event::Failed(error.to_string()));
+            return;
+        }
+    };
+    if tx.send(Event::Resumed(begin, simulated)).is_err() {
+        return;
+    }
     let mut ends = Vec::new();
     let mut shown: Option<(Vec<String>, Vec<super::panel::Panel>)> = None;
-    'film: for i in 0..frames {
+    'film: for i in begin..frames {
         let (count, dt) = match i {
             0 => (1, 0.0),
             _ => {
@@ -225,8 +262,20 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
             }
         }
         ends.push(simulated);
+        let shown = i + 1;
+        if let Some(holds) = holds.as_ref().filter(|h| shown < frames && h.over()) {
+            let _ = tx.send(match holds.save(scene.as_ref(), shown, simulated) {
+                Ok(()) => Event::Held,
+                Err(error) => Event::Failed(error.to_string()),
+            });
+            return;
+        }
     }
-    let _ = tx.send(Event::Checks(scene.checks(), scene.sound(&ends)));
+    let _ = tx.send(Event::Checks(
+        scene.checks(),
+        scene.rows(),
+        scene.sound(&ends),
+    ));
 }
 
 /// The stepping thread of one run and the channel it reports on.
@@ -278,23 +327,31 @@ impl Drop for Stepper {
 /// missing frame. The budget counts process CPU time, so box load does not change the result;
 /// GPU scenes count wall time, which also covers their GPU waits. A CPU-budgeted run still halts
 /// after `spec.limits.backstop` budgets of wall.
-/// These clocks start when the scene's build returns; the build has its own wall-time budget,
-/// `spec.limits.build_budget`, and a build past it fails the run before the first frame.
+/// These clocks start when the scene's build returns; the build has its own budget,
+/// `spec.limits.build_budget`, on the same kind of clock, and a build past it fails the run
+/// before the first frame.
 /// However the run ends, it returns once the stepping thread has finished its frame and
 /// dropped the scene, waiting at most [`STOP_GRACE`].
 fn drive(
     spec: &'static Spec,
     seconds: f64,
     budget: f64,
-    mut frame: impl FnMut(Canvas, f64, f64) -> Result<()>,
+    frame: impl FnMut(Canvas, f64, f64) -> Result<()>,
     draw: bool,
 ) -> Result<Outcome> {
+    drive_hold(spec, seconds, budget, frame, draw, Holds::asked()?)
+}
+
+/// [`drive`] in one of several `holds`, if there are any.
+fn drive_hold(
+    spec: &'static Spec,
+    seconds: f64,
+    budget: f64,
+    mut frame: impl FnMut(Canvas, f64, f64) -> Result<()>,
+    draw: bool,
+    holds: Option<Holds>,
+) -> Result<Outcome> {
     let launched = (Instant::now(), cpu_seconds());
-    let (clock, backstop) = if spec.gpu {
-        ("wall", budget)
-    } else {
-        ("CPU", spec.limits.backstop * budget)
-    };
     let since =
         |(start, cpu0): (Instant, f64)| (cpu_seconds() - cpu0, start.elapsed().as_secs_f64());
     let mut build: Option<(f64, f64)> = None;
@@ -306,7 +363,7 @@ fn drive(
     let flag = stop.clone();
     let thread = std::thread::Builder::new()
         .name(format!("example {}", spec.name))
-        .spawn(move || worker(spec, frames, draw, flag, tx))?;
+        .spawn(move || worker(spec, frames, draw, holds, flag, tx))?;
     let mut stepper = Stepper {
         stop,
         rx,
@@ -317,36 +374,33 @@ fn drive(
     let mut simulated = 0.0;
     let mut shown = 0;
     let mut last: Option<Box<Canvas>> = None;
+    let mut held = false;
     let mut scene_checks = None;
+    let mut rows = None;
     let mut sound = Vec::new();
     loop {
-        let (over, left) = match stepping {
-            None => {
-                let wall = since(launched).1;
-                let over = (wall >= spec.limits.build_budget).then(|| {
-                    format!(
-                        "build budget {:.0} s wall spent before the first frame",
-                        spec.limits.build_budget
-                    )
-                });
-                (over, spec.limits.build_budget - wall)
-            }
-            Some(from) => {
-                let (cpu, wall) = since(from);
-                let used = if spec.gpu { wall } else { cpu };
-                let limit = if used >= budget {
-                    Some(format!("{clock} budget {budget:.0} s"))
-                } else if wall >= backstop {
-                    Some(format!("wall backstop {backstop:.0} s"))
-                } else {
-                    None
-                };
-                let over = limit.map(|limit| format!("{limit} spent at t = {simulated:.3} s"));
-                (over, (budget - used).min(backstop - wall))
-            }
+        let (phase, budget, (cpu, wall)) = match stepping {
+            None => ("build ", spec.limits.build_budget, since(launched)),
+            Some(from) => ("", budget, since(from)),
         };
-        if over.is_some() {
-            halted = over;
+        let (clock, used, backstop) = if spec.gpu {
+            ("wall", wall, budget)
+        } else {
+            ("CPU", cpu, spec.limits.backstop * budget)
+        };
+        let limit = if used >= budget {
+            Some(format!("{clock} {phase}budget {budget:.0} s"))
+        } else if wall >= backstop {
+            Some(format!("wall {phase}backstop {backstop:.0} s"))
+        } else {
+            None
+        };
+        let left = (budget - used).min(backstop - wall);
+        if let Some(limit) = limit {
+            halted = Some(match stepping {
+                None => format!("{limit} spent before the first frame"),
+                Some(_) => format!("{limit} spent at t = {simulated:.3} s"),
+            });
             break;
         }
         match stepper
@@ -372,9 +426,14 @@ fn drive(
                 }
                 shown += usize::from(complete);
             }
+            Ok(Event::Resumed(frames, time)) => (shown, simulated) = (frames, time),
+            Ok(Event::Held) => {
+                held = true;
+                break;
+            }
             Ok(Event::Halted(reason)) => halted = Some(reason),
-            Ok(Event::Checks(checks, track)) => {
-                (scene_checks, sound) = (Some(checks), track);
+            Ok(Event::Checks(checks, solved, track)) => {
+                (scene_checks, rows, sound) = (Some(checks), solved, track);
                 break;
             }
             Ok(Event::Failed(error)) => return Err(error.into()),
@@ -402,6 +461,7 @@ fn drive(
             frame(canvas, i as f64 * dt, simulated)?;
         }
     }
+    let frames = if held { shown } else { frames };
     let target = simulated + frames.saturating_sub(shown) as f64 * dt;
     let mut checks = vec![Check::at_least(
         "simulated time completed",
@@ -415,8 +475,14 @@ fn drive(
     }
     match scene_checks {
         Some(scene_checks) => checks.extend(scene_checks),
+        None if held => {}
         None => checks.push(Check::at_least("scene checks evaluated", 0.0, 1.0, "")),
     }
+    let solves = rows.filter(|rows| rows.steps > 0).map(|rows| {
+        let (held, line) = super::checks::solves(&rows);
+        checks.extend(held);
+        line
+    });
     Ok(Outcome {
         frames,
         seconds: simulated,
@@ -425,7 +491,9 @@ fn drive(
         cpu,
         wall,
         halted,
+        held,
         checks,
+        solves,
         sound,
     })
 }
@@ -575,6 +643,34 @@ impl PanelSizes {
     }
 }
 
+/// Lays the sound of a run under its film, which starts at the time `from`. Fails when the track
+/// is silent or the film ends up without one.
+fn lay_sound(path: &Path, outcome: &Outcome, from: f64) -> Result<()> {
+    let peak = outcome.sound.iter().flatten();
+    let peak = peak.fold(0.0_f32, |most, v| most.max(v.abs()));
+    if peak < 1e-3 {
+        return Err(format!("the sound of {} is silent", path.display()).into());
+    }
+    let (track, joined) = (path.with_extension("wav"), path.with_extension("sound.mp4"));
+    outcome.write_sound(&track)?;
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-y", "-i"])
+        .arg(path)
+        .args(["-ss", &from.to_string(), "-i"])
+        .arg(&track)
+        .args(["-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac"])
+        .args(["-b:a", "160k", "-movflags", "+faststart"])
+        .arg(&joined)
+        .status()?;
+    std::fs::remove_file(track)?;
+    if !status.success() {
+        return Err(format!("no sound could be laid under {}", path.display()).into());
+    }
+    std::fs::rename(joined, path)?;
+    println!("    sound laid, peak {:.1} dB", 20.0 * peak.log10());
+    Ok(())
+}
+
 /// Record `spec` to `path` from the time `from` on, the camera `zoom_out` times farther than the scene view, print how
 /// much of the picture the subject fills, and write `path.txt` with the description and verify
 /// numbers.
@@ -645,18 +741,31 @@ pub fn record(
         println!("    {growth}");
     }
     std::fs::remove_file(path.with_extension("ffmpeg.log"))?;
+    if !outcome.sound.is_empty() {
+        lay_sound(path, &outcome, from)?;
+    }
     let numbers: Vec<String> = outcome.checks.iter().map(Check::short).collect();
     let halted = outcome
         .halted
         .as_ref()
         .map_or(String::new(), |reason| format!(" Halted: {reason}."));
+    let solves = outcome
+        .solves
+        .as_ref()
+        .map_or(String::new(), |line| format!(" Solver: {line}."));
     std::fs::write(
         path.with_extension("txt"),
         format!(
-            "{}\nLook for: {} Verify ({}): {}.{halted}\n",
+            "{}\nLook for: {} Verify ({}): {}.{halted}{solves}\n",
             spec.about,
             spec.look_for,
-            if outcome.pass() { "PASS" } else { "FAIL" },
+            if outcome.held {
+                "HELD"
+            } else if outcome.pass() {
+                "PASS"
+            } else {
+                "FAIL"
+            },
             numbers.join("; ")
         ),
     )?;
@@ -721,6 +830,39 @@ pub fn still(
 mod tests {
     use super::*;
     use crate::harness::prelude::*;
+
+    #[test]
+    fn a_film_gets_its_sound_and_silence_is_an_error() {
+        let film = std::env::temp_dir().join(format!("molla_sound_{}.mp4", std::process::id()));
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i"])
+            .args(["color=s=64x64:d=1", "-pix_fmt", "yuv420p"])
+            .arg(&film)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let run = |level: f32| Outcome {
+            frames: 30,
+            seconds: 1.0,
+            build_cpu: 0.0,
+            build_wall: 0.0,
+            cpu: 0.0,
+            wall: 0.0,
+            halted: None,
+            held: false,
+            checks: Vec::new(),
+            solves: None,
+            sound: (0..48_000)
+                .map(|i| [level * (0.05 * i as f32).sin(); 2])
+                .collect(),
+        };
+        assert!(lay_sound(&film, &run(0.0), 0.0).is_err());
+        assert!(lay_sound(&film.with_extension("none"), &run(0.5), 0.0).is_err());
+        lay_sound(&film, &run(0.5), 0.0).unwrap();
+        let bytes = std::fs::read(&film).unwrap();
+        assert!(bytes.windows(4).any(|w| w == b"mp4a"));
+        std::fs::remove_file(film).unwrap();
+    }
 
     #[test]
     fn the_camera_moves_with_its_subject_during_an_exposure() {
@@ -961,6 +1103,38 @@ mod tests {
         ..GPU_SLOW_BUILD
     };
 
+    /// A build of 0.4 s of CPU time with half of that as its budget.
+    const BUSY_BUILD: Spec = Spec {
+        name: "busy build",
+        limits: Limits {
+            build_budget: 0.2,
+            ..PATIENT
+        },
+        ..SLOW_BUILD
+    };
+
+    /// A build that sleeps past its CPU budget without using it.
+    const SLEEPING_BUILD: Spec = Spec {
+        name: "sleeping build",
+        gpu: false,
+        limits: Limits {
+            build_budget: 0.2,
+            ..PATIENT
+        },
+        ..GPU_SLOW_BUILD
+    };
+
+    /// A sleeping build whose backstop is one budget of wall.
+    const BLOCKED_BUILD: Spec = Spec {
+        name: "blocked build",
+        limits: Limits {
+            build_budget: 0.2,
+            backstop: 1.0,
+            ..Limits::DEFAULT
+        },
+        ..SLEEPING_BUILD
+    };
+
     /// True in a child process that runs `test` alone, so no other test's CPU time lands in a
     /// budget; outside it, runs that child, asserts it passed and returns false.
     fn in_child(test: &str) -> bool {
@@ -987,8 +1161,8 @@ mod tests {
     }
 
     #[test]
-    fn builds_have_their_own_wall_budget() {
-        if !in_child("builds_have_their_own_wall_budget") {
+    fn builds_have_their_own_budget() {
+        if !in_child("builds_have_their_own_budget") {
             return;
         }
         let halted = |o: &Outcome| o.halted.clone().unwrap_or_default();
@@ -1008,6 +1182,26 @@ mod tests {
         assert!(overdue.build_wall >= 0.2 && overdue.build_wall < 0.4);
         let named = |c: &&Check| c.line().contains("build finished in budget");
         assert!(overdue.checks.iter().find(named).is_some_and(|c| !c.pass()));
+    }
+
+    #[test]
+    fn build_budgets_count_cpu_time_and_gpu_builds_wall_time() {
+        if !in_child("build_budgets_count_cpu_time_and_gpu_builds_wall_time") {
+            return;
+        }
+        let run = |spec| {
+            let outcome = verify(spec, 1.0, BUDGET).unwrap();
+            (outcome.pass(), outcome.halted.unwrap_or_default())
+        };
+        assert_eq!(run(&SLEEPING_BUILD), (true, String::new()));
+        for (spec, limit) in [
+            (&BUSY_BUILD, "CPU build budget"),
+            (&BLOCKED_BUILD, "wall build backstop"),
+            (&OVERDUE_BUILD, "wall build budget"),
+        ] {
+            let (pass, halted) = run(spec);
+            assert!(!pass && halted.contains(limit), "{}: {halted}", spec.name);
+        }
     }
 
     #[test]
@@ -1222,5 +1416,80 @@ mod tests {
         let (halted, times) = run(&SLOWED_FAULT);
         assert!(halted.halted.is_some() && !halted.checks[0].pass());
         assert!(times.len() == 30 && close(times[29].1, halted.seconds));
+    }
+
+    /// Adds up its steps in slow motion, and fails when a state comes from elsewhere.
+    #[derive(Default)]
+    struct Walk {
+        way: f64,
+    }
+
+    impl Scene for Walk {
+        fn step(&mut self, dt: f64) -> Result<()> {
+            self.way += dt * (1.0 + self.way);
+            Ok(())
+        }
+        fn slowdown(&self) -> f64 {
+            2.0
+        }
+        fn draw(&self, canvas: &mut Canvas) {
+            canvas.text(format!("{:.12}", self.way));
+        }
+        fn sample(&self) -> Result<Sample> {
+            Ok(Sample {
+                finite: true,
+                energy: None,
+                clearance: None,
+            })
+        }
+        fn checks(&self) -> Vec<Check> {
+            vec![Check::at_least("way", self.way, 0.1, "m")]
+        }
+        fn save(&self) -> Result<molla_core::SavedState> {
+            let mut pack = molla_core::Pack::new();
+            pack.reals(&[self.way]);
+            let mut saved = molla_core::SavedState::new();
+            saved.put("walk", pack.finish());
+            Ok(saved)
+        }
+        fn restore(&mut self, saved: &molla_core::SavedState) -> Result<()> {
+            [self.way] = molla_core::Unpack::new(saved.part("walk")?).reals()?;
+            Ok(())
+        }
+    }
+
+    const WALK: Spec = Spec {
+        name: "walk",
+        build: || Ok(Box::<Walk>::default()),
+        ..SLEEPER
+    };
+
+    #[test]
+    fn a_run_in_several_holds_shows_the_frames_of_one_in_one_go() {
+        let file = std::env::temp_dir().join(format!("molla_holds_{}.state", std::process::id()));
+        let run = |hold: Option<f64>, frames: &mut Vec<(String, f64, f64)>| {
+            let note = |canvas: Canvas, time: f64, clock: f64| {
+                frames.push((canvas.hud.join(" "), time, clock));
+                Ok(())
+            };
+            let holds = hold.map(|seconds| Holds::new(file.clone(), seconds));
+            drive_hold(&WALK, 0.4, BUDGET, note, true, holds).unwrap()
+        };
+        let (mut whole, mut pieces) = (Vec::new(), Vec::new());
+        let once = run(None, &mut whole);
+        assert!(once.pass() && !once.held);
+        // Holds of no length end after one frame each.
+        for hold in 1..12 {
+            let outcome = run(Some(0.0), &mut pieces);
+            assert!(outcome.held && outcome.pass() && outcome.frames == hold);
+            assert!(outcome.checks.iter().all(|c| c.name != "way"));
+        }
+        let last = run(Some(0.0), &mut pieces);
+        assert!(last.pass() && !last.held);
+        assert!(last.checks.iter().any(|c| c.name == "way"));
+        assert_eq!(last.seconds, once.seconds);
+        assert_eq!(whole.len(), 12);
+        assert_eq!(pieces, whole);
+        std::fs::remove_file(file).unwrap();
     }
 }

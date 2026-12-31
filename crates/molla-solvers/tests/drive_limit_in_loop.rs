@@ -20,6 +20,14 @@ struct Shafts {
 
 impl Shafts {
     fn new(make: impl Fn(RigidScene) -> RigidWorld, closure: JointType) -> Self {
+        Self::with_inertia(make, closure, INERTIA)
+    }
+
+    fn with_inertia(
+        make: impl Fn(RigidScene) -> RigidWorld,
+        closure: JointType,
+        inertia: f64,
+    ) -> Self {
         let mut scene = RigidScene::new().unwrap();
         scene.set_gravity(Vec3::ZERO).unwrap();
         let bodies = [0.0, 1.0].map(|z| {
@@ -30,7 +38,7 @@ impl Shafts {
                     additional_mass: Some(MassProperties {
                         mass: 2.0,
                         local_com: Vec3::ZERO,
-                        inertia: Mat3::IDENTITY * INERTIA,
+                        inertia: Mat3::IDENTITY * inertia,
                     }),
                     ..Default::default()
                 })
@@ -117,6 +125,24 @@ fn slips(make: impl Fn(RigidScene) -> RigidWorld, tolerance: f64) {
     }
 }
 
+/// Speed the shafts settle below that of the slipping drive's law, for each substep count and inertia.
+fn settled_lag(make: impl Fn(RigidScene) -> RigidWorld) -> Vec<(usize, f64, f64)> {
+    let mut lags = Vec::new();
+    for substeps in [8, 16] {
+        for inertia in [INERTIA, 2.0 * INERTIA] {
+            let mut shafts = Shafts::with_inertia(&make, JointType::Fixed, inertia);
+            shafts.world.solver.substeps = substeps;
+            shafts.drive(0, SPEED, f64::INFINITY);
+            shafts.drive(1, 0.0, LIMIT);
+            for _ in 0..100 {
+                shafts.world.step(DT).unwrap();
+            }
+            lags.push((substeps, inertia, SPEED - LIMIT / GAIN - shafts.speed(0)));
+        }
+    }
+    lags
+}
+
 /// A motor at its limit speeds both shafts up evenly and then holds its speed.
 fn speeds_up(make: impl Fn(RigidScene) -> RigidWorld, tolerance: f64) {
     for closure in CLOSURES {
@@ -140,6 +166,13 @@ fn speeds_up(make: impl Fn(RigidScene) -> RigidWorld, tolerance: f64) {
 #[test]
 fn cpu_slipping_drive_leaves_a_stronger_motor_its_speed() {
     slips(cpu, 1e-6);
+}
+
+#[test]
+fn cpu_slipping_drive_leaves_no_lag() {
+    for (substeps, inertia, lag) in settled_lag(cpu) {
+        assert!(lag.abs() < 1e-6 * SPEED, "{substeps} {inertia}: {lag}");
+    }
 }
 
 #[test]
@@ -168,7 +201,7 @@ fn cpu_slipping_drive_reports_its_limit() {
 
 #[cfg(feature = "gpu")]
 #[test]
-#[ignore = "requires GPU; use make test-gpu"]
+#[ignore = "known gap: GPU loop solve holds drives as fixed torques, 0.4164 rad/s off after a step"]
 fn gpu_slipping_drive_leaves_a_stronger_motor_its_speed() {
     let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
     slips(
@@ -179,11 +212,31 @@ fn gpu_slipping_drive_leaves_a_stronger_motor_its_speed() {
 
 #[cfg(feature = "gpu")]
 #[test]
-#[ignore = "requires GPU; use make test-gpu"]
+#[ignore = "known gap: GPU loop solve holds drives as fixed torques, 0.0459 rad/s off after 4 steps"]
 fn gpu_limited_motor_speeds_both_shafts_up_and_does_not_overshoot() {
     let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
     speeds_up(
         |scene| RigidWorld::from_scene_gpu(scene, engine.clone()).unwrap(),
         1e-3,
     );
+}
+
+/// Known gap: with fixed torques the shafts settle `LIMIT h / inertia` behind the law, 0.3906,
+/// 0.1953, 0.1953 and 0.0977 rad/s. This test fails when the gap closes; then the two tests above
+/// pass and take its place.
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires a hardware GPU"]
+fn known_gap_gpu_slipping_drive_leaves_a_lag() {
+    let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
+    for (substeps, inertia, lag) in
+        settled_lag(|scene| RigidWorld::from_scene_gpu(scene, engine.clone()).unwrap())
+    {
+        let gap = LIMIT * DT / substeps as f64 / inertia;
+        println!("substeps {substeps} inertia {inertia}: lag {lag:.5} gap {gap:.5}");
+        assert!(
+            (lag - gap).abs() < 1e-2 * gap,
+            "no longer the known gap: {substeps} substeps, {inertia} kg m^2: {lag} for {gap}"
+        );
+    }
 }

@@ -548,6 +548,10 @@ impl Scene for DeadReckoning {
         canvas.panel(self.sheet());
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.drone.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.drone.world)

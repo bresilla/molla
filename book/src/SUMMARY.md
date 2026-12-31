@@ -76,6 +76,7 @@
 - [CRBA / RNEA / Jacobian](./sim/spatial_kernels.md)
 - [Analysis queries](./sim/analysis.md)
 - [Inverse kinematics](./sim/ik.md)
+- [Saved states and sleeping parts](./sim/saved_states.md)
 
 ---
 
@@ -90,6 +91,9 @@
 - [Rigid impacts](./solvers/impacts.md)
 - [Convex constraint solver](./solvers/convex_constraints.md)
 - [Fluids coupled to rigid bodies](./solvers/sph_coupling.md)
+- [Ropes and nets](./solvers/ropes.md)
+- [Wind](./solvers/wind.md)
+- [Wind turbine rotor](./solvers/wind_turbine.md)
 
 ---
 
@@ -161,7 +165,10 @@
 # Vehicle
 
 - [molla-vehicle overview](./vehicle/overview.md)
+- [Suspension](./vehicle/suspension.md)
 - [molla-combustion overview](./combustion/overview.md)
+- [molla-electric overview](./electric/overview.md)
+- [molla-fuelcell overview](./fuelcell/overview.md)
 
 ---
 
@@ -190,6 +197,12 @@
     - [Drone flight](./examples/drone_flight.md)
     - [Agricultural spray](./examples/ag_spray.md)
   - [Cable lab](./examples/cable_lab.md)
+  - [Humanoids on stepped hills](./examples/humanoid_hills.md)
+  - [Inside an electric motor](./examples/motor_field.md)
+  - [From battery to wheels](./examples/battery_to_wheels.md)
+  - [Wind lifts a weight](./examples/wind_lifts.md)
+  - [Inside a fuel cell](./examples/hydrogen_cell.md)
+  - [Fuel cell tractor in the hills](./examples/tractor_hydrogen.md)
 
 ---
 

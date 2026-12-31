@@ -11,11 +11,15 @@ on `molla-math` and is re-exported through the facade as `molla::vehicle`.
 |--------|------------------|
 | `tire` | The `TireModel` interface with Magic Formula 6.1 (`MagicFormula`, `MfCoefficients`) and the analytic brush model (`BrushTire`: adhesion along the stiffness-weighted slip, sliding friction along the slip velocity), relaxation-length transient slip (`TireTransient`), rolling resistance, and the wheel-ground force element `wheel_ground_wrench`, whose forces below the low-speed threshold blend toward the mean of both slip directions so that they are continuous at rest |
 | `real_tire` | The patch brush: inflation pressure and carcass stiffness set the contact patch, and each tread cell is a bristle with static and sliding friction |
-| `driveline` | Engine torque curve with a governor droop, a `Coupling` that is either an automatic clutch or a torque converter with lock-up, gearbox, open, locked and limited-slip differentials (`DiffNode`), ABS and Ackermann geometry |
+| `driveline` | Engine torque curve with a governor droop, a `Coupling` that is an automatic clutch, a powershift with two overlapping clutches or a torque converter with lock-up, gearbox, open, locked and limited-slip differentials (`DiffNode`) whose outputs may carry a gear of their own, ABS and Ackermann geometry |
 | `track` | `TrackMaterial` (anisotropic Coulomb friction and the load-based normal support law `support`) and `TrackMotor` (torque and power caps) |
 | `soil` | `BekkerSoil` (Bekker-Wong pressure-sinkage, Janosi-Hanamoto shear, elastic unloading stiffness and damping; `dry_sand()` and `loam()`) and `SoilColumn`, the loading state of one soil column |
 | `terrain` | `FlatTerrain`, `HeightfieldTerrain`, SDF and triangle-mesh terrain queries; granular soil is `molla-granular` |
 | `soil_state` | World-tile coordinates and bounded soil residency metadata |
+
+Turning gears lose a share of the power that passes, in either direction. Below 2 rad/s at their
+input the loss fades, and gears that stand still pass on the full torque. A real gearbox can hold
+back a little torque at standstill through friction between its teeth; molla leaves that out.
 
 ## On RigidWorld (`molla-solvers`)
 
@@ -23,6 +27,7 @@ on `molla-math` and is re-exported through the facade as `molla::vehicle`.
 |--------|--------------|
 | `wheel_forces` | `WheelDesc` / `WheelForces`: tyre force elements on stable body handles, with relaxed transient slip |
 | `vehicle` | A wheeled machine: the driveline is solved on every world substep against that substep's tyre torque |
+| `suspension` | Wheel suspensions from bodies and joints: see [Suspension](./suspension.md) |
 | `track_forces` | `TrackDesc` / `TrackForces`: belt contacts (normal support from the machine load, damped while closing, and the friction ellipse) and sprocket servos solved together by backward Euler; the generic contact solve skips the contacts the law owns |
 | `tracked` | `TrackedVehicle`: skid steer through a steering drive and a differential |
 | `soil` | `SoilForces`: a soil contact model on a heightfield. Ball, cuboid and cylinder footprints press grid columns by Bekker pressure, shear them by Janosi-Hanamoto and leave plastic ruts; belt footprints react on their sprocket |

@@ -546,3 +546,111 @@ fn spinning_wheel_and_sand_keep_their_momentum() {
         "{lost} lost, {grains} gained"
     );
 }
+
+/// Height and sand load of a box on sand, and place of a block in water, after 0.4 s. Either
+/// medium can be left out; with both, sand and water share every step of the one rigid world.
+fn beside(engine: &molla_compute::Engine, sand_too: bool, water_too: bool) -> [Vec3; 3] {
+    use molla_sim::runtime::{ColliderDesc, ColliderGeometry};
+    use molla_solvers::coupling::SphRigid;
+    use molla_solvers::{SphConfig, SphSimulation, box_tank_walls};
+
+    const STEP: f64 = 1.0 / 300.0;
+    const SPACING: f32 = 0.012;
+    let mut rigid = RigidWorld::new().unwrap();
+    let half = Vec3::new(0.05, 0.025, 0.05);
+    let (mut sand, surface) = bed(engine, [0.3, 0.25, 0.3], 0.05, CELL as f32);
+    let place = Vec3::new(0.15, surface + half.y + 0.002, 0.15);
+    let on_sand = body(&mut rigid, place, 1.0, box_inertia(1.0, half));
+    let small = Vec3::splat(0.03);
+    let afloat = body(
+        &mut rigid,
+        Vec3::new(1.18, 0.12, 0.09),
+        0.13,
+        box_inertia(0.13, small),
+    );
+    let mut desc = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: small,
+    });
+    desc.parent = Some(afloat);
+    desc.mass = molla_sim::ColliderMass::Mass(0.0);
+    rigid.scene.insert_collider(desc).unwrap();
+
+    let shape = ColliderShape::Box {
+        half_extents: [half.x as f32, half.y as f32, half.z as f32],
+    };
+    let link = GranularLink::new(on_sand, shape).with_friction(0.5);
+    let mut coupling = GranularCoupling::new(&rigid, &mut sand, vec![link], 1).unwrap();
+
+    let (min, size) = ([1.0f32, 0.0, 0.0], [0.36f32, 0.3, 0.18]);
+    let shifted = |p: [f32; 3]| [p[0] + min[0], p[1], p[2]];
+    let config = SphConfig {
+        domain_min: [min[0] - 2.0 * SPACING, -2.0 * SPACING, -2.0 * SPACING],
+        domain_max: [0, 1, 2].map(|k| min[k] + size[k] + 2.0 * SPACING),
+        ..SphConfig::water().with_spacing(SPACING)
+    };
+    let mut fluid = Vec::new();
+    for x in 0..30 {
+        for y in 0..7 {
+            for z in 0..15 {
+                fluid.push(shifted([x, y, z].map(|i| (i as f32 + 0.5) * SPACING)));
+            }
+        }
+    }
+    let walls: Vec<_> = box_tank_walls([0.0; 3], size, SPACING)
+        .into_iter()
+        .map(shifted)
+        .collect();
+    let (float, skins) = SphRigid::sample(&rigid, vec![afloat], f64::from(SPACING)).unwrap();
+    let mut water = SphSimulation::new(engine, config).unwrap();
+    water
+        .set_fsi_scene(engine.queue().unwrap(), &fluid, &walls, skins)
+        .unwrap();
+
+    let mut swim = |rigid: &mut RigidWorld, h: f64| {
+        if water_too {
+            float.step(rigid, &mut water, engine, (h / 4.0) as f32, 4)?;
+            Ok(())
+        } else {
+            rigid.step(h)
+        }
+    };
+    let mut load = Vec3::ZERO;
+    for step in 0..120 {
+        if sand_too {
+            coupling
+                .step_with(&mut rigid, &mut sand, STEP, &mut swim)
+                .unwrap();
+            if step >= 80 {
+                load += coupling.load(0).unwrap().force / 40.0;
+            }
+        } else {
+            swim(&mut rigid, STEP).unwrap();
+        }
+    }
+    let at = |id| rigid.scene.body_pose(id).unwrap().position;
+    [at(on_sand), load, at(afloat)]
+}
+
+/// Sand and water that share the step of one rigid world, without touching each other, move their
+/// bodies as each does alone.
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn sand_and_water_share_a_step() {
+    let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
+    let both = beside(&engine, true, true);
+    let sand = beside(&engine, true, false);
+    let water = beside(&engine, false, true);
+    let place = (both[0] - sand[0]).length();
+    let load = (both[1] - sand[1]).length() / sand[1].length();
+    let float = (both[2] - water[2]).length();
+    println!(
+        "box on sand {:.3} mm and {:.2} % of its load apart, float {:.3} mm; without water it falls to {:.3} m, afloat it is at {:.3} m",
+        1e3 * place,
+        100.0 * load,
+        1e3 * float,
+        sand[2].y,
+        water[2].y
+    );
+    assert!(place < 2e-4 && load < 0.02 && float < 1e-3);
+    assert!((sand[2].y - water[2].y).abs() > 0.05);
+}

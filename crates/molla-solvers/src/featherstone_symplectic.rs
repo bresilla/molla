@@ -554,7 +554,7 @@ fn energy_norm(matrices: &[Vec<Real>], spans: &Spans, v: &[Real]) -> Real {
 }
 
 /// Coordinates after `dt` at `rates`, with ball and free rotations advanced by the exponential map.
-fn exponential_positions(
+pub(super) fn exponential_positions(
     stages: &Stages<'_, '_>,
     advancing: &[bool],
     q0: &[Real],

@@ -325,13 +325,13 @@ fn build() -> Result<Box<dyn Scene>> {
         scene.restore(saved)?;
     }
     if let Some(path) = scene.saves.due(-1.0, 0.0) {
-        scene.save(&path)?;
+        scene.write_state(&path)?;
     }
     Ok(Box::new(scene))
 }
 
 impl Storm {
-    fn save(&mut self, path: &Path) -> Result<()> {
+    fn write_state(&mut self, path: &Path) -> Result<()> {
         let mut saved = self.sim.save()?;
         let [wind, time] = self.broke.unwrap_or([f64::NAN; 2]);
         let fit = &self.sway.fit;
@@ -479,7 +479,7 @@ impl Scene for Storm {
         }
         self.lowest = self.lowest.min(self.sim.lowest());
         if let Some(path) = self.saves.due(start, self.sim.time) {
-            self.save(&path)?;
+            self.write_state(&path)?;
         }
         if std::env::var_os("TREE_LOG").is_some() {
             self.log();

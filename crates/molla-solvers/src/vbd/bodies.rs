@@ -602,6 +602,15 @@ impl FrictionLoads {
         self.used.len()
     }
 
+    /// The loads the next substep starts from, by particle.
+    pub(crate) fn used(&self) -> &[[(u32, Real); LOAD_SLOTS]] {
+        &self.used
+    }
+
+    pub(crate) fn used_mut(&mut self) -> &mut [[(u32, Real); LOAD_SLOTS]] {
+        &mut self.used
+    }
+
     /// Lagged normal force of particle `v` on shape `s`, `None` for a new contact.
     pub(crate) fn load(&self, v: usize, s: usize) -> Option<Real> {
         self.used

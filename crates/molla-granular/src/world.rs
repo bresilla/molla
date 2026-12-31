@@ -1,5 +1,7 @@
 //! GPU granular world: buffers, pipelines and stepping.
 
+mod ground;
+
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
@@ -8,6 +10,7 @@ use molla_compute::Engine;
 use molla_compute_primitives::{RadixSortDispatch, RadixSortKernel};
 use molla_core::{Error, Result};
 
+use self::ground::CardGround;
 use crate::body::{Body, BodyId, GpuBody};
 use crate::collider::{Collider, ColliderShape, GpuCollider, HOLDING_CELLS, ThinCollider, Wrench};
 use crate::config::GranularConfig;
@@ -15,7 +18,9 @@ use crate::emitter::{Emitter, EmitterState, box_lattice, nozzle_layer};
 use crate::grid::{BlockGrid, GridUsage, grown_capacity};
 use crate::material::{GranularMaterial, YieldSurface};
 use crate::sdf::{GpuSdfHead, SdfGrid, SdfId};
-use crate::{MAX_TAG, MaterialId, Particle};
+use crate::{GrainStrain, MAX_TAG, MaterialId, Particle};
+
+mod saved;
 
 const WG: u32 = 128;
 const MAX_MATERIALS: usize = 16;
@@ -68,6 +73,7 @@ struct GpuMaterial {
     elastic: [f32; 4],
     hardening: [f32; 4],
     cohesion: [f32; 4],
+    tear: [f32; 4],
 }
 
 impl GpuMaterial {
@@ -83,8 +89,9 @@ impl GpuMaterial {
                 m.cohesion,
                 m.tensile_strength,
                 f32::from(u8::from(m.yield_surface == YieldSurface::DruckerPrager)),
-                0.0,
+                m.tear_strain.map_or(0.0, |q| 1.0 / q),
             ],
+            tear: [m.tear_pressure.map_or(0.0, |p| 1.0 / p), 0.0, 0.0, 0.0],
         }
     }
 }
@@ -143,11 +150,12 @@ fn storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
     )
 }
 
-/// Bind group 0: params at a dynamic offset, materials, colliders, SDF grids and bodies.
+/// Bind group 0: params at a dynamic offset, materials, colliders, SDF grids,
+/// bodies, the ground at rest and the tile counters.
 fn params_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    buffers: [&wgpu::Buffer; 6],
+    buffers: [&wgpu::Buffer; 8],
 ) -> wgpu::BindGroup {
     let mut entries = vec![wgpu::BindGroupEntry {
         binding: 0,
@@ -246,6 +254,9 @@ struct Pipelines {
     body: wgpu::ComputePipeline,
     keys: wgpu::ComputePipeline,
     permute: wgpu::ComputePipeline,
+    tops: wgpu::ComputePipeline,
+    activity: wgpu::ComputePipeline,
+    leaving: wgpu::ComputePipeline,
 }
 
 /// Particle reordering by grid block through the shared radix sort.
@@ -281,6 +292,7 @@ pub struct GranularWorld {
     thin_warned: Vec<ThinCollider>,
     sdf_heads: wgpu::Buffer,
     sdf_values: wgpu::Buffer,
+    ground: CardGround,
     bg_particles: [wgpu::BindGroup; 2],
     bg_grid: wgpu::BindGroup,
     bg_sort: [wgpu::BindGroup; 2],
@@ -295,8 +307,13 @@ pub struct GranularWorld {
     time: f64,
     substeps: u64,
     wrench_time: f32,
+    /// Upward impulse on every collider and body since the last look, N s, and
+    /// the time it took; `None` while nobody asks for it.
+    pushes: Option<(Vec<f32>, f32)>,
     backup: Option<(ParticleSet, u64)>,
     redone_steps: u32,
+    /// Why no further step is possible.
+    stopped: Option<String>,
 }
 
 impl GranularWorld {
@@ -358,6 +375,8 @@ impl GranularWorld {
                 layout_entry(3, true),
                 layout_entry(4, true),
                 layout_entry(5, false),
+                layout_entry(6, true),
+                layout_entry(7, false),
             ],
         });
         let layout_particles = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -403,6 +422,9 @@ impl GranularWorld {
             body: pipeline("body_update"),
             keys: pipeline("sort_keys"),
             permute: pipeline("permute"),
+            tops: pipeline("column_tops"),
+            activity: pipeline("tile_activity"),
+            leaving: pipeline("leaving_keys"),
         };
 
         let params = molla_core::gpu_create_buffer!(
@@ -429,7 +451,11 @@ impl GranularWorld {
             ParticleSet::new(&device, capacity),
         ];
         let grid = BlockGrid::new(&device, config.block_capacity);
-        let wrench = storage(&device, "granular wrench", (MAX_COLLIDERS * 32) as u64);
+        let wrench = storage(
+            &device,
+            "granular wrench",
+            ((MAX_COLLIDERS + 1) * 32) as u64,
+        );
         let sort_keys = storage(&device, "granular sort keys", capacity * 4);
         let sort_ids = storage(&device, "granular sort ids", capacity * 4);
 
@@ -440,6 +466,7 @@ impl GranularWorld {
         );
         let sdf_heads = storage(&device, "granular sdf heads", 32);
         let sdf_values = storage(&device, "granular sdf values", 16);
+        let ground = CardGround::new(&device);
         let bg_params = params_bind_group(
             &device,
             &layout_params,
@@ -450,6 +477,8 @@ impl GranularWorld {
                 &sdf_heads,
                 &sdf_values,
                 &body_buf,
+                &ground.words,
+                &ground.tiles,
             ],
         );
         let bg_particles =
@@ -491,6 +520,7 @@ impl GranularWorld {
             thin_warned: Vec::new(),
             sdf_heads,
             sdf_values,
+            ground,
             bg_particles,
             bg_grid,
             bg_sort,
@@ -510,8 +540,10 @@ impl GranularWorld {
             time: 0.0,
             substeps: 0,
             wrench_time: 0.0,
+            pushes: None,
             backup: None,
             redone_steps: 0,
+            stopped: None,
         };
         world.add_material(material)?;
         Ok(world)
@@ -534,6 +566,7 @@ impl GranularWorld {
         &self.queue
     }
 
+    /// Particles held, the frozen grains at the edge of ground at rest included.
     pub fn particle_count(&self) -> u32 {
         self.count
     }
@@ -785,6 +818,9 @@ impl GranularWorld {
     }
 
     fn check_shape(&self, c: &Collider) -> Result<()> {
+        if c.thin {
+            return Err(Error::Build("thin blades run on `CpuGranular` only".into()));
+        }
         match c.shape {
             ColliderShape::Grid { sdf } if sdf.0 as usize >= self.sdfs.len() => {
                 Err(Error::Build(format!(
@@ -842,6 +878,11 @@ impl GranularWorld {
             0,
             bytemuck::cast_slice(&values)
         );
+        self.rebind_params();
+        Ok(SdfId(self.sdfs.len() as u32 - 1))
+    }
+
+    fn rebind_params(&mut self) {
         self.bg_params = params_bind_group(
             &self.device,
             &self.layout_params,
@@ -852,9 +893,10 @@ impl GranularWorld {
                 &self.sdf_heads,
                 &self.sdf_values,
                 &self.body_buf,
+                &self.ground.words,
+                &self.ground.tiles,
             ],
         );
-        Ok(SdfId(self.sdfs.len() as u32 - 1))
     }
 
     pub fn sdfs(&self) -> &[SdfGrid] {
@@ -878,6 +920,15 @@ impl GranularWorld {
             return Err(Error::Build(
                 "granular body needs positive mass and inertia".into(),
             ));
+        }
+        if let Some((min, max)) = body.collider.bounds(&self.sdfs)
+            && let Some(where_) = body.beyond(&self.config, min, max)
+        {
+            tracing::warn!(
+                "granular body {} sticks out of the domain box and is pushed back into it: {where_}; \
+                 make the box larger or the body unconfined",
+                self.bodies.len()
+            );
         }
         self.bodies.push(body);
         self.body_loads.push(Wrench::default());
@@ -1046,6 +1097,9 @@ impl GranularWorld {
                 "invalid granular substeps {n} x {substep}"
             )));
         }
+        if let Some(why) = &self.stopped {
+            return Err(Error::Solver(why.clone()));
+        }
         loop {
             if self.blocks_stale {
                 self.measure_blocks()?;
@@ -1056,16 +1110,16 @@ impl GranularWorld {
                 s.spans.clear();
             }
             if self.try_substeps(substep, n, &saved, stamps.as_deref_mut())? {
-                return Ok(());
+                return self.add_pushes();
             }
-            self.restore(saved);
+            self.rewind(saved);
         }
     }
 
     /// Host state a step changes, and room on the GPU for the particles it starts from.
     fn checkpoint(&mut self) -> Checkpoint {
         let need = u64::from(self.count);
-        if self.backup.as_ref().is_none_or(|(_, len)| *len < need) {
+        if self.config.redo_steps && self.backup.as_ref().is_none_or(|(_, len)| *len < need) {
             let len = need
                 .next_power_of_two()
                 .min(u64::from(self.config.max_particles));
@@ -1095,14 +1149,18 @@ impl GranularWorld {
         if n == 0 {
             return;
         }
-        let strides = [16, 16, 48, 48, 32, 4];
-        for ((a, b), stride) in from.buffers().into_iter().zip(to.buffers()).zip(strides) {
+        for ((a, b), stride) in from
+            .buffers()
+            .into_iter()
+            .zip(to.buffers())
+            .zip(saved::STRIDES)
+        {
             encoder.copy_buffer_to_buffer(a, 0, b, 0, n * stride);
         }
     }
 
     /// Return the particles and the host state to `saved`.
-    fn restore(&mut self, saved: Checkpoint) {
+    fn rewind(&mut self, saved: Checkpoint) {
         if let Some((backup, _)) = &self.backup {
             let mut encoder = self
                 .device
@@ -1272,6 +1330,19 @@ impl GranularWorld {
         self.peak_blocks = peak;
         let capacity = self.grid.capacity;
         let lost = overflow != 0 || peak > capacity;
+        if lost && !self.config.redo_steps {
+            let why = format!(
+                "granular world stopped at {:.4} s: a step needed {} grid slots and had {capacity}, and with redo_steps off there is no copy of the grains to redo it from; their number is unchanged, their places and speeds are not usable; start with a larger block_capacity, take shorter steps or turn redo_steps on",
+                saved.time,
+                if peak > capacity {
+                    peak.to_string()
+                } else {
+                    "more".into()
+                }
+            );
+            self.stopped = Some(why.clone());
+            return Err(Error::Solver(why));
+        }
         if lost || peak > capacity / 2 {
             self.grow_grid(grown_capacity(peak.max(capacity)))?;
         }
@@ -1470,6 +1541,19 @@ impl GranularWorld {
         sort_len: u32,
         stamps: Option<&mut Stamps>,
     ) -> Result<()> {
+        let keys = self.pipelines.keys.clone();
+        self.encode_sort_by(encoder, offset, sort_len, stamps, &keys)
+    }
+
+    /// Reorders the particles by the keys that the pipeline `keys` gives them.
+    fn encode_sort_by(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        offset: u32,
+        sort_len: u32,
+        stamps: Option<&mut Stamps>,
+        keys: &wgpu::ComputePipeline,
+    ) -> Result<()> {
         if self.sorter.prepared.as_ref().map(|(len, _)| *len) != Some(sort_len) {
             let dispatch = self.sorter.kernel.prepare_parallel(
                 &self.sorter.keys,
@@ -1489,7 +1573,7 @@ impl GranularWorld {
                 span.map(|(q, b, _)| (q, b, u32::MAX)),
             );
             self.bind(&mut pass, offset);
-            pass.set_pipeline(&self.pipelines.keys);
+            pass.set_pipeline(keys);
             dispatch(&mut pass, sort_len);
         }
         if let Some((_, sort)) = &self.sorter.prepared {
@@ -1559,6 +1643,10 @@ impl GranularWorld {
     }
 
     fn read_buffer(&self, buffer: &wgpu::Buffer, bytes: u64) -> Result<Vec<u8>> {
+        self.read_range(buffer, 0, bytes)
+    }
+
+    fn read_range(&self, buffer: &wgpu::Buffer, from: u64, bytes: u64) -> Result<Vec<u8>> {
         if bytes == 0 {
             return Ok(Vec::new());
         }
@@ -1576,7 +1664,7 @@ impl GranularWorld {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("granular readback"),
             });
-        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, bytes);
+        encoder.copy_buffer_to_buffer(buffer, from, &staging, 0, bytes);
         self.queue.submit(Some(encoder.finish()));
         let slice = staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1592,7 +1680,8 @@ impl GranularWorld {
         Ok(data)
     }
 
-    /// Blocking readback of every particle.
+    /// Blocking readback of every particle that moves; the frozen grains at the
+    /// edge of ground at rest are left out.
     pub fn read_particles(&self) -> Result<Vec<Particle>> {
         if self.count == 0 {
             return Ok(Vec::new());
@@ -1608,12 +1697,40 @@ impl GranularWorld {
         let v: &[[f32; 4]] = bytemuck::cast_slice(&v);
         let s: &[[f32; 8]] = bytemuck::cast_slice(&s);
         Ok((0..self.count as usize)
+            .filter(|&i| s[i][3] >= 0.0)
             .map(|i| Particle {
                 position: [x[i][0], x[i][1], x[i][2]],
                 velocity: [v[i][0], v[i][1], v[i][2]],
                 material: MaterialId(s[i][7] as u32),
                 tag: x[i][3] as u32,
                 id: id[i],
+            })
+            .collect())
+    }
+
+    /// Blocking readback of what each particle has been strained by, in the order of
+    /// [`GranularWorld::read_particles`].
+    pub fn read_strain(&self) -> Result<Vec<GrainStrain>> {
+        if self.count == 0 {
+            return Ok(Vec::new());
+        }
+        let n = u64::from(self.count);
+        let set = &self.sets[self.current];
+        let s = self.read_buffer(&set.s, n * 32)?;
+        let v = self.read_buffer(&set.v, n * 16)?;
+        let f = self.read_buffer(&set.f, n * 48)?;
+        let s: &[[f32; 8]] = bytemuck::cast_slice(&s);
+        let v: &[[f32; 4]] = bytemuck::cast_slice(&v);
+        let f: &[[[f32; 4]; 3]] = bytemuck::cast_slice(&f);
+        let volume = |f: &[[f32; 4]; 3]| {
+            let [a, b, c] = f.map(|c| Vec3::new(c[0], c[1], c[2]));
+            a.dot(b.cross(c))
+        };
+        Ok((0..self.count as usize)
+            .map(|i| GrainStrain {
+                plastic: s[i][3],
+                gain: v[i][3],
+                volume: volume(&f[i]),
             })
             .collect())
     }

@@ -32,12 +32,16 @@ pub mod collider;
 pub mod config;
 pub mod cpu;
 pub mod emitter;
+pub mod erosion;
 #[cfg(feature = "gpu")]
 mod grid;
+pub mod ground;
+pub mod jet;
 pub mod material;
 pub mod measure;
 pub mod plasticity;
 pub mod sdf;
+pub mod thin;
 pub mod wheel;
 #[cfg(feature = "gpu")]
 mod world;
@@ -46,8 +50,10 @@ pub use body::{Body, BodyId};
 pub use collider::{Collider, ColliderShape, HOLDING_CELLS, ThinCollider, Wrench};
 pub use config::{GRID_MARGIN, GranularConfig, MAX_BLOCKS};
 pub use emitter::Emitter;
+pub use erosion::ErodibleSoil;
 #[cfg(feature = "gpu")]
 pub use grid::GridUsage;
+pub use jet::{Dust, Exhaust, Gas, GasLayer, Jet, LightGrain};
 pub use material::{
     GranularMaterial, Hardening, YieldSurface, drucker_prager_alpha, drucker_prager_intercept,
 };
@@ -71,6 +77,16 @@ pub struct Particle {
     /// Spawn order, stable across reordering; assigned by the world and
     /// ignored by [`GranularWorld::spawn_particles`](crate::GranularWorld::spawn_particles).
     pub id: u32,
+}
+
+/// What a material point has been strained by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GrainStrain {
+    pub plastic: f32,
+    /// Volume gained while the grains were apart, as a natural logarithm.
+    pub gain: f32,
+    /// Volume over that at rest, elastic only.
+    pub volume: f32,
 }
 
 /// Largest tag; tags are stored as exact `f32` integers.

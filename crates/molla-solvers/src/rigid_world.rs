@@ -35,6 +35,9 @@ use breakage::BreakableForceStep;
 mod model_solver;
 pub use breakage::JointBreakEvent;
 
+#[path = "rigid_saved.rs"]
+pub(crate) mod saved;
+
 #[path = "rigid_coupled.rs"]
 mod coupled;
 pub use coupled::CoupledStep;
@@ -85,6 +88,7 @@ pub struct RigidWorld {
     reaction_frame: ReactionFrame,
     reaction_stamp: Option<molla_sim::runtime::DynamicsStamp>,
     row_stats: crate::rigid_rows::RowSolveStats,
+    row_totals: crate::rigid_rows::RowTotals,
     break_events: Vec<JointBreakEvent>,
     completed_steps: u64,
     /// Counts the steps whose contacts became current.
@@ -150,6 +154,7 @@ impl RigidWorld {
             reaction_frame: ReactionFrame::default(),
             reaction_stamp: None,
             row_stats: crate::rigid_rows::RowSolveStats::default(),
+            row_totals: crate::rigid_rows::RowTotals::default(),
             break_events: Vec::new(),
             completed_steps: 0,
             contact_epoch: 0,
@@ -180,6 +185,9 @@ impl RigidWorld {
         Ok(islands)
     }
 
+    /// Advances the world by `dt`. A solve that misses its tolerance does not fail the step:
+    /// after a CPU step, `row_stats().converged()` tells whether every solve met its exact rows and
+    /// finished its Newton iterations and every impact settled; `row_stats` holds each of them.
     pub fn step(&mut self, dt: Real) -> Result<()> {
         self.step_entry(dt, |_, _| false)
     }
@@ -199,6 +207,15 @@ impl RigidWorld {
     /// Joint, stop and friction row solves of the last CPU step.
     pub fn row_stats(&self) -> crate::RowSolveStats {
         self.row_stats
+    }
+
+    /// Row solves of all CPU steps since the world was made or [`Self::reset_row_totals`].
+    pub fn row_totals(&self) -> crate::RowTotals {
+        self.row_totals
+    }
+
+    pub fn reset_row_totals(&mut self) {
+        self.row_totals = crate::RowTotals::default();
     }
 
     /// Solved frame's mean and peak loads; sleeping joints have no sample.
@@ -420,8 +437,18 @@ impl RigidWorld {
             .checked_add(1)
             .ok_or_else(|| Error::Solver("runtime step counter overflow".into()))?;
         self.step_filtered_inner(dt, excluded)?;
-        self.completed_steps = next;
+        self.finish_step(next);
         Ok(())
+    }
+
+    /// Count a step that has reached `next`; the row totals take CPU steps only.
+    pub(crate) fn finish_step(&mut self, next: u64) {
+        self.completed_steps = next;
+        #[cfg(feature = "gpu")]
+        if self.gpu.is_some() {
+            return;
+        }
+        self.row_totals.add(self.row_stats);
     }
 
     pub fn completed_steps(&self) -> u64 {
@@ -438,6 +465,10 @@ impl RigidWorld {
         Self::validate_cone_geometry(&self.scene)?;
         #[cfg(feature = "gpu")]
         if self.gpu.is_some() {
+            let none = settling::Loads::new();
+            self.sleeping
+                .wake_disturbed(&self.scene, &self.settling, &none)?;
+            self.settling.set_applied(none);
             return self.step_gpu(dt);
         }
         if self.scene.breakable_joints().next().is_some() {
@@ -452,12 +483,7 @@ impl RigidWorld {
             return self.step_with_forces_inner(dt, excluded, |_, _, _, _| Ok(()), true);
         }
         if self.sleeping.any_valid(&self.scene, &self.wheels) {
-            self.step_sleeping(dt, excluded)?;
-            self.devices
-                .after_step(&self.scene, self.solver.joint_efforts())?;
-            if self.reaction_readout {
-                self.reaction_stamp = Some(self.scene.dynamics_stamp());
-            }
+            self.step_beside_sleepers(dt, excluded, |_, _, _, _| Ok(()))?;
         } else {
             self.step_with_forces_inner(dt, excluded, |_, _, _, _| Ok(()), false)?;
         }
@@ -465,8 +491,26 @@ impl RigidWorld {
         Ok(())
     }
 
+    /// A step that leaves the sleeping groups out, with the readings it publishes.
+    fn step_beside_sleepers(
+        &mut self,
+        dt: Real,
+        excluded: impl FnMut(Option<BodyHandle>, Option<BodyHandle>) -> bool,
+        forces: impl FnMut(&RigidScene, &molla_sim::State, Real, &mut [SpatialVector]) -> Result<()>,
+    ) -> Result<()> {
+        self.step_sleeping(dt, excluded, forces)?;
+        self.devices
+            .after_step(&self.scene, self.solver.joint_efforts())?;
+        if self.reaction_readout {
+            self.reaction_stamp = Some(self.scene.dynamics_stamp());
+        }
+        Ok(())
+    }
+
     /// Evaluate additional transient force elements before each Featherstone substep.
     /// The scene supplies handles/descriptors; the state argument supplies substep kinematics.
+    /// With [`SleepSettings`] set, bodies may sleep under steady loads and the callback gets
+    /// a clean wrench buffer; without them the step wakes every sleeping body.
     pub fn step_with_forces(
         &mut self,
         dt: Real,
@@ -478,7 +522,7 @@ impl RigidWorld {
             .checked_add(1)
             .ok_or_else(|| Error::Solver("runtime step counter overflow".into()))?;
         self.step_with_forces_entry(dt, excluded, forces)?;
-        self.completed_steps = next;
+        self.finish_step(next);
         Ok(())
     }
 
@@ -486,7 +530,7 @@ impl RigidWorld {
         &mut self,
         dt: Real,
         excluded: impl FnMut(Option<BodyHandle>, Option<BodyHandle>) -> bool,
-        forces: impl FnMut(&RigidScene, &molla_sim::State, Real, &mut [SpatialVector]) -> Result<()>,
+        mut forces: impl FnMut(&RigidScene, &molla_sim::State, Real, &mut [SpatialVector]) -> Result<()>,
     ) -> Result<()> {
         self.distance_stamp = None;
         self.reaction_stamp = None;
@@ -503,7 +547,37 @@ impl RigidWorld {
         if dt.is_finite() && dt > 0.0 {
             self.devices.before_step(&mut self.scene, dt)?;
         }
-        self.step_with_forces_inner(dt, excluded, forces, true)
+        if !self.settling.enabled() || self.devices.needs_forces() {
+            return self.step_with_forces_inner(dt, excluded, forces, true);
+        }
+        let changed = self.settling.changed_inputs(&self.scene, &self.wheels);
+        self.tracks.prepare(&self.scene);
+        if !self.tracks.is_empty() {
+            return self.step_with_forces_inner(dt, excluded, forces, true);
+        }
+        if self.sleeping.any_valid(&self.scene, &self.wheels) {
+            self.step_beside_sleepers(dt, excluded, forces)?;
+        } else {
+            let mut loads = Vec::new();
+            self.step_with_forces_inner(
+                dt,
+                excluded,
+                |scene, state, sub_dt, wrenches| {
+                    settling::gather(scene, state, sub_dt, &mut loads, &mut forces)?;
+                    for (wrench, &load) in wrenches.iter_mut().zip(&loads) {
+                        if load != SpatialVector::ZERO {
+                            *wrench = *wrench + load;
+                        }
+                    }
+                    Ok(())
+                },
+                false,
+            )?;
+            self.settling
+                .set_applied(settling::by_body(&self.scene, &loads));
+        }
+        self.finish_settling(dt, &changed);
+        Ok(())
     }
 
     fn validate_cone_geometry(scene: &RigidScene) -> Result<()> {
@@ -661,6 +735,13 @@ impl RigidWorld {
                 devices
                     .borrow_mut()
                     .apply(scene, state, wrenches, sub_dt, acc.weight)?;
+                devices.borrow_mut().apply_springs(
+                    scene,
+                    &mut response,
+                    wrenches,
+                    sub_dt,
+                    acc.weight,
+                )?;
                 acc.substep += 1;
                 local_substep += 1;
                 acc.track_step
@@ -763,6 +844,7 @@ impl RigidWorld {
             self.reaction_stamp = Some(self.scene.dynamics_stamp());
         }
         self.sleeping.clear();
+        self.settling.set_applied(settling::Loads::new());
         if custom_forces {
             self.settling.clear_windows();
         }
@@ -846,9 +928,15 @@ impl RigidWorld {
         crate::rigid_islands::RigidIslands::build(scene, connections)
     }
 
+    /// Whether [`Self::contact_pairs`] still tells of the last step: a pose or a velocity set after it
+    /// makes the list empty.
+    pub fn contacts_are_current(&self) -> bool {
+        self.contact_revision == Some(self.scene.stamp())
+    }
+
     /// All substep samples grouped by stable collider pair; sum impulses, not instantaneous forces.
     pub fn contact_pairs(&self) -> Vec<ContactPair> {
-        if self.contact_revision != Some(self.scene.stamp()) {
+        if !self.contacts_are_current() {
             return Vec::new();
         }
         self.solver_contact_pairs()

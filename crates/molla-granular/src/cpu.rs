@@ -1,17 +1,22 @@
 //! Single-threaded host implementation of the GPU substep, for small reference runs.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use glam::{Mat3, Vec3};
+use molla_core::{Error, Result};
 
 use crate::collider::Collider;
 use crate::config::GranularConfig;
 use crate::emitter::box_lattice;
+use crate::ground::{
+    Activity, BLOCK, Grain, GrainHost, HeldGround, Look, Owners, TileKey, stretch_of_stress,
+};
 use crate::material::GranularMaterial;
 use crate::plasticity::{
     Cone, hencky_kirchhoff, kirchhoff_tensor, project, returned_gradient, svd3,
 };
 use crate::sdf::SdfGrid;
+use crate::thin::{Blade, Sides, cut, cut_arms, mark};
 
 /// Host-side material point state.
 #[derive(Clone, Copy, Debug)]
@@ -24,9 +29,16 @@ pub struct CpuParticle {
     pub volume_correction: f32,
     pub plastic: f32,
     pub material: u32,
+    /// Thin blades within reach and the face of each the grain is on.
+    pub sides: Sides,
+    pub tag: u32,
+    pub id: u32,
+    /// Place it belongs to and for how long it has been away, for ground that rests.
+    pub place: Option<(Vec3, f32)>,
 }
 
 /// Reference solver with the same transfers, boundaries and return mapping as the GPU world.
+#[derive(Clone)]
 pub struct CpuGranular {
     pub config: GranularConfig,
     pub materials: Vec<GranularMaterial>,
@@ -34,7 +46,21 @@ pub struct CpuGranular {
     /// Grids for [`ColliderShape::Grid`](crate::ColliderShape::Grid) colliders, by [`SdfId`](crate::SdfId).
     pub grids: Vec<SdfGrid>,
     pub particles: Vec<CpuParticle>,
-    grid: HashMap<u64, [f32; 4]>,
+    /// Resting ground whose grid nodes stand still.
+    pub held: Option<HeldGround>,
+    /// Grains beyond the solid ground at the last look.
+    strays: usize,
+    /// Grains at the edge of resting ground: they weigh and press on the grid but do not move.
+    pub edge: Vec<CpuParticle>,
+    /// Impulse the medium gave each collider in the last substep, N s.
+    pub impulses: Vec<Vec3>,
+    /// Angular impulse about the world origin the medium gave each thin blade in the last substep.
+    pub turns: Vec<Vec3>,
+    /// Grains put back on the face of a thin blade in all substeps so far.
+    pub returned: u64,
+    /// Impulse the medium gave the resting ground in the last substep, N s.
+    pub held_impulse: Vec3,
+    grid: Vec<[f32; 4]>,
 }
 
 fn bspline(fx: Vec3) -> [Vec3; 3] {
@@ -67,10 +93,32 @@ fn face_project(cfg: &GranularConfig, v: Vec3, n: Vec3, axis: usize, side: usize
     }
 }
 
+impl CpuParticle {
+    /// State that survives rest.
+    pub fn grain(&self) -> Grain {
+        Grain {
+            position: self.x,
+            stress: self.tau,
+            volume_gain: self.volume_correction,
+            plastic: self.plastic,
+            material: self.material,
+            tag: self.tag,
+            id: self.id,
+        }
+    }
+}
+
 impl CpuGranular {
     pub fn new(config: GranularConfig, material: GranularMaterial) -> Self {
         Self {
-            grid: HashMap::new(),
+            grid: Vec::new(),
+            held: None,
+            strays: 0,
+            edge: Vec::new(),
+            impulses: Vec::new(),
+            turns: Vec::new(),
+            returned: 0,
+            held_impulse: Vec3::ZERO,
             config,
             materials: vec![material],
             colliders: Vec::new(),
@@ -94,13 +142,35 @@ impl CpuGranular {
                 volume_correction: 0.0,
                 plastic: 0.0,
                 material: 0,
+                sides: Sides::default(),
+                tag: 0,
+                id: self.particles.len() as u32,
+                place: None,
             });
         }
     }
 
-    fn node(&self, c: [i32; 3]) -> u64 {
-        let d = self.config.grid_dims().map(u64::from);
-        c[0] as u64 + d[0] * (c[1] as u64 + d[1] * c[2] as u64)
+    /// Grain `g` standing still, with the stretch that carries its stress.
+    pub fn grain_particle(&self, g: &Grain) -> CpuParticle {
+        CpuParticle {
+            x: g.position,
+            v: Vec3::ZERO,
+            c: Mat3::ZERO,
+            f: stretch_of_stress(g.stress, &self.materials[g.material as usize]),
+            tau: g.stress,
+            volume_correction: g.volume_gain,
+            plastic: g.plastic,
+            material: g.material,
+            sides: Sides::default(),
+            tag: g.tag,
+            id: g.id,
+            place: None,
+        }
+    }
+
+    fn node(&self, c: [i32; 3]) -> usize {
+        let d = self.config.grid_dims().map(|n| n as usize);
+        c[0] as usize + d[0] * (c[1] as usize + d[1] * c[2] as usize)
     }
 
     /// One substep at time `time` within the current step.
@@ -110,9 +180,24 @@ impl CpuGranular {
         let inv_dx = 1.0 / dx;
         let origin = Vec3::from(cfg.grid_origin());
         let volume = cfg.particle_volume();
+        let dims = cfg.grid_dims().map(|n| n as usize);
         self.grid.clear();
+        self.grid.resize(dims[0] * dims[1] * dims[2], [0.0; 4]);
+        self.impulses.clear();
+        self.impulses.resize(self.colliders.len(), Vec3::ZERO);
+        self.turns.clear();
+        self.turns.resize(self.colliders.len(), Vec3::ZERO);
+        self.held_impulse = Vec3::ZERO;
+        let at = |t: f32| -> Vec<Blade> {
+            let all = self.colliders.iter().enumerate();
+            all.filter_map(|(i, c)| Blade::at(i, c, t)).collect()
+        };
+        let (blades, moved_blades) = (at(time), at(time + dt));
+        for p in self.particles.iter_mut().chain(&mut self.edge) {
+            p.sides = mark(&blades, p.sides, p.x, dx);
+        }
 
-        for p in &self.particles {
+        for p in self.particles.iter().chain(&self.edge) {
             let mass = self.materials[p.material as usize].density * volume;
             let xp = (p.x - origin) * inv_dx;
             let base = (xp - Vec3::splat(0.5)).floor();
@@ -125,9 +210,12 @@ impl CpuGranular {
                     for k in 0..3 {
                         let weight = w[i].x * w[j].y * w[k].z;
                         let dpos = (Vec3::new(i as f32, j as f32, k as f32) - fx) * dx;
+                        if !p.sides.is_empty() && cut(&blades, p.sides, p.x + dpos).is_some() {
+                            continue;
+                        }
                         let m = weight * (p.v * mass + affine * dpos);
                         let n = self.node([b.x + i as i32, b.y + j as i32, b.z + k as i32]);
-                        let g = self.grid.entry(n).or_insert([0.0; 4]);
+                        let g = &mut self.grid[n];
                         g[0] += m.x;
                         g[1] += m.y;
                         g[2] += m.z;
@@ -137,9 +225,8 @@ impl CpuGranular {
             }
         }
 
-        let dims = cfg.grid_dims().map(u64::from);
         let eps = 1e-4 * dx;
-        for (&idx, g) in self.grid.iter_mut() {
+        for (idx, g) in self.grid.iter_mut().enumerate() {
             let mass = g[3];
             if mass <= 0.0 {
                 *g = [0.0; 4];
@@ -162,7 +249,10 @@ impl CpuGranular {
                     v = face_project(&cfg, v, -n, a, 1);
                 }
             }
-            for col in &self.colliders {
+            for (col, impulse) in self.colliders.iter().zip(&mut self.impulses) {
+                if col.thin {
+                    continue;
+                }
                 let mut moved = *col;
                 moved.position =
                     (Vec3::from(col.position) + Vec3::from(col.linear_velocity) * time).to_array();
@@ -173,7 +263,23 @@ impl CpuGranular {
                     continue;
                 }
                 let vb = moved.velocity_at(x);
+                let before = v;
                 v = vb + friction_project(v - vb, n, col.friction);
+                *impulse += mass * (before - v);
+            }
+            for b in &blades {
+                let Some(n) = b.holds(x, 0.5 * dx) else {
+                    continue;
+                };
+                let before = v;
+                let vb = b.velocity_at(x);
+                v = vb + friction_project(v - vb, n, b.friction());
+                self.impulses[b.index] += mass * (before - v);
+                self.turns[b.index] += x.cross(mass * (before - v));
+            }
+            if self.held.as_ref().is_some_and(|h| h.holds(x)) {
+                self.held_impulse += mass * v;
+                v = Vec3::ZERO;
             }
             *g = [v.x, v.y, v.z, mass];
         }
@@ -185,6 +291,9 @@ impl CpuGranular {
             let fx = xp - base;
             let w = bspline(fx);
             let b = base.as_ivec3();
+            let mass = self.materials[p.material as usize].density * volume;
+            let push = p.tau * (-dt * volume * 4.0 * inv_dx * inv_dx / mass);
+            let arms = cut_arms(&blades, p.sides, p.x, w, fx, dx);
             let mut vel = Vec3::ZERO;
             let mut bm = Mat3::ZERO;
             for i in 0..3 {
@@ -193,9 +302,26 @@ impl CpuGranular {
                         let weight = w[i].x * w[j].y * w[k].z;
                         let dpos = (Vec3::new(i as f32, j as f32, k as f32) - fx) * dx;
                         let n = self.node([b.x + i as i32, b.y + j as i32, b.z + k as i32]);
-                        let g =
-                            Vec3::from_slice(&self.grid.get(&n).copied().unwrap_or_default()[..3])
-                                * weight;
+                        let blade = if p.sides.is_empty() {
+                            None
+                        } else {
+                            cut(&blades, p.sides, p.x + dpos)
+                        };
+                        let v = if let Some((b, side)) = blade {
+                            let arm = arms.iter().find(|a| a.0 == b.index).map_or(dpos, |a| a.1);
+                            let free = p.v + p.c * dpos + push * arm + dt * Vec3::from(cfg.gravity);
+                            let vb = b.velocity_at(p.x + dpos);
+                            let held =
+                                vb + friction_project(free - vb, b.normal(side), b.friction());
+                            let blow = weight * mass * (free - held);
+                            self.impulses[b.index] += blow;
+                            self.turns[b.index] += (p.x + dpos).cross(blow)
+                                + weight * mass * dpos.cross(push * (dpos - arm));
+                            held
+                        } else {
+                            Vec3::from_slice(&self.grid[n][..3])
+                        };
+                        let g = v * weight;
                         vel += g;
                         bm += Mat3::from_cols(g * dpos.x, g * dpos.y, g * dpos.z);
                     }
@@ -203,6 +329,16 @@ impl CpuGranular {
             }
             let c = bm * (4.0 * inv_dx * inv_dx);
             let mut x = p.x + dt * vel;
+            for (b, after) in blades.iter().zip(&moved_blades) {
+                let Some(side) = p.sides.of(b.index) else {
+                    continue;
+                };
+                if let Some(face) = b.put_back(after, side, p.x, x) {
+                    self.turns[b.index] -= mass * (face - x).cross(vel);
+                    x = face;
+                    self.returned += 1;
+                }
+            }
             for a in 0..3 {
                 if x[a] < cfg.domain_min[a] {
                     x[a] = cfg.domain_min[a];
@@ -220,10 +356,15 @@ impl CpuGranular {
                 .hardening
                 .map_or(m.friction_angle, |h| h.friction_angle(p.plastic));
             let s = svd3(f_trial);
-            let pr = project(s.sigma, p.volume_correction, Cone::new(&m, phi));
+            let pr = project(
+                s.sigma,
+                p.volume_correction,
+                Cone::new(&m.torn(p.plastic), phi),
+            );
             let e = pr.log_strain;
             let f = returned_gradient(f_trial, &s, e);
-            let tau = kirchhoff_tensor(s.u, hencky_kirchhoff(e, mu, lambda));
+            let stress = hencky_kirchhoff(e, mu, lambda);
+            let tau = kirchhoff_tensor(s.u, stress);
             self.particles[idx] = CpuParticle {
                 x,
                 v: vel,
@@ -231,16 +372,173 @@ impl CpuGranular {
                 f,
                 tau,
                 volume_correction: pr.volume_correction,
-                plastic: p.plastic + pr.plastic,
+                plastic: p.plastic + pr.plastic * m.tearing(stress, phi),
                 material: p.material,
+                sides: p.sides,
+                tag: p.tag,
+                id: p.id,
+                place: p.place,
             };
         }
+    }
+}
+
+impl GrainHost for CpuGranular {
+    fn capacity(&self) -> usize {
+        self.config.max_particles as usize
+    }
+
+    fn extent(&self) -> [[f32; 2]; 2] {
+        [self.config.domain_min, self.config.domain_max].map(|p| [p[0], p[2]])
+    }
+
+    fn strays(&self) -> usize {
+        self.strays
+    }
+
+    fn materials(&self) -> &[GranularMaterial] {
+        &self.materials
+    }
+
+    fn add(&mut self, grains: &[Grain]) -> Result<()> {
+        let lo = Vec3::from(self.config.domain_min);
+        let hi = Vec3::from(self.config.domain_max);
+        if let Some(g) = grains
+            .iter()
+            .find(|g| g.position.cmplt(lo).any() || g.position.cmpgt(hi).any())
+        {
+            return Err(Error::Build(format!(
+                "grain at {} lies outside the solver's domain",
+                g.position
+            )));
+        }
+        let woken: Vec<_> = grains.iter().map(|g| self.grain_particle(g)).collect();
+        self.particles.extend(woken);
+        Ok(())
+    }
+
+    fn activity(&mut self, owners: &Owners, look: Look) -> Result<Vec<(TileKey, Activity)>> {
+        let mut tiles: BTreeMap<TileKey, Activity> = BTreeMap::new();
+        let cell = self.config.cell_size;
+        self.strays = 0;
+        let column = |x: Vec3| [x.z, x.x].map(|v| (v / cell).floor() as i32);
+        let mut tops: BTreeMap<[i32; 2], f32> = BTreeMap::new();
+        for p in &self.particles {
+            let top = tops.entry(column(p.x)).or_insert(p.x.y);
+            *top = top.max(p.x.y);
+        }
+        // grains in the two topmost cells of every block of a tile
+        let many = ((owners.side / f64::from(cell)).round() as usize).div_ceil(BLOCK);
+        let mut upper: BTreeMap<TileKey, Vec<u32>> = BTreeMap::new();
+        for p in &mut self.particles {
+            let new = p.place.is_none();
+            let (place, away) = p.place.unwrap_or((p.x, 0.0));
+            let far = (p.x - place).length() / cell;
+            let away = if far > look.limit {
+                away + look.dt
+            } else {
+                0.0
+            };
+            let left = far.max(p.v.length() * look.dt / cell) > 0.4
+                || (far > look.limit && away >= look.swing);
+            p.place = Some(if left || look.renew {
+                (p.x, 0.0)
+            } else {
+                (place, away)
+            });
+            let key = owners.owner(p.x);
+            let rests = |k: &TileKey| owners.awake.binary_search(k).is_err();
+            if let Some(held) = self.held.as_ref().filter(|_| rests(&key)) {
+                let Some(top) = held.top(p.x.x, p.x.z) else {
+                    self.strays += 1;
+                    continue;
+                };
+                // in the air it wakes nothing, but where it lands within two looks
+                // or two cells the ground wakes now; one look would only see the
+                // underside of a clod, and too small a blow
+                if p.x.y > top + 2.0 * cell {
+                    // time in which it stops
+                    let stop = look.dt.max(cell / p.v.length().max(1e-6));
+                    let ahead = p.x + p.v * 2.0 * stop;
+                    let landing = TileKey::of(ahead, owners.side);
+                    let lands = held
+                        .top(ahead.x, ahead.z)
+                        .is_some_and(|t| ahead.y <= t + 2.0 * cell);
+                    if lands && rests(&landing) {
+                        let tile = tiles.entry(landing).or_default();
+                        tile.grains += 1;
+                        tile.left += (-p.v.y / stop).max(0.0) as u32;
+                    }
+                    continue;
+                }
+            }
+            let corner = key.corner(owners.side);
+            let local = p.x - Vec3::new(corner[0], 0.0, corner[1]);
+            let tile = tiles.entry(key).or_default();
+            // one that is higher over the ground beyond a side does not touch it
+            let side = owners.side as f32;
+            let touches = |x: f32, z: f32| {
+                let top = self.held.as_ref().and_then(|h| h.top(x, z));
+                top.is_none_or(|t| p.x.y <= t + 2.0 * cell)
+            };
+            let near = [
+                touches(corner[0] - 0.5 * cell, p.x.z),
+                touches(corner[0] + side + 0.5 * cell, p.x.z),
+                touches(p.x.x, corner[1] - 0.5 * cell),
+                touches(p.x.x, corner[1] + side + 0.5 * cell),
+            ];
+            tile.count(local, side, look.strip, left, new, near);
+            if !left && !new {
+                let way = (p.x - place) / cell;
+                tile.way.resize(1 + many * many, Vec3::ZERO);
+                tile.way[0] += way;
+                if tops[&column(p.x)] - p.x.y <= 2.0 * cell {
+                    let [i, k] =
+                        [local.x, local.z].map(|v| ((v / cell) as usize / BLOCK).min(many - 1));
+                    tile.way[1 + k * many + i] += way;
+                    upper.entry(key).or_insert_with(|| vec![0; many * many])[k * many + i] += 1;
+                }
+            }
+        }
+        for (key, tile) in &mut tiles {
+            if let Some((whole, blocks)) = tile.way.split_first_mut() {
+                *whole /= tile.grains.saturating_sub(tile.left).max(1) as f32;
+                for (way, n) in blocks.iter_mut().zip(upper.get(key).into_iter().flatten()) {
+                    *way /= (*n).max(1) as f32;
+                }
+            }
+        }
+        Ok(tiles.into_iter().collect())
+    }
+
+    fn moving(&self) -> usize {
+        self.particles.len()
+    }
+
+    fn take(&mut self, owners: &Owners, tiles: &[TileKey]) -> Result<Vec<Vec<Grain>>> {
+        let mut out = vec![Vec::new(); tiles.len()];
+        self.particles
+            .retain(|p| match tiles.binary_search(&owners.owner(p.x)) {
+                Ok(i) => {
+                    out[i].push(p.grain());
+                    false
+                }
+                Err(_) => true,
+            });
+        Ok(out)
+    }
+
+    fn set_border(&mut self, solid: HeldGround, edge: &[Grain]) -> Result<()> {
+        self.edge = edge.iter().map(|g| self.grain_particle(g)).collect();
+        self.held = (!solid.tops.is_empty()).then_some(solid);
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::material::Hardening;
 
     #[test]
     fn mirror_face_holds_normal_velocity_both_ways() {
@@ -270,6 +568,33 @@ mod tests {
         }
         for p in &sim.particles {
             assert!((p.v.y + 9.81 * 0.1).abs() < 1e-3, "{}", p.v.y);
+        }
+    }
+
+    #[test]
+    fn opened_sand_at_rest_does_not_harden() {
+        let mut cfg = GranularConfig::new([0.0; 3], [0.2; 3]);
+        cfg.gravity = [0.0; 3];
+        let hardening = Hardening::klar();
+        let sand = GranularMaterial {
+            hardening: Some(hardening),
+            ..GranularMaterial::dry_sand()
+        };
+        let mut sim = CpuGranular::new(cfg, sand);
+        sim.spawn_box([0.08; 3], [0.12; 3], [0.0; 3]);
+        for p in &mut sim.particles {
+            p.volume_correction = 0.01;
+        }
+        for _ in 0..1000 {
+            sim.substep(2e-4, 0.0);
+        }
+        for p in &sim.particles {
+            assert!((p.volume_correction - 0.01).abs() < 1e-4);
+            let gained = hardening.friction_angle(p.plastic) - hardening.friction_angle(0.0);
+            assert!(
+                gained.abs() < 0.01,
+                "standing still changed the friction angle by {gained} degrees"
+            );
         }
     }
 

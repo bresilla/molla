@@ -60,6 +60,9 @@ pub struct Contacts {
     /// solve applies (track belts), holding that force on `b`; the contact
     /// solve skips them. Host-side; empty or `None` for unowned contacts.
     pub law_force: Vec<Option<Vec3>>,
+    /// Rows an impact of the substep takes, so that no contact force acts on
+    /// them. Empty when there is none.
+    pub impacting: Vec<bool>,
 
     /// CSR offsets into `body_contact_indices`, length `body_count + 1`.
     /// Body `i` owns entries `body_contact_indices[offsets[i]..offsets[i+1]]`.
@@ -108,6 +111,7 @@ impl Contacts {
             dist: Vec::new(),
             id: Vec::new(),
             law_force: Vec::new(),
+            impacting: Vec::new(),
             body_contact_offsets: Buffer::from_vec(Vec::new(), StorageReadWrite),
             body_contact_indices: Buffer::from_vec(Vec::new(), StorageReadWrite),
         }
@@ -120,6 +124,7 @@ impl Contacts {
         self.dist.clear();
         self.id.clear();
         self.law_force.clear();
+        self.impacting.clear();
     }
 
     /// Allocate device buffers and upload host data. Re-uploads every

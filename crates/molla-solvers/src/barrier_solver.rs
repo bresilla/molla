@@ -14,8 +14,9 @@
 
 use crate::Solver;
 use crate::barrier_contact::{BarrierObstacle, BarrierParams, BarrierShell, BarrierSpring};
-use crate::core::Result;
+use crate::core::{Error, Result};
 use crate::math::{Real, Vec3};
+use crate::vbd_air::Air;
 use molla_sim::{Contacts, Control, Model, ShapeGeometry, State};
 
 mod friction;
@@ -64,10 +65,14 @@ pub struct BarrierSolver {
     /// pushed into the live shell every step so viewer panes can
     /// mutate them.
     pub params: BarrierParams,
+    /// Air whose drag acts on cloth membranes, on the CPU backend. Defaults to none.
+    pub air: Air,
     /// Stats from the most recent step (viewer/diagnostics surface).
     pub last_newton_iters: usize,
     /// Conjugate-gradient iterations of the most recent step.
     pub last_cg_iters: usize,
+    /// Smallest gap (m) of the most recent step; infinite without an obstacle and with no other
+    /// part of the surface nearer than 3·d̂.
     pub last_min_gap: Real,
     /// Final Newton residual of the most recent step, ‖∇E‖∞ over the Newton scale; at or
     /// below `params.newton_tol` when the step converged.
@@ -97,11 +102,11 @@ pub struct BarrierSolver {
     /// — noodles, yarn, knots — where there are no triangles to derive
     /// edges from). Set before the first step.
     pub springs_as_collision_edges: bool,
-    /// (model body index, shell affine-body index) for dynamic
+    /// (model body index, shell affine-body index, body in the shape's frame) for dynamic
     /// BOX-shape bodies promoted to STRONG (ABD) coupling — their
     /// corner/face proxies + 12 surface triangles join the barrier
     /// solve, and poses write back after each step.
-    abd_bodies: Vec<(usize, usize)>,
+    abd_bodies: Vec<(usize, usize, molla_math::Transform)>,
     /// Model particle count at shell build time (the shell may hold
     /// MORE vertices — ABD proxies — so topology-change detection
     /// must compare against this, not `positions.len()`).
@@ -146,6 +151,7 @@ impl BarrierSolver {
             #[cfg(feature = "gpu")]
             gpu: None,
             params: BarrierParams::default(),
+            air: Air::NONE,
             last_newton_iters: 0,
             last_cg_iters: 0,
             last_min_gap: Real::INFINITY,
@@ -169,8 +175,16 @@ impl BarrierSolver {
         self
     }
 
+    /// Air whose drag acts on cloth membranes. Defaults to none.
+    #[must_use]
+    pub fn with_air(mut self, air: Air) -> Self {
+        self.air = air;
+        self
+    }
+
     /// Discard cached topology and trajectory. Required after edits to raw
-    /// shape-geometry or soft-surface vectors that retain their lengths.
+    /// shape-geometry or soft-surface vectors that retain their lengths, and
+    /// before stepping box bodies from a pose or velocity set from outside.
     pub fn reset(&mut self) {
         self.shell = None;
         self.built_key = None;
@@ -222,15 +236,11 @@ impl BarrierSolver {
 
     /// Map the f64 solver params and [`Self::gpu_newton`] onto the f32 kernel params.
     #[cfg(feature = "gpu")]
-    fn gpu_params(&self) -> molla_kernels::BarrierGpuParams {
+    fn gpu_params(&self, gravity: Vec3) -> molla_kernels::BarrierGpuParams {
         molla_kernels::BarrierGpuParams {
             dhat: self.params.dhat as f32,
             kappa_scale: self.params.kappa_scale as f32,
-            gravity: [
-                self.params.gravity.x as f32,
-                self.params.gravity.y as f32,
-                self.params.gravity.z as f32,
-            ],
+            gravity: [gravity.x as f32, gravity.y as f32, gravity.z as f32],
             friction_mu_s_scale: self.params.friction_mu_s_scale as f32,
             friction_epsv: self.params.friction_epsv as f32,
             strain_limit: self.params.strain_limit.unwrap_or(0.0) as f32,
@@ -357,7 +367,7 @@ impl BarrierSolver {
             &pinned,
             elements.as_slice(),
             &friction::to_gpu(&friction),
-            self.gpu_params(),
+            self.gpu_params(validation::gravity(model)?),
         )?;
         let velocities: Vec<[f32; 3]> = state
             .particle_qd
@@ -468,7 +478,15 @@ impl BarrierSolver {
 
         let mut shell = BarrierShell::new(positions, masses_pos, springs, obstacles, self.params)?
             .with_elastic_elements(elements.as_slice().to_vec())?
-            .with_hinges(model_elements::hinges(model)?)?;
+            .with_hinges(model_elements::hinges(model)?)?
+            .with_air_triangles(
+                model
+                    .membrane_indices
+                    .host()?
+                    .chunks_exact(3)
+                    .map(|t| [t[0], t[1], t[2]])
+                    .collect(),
+            );
         shell.velocities = velocities;
         if !triangles.is_empty() {
             shell = shell.with_triangles(triangles);
@@ -499,6 +517,7 @@ impl BarrierSolver {
         self.abd_bodies.clear();
         let body_inv_mass = model.body_inv_mass.host()?;
         let body_mass = model.body_mass.host()?;
+        let body_inertia = model.body_inertia.host()?;
         let body_q0 = state.body_q.host()?;
         for s in 0..model.shape_count {
             let b = shape_body[s];
@@ -508,6 +527,11 @@ impl BarrierSolver {
             let ShapeGeometry::Box { half_extents } = model.shape_geometry[s] else {
                 continue;
             };
+            if self.abd_bodies.iter().any(|&(body, ..)| body == b as usize) {
+                return Err(Error::Solver(format!(
+                    "BarrierSolver: body {b} has more than one box; it takes one box per body"
+                )));
+            }
             let world = body_q0[b as usize].compose(&shape_xf[s]);
             let h = half_extents;
             let mut samples = Vec::with_capacity(14);
@@ -533,6 +557,10 @@ impl BarrierSolver {
             let start = shell.positions.len() as u32;
             let abd_idx =
                 shell.add_affine_body(samples, vec![m_each; 14], 1.0e5 * body_mass[b as usize]);
+            shell.affine_bodies[abd_idx].set_frame(
+                molla_math::Mat3::from_quat(world.rotation),
+                second_moment(shape_xf[s].rotation, body_inertia[b as usize]),
+            );
             friction.vertex_groups.resize(
                 friction.vertex_groups.len() + 14,
                 friction::shape_group(model, s),
@@ -566,11 +594,48 @@ impl BarrierSolver {
                 [c(0, 0, 1), c(0, 1, 1), c(1, 1, 1)],
             ];
             shell = shell.with_triangles_appended(box_tris);
-            self.abd_bodies.push((b as usize, abd_idx));
+            self.abd_bodies
+                .push((b as usize, abd_idx, shape_xf[s].inverse()));
         }
         shell.pin_vertices(&pinned);
         shell.with_friction(friction)
     }
+}
+
+/// Second mass moment `∫ρ x xᵀ` in the frame of a shape turned by `local` in its body, from
+/// the body's inertia tensor.
+fn second_moment(local: molla_math::Quat, inertia: molla_math::Mat3) -> molla_math::Mat3 {
+    let trace = inertia.x_axis.x + inertia.y_axis.y + inertia.z_axis.z;
+    let moment = molla_math::Mat3::IDENTITY * (0.5 * trace) - inertia;
+    let turn = molla_math::Mat3::from_quat(local);
+    let m = turn.transpose() * moment * turn;
+    (m + m.transpose()) * 0.5
+}
+
+/// Pose and velocity of the model body that `body` stands for.
+fn affine_motion(
+    body: &super::barrier_contact::AffineBody,
+    body_in_shape: &molla_math::Transform,
+) -> (molla_math::Transform, molla_math::SpatialVector) {
+    let a = body.a_mat;
+    let c0 = a.col(0).normalize();
+    let c1 = (a.col(1) - c0 * c0.dot(a.col(1))).normalize();
+    let c2 = c0.cross(c1);
+    let turn = molla_math::Quat::from_mat3(&molla_math::Mat3::from_cols(c0, c1, c2)).normalize();
+    // ω from the skew part of Ȧ·Aᵀ.
+    let w = body.v_a * a.transpose();
+    let angular = Vec3::new(
+        0.5 * (w.col(1).z - w.col(2).y),
+        0.5 * (w.col(2).x - w.col(0).z),
+        0.5 * (w.col(0).y - w.col(1).x),
+    );
+    (
+        molla_math::Transform::new(body.p, turn).compose(body_in_shape),
+        molla_math::SpatialVector {
+            linear: body.v_p,
+            angular,
+        },
+    )
 }
 
 impl BarrierSolver {
@@ -583,6 +648,7 @@ impl BarrierSolver {
         key: &lifecycle::ModelKey,
     ) -> Result<()> {
         let n_particles = state_in.particle_q.host()?.len();
+        let gravity = validation::gravity(model)?;
         let changed = self.built_key.as_ref().is_none_or(|old| !old.matches(key));
         let mut previous = None;
         if self.shell.is_some()
@@ -599,6 +665,18 @@ impl BarrierSolver {
                 previous = shell.map(|s| (s, self.abd_bodies.clone()));
             }
         }
+        if let Some(shell) = self.shell.as_ref().or(previous.as_ref().map(|(s, _)| s)) {
+            let (q, qd) = (state_in.body_q.host()?, state_in.body_qd.host()?);
+            for &(body, index, body_in_shape) in &self.abd_bodies {
+                let kept = affine_motion(&shell.affine_bodies[index], &body_in_shape);
+                if (q[body], qd[body]) != kept {
+                    return Err(Error::Solver(format!(
+                        "BarrierSolver: the pose or velocity of box body {body} was changed from \
+                         outside; call `reset` before stepping from a new motion"
+                    )));
+                }
+            }
+        }
         #[cfg(feature = "gpu")]
         if self.gpu.is_some() {
             let input_key = lifecycle::motion_key(state_in);
@@ -612,7 +690,7 @@ impl BarrierSolver {
             } else {
                 None
             };
-            let gp = self.gpu_params();
+            let gp = self.gpu_params(gravity);
             let Some(sim) = replacement
                 .as_mut()
                 .or_else(|| self.gpu.as_mut().and_then(|g| g.sim.as_mut()))
@@ -644,6 +722,10 @@ impl BarrierSolver {
                 }
                 bq_out.copy_from_slice(q_in);
                 bqd_out.copy_from_slice(qd_in);
+                state_out
+                    .particle_f
+                    .host_mut()?
+                    .copy_from_slice(state_in.particle_f.host()?);
             }
             #[allow(clippy::unnecessary_unwrap)]
             let gpu = self.gpu.as_mut().expect("gpu backend present");
@@ -663,7 +745,9 @@ impl BarrierSolver {
         if self.shell.is_none() {
             let mut shell = self.build_shell(model, state_in)?;
             if let Some((old, bodies)) = previous {
-                for ((body, index), (old_body, old_index)) in self.abd_bodies.iter().zip(bodies) {
+                for ((body, index, _), (old_body, old_index, _)) in
+                    self.abd_bodies.iter().zip(bodies)
+                {
                     let before = &old.affine_bodies[old_index];
                     let after = &mut shell.affine_bodies[*index];
                     if *body == old_body
@@ -685,6 +769,8 @@ impl BarrierSolver {
         }
         let shell = self.shell.as_mut().expect("shell built above");
         shell.params = self.params;
+        shell.gravity = gravity;
+        shell.air = self.air.clone();
 
         // Stream state in (positions may have been edited externally,
         // e.g. viewer reset — the topology is what the shell owns).
@@ -695,6 +781,8 @@ impl BarrierSolver {
             let qd = state_in.particle_qd.host()?;
             shell.positions[..q.len()].copy_from_slice(q);
             shell.velocities[..qd.len()].copy_from_slice(qd);
+            let forces = state_in.particle_f.host()?;
+            shell.forces[..forces.len()].copy_from_slice(forces);
         }
 
         // Weak-coupling sequencing with a RIGID-SIDE TOI: tentatively
@@ -721,7 +809,7 @@ impl BarrierSolver {
             if !coupled_i {
                 continue;
             }
-            v_tent[i] += self.params.gravity * dt;
+            v_tent[i] += gravity * dt;
             let disp = v_tent[i] * dt;
             let dlen = disp.length();
             if dlen <= 1.0e-12 {
@@ -808,24 +896,8 @@ impl BarrierSolver {
         // Gram-Schmidt orthonormalization of the near-orthogonal A
         // (κ_o keeps ‖AᵀA−I‖ ~1e-6; the projection is for rendering
         // and downstream consumers, the solve itself uses A).
-        for &(bi, ai) in &self.abd_bodies {
-            let body = &shell.affine_bodies[ai];
-            let a = body.a_mat;
-            let c0 = a.col(0).normalize();
-            let c1 = (a.col(1) - c0 * c0.dot(a.col(1))).normalize();
-            let c2 = c0.cross(c1);
-            let rot =
-                molla_math::Quat::from_mat3(&molla_math::Mat3::from_cols(c0, c1, c2)).normalize();
-            q[bi].position = body.p;
-            q[bi].rotation = rot;
-            qd[bi].linear = body.v_p;
-            // ω from the skew part of Ȧ·Aᵀ.
-            let w_mat = body.v_a * a.transpose();
-            qd[bi].angular = Vec3::new(
-                0.5 * (w_mat.col(1).z - w_mat.col(2).y),
-                0.5 * (w_mat.col(2).x - w_mat.col(0).z),
-                0.5 * (w_mat.col(0).y - w_mat.col(1).x),
-            );
+        for &(bi, ai, body_in_shape) in &self.abd_bodies {
+            (q[bi], qd[bi]) = affine_motion(&shell.affine_bodies[ai], &body_in_shape);
         }
         for i in 0..q.len() {
             if !coupled[i] {
@@ -851,6 +923,10 @@ impl BarrierSolver {
         let bqd_out = state_out.body_qd.host_mut()?;
         q_out.copy_from_slice(&shell.positions[..n_particles]);
         qd_out.copy_from_slice(&shell.velocities[..n_particles]);
+        state_out
+            .particle_f
+            .host_mut()?
+            .copy_from_slice(state_in.particle_f.host()?);
         bq_out.copy_from_slice(&q);
         bqd_out.copy_from_slice(&qd);
         self.last_newton_iters = stats.newton_iters;
@@ -889,6 +965,11 @@ impl Solver for BarrierSolver {
         self.params.validate()?;
         super::barrier_contact::validate_timestep(dt)?;
         validation::preflight(model, state_in, state_out)?;
+        #[cfg(feature = "gpu")]
+        let gpu = self.gpu.is_some();
+        #[cfg(not(feature = "gpu"))]
+        let gpu = false;
+        validation::loads(model, state_in, state_out, &self.air, gpu)?;
         self.tet_states.validate(model.tet_count, state_in)?;
         self.tet_states.validate(model.tet_count, state_out)?;
         let key = lifecycle::ModelKey::new(model, self.springs_as_collision_edges);
@@ -901,6 +982,9 @@ impl Solver for BarrierSolver {
             self.built_key.clone(),
         );
         let result = self.step_inner(model, state_in, dt, state_out, &key);
+        if result.is_ok() {
+            self.air.time += dt;
+        }
         if result.is_err() {
             (
                 self.shell,

@@ -23,6 +23,7 @@ use molla_core::{Error, Result};
 use molla_math::{Real, SpatialVector, Vec3};
 use molla_sim::State;
 use molla_sim::runtime::{BodyHandle, BodyKind, RigidScene};
+use molla_wind::Wind;
 
 use super::rocket::RocketPropulsion;
 
@@ -33,10 +34,10 @@ pub struct AeroBodyId(pub u64);
 pub struct AeroSurfaceId(pub u64);
 
 /// Atmospheric wind shear + deterministic multi-sine Dryden-like turbulence model.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WindField {
-    /// Mean ground-level horizontal wind vector (m/s, world frame).
-    pub surface_wind: Vec3,
+    /// Wind over the ground: a velocity (m/s, world frame) or a field.
+    pub surface_wind: Wind,
     /// Jet-stream peak wind vector near `jet_altitude_m` (m/s, world frame).
     pub jet_stream_wind: Vec3,
     /// Peak jet-stream altitude (m; typically ~11,000 m).
@@ -54,7 +55,7 @@ impl WindField {
 
     pub fn boca_chica_moderate() -> Self {
         Self {
-            surface_wind: Vec3::new(6.0, 0.0, -3.5),
+            surface_wind: Vec3::new(6.0, 0.0, -3.5).into(),
             jet_stream_wind: Vec3::new(28.0, 0.0, 10.0),
             jet_altitude_m: 11_500.0,
             jet_sigma_m: 3_500.0,
@@ -65,8 +66,8 @@ impl WindField {
     /// Mean atmospheric wind profile (surface wind + Gaussian altitude jet stream).
     /// Continuous stochastic turbulence (`gust_amplitude_mps`) is driven by the stateful
     /// MIL-F-8785C Dryden filter inside [`RocketAero`].
-    pub fn wind_at(&self, _pos_world: Vec3, altitude_m: Real, _time_s: Real) -> Vec3 {
-        let mut w = self.surface_wind;
+    pub fn wind_at(&self, position: Vec3, altitude_m: Real, time_s: Real) -> Vec3 {
+        let mut w = self.surface_wind.at(position, time_s);
         if self.jet_sigma_m > 1.0 {
             let z = (altitude_m - self.jet_altitude_m) / self.jet_sigma_m;
             w += self.jet_stream_wind * (-0.5 * z * z).exp();
@@ -298,8 +299,8 @@ impl RocketAero {
         self.wind = wind;
     }
 
-    pub fn wind(&self) -> WindField {
-        self.wind
+    pub fn wind(&self) -> &WindField {
+        &self.wind
     }
 
     pub fn insert_body(

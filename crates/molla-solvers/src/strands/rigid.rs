@@ -15,7 +15,7 @@ use molla_geometry::{
     cell_contact::{cell_manifold, face_normal},
     convex_cut::ConvexCell,
 };
-use molla_math::{Mat3, Quat, Real, Transform, Vec3};
+use molla_math::{Mat3, Quat, Real, Transform, Vec3, dense_solve};
 
 /// Contact shape of a proxy collider in the collider frame.
 #[derive(Clone, Debug)]
@@ -215,7 +215,31 @@ pub fn step_coupled(
     config: StepConfig,
     coupling: &mut RigidCoupling,
 ) -> Result<CoupledReport> {
+    advance(model, config, coupling, false)
+}
+
+/// [`step_coupled`] with the contact loads and their friction solved together with the joints and the
+/// bodies' masses, for a heavy body on a stiff bundle: contacts that take turns with the joints let it
+/// sink in and slide off, for they only see the mass of the cell they touch. Needs [`StepConfig::coupled`]. Pins still take turns.
+pub fn step_coupled_exact(
+    model: &mut StrandModel,
+    config: StepConfig,
+    coupling: &mut RigidCoupling,
+) -> Result<CoupledReport> {
+    if config.coupled.is_none() {
+        return Err(invalid("exact contacts need the coupled solve"));
+    }
+    advance(model, config, coupling, true)
+}
+
+fn advance(
+    model: &mut StrandModel,
+    config: StepConfig,
+    coupling: &mut RigidCoupling,
+    exact: bool,
+) -> Result<CoupledReport> {
     let mut coupled = Coupled::new(model, coupling)?;
+    coupled.exact = exact;
     let step = step_inner(model, config, Some(&mut coupled))?;
     let report = coupled.report(model, config.dt, step);
     coupling.bodies = coupled.bodies;
@@ -230,6 +254,11 @@ struct BodyContact {
     anchors: [Vec3; 2],
     friction: Real,
     lambda: Real,
+    /// Two directions along the surface, how far the body has slipped along each of them within the
+    /// step when its witnesses are together, and the loads that hold it.
+    along: [Vec3; 2],
+    slip: [Real; 2],
+    hold: [Real; 2],
 }
 
 pub(super) struct Coupled {
@@ -241,6 +270,91 @@ pub(super) struct Coupled {
     start: Vec<(Vec3, Quat)>,
     contacts: Vec<BodyContact>,
     feedback: Vec<BodyFeedback>,
+    /// Contacts are solved with the joints instead of after them.
+    pub(super) exact: bool,
+}
+
+/// How far a contact without load may still close, m.
+const CONTACT_TOLERANCE: Real = 1e-11;
+/// Give added to every contact, as a share of its own: two contacts at one place then share a load.
+const CONTACT_SHARE: Real = 1e-10;
+
+/// Loads within their `limits` that leave no gap where a load is free to change: with `give * x + gap`
+/// for the gaps, a load rests at its lower limit only over an open gap and at its upper one only over a
+/// closed gap. Starts from `x` and changes the set of free loads step by step (bounded least squares after
+/// Stark and Parker).
+fn bear(give: &[Real], gap: &[Real], limits: &[[Real; 2]], x: &mut [Real]) -> Result<()> {
+    let n = gap.len();
+    for (x, [low, high]) in x.iter_mut().zip(limits) {
+        *x = x.clamp(*low, *high);
+    }
+    let mut free: Vec<bool> = x
+        .iter()
+        .zip(limits)
+        .map(|(x, [low, high])| low < x && x < high)
+        .collect();
+    for _ in 0..20 * n + 20 {
+        let gaps = |x: &[Real], c: usize| {
+            let row = &give[c * n..(c + 1) * n];
+            gap[c] + row.iter().zip(x).map(|(g, x)| g * x).sum::<Real>()
+        };
+        let set: Vec<usize> = (0..n).filter(|&c| free[c]).collect();
+        let m = set.len();
+        let mut part = vec![0.0; m * m];
+        for (i, &a) in set.iter().enumerate() {
+            for (j, &b) in set.iter().enumerate() {
+                part[i * m + j] = give[a * n + b];
+            }
+            part[i * m + i] *= 1.0 + CONTACT_SHARE;
+        }
+        let want: Vec<Real> = set.iter().map(|&c| -gaps(x, c)).collect();
+        let change = dense_solve::dense_chol_solve(&mut part, &want, m)?;
+        // As far towards these loads as all of them stay within their limits.
+        let room = |c: usize, change: Real| {
+            let limit = limits[c][usize::from(change > 0.0)];
+            if change == 0.0 {
+                Real::INFINITY
+            } else {
+                (limit - x[c]) / change
+            }
+        };
+        let way = set
+            .iter()
+            .zip(&change)
+            .map(|(&c, &change)| room(c, change))
+            .fold(1.0, Real::min);
+        if way < 1.0 {
+            let stops: Vec<bool> = set
+                .iter()
+                .zip(&change)
+                .map(|(&c, &change)| room(c, change) <= way)
+                .collect();
+            for ((&c, &change), stops) in set.iter().zip(&change).zip(stops) {
+                let [low, high] = limits[c];
+                x[c] = (x[c] + way * change).clamp(low, high);
+                if stops {
+                    x[c] = limits[c][usize::from(change > 0.0)];
+                    free[c] = false;
+                }
+            }
+            continue;
+        }
+        for (&c, &change) in set.iter().zip(&change) {
+            x[c] += change;
+        }
+        let wrong = (0..n)
+            .filter(|&c| !free[c] && limits[c][0] < limits[c][1] && give[c * n + c] > 0.0)
+            .map(|c| {
+                let gap = gaps(x, c);
+                (if x[c] == limits[c][0] { -gap } else { gap }, c)
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        match wrong {
+            Some((wrong, c)) if wrong > CONTACT_TOLERANCE => free[c] = true,
+            _ => return Ok(()),
+        }
+    }
+    Err(invalid("exact body contacts did not settle"))
 }
 
 fn weight(row: &ConstraintRow, fiber: &Fiber, proxy: &RigidProxy) -> Result<(Real, [Mat3; 2])> {
@@ -313,7 +427,11 @@ fn pin_rows(pin: &BodyPin, fiber: &Fiber, proxy: &RigidProxy) -> [ConstraintRow;
 }
 
 fn contact_row(contact: &BodyContact, fiber: &Fiber, proxy: &RigidProxy) -> ConstraintRow {
-    let n = contact.normal;
+    apart(contact, contact.normal, fiber, proxy)
+}
+
+/// How far the witness of the body is from the one of the fiber along `n`.
+fn apart(contact: &BodyContact, n: Vec3, fiber: &Fiber, proxy: &RigidProxy) -> ConstraintRow {
     let ra = fiber.motion.pose.rotation * (contact.anchors[0] - fiber.mass.local_com);
     let rb = proxy.pose.rotation * (contact.anchors[1] - proxy.local_com);
     ConstraintRow {
@@ -476,11 +594,125 @@ impl Coupled {
                 .collect(),
             contacts: Vec::new(),
             feedback: vec![BodyFeedback::default(); coupling.bodies.len()],
+            exact: false,
         })
     }
 
+    /// Loads that keep every contact from closing further than its surface once the joints have
+    /// answered: `factor` is the Cholesky factor of the joints' system scaled by `diagonal`. Moves
+    /// the bodies and adds the loads to `rhs`.
+    pub(super) fn solve_contacts(
+        &mut self,
+        model: &StrandModel,
+        dt: Real,
+        factor: &[Real],
+        diagonal: &[Real],
+        rhs: &mut [Real],
+    ) -> Result<()> {
+        let n = diagonal.len();
+        let count = 3 * self.contacts.len();
+        if count == 0 {
+            return Ok(());
+        }
+        let free = dense_solve::forward_sub(factor, rhs, n)?;
+        let mut rows = Vec::with_capacity(count);
+        let mut sides = Vec::with_capacity(count);
+        let mut answers = Vec::with_capacity(count);
+        for r in 0..count {
+            let contact = &self.contacts[r / 3];
+            let (fiber, body) = (&model.fibers[contact.fiber], &self.bodies[contact.body]);
+            let row = if r % 3 == 0 {
+                contact_row(contact, fiber, body)
+            } else {
+                let k = r % 3 - 1;
+                let mut row = apart(contact, contact.along[k], fiber, body);
+                row.value += contact.slip[k];
+                row
+            };
+            let mut side = vec![0.0; n];
+            if model.fibers[contact.fiber].pin.is_none() {
+                for k in 0..3 {
+                    let i = 6 * contact.fiber + k;
+                    side[i] = row.linear[0][k] / diagonal[i];
+                    side[i + 3] = row.angular[0][k] / diagonal[i + 3];
+                }
+            }
+            answers.push(dense_solve::forward_sub(factor, &side, n)?);
+            sides.push(side);
+            rows.push(row);
+        }
+        let dot = |a: &[Real], b: &[Real]| a.iter().zip(b).map(|(a, b)| a * b).sum::<Real>();
+        let on = |r: usize| self.contacts[r / 3].body;
+        let turned: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .map(|(r, row)| self.bodies[on(r)].world_inverse_inertia() * row.angular[1])
+            .collect();
+        let mut give = vec![0.0; count * count];
+        for a in 0..count {
+            for b in 0..=a {
+                let mut value = dot(&answers[a], &answers[b]);
+                if on(a) == on(b) {
+                    value += self.bodies[on(a)].inverse_mass
+                        * rows[a].linear[1].dot(rows[b].linear[1])
+                        + rows[a].angular[1].dot(turned[b]);
+                }
+                give[a * count + b] = value;
+                give[b * count + a] = value;
+            }
+        }
+        // Gaps with every load taken away, so that the loads found are the whole ones.
+        let before: Vec<_> = self
+            .contacts
+            .iter()
+            .flat_map(|c| [c.lambda, c.hold[0], c.hold[1]])
+            .collect();
+        let gaps: Vec<_> = (0..count)
+            .map(|c| {
+                let row = &give[c * count..(c + 1) * count];
+                rows[c].value + dot(&answers[c], &free) - dot(row, &before)
+            })
+            .collect();
+        // Friction holds in proportion to the weight on it, and that depends on what friction holds.
+        let mut loads = before.clone();
+        for _ in 0..2 {
+            let limits: Vec<_> = (0..count)
+                .map(|r| {
+                    let most = self.contacts[r / 3].friction * loads[r - r % 3];
+                    if r % 3 == 0 {
+                        [0.0, Real::INFINITY]
+                    } else {
+                        [-most, most]
+                    }
+                })
+                .collect();
+            bear(&give, &gaps, &limits, &mut loads)?;
+        }
+        let mut moves = vec![[Vec3::ZERO; 2]; self.bodies.len()];
+        for (r, &whole) in loads.iter().enumerate() {
+            let contact = &mut self.contacts[r / 3];
+            let load = whole - before[r];
+            match r % 3 {
+                0 => contact.lambda = whole,
+                k => contact.hold[k - 1] = whole,
+            }
+            for (value, side) in rhs.iter_mut().zip(&sides[r]) {
+                *value += side * load;
+            }
+            moves[contact.body][0] += rows[r].linear[1] * load;
+            moves[contact.body][1] += turned[r] * load;
+            add_feedback(&mut self.feedback[contact.body], &rows[r], load / dt);
+        }
+        for (body, [push, turn]) in self.bodies.iter_mut().zip(moves) {
+            let center = body.center() + push * body.inverse_mass;
+            body.pose.rotation = (Quat::from_scaled_axis(turn) * body.pose.rotation).normalize();
+            body.pose.position = center - body.pose.rotation * body.local_com;
+        }
+        Ok(())
+    }
+
     /// Fiber-collider contacts at the predicted fiber poses.
-    pub(super) fn detect(&mut self, model: &StrandModel) -> Result<()> {
+    pub(super) fn detect(&mut self, model: &StrandModel, dt: Real) -> Result<()> {
         self.contacts.clear();
         let margin = self.margin;
         for (fi, fiber) in model.fibers.iter().enumerate() {
@@ -503,6 +735,15 @@ impl Coupled {
                         continue;
                     }
                     let mut push = |normal: Vec3, a: Vec3, b: Vec3| {
+                        let speed = body.linear_velocity
+                            + body.angular_velocity.cross(b - body.center())
+                            - fiber.motion.linear_velocity
+                            - fiber.motion.angular_velocity.cross(a - fiber.center());
+                        let slip = (speed - normal * speed.dot(normal)) * dt;
+                        let first = slip
+                            .try_normalize()
+                            .unwrap_or_else(|| normal.any_orthonormal_vector());
+                        let along = [first, normal.cross(first)];
                         self.contacts.push(BodyContact {
                             fiber: fi,
                             body: bi,
@@ -510,6 +751,9 @@ impl Coupled {
                             anchors: [local_fiber(a), local_body(b)],
                             friction: collider.friction,
                             lambda: 0.0,
+                            slip: along.map(|t| (slip - (b - a)).dot(t)),
+                            along,
+                            hold: [0.0; 2],
                         });
                     };
                     match &collider.shape {
@@ -588,6 +832,9 @@ impl Coupled {
                 add_feedback(&mut self.feedback[pin.body], &row, dl / dt);
             }
         }
+        if self.exact {
+            return Ok(());
+        }
         for contact in &mut self.contacts {
             let fiber = &mut model.fibers[contact.fiber];
             let proxy = &mut self.bodies[contact.body];
@@ -625,6 +872,9 @@ impl Coupled {
 
     /// Inelastic normal and Coulomb friction impulses of active contacts.
     pub(super) fn velocities(&mut self, model: &mut StrandModel, dt: Real) -> Result<()> {
+        if self.exact {
+            return Ok(());
+        }
         for contact in &self.contacts {
             if contact.lambda == 0.0 {
                 continue;

@@ -24,6 +24,11 @@ pub const DRONE_MASS_KG: f64 = 2.0 + (8.0 - 2.0) * DOWNWASH_LEVEL / 100.0;
 pub const LEAF_STRENGTH_SCALE: f64 = 1.25;
 /// Abscission strength scale while the unloaded model settles into its loaded pose.
 const SETTLING_STRENGTH_SCALE: f64 = 1e9;
+/// Flight before the clock starts, in seconds: a climb to the spray height with leaves that hold
+/// on, then a hover there with leaves of their own strength.
+const RUN_UP_S: [f64; 2] = [3.0, 2.0];
+/// Height of the spray stops above the height of the canopy flight.
+const SPRAY_CLEARANCE_M: f64 = 0.65;
 /// Longest settling time before initialization fails, in seconds.
 const SETTLING_LIMIT_S: f64 = 24.0;
 pub const EXTERIOR_WAKE_LENGTH: f64 = 3.0;
@@ -257,7 +262,7 @@ impl Orchard {
     pub fn enable_spraying(&mut self) -> Result<()> {
         self.spray = Some(super::orchard_spray::Spray::new(
             self.drone.pose()?.position,
-            self.flight_height + 0.65,
+            self.flight_height + SPRAY_CLEARANCE_M,
             self.particles.len(),
         ));
         Ok(())
@@ -851,6 +856,48 @@ impl Orchard {
             self.settling_seconds,
             self.settling_speed,
             self.attached()
+        );
+        Ok(())
+    }
+}
+
+impl Orchard {
+    /// Climbs to the spray height over the first tree and hovers until the downwash and the leaves
+    /// in it are steady, then starts the clock at zero and the mission from there.
+    pub fn run_up(&mut self, engine: &Engine) -> Result<()> {
+        let (autopilot, strength) = (self.autopilot, self.leaf_strength_scale);
+        self.autopilot = false;
+        let height = self.flight_height + SPRAY_CLEARANCE_M;
+        self.target = super::ag_mission::station_position(0, height);
+        let mut result = Ok(());
+        for (seconds, scale) in RUN_UP_S
+            .into_iter()
+            .zip([SETTLING_STRENGTH_SCALE, strength])
+        {
+            self.leaf_strength_scale = scale;
+            for _ in 0..(seconds / AIR_DT).round() as usize {
+                result = result.and_then(|()| self.advance(engine));
+            }
+        }
+        self.autopilot = autopilot;
+        self.leaf_strength_scale = strength;
+        result?;
+        self.tree.time = 0.0;
+        let position = self.drone.pose()?.position;
+        if let Some(spray) = &mut self.spray {
+            spray.time = 0.0;
+            spray.mission = super::ag_mission::Mission::new(position, height);
+        }
+        self.frames = 0;
+        self.stage_seconds = [0.0; 11];
+        self.flight_trace.clear();
+        self.flight_dynamics.clear();
+        self.leaf_tracks.clear();
+        eprintln!(
+            "ORCHARD hovered {:.1} seconds before the start, {} of {} leaves attached",
+            RUN_UP_S.iter().sum::<f64>(),
+            self.attached(),
+            self.particles.len()
         );
         Ok(())
     }

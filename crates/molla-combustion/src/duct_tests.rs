@@ -133,3 +133,23 @@ fn mass_and_energy_are_kept_with_hot_gas_through_a_valve() {
     assert!((change - came.energy + lost).abs() < 1e-8 * lost.abs());
     assert!(duct.pressures().all(|p| p.is_finite() && p > 0.0));
 }
+
+#[test]
+fn a_steady_jet_into_a_pipe_passes_the_valve_as_into_the_open() {
+    let gas = air();
+    let chamber = filled(&gas, 1.2e5, 293.0);
+    let still = filled(&gas, 1e5, 293.0);
+    let (area, valve) = (1e-3, 3e-4);
+    let mut duct = Duct::new(area, 0.5, 0.025, &still);
+    let mut flow = Contents::default();
+    for _ in 0..20_000 {
+        flow = duct.through(&chamber, valve);
+        duct.advance(&gas, &STILL, [Edge::Flow(flow), Edge::Open(&still)], 3e-5);
+    }
+    let free = orifice(valve, 1.2e5, 293.0, 287.0, 1.4, 1e5);
+    println!(
+        "steady flow {:.5} kg/s, into the open {free:.5}",
+        flow.total()
+    );
+    assert!((flow.total() / free - 1.0).abs() < 0.01);
+}

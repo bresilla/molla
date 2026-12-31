@@ -1,14 +1,11 @@
 //! One composed panel: images, plots and text placed on a pixel sheet.
 
-use super::panel::{EMPTY, Label, Panel};
+use super::panel::{EMPTY, LETTERS, Label, Panel};
 use super::tone::{self, FRAME, GRID, GROUND, INK};
 use eframe::egui::Color32;
 
 /// Pixel size at which a lone panel is shown 1:1 in the 1080p video.
 pub const FULL: (usize, usize) = (916, 954);
-
-/// Letter size of the text on a sheet that sets none (px).
-const LETTERS: f32 = 16.0;
 
 /// Curves of this width (px) and more are bands behind the lines of a plot.
 const BAND_WIDTH: f64 = 5.0;
@@ -65,6 +62,11 @@ impl Sheet {
             12 + (10.0 * scale * text.chars().count() as f32) as usize,
             6 + (20.0 * scale) as usize,
         )
+    }
+
+    /// `pixels` for the usual letters, at the size of those of this sheet.
+    fn grown(&self, pixels: usize) -> usize {
+        (pixels as f32 * self.letters / LETTERS).round() as usize
     }
 
     pub fn into_panel(self, title: impl Into<String>) -> Panel {
@@ -183,14 +185,16 @@ impl Sheet {
         for &t in axes.x_ticks {
             let x = map(t, ya).0;
             self.line(area, (x, y0 as f64), (x, (y0 + h) as f64), 1.0, GRID);
-            self.text(x.max(8.0) as usize - 8, y0 + h + 4, tick(t), INK);
+            let left = (x as usize).saturating_sub(self.grown(8));
+            self.text(left, y0 + h + 4, tick(t), INK);
         }
         for &t in axes.y_ticks {
             let y = map(xa, t).1;
             self.line(area, (x0 as f64, y), ((x0 + w) as f64, y), 1.0, GRID);
             let text = tick(t);
-            let left = x0.saturating_sub(8 + (9.0 * self.letters / LETTERS) as usize * text.len());
-            self.text(left, y.max(9.0) as usize - 9, text, INK);
+            let left = x0.saturating_sub(8 + self.grown(9 * text.len()));
+            let top = (y as usize).saturating_sub(self.grown(9));
+            self.text(left, top, text, INK);
         }
         self.outline(area, FRAME);
         map

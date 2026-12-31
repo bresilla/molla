@@ -6,7 +6,7 @@ use molla_compute::Engine;
 use molla_granular::cpu::CpuGranular;
 use molla_granular::{
     Body, Collider, ColliderShape, Emitter, GranularConfig, GranularMaterial, GranularWorld,
-    MaterialId, Particle, SdfGrid,
+    Hardening, MaterialId, Particle, SdfGrid,
 };
 
 fn engine() -> Engine {
@@ -115,6 +115,58 @@ fn cohesive_gpu_matches_cpu_and_holds_together() {
         sw < 0.8 * sd,
         "cohesion did not hold the block together: {sw} vs dry {sd}"
     );
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn hardening_gpu_matches_cpu_through_impact() {
+    let sand = GranularMaterial {
+        hardening: Some(Hardening::klar()),
+        ..GranularMaterial::dry_sand()
+    };
+    impact_parity(&engine(), sand);
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn crumbling_gpu_matches_cpu_and_falls_apart() {
+    let engine = engine();
+    let firm = GranularMaterial {
+        cohesion: 3000.0,
+        tensile_strength: 1500.0,
+        ..GranularMaterial::damp_sand()
+    };
+    let crumbling = GranularMaterial {
+        tear_strain: Some(0.05),
+        ..firm
+    };
+    let moved = |material| impact_parity(&engine, material);
+    let (whole, torn) = (moved(firm), moved(crumbling));
+    let far = whole.iter().zip(&torn).map(|(a, b)| distance(*a, *b));
+    let far = far.fold(0.0, f32::max);
+    println!("the crumbling block ends up to {far:.4} m from the firm one");
+    assert!(far > 5e-3, "the block did not crumble: {far} m");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn soil_that_packs_under_pressure_matches_cpu() {
+    let engine = engine();
+    let torn = GranularMaterial {
+        cohesion: 3000.0,
+        tensile_strength: 1500.0,
+        tear_strain: Some(0.05),
+        ..GranularMaterial::damp_sand()
+    };
+    let packs = GranularMaterial {
+        tear_pressure: Some(2000.0),
+        ..torn
+    };
+    let (all, some) = (impact_parity(&engine, torn), impact_parity(&engine, packs));
+    let far = all.iter().zip(&some).map(|(a, b)| distance(*a, *b));
+    let far = far.fold(0.0, f32::max);
+    println!("pressure moves a grain by up to {far:.4} m");
+    assert!(far > 1e-3, "pressure changed nothing: {far} m");
 }
 
 #[test]

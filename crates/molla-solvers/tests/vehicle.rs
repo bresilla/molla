@@ -10,8 +10,8 @@ use molla_solvers::vehicle::{SteerJoint, SteeringMotor, Vehicle, VehicleInput, V
 use molla_solvers::wheel_forces::{FrictionGrid, WheelDesc};
 use molla_vehicle::{
     Abs, BrushTire, Clutch, Coupling, DiffNode, Differential, Driveline, Engine, EngineModel, Gear,
-    Gearbox, Hydrostatic, MagicFormula, MfCoefficients, Output, Pto, TireModel, TireSlip,
-    TorqueConverter, TorqueCurve,
+    Gearbox, Hydrostatic, MagicFormula, MfCoefficients, Output, Pto, ShaftLine, ShaftStage,
+    StageKind, TireModel, TireSlip, TorqueConverter, TorqueCurve,
 };
 
 const G: Real = 9.81;
@@ -974,7 +974,7 @@ fn braked_converter_car_stalls_where_the_engine_meets_the_impeller() {
         ..car_driveline(Differential::Open)
     };
     let engine = line.engine.curve().unwrap().clone();
-    let ratio = line.gearbox.ratio(Gear::Forward(1)) * line.gearbox.efficiency;
+    let gearbox = line.gearbox.clone();
     let mut spec = car_spec();
     spec.brake_torque = 8000.0;
     let mut car = build(spec);
@@ -1005,6 +1005,9 @@ fn braked_converter_car_stalls_where_the_engine_meets_the_impeller() {
     let speed = car.vehicle.powertrain.as_ref().unwrap().state.engine_speed;
     let r = car.vehicle.readout();
     let drive = r[2].drive_torque + r[3].drive_torque;
+    // The loss of the gears fades out with the last creep of the held wheels.
+    let ratio = gearbox.ratio(Gear::Forward(1));
+    let ratio = ratio * gearbox.passing(1.0, ratio * 0.5 * (r[2].spin + r[3].spin));
     let want = ratio * 2.1 * c0 * stall * stall;
     eprintln!("braked stall: engine {speed} vs {stall}, drive {drive} vs {want}");
     assert!(
@@ -1170,7 +1173,7 @@ fn braked_hydrostatic_tractor_holds_its_relief_torque() {
         ..tractor_driveline(false)
     };
     let engine = line.engine.curve().unwrap().clone();
-    let ratio = line.gearbox.ratio(Gear::Forward(1)) * line.gearbox.efficiency;
+    let gearbox = line.gearbox.clone();
     let mut spec = tractor_spec();
     spec.brake_torque = 2e4;
     let mut car = build(spec);
@@ -1180,7 +1183,10 @@ fn braked_hydrostatic_tractor_holds_its_relief_torque() {
         .with_driveline(line, Gear::Forward(1), false)
         .unwrap();
     car.settle(0.5);
+    let mut spin = 0.0;
     for i in 0..(4.0 / DT) as usize {
+        let r = car.vehicle.readout();
+        spin = 0.5 * (r[2].spin + r[3].spin);
         car.step(VehicleInput {
             throttle: 1.0,
             brake: 1.0,
@@ -1201,17 +1207,127 @@ fn braked_hydrostatic_tractor_holds_its_relief_torque() {
     let state = &car.vehicle.powertrain.as_ref().unwrap().state;
     let r = car.vehicle.readout();
     let drive = r[2].drive_torque + r[3].drive_torque;
-    let want = ratio * hst.motor * hst.relief;
+    // The loss of the gears fades out with the creep of the held wheels, which changes within the
+    // step: the torque agrees up to what one step of that creep changes.
+    let ratio = gearbox.ratio(Gear::Forward(1));
+    let [before, want] = [spin, 0.5 * (r[2].spin + r[3].spin)]
+        .map(|spin| ratio * gearbox.passing(1.0, ratio * spin) * hst.motor * hst.relief);
     eprintln!(
         "hydrostatic stall: engine {} vs {stall}, drive {drive} vs {want}, pressure {}",
         state.engine_speed, state.pressure
     );
     assert_eq!(state.pressure, hst.relief);
     assert!((state.engine_speed / stall - 1.0).abs() < 1e-6);
-    assert!((drive / want - 1.0).abs() < 1e-9);
+    assert!((drive - want).abs() < (want - before).abs());
+    assert!((want - before).abs() < 2e-5 * want);
     assert!(
         car.velocity().length() < 1e-2,
         "held tractor moves at {}",
         car.velocity()
     );
+}
+
+#[test]
+fn work_of_the_pto_reaches_the_tool_through_its_shaft_line() {
+    let stage = |kind, efficiency, stiffness: Real| ShaftStage {
+        kind,
+        efficiency,
+        inertia: 0.05,
+        stiffness,
+        damping: 20.0,
+    };
+    let bent = |phase| StageKind::Universal { bend: 0.25, phase };
+    let line = ShaftLine::new(vec![
+        stage(bent(0.0), 0.99, 2.0e4),
+        stage(bent(0.5 * std::f64::consts::PI), 0.99, 4.0e4),
+        stage(StageKind::Gear { ratio: 1.0 }, 0.97, 4.0e4),
+        stage(StageKind::Chain { ratio: 2.45 }, 0.97, 6.0e4),
+    ])
+    .unwrap();
+    let mut car = build(tractor_spec());
+    let at = car.world.scene.body_pose(car.chassis).unwrap().position - Vec3::X * 1.6;
+    let inertia = 6.0;
+    let flywheel = body(
+        &mut car.world,
+        at,
+        60.0,
+        Mat3::from_diagonal(Vec3::new(4.0, 4.0, inertia)),
+    );
+    let joint = car
+        .world
+        .scene
+        .insert_joint(JointDesc {
+            parent: Some(car.chassis),
+            child: flywheel,
+            kind: JointType::Revolute,
+            frame_parent: Transform::from_translation(Vec3::X * -1.6),
+            frame_child: Transform::IDENTITY,
+            axis: Vec3::Z,
+        })
+        .unwrap();
+    let driveline = Driveline {
+        pto: Some(Pto {
+            ratio: 3.7,
+            efficiency: 0.95,
+            stiffness: 200.0,
+            capacity: 900.0,
+        }),
+        ..tractor_driveline(false)
+    };
+    car.vehicle = car
+        .vehicle
+        .clone()
+        .with_driveline(driveline, Gear::Neutral, false)
+        .unwrap()
+        .with_pto_line(joint, line.clone())
+        .unwrap();
+    let index = |b| car.world.scene.body_index(b).unwrap().index();
+    let (fly, chassis) = (index(flywheel), index(car.chassis));
+    let chassis_body = car.chassis;
+    let brake = 30.0;
+    let (mut given, mut lost, mut braked, mut was) = (0.0, 0.0, 0.0, 0.0);
+    for i in 0..(4.0 / DT) as usize {
+        let input = VehicleInput {
+            throttle: 1.0,
+            pto: (i as Real * DT / 1.0).min(1.0),
+            ..Default::default()
+        };
+        car.vehicle.apply(&mut car.world, input, DT).unwrap();
+        let vehicle = &mut car.vehicle;
+        car.world
+            .step_with_forces(
+                DT,
+                |_, _| false,
+                |_, state, h, wrenches| {
+                    let twists = state.body_qd.host()?;
+                    let spin = (twists[fly].angular - twists[chassis].angular).z;
+                    wrenches[fly].angular.z -= brake * spin;
+                    wrenches[chassis].angular.z += brake * spin;
+                    vehicle.drive(state, h, wrenches)?;
+                    let stages = vehicle.pto_line().unwrap();
+                    given += h
+                        * vehicle.powertrain.as_ref().unwrap().state.pto_torque
+                        * stages[0].speed[0];
+                    lost += h * stages.iter().map(|s| s.loss[0] + s.loss[1]).sum::<Real>();
+                    was = spin;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let turn = |b| car.world.scene.body_velocity(b).unwrap().angular.z;
+        let now = turn(flywheel) - turn(chassis_body);
+        braked += DT * brake * was * 0.5 * (was + now);
+        was = now;
+    }
+    let turning = 0.5 * inertia * was * was;
+    let stored = line.energy(car.vehicle.pto_line().unwrap());
+    let used = lost + braked + turning + stored;
+    eprintln!(
+        "pto line: given {given} J, lost {lost}, braked {braked}, turning {turning}, stored {stored}, speed {was}"
+    );
+    assert!(
+        was > 20.0 && lost > 0.02 * given,
+        "speed {was}, lost {lost}"
+    );
+    assert!((used / given - 1.0).abs() < 1e-3, "{used} J of {given} J");
 }

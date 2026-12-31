@@ -18,6 +18,10 @@ pub const SPEC: Spec = Spec {
 };
 
 const SUBSTEPS: usize = 4;
+/// Share of the power that turning gears pass on, in either direction.
+const GEARS: f64 = 0.9;
+/// Speed of the gears' input down to which the relief torque is measured: slower ones lose less (rad/s).
+const TURNING: f64 = 2.0;
 const HST: Hydrostatic = Hydrostatic {
     pump: 45e-6 / std::f64::consts::TAU,
     motor: 45e-6 / std::f64::consts::TAU,
@@ -41,7 +45,8 @@ struct Shuttle {
     reverse: Window,
     lowest_pressure: f64,
     highest_pressure: f64,
-    relief_hold: Option<[f64; 4]>,
+    /// Start and end of the relief torque, as times and speeds, while braking and while backing up.
+    relief_hold: [Option<[f64; 4]>; 2],
     furthest: f64,
     parked: Vec3,
     lowest_up: f64,
@@ -104,7 +109,7 @@ fn build() -> Result<Box<dyn Scene>> {
         reverse: Window::default(),
         lowest_pressure: 0.0,
         highest_pressure: 0.0,
-        relief_hold: None,
+        relief_hold: [None; 2],
         furthest: 0.0,
         parked: start,
         lowest_up: 1.0,
@@ -112,11 +117,11 @@ fn build() -> Result<Box<dyn Scene>> {
     }))
 }
 
-/// Deceleration of the whole tractor under the motor torque at the relief
-/// pressure, with the wheel spin inertia carried as mass at the rim.
-fn relief_deceleration(spec: &car::MachineSpec) -> f64 {
+/// Deceleration of the whole tractor under the motor torque at the relief pressure, with the wheel
+/// spin inertia carried as mass at the rim, and `passing` of the geared torque behind the gears.
+fn relief_deceleration(spec: &car::MachineSpec, passing: f64) -> f64 {
     let line = hst_driveline();
-    let gear = line.gearbox.ratio(Gear::Forward(1)) * line.gearbox.efficiency;
+    let gear = line.gearbox.ratio(Gear::Forward(1)) * passing;
     let rim = spec.wheel_inertia / (spec.radius * spec.radius);
     let mass = spec.chassis_mass + 4.0 * (spec.wheel_mass + rim);
     gear * HST.motor * HST.relief / (spec.radius * mass)
@@ -231,9 +236,11 @@ impl Scene for Shuttle {
             held &= pressure <= -HST.relief;
         }
         let speed = self.heading_speed();
-        if held {
-            let [t0, v0, ..] = self.relief_hold.unwrap_or([self.time, speed, 0.0, 0.0]);
-            self.relief_hold = Some([t0, v0, self.time, speed]);
+        let gears = self.wheel_speed() * hst_driveline().gearbox.ratio(Gear::Forward(1));
+        if held && gears.abs() > TURNING {
+            let hold = &mut self.relief_hold[usize::from(gears < 0.0)];
+            let [t0, v0, ..] = hold.unwrap_or([self.time, speed, 0.0, 0.0]);
+            *hold = Some([t0, v0, self.time, speed]);
         }
         let wheel = self.wheel_speed();
         let ideal = self.loop_wheel_speed();
@@ -293,6 +300,10 @@ impl Scene for Shuttle {
         canvas.panel(self.plot());
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.world),
@@ -306,8 +317,12 @@ impl Scene for Shuttle {
         let [back_road, back_flow] = self.reverse.means();
         let creep = (self.tractor.pose(&self.world).position - self.parked).length();
         let worst = self.lowest_pressure.abs().max(self.highest_pressure) / HST.relief;
-        let [t0, v0, t1, v1] = self.relief_hold.unwrap_or_default();
-        let decel = (v0 - v1) / (t1 - t0).max(1e-9);
+        let [braking, backing] = self.relief_hold.map(|hold| {
+            let [t0, v0, t1, v1] = hold.unwrap_or_default();
+            [t1 - t0, (v0 - v1) / (t1 - t0).max(1e-9)]
+        });
+        // The wheels drive the gears while braking, and are driven by them while backing up.
+        let predicted = |passing: f64| relief_deceleration(&self.tractor.spec, passing);
         vec![
             Check::at_least(
                 "forward ground speed / loop road speed",
@@ -358,17 +373,23 @@ impl Scene for Shuttle {
                 "",
             ),
             Check::at_most("highest |loop pressure| / relief", worst, 1.0, ""),
-            Check::at_least("time braking held at the relief", t1 - t0, 0.2, "s"),
+            Check::at_least("time braking held at the relief", braking[0], 0.2, "s"),
             Check::at_least(
                 "braking deceleration / relief deceleration",
-                decel / relief_deceleration(&self.tractor.spec),
+                braking[1] / predicted(1.0 / GEARS),
                 0.995,
                 "",
             ),
             Check::at_most(
                 "braking deceleration / relief deceleration (upper)",
-                decel / relief_deceleration(&self.tractor.spec),
+                braking[1] / predicted(1.0 / GEARS),
                 1.005,
+                "",
+            ),
+            Check::within(
+                "backing up at the relief / relief acceleration",
+                backing[1] / predicted(GEARS) - 1.0,
+                0.005,
                 "",
             ),
             Check::at_least("distance driven forward", self.furthest, 5.0, "m"),

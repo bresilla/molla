@@ -230,7 +230,7 @@ impl EngineLayouts {
                     );
                     sheet.outline(inner, COLOURS[i]);
                 }
-                sheet.text(area.0 + 290, area.1 - 30, "heard", tone::INK);
+                sheet.text(area.0 + area.2 - 68, area.1 + 8, "heard", tone::INK);
             }
         }
         sheet.text(560, 924, "turns of the shaft", tone::INK);

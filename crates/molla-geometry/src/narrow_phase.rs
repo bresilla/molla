@@ -7,11 +7,14 @@
 //! pair reports contacts out to its detection distance, the larger margin
 //! plus the larger gap of its two shapes, with `depth = margin − separation`.
 //! Speculative distance passed by the pipeline extends that detection
-//! distance without changing `depth`'s reference.
+//! distance without changing `depth`'s reference. Two flat-faced shapes touch up
+//! to `TOUCH` of the larger one's size beyond the margin: their contacts there
+//! keep their separation and have zero depth.
 
 use molla_math::{Real, Transform, Vec3};
 use molla_sim::{Heightfield, Model, ShapeGeometry, State, TriMesh};
 
+use crate::aabb::TOUCH;
 use crate::broad_phase::ShapePair;
 use crate::manifold::{
     ContactPoint, Convex, Polytope, convex_manifold, edge_is_active, mesh_active_edges,
@@ -81,7 +84,7 @@ pub(crate) fn pair_contact_cached(
 ) {
     let (ia, ib) = (pair.a as usize, pair.b as usize);
     let (margin, gap) = pair_margin_gap(model, ia, ib);
-    let context = Context {
+    let mut context = Context {
         model,
         cache,
         max_dist: margin + gap + speculative.max(0.0),
@@ -90,8 +93,11 @@ pub(crate) fn pair_contact_cached(
         geom: model.shape_geometry[index],
         xf: shape_world_transform(model, state, index),
     };
+    let (a, b) = (side(ia), side(ib));
+    let touch = context.touch(&a, &b);
+    context.max_dist += touch;
     let mut points = Vec::new();
-    context.collide(&side(ia), &side(ib), &mut points);
+    context.collide(&a, &b, &mut points);
     if points.is_empty() {
         return;
     }
@@ -127,13 +133,22 @@ pub(crate) fn pair_contact_cached(
         b_shape: pair.b,
         point: c.midpoint(),
         normal: c.normal,
-        depth: margin - c.separation,
+        depth: touching_depth(margin - c.separation, touch),
         separation: c.separation,
         friction,
         rolling_friction,
         torsional_friction,
         restitution,
     }));
+}
+
+/// `depth`, or zero when it is negative by at most `touch`.
+fn touching_depth(depth: Real, touch: Real) -> Real {
+    if depth < 0.0 && depth >= -touch {
+        0.0
+    } else {
+        depth
+    }
 }
 
 /// Pair rule for per-shape materials: the larger of the two.
@@ -192,6 +207,22 @@ impl Context<'_> {
             }),
         }
         reduce_points(out, start);
+    }
+
+    /// Separation beyond the margin up to which the sides touch: `TOUCH` of the
+    /// larger extent of two flat-faced shapes, else zero. Planes, fields and
+    /// meshes count as flat-faced without an extent.
+    fn touch(&self, a: &Side, b: &Side) -> Real {
+        let size = |side: &Side| match side.geom {
+            ShapeGeometry::Box { .. }
+            | ShapeGeometry::Triangle { .. }
+            | ShapeGeometry::ConvexHull { .. } => Some(self.with_convex(side, |c| c.scale())),
+            ShapeGeometry::Plane { .. }
+            | ShapeGeometry::TriMesh { .. }
+            | ShapeGeometry::Heightfield { .. } => Some(0.0),
+            _ => None,
+        };
+        size(a).zip(size(b)).map_or(0.0, |(a, b)| TOUCH * a.max(b))
     }
 
     fn with_convex<R>(&self, side: &Side, f: impl FnOnce(&Convex) -> R) -> R {

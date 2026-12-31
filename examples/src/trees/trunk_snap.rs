@@ -137,13 +137,13 @@ fn build() -> Result<Box<dyn Scene>> {
         scene.restore(saved)?;
     }
     if let Some(path) = scene.saves.due(-1.0, 0.0) {
-        scene.save(&path)?;
+        scene.write_state(&path)?;
     }
     Ok(Box::new(scene))
 }
 
 impl Snap {
-    fn save(&mut self, path: &Path) -> Result<()> {
+    fn write_state(&mut self, path: &Path) -> Result<()> {
         let mut saved = self.sim.save()?;
         let [stress, height] = self.failure.unwrap_or([f64::NAN; 2]);
         for x in [
@@ -286,7 +286,7 @@ impl Scene for Snap {
             }
         }
         if let Some(path) = self.saves.due(start, self.sim.time) {
-            self.save(&path)?;
+            self.write_state(&path)?;
         }
         if std::env::var_os("TREE_LOG").is_some() {
             let [fast, mean] = self.sim.speeds();

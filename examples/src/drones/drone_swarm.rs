@@ -283,6 +283,7 @@ fn insert_drone(world: &mut RigidWorld, at: Vec3) -> Result<Drone> {
                     ..Default::default()
                 },
                 max_torque: TORQUE * MAX_SPIN * MAX_SPIN,
+                air: None,
             },
         )?);
     }
@@ -500,6 +501,10 @@ impl Scene for Swarm {
             "drone width        {:5.2} m",
             2.0 * (ARM * SQRT_2 + ROTOR)
         ));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {

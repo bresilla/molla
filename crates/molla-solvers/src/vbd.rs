@@ -17,7 +17,7 @@
 //!
 //! - Springs and cloth edges with optional strain caps, held in the sweep by an augmented
 //!   Lagrangian and projected outward from the pins after it.
-//! - Quadratic air drag on cloth triangles in a uniform wind, applied with gravity.
+//! - Quadratic air drag on cloth triangles in the wind, applied with gravity.
 //! - Membranes and tets from the shared constitutive library (Stable Neo-Hookean,
 //!   corotated, quartic, Baraff-Witkin), with von Mises plasticity and viscosity on tets.
 //! - Kirchhoff plate bending on hinges, coupled between hinges of one triangle.
@@ -55,6 +55,7 @@ use super::vbd_projection::Projection;
 
 mod bending;
 pub(crate) mod bodies;
+mod saved;
 mod viscosity;
 
 /// Backend selector for [`VbdSolver`]. Mirrors `XpbdBackend` —
@@ -84,6 +85,47 @@ pub struct GpuBackend {
     /// Stage 33.2 — GPU VT contact pipelines. Same lazy-construct
     /// pattern as `soft_bvh_gpu`.
     pub(crate) soft_vt_kernel: Option<crate::kernels::SoftVtContactKernel>,
+    /// Sampling pass of a wind that varies, and the wind at every particle.
+    pub(crate) wind: Option<(crate::wind_samples::WindSamples, wgpu::Buffer)>,
+}
+
+#[cfg(feature = "gpu")]
+impl GpuBackend {
+    /// Samples a wind that varies at every particle and hands it to the kernel.
+    fn set_wind(&mut self, model: &Model, state: &State, air: &super::vbd_air::Air) -> Result<()> {
+        if air.is_still() || air.wind.as_uniform().is_some() {
+            self.kernel.set_particle_wind(None);
+            return Ok(());
+        }
+        let count = model.particle_count as u32;
+        let (samples, buffer) = self.wind.get_or_insert_with(|| {
+            let buffer = molla_core::gpu_create_buffer!(
+                self.device,
+                &wgpu::BufferDescriptor {
+                    label: Some("wind at cloth particles"),
+                    size: u64::from(count) * 16,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                }
+            );
+            (crate::wind_samples::WindSamples::new(&self.device), buffer)
+        });
+        let particles = state
+            .particle_q
+            .device_buffer()
+            .ok_or_else(|| Error::Gpu("cloth particles are not on the device".into()))?;
+        let wind = (&air.wind, air.time);
+        samples.write(
+            &self.device,
+            &self.queue,
+            wind,
+            (particles, 1),
+            count,
+            buffer,
+        )?;
+        self.kernel.set_particle_wind(Some(buffer.clone()));
+        Ok(())
+    }
 }
 
 /// AVBD contact treatment. **Soft** is the Stage-20 v1 quadratic
@@ -166,11 +208,35 @@ pub struct VbdStats {
     /// Substeps since the last read that ended with a capped edge longer than its cap by more
     /// than [`CAP_SLACK`] of it.
     pub cap_violations: u32,
+    /// Soft-contact detections since the last read, the first of each substep included. A
+    /// displacement cut by the travel bound, or by the division plane of a pair outside the
+    /// contact margin, detects again and carries on, up to [`MAX_DETECTIONS`] per substep.
+    pub detections: u32,
+    /// Particle displacements a division plane shortened since the last read.
+    pub plane_cuts: u32,
+    /// Those of [`Self::plane_cuts`] by the plane of a pair within the contact margin at
+    /// detection, which stand until the next detection.
+    pub contact_cuts: u32,
+    /// Particle displacements the travel bound shortened since the last read.
+    pub bound_cuts: u32,
+    /// Substeps since the last read that reached [`MAX_DETECTIONS`] with a displacement cut.
+    pub detection_caps: u32,
+    /// Particles that ended a substep short of their last solved position since the last read,
+    /// once per substep each.
+    pub short_particles: u32,
+    /// Largest share of its step toward its last solved position a particle lost at the end of
+    /// a substep since the last read.
+    pub max_lost: Real,
+    /// Mean of that share over the particles counted in [`Self::short_particles`].
+    pub mean_lost: Real,
 }
 
 /// Share of its cap by which a capped edge may end a substep longer than the cap before the
 /// substep counts in [`VbdStats::cap_violations`].
 pub const CAP_SLACK: Real = 5.0e-3;
+
+/// Soft-contact detections one CPU substep may run, its first included.
+pub const MAX_DETECTIONS: u32 = 16;
 
 impl VbdStats {
     fn record(&mut self, solve: &SubstepSolve, tolerance: Real) {
@@ -182,6 +248,18 @@ impl VbdStats {
         self.cap_excess = solve.cap_excess;
         self.max_cap_excess = self.max_cap_excess.max(solve.cap_excess);
         self.cap_violations += u32::from(solve.cap_excess > CAP_SLACK);
+        self.detections += solve.cuts.detections;
+        self.plane_cuts += solve.cuts.plane;
+        self.contact_cuts += solve.cuts.contact;
+        self.bound_cuts += solve.cuts.bound;
+        self.detection_caps += u32::from(solve.at_cap);
+        let short = self.short_particles + solve.short;
+        if short > 0 {
+            self.mean_lost = (self.mean_lost * Real::from(self.short_particles) + solve.lost_sum)
+                / Real::from(short);
+        }
+        self.short_particles = short;
+        self.max_lost = self.max_lost.max(solve.lost_max);
     }
 }
 
@@ -279,6 +357,10 @@ pub struct VbdSolver {
     energy_ledger: super::vbd_projection::Ledger,
     /// Iterations and residuals of the substeps since the last read.
     stats: VbdStats,
+    /// When set, every CPU substep adds the impulse of the net force on the free particles at
+    /// its end positions, inertia included, and the impulse of the magnitudes of its inertial
+    /// and other parts.
+    audit: Option<(Vec3, Real)>,
     backend: VbdBackend,
     /// Device-resident scratch state for GPU multi-substep ping-pong
     /// (same pattern as `XpbdSolver::gpu_scratch`). Built lazily on
@@ -324,6 +406,7 @@ impl VbdSolver {
             seed_accel: Vec::new(),
             energy_ledger: Default::default(),
             stats: VbdStats::default(),
+            audit: None,
             backend: VbdBackend::Cpu,
             #[cfg(feature = "gpu")]
             gpu_scratch: None,
@@ -354,15 +437,7 @@ impl VbdSolver {
         model: &Model,
     ) -> Result<Self> {
         model.validate_tet_viscosity()?;
-        let limits = device.limits();
-        if limits.max_bind_groups < 6
-            || limits.max_bindings_per_bind_group < 17
-            || limits.max_storage_buffers_per_shader_stage < 43
-        {
-            return Err(Error::Gpu(
-                "VBD requires 6 bind groups, 17 bindings per group and 43 storage buffers".into(),
-            ));
-        }
+        crate::kernels::VbdClothKernel::layout_need().check(&device.limits(), "VBD")?;
         let particle_count = model.particle_count as u32;
         let spring_count = model.spring_count as u32;
         let max_k = 1.0e7_f64;
@@ -400,12 +475,14 @@ impl VbdSolver {
             seed_accel: Vec::new(),
             energy_ledger: Default::default(),
             stats: VbdStats::default(),
+            audit: None,
             backend: VbdBackend::Gpu(GpuBackend {
                 device,
                 queue,
                 kernel,
                 soft_bvh_gpu: None,
                 soft_vt_kernel: None,
+                wind: None,
             }),
             gpu_scratch: None,
         })
@@ -520,8 +597,8 @@ impl VbdSolver {
         self
     }
     /// Sets the wind of the air.
-    pub fn set_wind(&mut self, wind: Vec3) {
-        self.air.wind = wind;
+    pub fn set_wind(&mut self, wind: impl Into<molla_wind::Wind>) {
+        self.air.wind = wind.into();
     }
     /// Gauss-Seidel sweeps of the edge stretch-limit projection. Defaults to 4.
     #[must_use]
@@ -670,6 +747,15 @@ impl Solver for VbdSolver {
         // driver can re-borrow `self` (scratch state + substep helper).
         #[cfg(feature = "gpu")]
         if matches!(self.backend, VbdBackend::Gpu(_)) {
+            if state_in
+                .particle_f
+                .host()
+                .is_ok_and(|f| f.iter().any(|f| *f != Vec3::ZERO))
+            {
+                return Err(Error::Solver(
+                    "VBD GPU: particle forces run on the CPU backend only".into(),
+                ));
+            }
             if tet_materials(model)?
                 .iter()
                 .any(|m| m.model != ElasticModel::StableNeoHookean)
@@ -752,13 +838,18 @@ impl Solver for VbdSolver {
                 let rings = self.soft_rings(model)?;
                 let inv_mass = model.particle_inv_mass.host()?.to_vec();
                 let about_mean = model.shape_count == 0 && inv_mass.iter().all(|&w| w > 0.0);
+                let forces = state_in.particle_f.host()?;
                 for _ in 0..n_sub {
-                    let air: Vec<Vec3> = super::vbd_air::velocity_change(
+                    let external: Vec<Vec3> = super::vbd_air::velocity_change(
                         model, &self.air, &p_in, &v_in, &inv_mass, dt_sub,
                     )?
                     .into_iter()
-                    .map(|dv| dv / dt_sub)
+                    .enumerate()
+                    .map(|(i, dv)| {
+                        dv / dt_sub + forces.get(i).copied().unwrap_or(Vec3::ZERO) * inv_mass[i]
+                    })
                     .collect();
+                    self.air.time += dt_sub;
                     let bvh = self
                         .soft_bvh
                         .get_or_insert_with(|| crate::geometry::SoftBvh::build(model, state_in));
@@ -775,7 +866,7 @@ impl Solver for VbdSolver {
                     } else {
                         super::vbd_soft_pairs::SoftPairs::default()
                     };
-                    let mut redetect = |x: &[Vec3]| detect(x, x);
+                    let mut redetect = |x: &[Vec3], wanted: &[Vec3]| detect(x, wanted);
                     let mut rigid =
                         bodies::Bodies::new(model, &body_q, &body_qd, &body_f, &pairs, dt_sub)?;
                     let loads = match &mut self.friction_loads {
@@ -804,7 +895,7 @@ impl Solver for VbdSolver {
                         &mut self.seed_accel,
                         &mut self.cable_stretch,
                         &mut self.stretch_cap,
-                        &air,
+                        &external,
                         &fp,
                         dt_sub,
                         self.iterations,
@@ -814,10 +905,15 @@ impl Solver for VbdSolver {
                         self.vbd_mode,
                         self.stretch_limit_sweeps,
                         self.parallel,
+                        self.audit.is_some(),
                         &mut p_out,
                         &mut v_out,
                     )?;
                     self.stats.record(&solve, self.tolerance);
+                    if let Some((impulse, scale)) = &mut self.audit {
+                        *impulse += solve.unbalanced;
+                        *scale += solve.audited;
+                    }
                     body_qd = rigid.velocities(&body_qd, dt_sub);
                     body_q = rigid.poses().to_vec();
                     if soft_contact {
@@ -1135,11 +1231,14 @@ impl VbdSolver {
             self.friction_epsilon as f32,
             self.stretch_limit_sweeps as u32,
         );
+        let uniform_wind = self.air.wind.as_uniform();
+        gpu.set_wind(model, state_in, &self.air)?;
         gpu.kernel.set_air(
-            self.air.wind.as_vec3().to_array(),
+            uniform_wind.unwrap_or_default().as_vec3().to_array(),
             (self.air.density * self.air.normal_drag) as f32,
             (self.air.density * self.air.skin_friction) as f32,
         );
+        self.air.time += dt;
         // Soft contact pairs are gathered before the solve, again within it when the travel bound
         // shortened a step, and their loads and restitution handled after it.
         let has_vt = model.has_soft_contact() && self.contact_stiffness > 0.0;
@@ -1537,23 +1636,29 @@ const PARALLEL_CHUNK: usize = 64;
 struct VertexStep {
     /// Unbalanced force over the mass before the step (m/s²).
     residual: Real,
-    to: Option<(Vec3, bool)>,
+    /// Truncated position, solved position and the limits that cut it.
+    to: Option<(Vec3, Vec3, super::vbd_soft_pairs::Cut)>,
     touching: bool,
     seed: Option<(Vec3, Mat3)>,
     loads: Vec<(usize, Real)>,
+    /// Net force with inertia, and the magnitudes of its inertial and other parts summed.
+    force: Vec3,
+    audited: Real,
 }
 
 impl VertexStep {
-    /// Writes the step of particle `v`; true when a soft-contact plane or bound cut it.
+    /// Writes the step of particle `v` and its solved position; returns what cut it.
+    #[allow(clippy::too_many_arguments)]
     fn apply(
         self,
         v: usize,
         x: &mut [Vec3],
+        wanted: &mut [Vec3],
         bending: &mut bending::HingeBending,
         loads: &mut bodies::FrictionLoads,
         touching: &mut [bool],
         seeds: &mut [Option<(Vec3, Mat3)>],
-    ) -> bool {
+    ) -> super::vbd_soft_pairs::Cut {
         if self.touching {
             touching[v] = true;
         }
@@ -1563,12 +1668,14 @@ impl VertexStep {
         for (s, force) in self.loads {
             loads.record(v, s, force);
         }
-        let Some((to, hit)) = self.to else {
-            return false;
+        let Some((to, aim, cut)) = self.to else {
+            wanted[v] = x[v];
+            return super::vbd_soft_pairs::Cut::default();
         };
         x[v] = to;
+        wanted[v] = aim;
         bending.moved(x, v);
-        hit
+        cut
     }
 }
 
@@ -1577,6 +1684,43 @@ pub(crate) struct SubstepSolve {
     pub(crate) iterations: usize,
     pub(crate) residual: Real,
     pub(crate) cap_excess: Real,
+    pub(crate) cuts: super::vbd_soft_pairs::CutTally,
+    /// The substep reached [`MAX_DETECTIONS`] with a displacement cut.
+    pub(crate) at_cap: bool,
+    /// Particles that ended short of their last solved position, the largest share of that
+    /// step one lost and the sum of the shares.
+    pub(crate) short: u32,
+    pub(crate) lost_max: Real,
+    pub(crate) lost_sum: Real,
+    /// Impulse of the net force on the free particles at the end positions, and of the
+    /// magnitudes behind it.
+    pub(crate) unbalanced: Vec3,
+    pub(crate) audited: Real,
+}
+
+impl SubstepSolve {
+    /// Takes over the counts of `tally` and counts the particles that went from `from` to `at`
+    /// instead of `wanted`.
+    fn close(
+        &mut self,
+        tally: super::vbd_soft_pairs::CutTally,
+        from: &[Vec3],
+        at: &[Vec3],
+        wanted: &[Vec3],
+    ) {
+        self.cuts = tally;
+        self.at_cap = tally.pending;
+        for ((at, aim), from) in at.iter().zip(wanted).zip(from) {
+            let step = *aim - *from;
+            if at == aim || step == Vec3::ZERO {
+                continue;
+            }
+            let kept = ((*at - *from).dot(step) / step.length_squared()).clamp(0.0, 1.0);
+            self.short += 1;
+            self.lost_max = self.lost_max.max(1.0 - kept);
+            self.lost_sum += 1.0 - kept;
+        }
+    }
 }
 
 /// CPU oracle. Mirrors the GPU kernel's dispatch order: predict →
@@ -1599,7 +1743,7 @@ pub(crate) fn cpu_step(
     rigid: &mut bodies::Bodies,
     loads: &mut bodies::FrictionLoads,
     soft: &mut super::vbd_soft_pairs::SoftPairs,
-    redetect: &mut dyn FnMut(&[Vec3]) -> super::vbd_soft_pairs::SoftPairs,
+    redetect: &mut dyn FnMut(&[Vec3], &[Vec3]) -> super::vbd_soft_pairs::SoftPairs,
     accel: &mut Vec<Vec3>,
     cables: &mut super::vbd_cable_stretch::CableStretch,
     caps: &mut super::vbd_stretch_cap::StretchCap,
@@ -1613,6 +1757,7 @@ pub(crate) fn cpu_step(
     mode: VbdMode,
     stretch_limit_sweeps: usize,
     parallel: bool,
+    audit: bool,
     particle_q_out: &mut [Vec3],
     particle_qd_out: &mut [Vec3],
 ) -> Result<SubstepSolve> {
@@ -1632,7 +1777,9 @@ pub(crate) fn cpu_step(
     // step b when it is unpinned and in contact (else zero), plus along g a blend by block
     // stiffness (SEED_STIFFNESS) of the explicit and the block-Newton steps relative to b.
     // Soft-contact pairs truncate every displacement short of their division planes and the
-    // travel bound; a pass the bound shortened detects the pairs again from its result.
+    // travel bound; a displacement cut by the bound or by a pair outside the contact margin
+    // detects the pairs again and carries on toward its solved position, up to MAX_DETECTIONS
+    // detections per substep.
     let mut x: Vec<Vec3> = particle_q_in.to_vec();
     let x_prev: Vec<Vec3> = particle_q_in.to_vec();
     let mut y: Vec<Vec3> = vec![Vec3::ZERO; n];
@@ -1653,14 +1800,19 @@ pub(crate) fn cpu_step(
     let mut start = y.clone();
     let mut seeds: Vec<Option<(Vec3, Mat3)>> = vec![None; n];
     let mut touching = vec![false; n];
-    let mut capped = false;
+    let mut wanted = y.clone();
+    let mut tally = super::vbd_soft_pairs::CutTally {
+        detections: u32::from(!soft.flown.is_empty()),
+        ..Default::default()
+    };
     if !seed {
         x.clone_from(&y);
         for (p, at) in x.iter_mut().enumerate() {
-            let (to, hit) = soft.truncate(p, *at);
+            let (to, cut) = soft.truncate(p, *at);
             *at = to;
-            capped |= hit;
+            tally.record(cut);
         }
+        soft.carry(redetect, &mut x, &wanted, &mut tally, MAX_DETECTIONS);
     }
 
     // Topology + colouring.
@@ -1808,10 +1960,19 @@ pub(crate) fn cpu_step(
         iterations: 0,
         residual: 0.0,
         cap_excess: 0.0,
+        cuts: tally,
+        at_cap: false,
+        short: 0,
+        lost_max: 0.0,
+        lost_sum: 0.0,
+        unbalanced: Vec3::ZERO,
+        audited: 0.0,
     };
     let mut converged = false;
-    for pass in 0..passes {
+    let mut auditing = false;
+    for pass in 0..passes + usize::from(audit) {
         let seeding = seed && pass == 0;
+        let auditing_now = auditing;
         let last = pass + 1 == passes || converged;
         let mut residual: Real = 0.0;
         bending.refresh(&x);
@@ -1875,6 +2036,7 @@ pub(crate) fn cpu_step(
             } else {
                 (y[v] - x[v]) * m_over_dt2
             };
+            let inertia = f;
             let mut h = Mat3::from_diagonal(Vec3::splat(m_over_dt2));
 
             // Spring contributions over incident springs.
@@ -2151,6 +2313,11 @@ pub(crate) fn cpu_step(
                 }
             }
 
+            if auditing_now {
+                step.force = f;
+                step.audited = inertia.length() + (f - inertia).length();
+                return Ok(step);
+            }
             if seeding {
                 if fall[v] != Vec3::ZERO {
                     step.seed = Some((fall[v] + f / m_over_dt2, h));
@@ -2160,9 +2327,21 @@ pub(crate) fn cpu_step(
 
             // Newton step: x ← x + H⁻¹ f, truncated by the soft-contact planes and bound.
             step.residual = f.length() * inv_m;
-            step.to = solve_3x3(h, f).map(|dx| soft.truncate(v, x[v] + dx));
+            step.to = solve_3x3(h, f).map(|dx| {
+                let aim = x[v] + dx;
+                let (to, cut) = soft.truncate(v, aim);
+                (to, aim, cut)
+            });
             Ok(step)
         };
+        if auditing_now {
+            for v in 0..n {
+                let step = block(v, &x, &bending, loads, &mut hinge_terms)?;
+                solve.unbalanced += step.force * dt;
+                solve.audited += step.audited * dt;
+            }
+            break;
+        }
         // Unshared particles of a colour in parallel, then the shared ones in colour order.
         for k in 0..color_count {
             let span = &pcol_idx[pcol_off[k] as usize..pcol_off[k + 1] as usize];
@@ -2182,14 +2361,15 @@ pub(crate) fn cpu_step(
                 for (&v, step) in span.iter().zip(steps) {
                     if let Some(step) = step {
                         residual = residual.max(step.residual);
-                        capped |= step.apply(
+                        tally.record(step.apply(
                             v as usize,
                             &mut x,
+                            &mut wanted,
                             &mut bending,
                             loads,
                             &mut touching,
                             &mut seeds,
-                        );
+                        ));
                     }
                 }
             }
@@ -2200,7 +2380,15 @@ pub(crate) fn cpu_step(
                 }
                 let step = block(v, &x, &bending, loads, &mut hinge_terms)?;
                 residual = residual.max(step.residual);
-                capped |= step.apply(v, &mut x, &mut bending, loads, &mut touching, &mut seeds);
+                tally.record(step.apply(
+                    v,
+                    &mut x,
+                    &mut wanted,
+                    &mut bending,
+                    loads,
+                    &mut touching,
+                    &mut seeds,
+                ));
             }
         }
         if seeding {
@@ -2284,13 +2472,12 @@ pub(crate) fn cpu_step(
                 start[v] = y[v] - fall[v] + seed_step(drift[b] + down * lift, fall[v]);
             }
             for (p, at) in x.iter_mut().enumerate() {
-                let (to, hit) = soft.truncate(p, start[p]);
+                let (to, cut) = soft.truncate(p, start[p]);
                 *at = to;
-                capped |= hit;
+                tally.record(cut);
             }
-            if std::mem::take(&mut capped) && !last {
-                *soft = redetect(&x);
-            }
+            wanted.clone_from(&start);
+            soft.carry(redetect, &mut x, &wanted, &mut tally, MAX_DETECTIONS);
             continue;
         }
 
@@ -2343,16 +2530,18 @@ pub(crate) fn cpu_step(
             residual = residual.max(unbalanced);
             shape_xforms = shapes.world_transforms(rigid);
         }
-        if std::mem::take(&mut capped) && !last {
-            *soft = redetect(&x);
-        }
+        soft.carry(redetect, &mut x, &wanted, &mut tally, MAX_DETECTIONS);
         if seeding {
             continue;
         }
         solve.iterations += 1;
         solve.residual = residual;
         if pass + 1 == passes || (last && residual < tolerance) {
-            break;
+            if !audit {
+                break;
+            }
+            auditing = true;
+            continue;
         }
         if last {
             loads.restart();
@@ -2360,6 +2549,7 @@ pub(crate) fn cpu_step(
         converged = residual < tolerance;
     }
     loads.advance();
+    solve.close(tally, &x_prev, &x, &wanted);
 
     project_stretch_limits(model, inv_mass, &mut x, stretch_limit_sweeps)?;
     if model.stretch_limit_count > 0 {
@@ -2733,11 +2923,72 @@ pub(crate) fn cpu_plasticity_return_map(
 }
 
 #[cfg(test)]
+mod force_audit;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::WorldId;
     use crate::math::Real;
     use crate::sim::{Contacts, ModelBuilder};
+    use crate::vbd_soft_pairs::{CutTally, SoftPairs};
+
+    /// A particle that may move 1/1024 m per detection. Wanting 8/1024 m it arrives with the
+    /// eighth detection, wanting 64/1024 m it stops a quarter of the way at the cap and shows in
+    /// the counts.
+    #[test]
+    fn stats_show_a_substep_that_ran_out_of_detections() {
+        let mut stats = VbdStats::default();
+        for (aim, detections, caps, short, lost) in [
+            (0.0078125, 8, 0, 0, 0.0),
+            (0.0625, MAX_DETECTIONS, 1, 1, 0.75),
+        ] {
+            let from = [Vec3::ZERO, Vec3::X];
+            let wanted = [Vec3::Y * aim, Vec3::X];
+            let mut detect = |x: &[Vec3], _: &[Vec3]| SoftPairs {
+                offsets: vec![0; 3],
+                flown: x.to_vec(),
+                origin: x.to_vec(),
+                bound: vec![1.0 / 1024.0; 2],
+                limit: vec![Real::INFINITY; 2],
+                ..Default::default()
+            };
+            let mut at = from;
+            let mut tally = CutTally {
+                pending: true,
+                ..Default::default()
+            };
+            SoftPairs::default().carry(&mut detect, &mut at, &wanted, &mut tally, MAX_DETECTIONS);
+            let mut solve = SubstepSolve {
+                iterations: 1,
+                residual: 0.0,
+                cap_excess: 0.0,
+                cuts: CutTally::default(),
+                at_cap: false,
+                short: 0,
+                lost_max: 0.0,
+                lost_sum: 0.0,
+                unbalanced: Vec3::ZERO,
+                audited: 0.0,
+            };
+            solve.close(tally, &from, &at, &wanted);
+            let before = stats.detections;
+            stats.record(&solve, 0.0);
+            assert_eq!(stats.detections - before, detections);
+            assert_eq!(stats.detection_caps, caps);
+            assert_eq!(stats.short_particles, short);
+            assert!(
+                (stats.max_lost - lost).abs() < 1.0e-12,
+                "{}",
+                stats.max_lost
+            );
+            assert!(
+                (stats.mean_lost - lost).abs() < 1.0e-12,
+                "{}",
+                stats.mean_lost
+            );
+        }
+    }
 
     /// Smoke: CPU VBD on a 4×4 cloth runs end-to-end without NaNs
     /// and the cloth actually falls.

@@ -436,3 +436,48 @@ fn empty_batches_disabled_groups_and_foreign_engines_have_explicit_behavior() {
     assert_eq!(batch.stats(), before);
     assert_eq!(batch.layouts(), layouts);
 }
+
+#[test]
+#[ignore = "needs a real GPU"]
+fn an_empty_world_draws_the_background_and_a_stale_world_is_refused() {
+    let _lock = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let engine = Engine::new_gpu().expect("GPU required");
+    let config = specs()[0].config;
+    let mut camera = TiledCamera::new(&engine, config, 1).unwrap();
+    camera.set_camera_pose(0, specs()[0].pose).unwrap();
+    let mut images = |model: &Model, state: &State, scene: Option<&SensorScene>| {
+        match scene {
+            Some(scene) => camera.dispatch_scene(&engine, scene, state)?,
+            None => camera.dispatch(&engine, model, state)?,
+        }
+        Ok::<_, molla_core::Error>((
+            camera.download_depth(&engine)?.to_vec(),
+            camera.download_color(&engine)?.to_vec(),
+            camera.download_shape_index(&engine)?.to_vec(),
+        ))
+    };
+
+    let mut model = ModelBuilder::new().build().unwrap();
+    let mut state = model.state().unwrap();
+    let scene = SensorScene::from_model(&engine, &model, SensorSceneOptions::default()).unwrap();
+    let expected = images(&model, &state, Some(&scene)).unwrap();
+    assert!(expected.2.iter().all(|&shape| shape == u32::MAX));
+    assert_eq!(images(&model, &state, None).unwrap(), expected);
+    let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+    model.upload_to_device(device, queue).unwrap();
+    state.upload_to_device(device, queue).unwrap();
+    assert_eq!(images(&model, &state, None).unwrap(), expected);
+
+    let mut builder = ModelBuilder::new();
+    builder
+        .add_shape_sphere(BodyId::NONE, 0.7, Transform::IDENTITY)
+        .unwrap();
+    let mut model = builder.build().unwrap();
+    let state = model.state().unwrap();
+    assert!(images(&model, &state, None).is_err());
+    model.upload_to_device(device, queue).unwrap();
+    let (_, _, shapes) = images(&model, &state, None).unwrap();
+    assert!(shapes.contains(&0) && shapes.contains(&u32::MAX));
+    model.shape_color.host_mut().unwrap()[0] = Vec3::X;
+    assert!(images(&model, &state, None).is_err());
+}

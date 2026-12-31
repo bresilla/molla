@@ -144,6 +144,94 @@ pub fn ball_inertia(mass: f64, radius: f64) -> Vec3 {
     Vec3::splat(0.4 * mass * radius * radius)
 }
 
+/// Shape of a part a body is made of.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug)]
+pub enum Solid {
+    /// Half extents.
+    Box(Vec3),
+    /// Radius.
+    Ball(f64),
+    /// Radius and half length, along Y.
+    Cylinder(f64, f64),
+}
+
+#[allow(dead_code)]
+impl Solid {
+    pub fn volume(self) -> f64 {
+        let pi = std::f64::consts::PI;
+        match self {
+            Self::Box(half) => 8.0 * half.x * half.y * half.z,
+            Self::Ball(r) => 4.0 / 3.0 * pi * r.powi(3),
+            Self::Cylinder(r, half) => 2.0 * pi * r * r * half,
+        }
+    }
+
+    /// Inertia about its own middle for a mass of 1 kg.
+    fn inertia(self) -> Vec3 {
+        match self {
+            Self::Box(half) => box_inertia(1.0, half),
+            Self::Ball(r) => ball_inertia(1.0, r),
+            Self::Cylinder(r, half) => {
+                let across = 0.25 * r * r + half * half / 3.0;
+                Vec3::new(across, 0.5 * r * r, across)
+            }
+        }
+    }
+}
+
+/// Part of a body: where it sits in the body, its shape and its mass (kg).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug)]
+pub struct Part {
+    pub pose: Transform,
+    pub solid: Solid,
+    pub mass: f64,
+}
+
+/// Parts of one material that weigh `mass` together.
+#[allow(dead_code)]
+pub fn spread(mass: f64, parts: &[(Transform, Solid)]) -> Vec<Part> {
+    let volume: f64 = parts.iter().map(|p| p.1.volume()).sum();
+    let part = |&(pose, solid): &(Transform, Solid)| Part {
+        pose,
+        solid,
+        mass: mass * solid.volume() / volume,
+    };
+    parts.iter().map(part).collect()
+}
+
+/// Mass, centre of mass and inertia of a body made of `parts`.
+#[allow(dead_code)]
+pub fn weigh(parts: &[Part]) -> MassProperties {
+    let mass: f64 = parts.iter().map(|p| p.mass).sum();
+    let local_com = parts.iter().map(|p| p.pose.position * p.mass).sum::<Vec3>() / mass;
+    let mut inertia = Mat3::ZERO;
+    for part in parts {
+        let turn = Mat3::from_quat(part.pose.rotation);
+        let own = turn * Mat3::from_diagonal(part.solid.inertia()) * turn.transpose();
+        let r = part.pose.position - local_com;
+        let away = Mat3::from_diagonal(Vec3::splat(r.length_squared()))
+            - Mat3::from_cols(r * r.x, r * r.y, r * r.z);
+        inertia += (own + away) * part.mass;
+    }
+    MassProperties {
+        mass,
+        local_com,
+        inertia,
+    }
+}
+
+/// Dynamic body at `pose` with the mass, centre of mass and inertia of its `parts`.
+#[allow(dead_code)]
+pub fn body_of(world: &mut RigidWorld, pose: Transform, parts: &[Part]) -> Result<BodyHandle> {
+    Ok(world.scene.insert_body(BodyDesc {
+        params: molla_sim::BodyParams::new().with_pose(pose),
+        additional_mass: Some(weigh(parts)),
+        ..Default::default()
+    })?)
+}
+
 /// Kinetic plus gravitational energy of `bodies` (J).
 pub fn energy(world: &RigidWorld, bodies: &[BodyHandle]) -> Result<f64> {
     let gravity = world.scene.gravity();
@@ -301,6 +389,43 @@ pub fn glide(world: &mut RigidWorld, body: BodyHandle, dt: f64) -> Result<()> {
 mod tests {
     use super::*;
     use molla_math::Quat;
+
+    /// An L of a lying beam of 2 kg and a standing one of 1 kg: hand calculation about its centre
+    /// of mass, and the turn it starts when it hangs on a hinge at one end.
+    #[test]
+    fn an_l_shape_weighs_as_by_hand() {
+        let part = |x: f64, y: f64, half: [f64; 3], mass: f64| Part {
+            pose: Transform::from_translation(Vec3::new(x, y, 0.0)),
+            solid: Solid::Box(Vec3::from_array(half)),
+            mass,
+        };
+        let parts = [
+            part(0.20, 0.0, [0.2, 0.02, 0.03], 2.0),
+            part(0.38, 0.12, [0.02, 0.1, 0.03], 1.0),
+        ];
+        let l = weigh(&parts);
+        assert!((l.mass - 3.0).abs() < 1e-12);
+        assert!((l.local_com - Vec3::new(0.26, 0.04, 0.0)).length() < 1e-12);
+        assert!((l.inertia.z_axis.z - 0.0616).abs() < 1e-12);
+        assert!((l.inertia.y_axis.x + 0.0144).abs() < 1e-12);
+
+        let mut world = RigidWorld::new().unwrap();
+        let body = body_of(&mut world, Transform::IDENTITY, &parts).unwrap();
+        joint(
+            &mut world,
+            None,
+            body,
+            JointType::Revolute,
+            Vec3::ZERO,
+            Vec3::Z,
+        )
+        .unwrap();
+        world.step(1e-3).unwrap();
+        let spin = world.scene.body_velocity(body).unwrap().angular.z;
+        let about_hinge = 0.0616 + 3.0 * (0.26 * 0.26 + 0.04 * 0.04);
+        let by_hand = -1e-3 * 3.0 * 9.81 * 0.26 / about_hinge;
+        assert!((spin / by_hand - 1.0).abs() < 1e-3, "{spin} {by_hand}");
+    }
 
     #[test]
     fn glide_moves_a_kinematic_body_by_its_velocity() {

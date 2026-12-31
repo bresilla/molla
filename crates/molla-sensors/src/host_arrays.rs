@@ -22,6 +22,24 @@ pub(crate) fn from_fn<T>(count: usize, f: impl FnMut(usize) -> T) -> Result<Vec<
     Ok(values)
 }
 
+/// Storage buffer of `values`, or of one zeroed element when there are none: a binding
+/// cannot be empty. The element count goes to the kernels apart from the buffer.
+#[cfg(feature = "gpu")]
+pub(crate) fn storage_buffer<T: bytemuck::Pod>(
+    device: &wgpu::Device,
+    label: &str,
+    values: &[T],
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
+    use wgpu::util::DeviceExt;
+    let zero = [T::zeroed()];
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(label),
+        contents: bytemuck::cast_slice(if values.is_empty() { &zero } else { values }),
+        usage: usage | wgpu::BufferUsages::STORAGE,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

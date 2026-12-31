@@ -782,3 +782,89 @@ fn t_handle_under_implicit_gyroscopic_flips_slower_as_it_loses_energy() {
         "{stats:?}"
     );
 }
+
+/// A body spinning about a principal axis turns by its rate times the time, whatever the step.
+#[test]
+fn steady_spin_under_rk4_turns_by_its_rate() {
+    let (model, state) = free_body(
+        Mat3::from_diagonal(Vec3::new(0.001, 0.002, 0.003)),
+        Vec3::new(0.0, 0.0, 20.0),
+    );
+    let mut off: Real = 0.0;
+    simulate(
+        &model,
+        &state,
+        Integrator::Rk4,
+        1.0 / 60.0,
+        5.0,
+        |t, state| {
+            let exact = Vec3::new((20.0 * t).cos(), (20.0 * t).sin(), 0.0);
+            off = off.max((rotation(state).x_axis - exact).length());
+        },
+    );
+    assert!(off <= 1e-9, "axis {off} off");
+}
+
+/// A body spun `tilt` off its intermediate axis for 30 s at h = 1/240: flips, and their mean
+/// interval over the exact one, less one.
+fn slight_tilt(tilt: Real) -> (usize, Real) {
+    let moments = Vec3::new(0.0359, 0.1117, 0.1326);
+    let w0 = Vec3::new(tilt * moments.y / moments.x, 1.0, 0.0) * 3.5;
+    let (model, state) = free_body(Mat3::from_diagonal(moments), w0);
+    let (mut before, mut flips, mut first, mut last) = (w0.y, 0usize, None, 0.0);
+    let h = 1.0 / 240.0;
+    simulate(&model, &state, Integrator::Rk4, h, 30.0, |t, state| {
+        let rate = (rotation(state).transpose() * omega(state)).y;
+        if rate * before < 0.0 {
+            last = t - h * rate.abs() / (rate - before).abs();
+            first.get_or_insert(last);
+            flips += 1;
+        }
+        before = rate;
+    });
+    let mean = (last - first.unwrap_or(last)) / (flips.max(2) - 1) as Real;
+    (flips, mean / flip_interval(moments, w0) - 1.0)
+}
+
+#[test]
+fn slightly_tilted_bodies_flip_at_the_closed_form_interval_under_rk4() {
+    for (tilt, expected) in [(2.6e-2, 8), (1.3e-3, 5), (6.4e-5, 3)] {
+        let (flips, error) = slight_tilt(tilt);
+        assert!(
+            flips == expected && error.abs() <= 1e-3,
+            "tilt {tilt}: {flips} flips, interval off by {error:e}"
+        );
+    }
+}
+
+/// Halving the step cuts the rotation error of a free symmetric body to a sixteenth. Its motion
+/// is a turn about the angular momentum after a turn about its own axis.
+#[test]
+fn rotations_under_rk4_are_fourth_order() {
+    let (across, axial) = (0.002, 0.003);
+    let w = Vec3::new(6.0, 0.0, 12.0);
+    let moments = Vec3::new(across, across, axial);
+    let (model, state) = free_body(Mat3::from_diagonal(moments), w);
+    let error = |rate: Real| {
+        let mut worst: Real = 0.0;
+        simulate(
+            &model,
+            &state,
+            Integrator::Rk4,
+            1.0 / rate,
+            2.0,
+            |t, state| {
+                let own = Quat::from_rotation_z(w.z * (1.0 - axial / across) * t);
+                let exact = Mat3::from_quat(Quat::from_scaled_axis(moments * w / across * t) * own);
+                let off = rotation(state) - exact;
+                worst = worst.max(off.x_axis.length().max(off.z_axis.length()));
+            },
+        );
+        worst
+    };
+    let errors = [60.0, 120.0, 240.0].map(error);
+    for pair in errors.windows(2) {
+        let ratio = pair[0] / pair[1];
+        assert!((13.0..=19.0).contains(&ratio), "errors {errors:?}");
+    }
+}
