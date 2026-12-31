@@ -64,6 +64,24 @@ axle of the test, fitted for 25 N/mm at 3000 N per wheel:
 A separate model that seeks the least energy of the leaves, without a world, gives
 the same rates within 1 % and the same travel within 0.5 mm.
 
+Braking twists the axle on its springs and bends the leaves into an S. With the brake
+torque `T` of both wheels the twist is `T / (2 k a b)`; the scene `leaf_springs`
+follows it as calculated by hand. Both use the same straight-line springs, so this
+shows that the forces reach the axle and the frame, not how a real stack of leaves
+behaves.
+
+The scene also compares both wheel loads. The mean travel of the wheels bends both
+springs alike, at the rate `k`. Half the difference of the travels tilts the axle, at the
+rate `(k s^2 - N r) / w^2`: `s` and `w` are the distances of spring and wheel from the
+middle, `N` the load at rest, and `r` the radius from the hub to the middle of the round
+tread edge. By this radius the load on a tilted wheel moves sideways. The hand value
+leaves out the inertia of the tilting axle, the twist of the leaves, the change of the
+rate with the load and the sideways force of the rollers.
+
+The leaves of a real stack rub on each other. That friction damps the ride and makes
+the load differ between pressing and letting go. `LeafAxle` leaves it out for now. It is
+the next step here, to be checked by the area of the measured load loop over one stroke.
+
 ### Bump rubbers
 
 `Corner::set_rubber` puts a `BumpRubber` on the damper rod. It takes up the last
