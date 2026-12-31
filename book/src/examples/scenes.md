@@ -551,6 +551,27 @@ folds as meant, at 5 N m about its hinge, but that push of about 150 N acts on t
 Two loaded blades together hold the beater. How many pods open depends on the start and on the
 assumed seam, so the numbers say nothing about a real machine.
 
+The runs above and the film were made with the earlier friction rule. With the rule that shortens a step when a friction limit swings back
+and forth, the start at 40 deg opens 18 pods and stays within 0.39 mm, but the beater is slowed for 9.3 % of the time, where 5 % is allowed.
+The clutch gives 15 N m, which one folded blade already takes up. From stored states 22 and 30 N m ended the slowdowns, but in the worst jam
+a shell sank in 0.51 and 0.96 mm and a pea took 140 mJ, so the clutch stayed as it is.
+
+**How the peas bounce.** Loose peas bounce about 0.25 here; fresh peas measured about 0.6 (Rataj, Jech and Ponican 1994, on steel at 60 to 75 % moisture,
+read off a figure). In a trial with slightly livelier peas about as many pods opened, but the peas took more knocks. The number of
+hard knocks therefore belongs to this model and is no forecast for real peas.
+
+| three stretches of 0.23 s | as it is | control | livelier |
+|---|---|---|---|
+| damping set for a pea (N s/m) | 10 | 9.99 | 0 |
+| speed kept on steel at 1 to 3 m/s | 0.23 to 0.27 | not measured | 0.27 to 0.31 |
+| pods opened | 22 | 24 | 25 |
+| work pressed into all peas | 436 mJ | 457 mJ | 645 mJ |
+| more peas over 20 mJ | 5 | 6 | 11 |
+| hardest knock | 70 mJ | 27 mJ | 52 mJ |
+
+The solver averages the stiffness of two bodies in contact. A pea of 1e5 N/m on steel or shell of 1.6e6 N/m acts with
+8.5e5 N/m, about nine times as stiff as two springs in series, so its blows are shorter and harder than they should be.
+
 **Speed of the beater.** US 3709231 gives a table for peas: a 20 inch central beater at 140 to 210 rpm
 and 12 inch beaters at 220 to 388 rpm. That is a tip speed of 3.7 to 5.6 m/s and 3.5 to 6.2 m/s (our
 conversion). For a 36 inch beater it reports damage to the product of about 3 %, then 16 %, and
@@ -619,7 +640,8 @@ Sources: Selvan and Mani, Indian Journal of Agricultural Sciences 90 (2), 2020; 
 Journal of Advanced Research 3 (4), 2016; Azadbakht, Ghajarjazi, Amiri and Abdigaol, International Journal of
 Agricultural and Biosystems Engineering 9 (5), 2015; Findura, Turan, Jobbágy, Angelovič and
 Ponjican, Research in Agricultural Engineering 59 (2), 2013; Dusunceli and Colak, Materials & Design 29 (6), 2008;
-Haveroth, Haveroth, Bittencourt and Boldrini, arXiv 2201.04002, 2022.
+Haveroth, Haveroth, Bittencourt and Boldrini, arXiv 2201.04002, 2022; Rataj, Jech and Ponican, International
+Agrophysics 8, 299-303, 1994.
 
 ## What is assumed about the pea belts
 

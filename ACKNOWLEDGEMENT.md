@@ -1073,6 +1073,10 @@ US 4489735, _Threshing machine_ (Y. R. Akesson).**
 Speeds of the beaters and the damage to the crop at three speeds; beater arms that
 swing on their axles. Read as text of the scans; some numbers there cannot be read.
 
+**Rataj, V., Jech, J. and Ponican, J. (1994). _The technological properties of the pea seeds_.
+International Agrophysics 8, 299–303.** Share of its speed that a pea of 13 to 75 % moisture keeps on steel, concrete and
+wood; our values are read off their figure.
+
 Used by `pea_thresher` for sizes, loads and speeds only. No drawing or design of a
 machine is copied.
 
