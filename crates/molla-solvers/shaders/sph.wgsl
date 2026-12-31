@@ -443,6 +443,7 @@ const DFSPH_MIN_NEIGHBOURS: f32 = 20.0;
 const CTRL_ITER: u32 = 9u;
 const CTRL_DONE: u32 = 10u;
 const CTRL_STATS: u32 = 11u;
+const CTRL_LEAST: u32 = 17u;
 const MODE_FACTOR: u32 = 0u;
 const MODE_DIVERGENCE: u32 = 1u;
 const MODE_ACCEL_DENSITY: u32 = 2u;
@@ -654,7 +655,8 @@ fn dfsph_resume() {
 
 // Mean residual over the fluid; stops the solve's indirect dispatches once
 // it is under the tolerance after the minimum iterations, or at the cap.
-// Stats per solve: iterations, error bits, most iterations since reset.
+// Stats per solve: iterations, error bits, most iterations since reset; for
+// the density solve also the bits of its least error.
 fn dfsph_check(t: u32, divergence: bool) {
     if (t == 0u) {
         check_done = d_ctrl[CTRL_DONE];
@@ -686,6 +688,10 @@ fn dfsph_check(t: u32, divergence: bool) {
     d_ctrl[stats] = iter;
     d_ctrl[stats + 1u] = bitcast<u32>(err);
     d_ctrl[stats + 2u] = max(d_ctrl[stats + 2u], iter);
+    if (!divergence) {
+        let before = select(bitcast<f32>(d_ctrl[CTRL_LEAST]), err, iter == 1u);
+        d_ctrl[CTRL_LEAST] = bitcast<u32>(min(before, err));
+    }
     if ((err <= eta && iter >= least) || iter >= most) {
         d_ctrl[CTRL_DONE] = 1u;
         d_ctrl[0] = 0u;

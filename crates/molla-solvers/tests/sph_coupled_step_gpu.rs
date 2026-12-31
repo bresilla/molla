@@ -76,6 +76,7 @@ fn since(after: CouplingStats, before: CouplingStats) -> CouplingStats {
         resumes: after.resumes - before.resumes,
         most_resumes: after.most_resumes,
         unsettled: after.unsettled - before.unsettled,
+        capped: after.capped - before.capped,
         most_off: after.most_off,
     }
 }
@@ -664,6 +665,7 @@ impl Run {
                 resumes: a.resumes + s.resumes,
                 most_resumes: a.most_resumes.max(s.most_resumes),
                 unsettled: a.unsettled + s.unsettled,
+                capped: a.capped + s.capped,
                 most_off: a.most_off.max(s.most_off),
             })
     }
@@ -673,12 +675,13 @@ impl Run {
         let n = t.steps.max(1) as f64;
         format!(
             "{:.2} rounds, {:.1} iterations, {:.2} questions and {:.2} reads a step, {} \
-             restarts, {} refused, {} fallbacks, {:.2} ms a step",
+             restarts, {} at the cap, {} refused, {} fallbacks, {:.2} ms a step",
             t.rounds as f64 / n,
             t.iterations as f64 / n,
             t.asks as f64 / n,
             t.reads as f64 / n,
             t.restarts,
+            t.capped,
             t.refused,
             t.fallbacks,
             self.seconds * 1e3 / n
@@ -883,6 +886,29 @@ fn noise(runs: &[Run]) -> (Vec<(SpatialVector, Vec3)>, Gap) {
         }
     }
     (mean, band)
+}
+
+/// A light crate stating twice its response slows down under water in one of
+/// its last steps, and that step's rounds run out of iterations at this cap
+/// with their density error still falling: they go on with the response they
+/// have learned, and none starts again on half of it.
+#[test]
+#[ignore = "needs a wgpu adapter; run with `make test-sph-coupled-gpu`"]
+fn a_round_out_of_iterations_on_its_way_keeps_its_response() {
+    let engine = engine();
+    let solver = DfsphSettings {
+        max_iterations: 70,
+        ..settings()
+    };
+    let run = free_run_by(&engine, 200.0, solver, 2.0, (0.05 / DT).round() as usize, 1);
+    println!("{}", run.describe());
+    let total = run.total();
+    assert!(total.capped > 0, "no solve ran out of iterations");
+    assert_eq!(
+        (total.restarts, total.fallbacks, total.unsettled),
+        (0, 0, 0),
+        "restarts, fallbacks and unsettled steps"
+    );
 }
 
 #[test]
