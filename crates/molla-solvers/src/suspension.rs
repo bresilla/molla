@@ -21,6 +21,7 @@ pub use crate::devices::Coil;
 
 mod bar;
 mod corner;
+mod creep;
 mod geometry;
 mod parts;
 mod solid;
@@ -30,6 +31,7 @@ mod wishbone;
 
 pub use bar::{AntiRollBar, BarHandle, BarReading};
 pub use corner::{Corner, CornerPoints, CornerReading};
+pub use creep::Creep;
 pub use geometry::{Linkage, Stance};
 pub use solid::SolidAxle;
 pub use strut::Strut;

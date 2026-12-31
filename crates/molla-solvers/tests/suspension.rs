@@ -4,12 +4,14 @@ use std::f64::consts::TAU;
 
 use molla_math::{Mat3, Real, SpatialVector, Transform, Vec3};
 use molla_sim::joint_control::{JointAxes, JointAxis};
-use molla_sim::runtime::{BodyDesc, BodyHandle, BodyKind, JointDesc};
+use molla_sim::runtime::{
+    BodyDesc, BodyHandle, BodyKind, ColliderDesc, ColliderGeometry, JointDesc,
+};
 use molla_sim::{BodyParams, JointType, MassProperties};
 use molla_solvers::devices::SpringSpec;
 use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::suspension::{
-    Arm, Coil, Corner, DoubleWishbone, Linkage, Rack, RackSpec, Steer, WheelBody, WheelRates,
+    Arm, Coil, Corner, Creep, DoubleWishbone, Linkage, Rack, RackSpec, Steer, WheelBody, WheelRates,
 };
 
 const STEP: Real = 1.0 / 960.0;
@@ -614,6 +616,233 @@ fn closing_gap_over_step_size() {
         }
         println!("{rate:5} steps/s: gap {:.5} mm", gap * 1e3);
     }
+}
+
+/// Speed at which the axle rolls (m/s).
+const ROLL: Real = 0.5;
+/// Friction of the treads, and the width of a thin one and of a wide one (m).
+const GRIP: Real = 3.0;
+const THIN: Real = 0.02;
+const WIDE: Real = 0.2;
+/// Cornering stiffness and relaxation length of the creeping treads.
+const CREEP: [Real; 2] = [36_000.0, 0.15];
+
+/// One sprung axle that has landed with its springs extended and is towed on over `way`, its
+/// chassis free to move up. An axle that is not `towed` rolls freely from the same speed. Gives way
+/// rolled and travel, from the start of the rolling.
+fn rolled(creep: Option<[Real; 2]>, width: Real, way: Real, towed: bool) -> Vec<[Real; 2]> {
+    let mut right = linkage();
+    right.wheel.friction = Some(GRIP);
+    right.wheel.width = width;
+    let left = right.mirrored();
+    let mut world = RigidWorld::new().unwrap();
+    let gravity = Vec3::NEG_Y * 9.81;
+    world.scene.set_gravity(Vec3::ZERO).unwrap();
+    let mut floor = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(20.0, 0.5, 3.0),
+    });
+    floor.pose = Transform::from_translation(Vec3::NEG_Y * 0.5);
+    floor.friction = GRIP;
+    world.scene.insert_collider(floor).unwrap();
+    let hanging = right.at(-RATES.travel[0]).unwrap().patch(RADIUS).y;
+    let start = Vec3::Y * (0.004 - hanging);
+    let mass = 2.0 * RATES.load / 9.81;
+    let chassis = body(&mut world, BodyKind::Dynamic, start, mass);
+    let rail = joint(None, chassis, JointType::D6, start, Vec3::X);
+    let rail = world.scene.insert_joint(rail).unwrap();
+    let locked = [
+        JointAxis::LinZ,
+        JointAxis::AngX,
+        JointAxis::AngY,
+        JointAxis::AngZ,
+    ];
+    let locked = locked
+        .into_iter()
+        .fold(JointAxes::NONE, |all, a| all.with(a));
+    world.scene.set_joint_locked_axes(rail, locked).unwrap();
+    let corners = [&left, &right].map(|l| l.insert(&mut world, chassis).unwrap());
+    // Without weight the springs push the wheels down to their stops; then the axle lands.
+    for _ in 0..960 {
+        world.step(STEP).unwrap();
+    }
+    world.scene.set_gravity(gravity).unwrap();
+    for _ in 0..1920 {
+        world.step(STEP).unwrap();
+    }
+    let bodies: Vec<_> = world.scene.bodies().map(|(id, _)| id).collect();
+    for id in bodies {
+        let spin = if corners.iter().any(|c| c.wheel == id) {
+            Vec3::NEG_Z * (ROLL / RADIUS)
+        } else {
+            Vec3::ZERO
+        };
+        let motion = SpatialVector::new(Vec3::X * ROLL, spin);
+        world.scene.set_body_velocity(id, motion).unwrap();
+    }
+    let tow = molla_sim::joint_control::JointMotor {
+        mode: molla_sim::JointTargetMode::Velocity,
+        target_velocity: ROLL,
+        damping: 1e6,
+        max_force: 1e5,
+        ..Default::default()
+    };
+    if towed {
+        world
+            .scene
+            .set_joint_motor(rail, JointAxis::LinX, tow)
+            .unwrap();
+    }
+    let mut creeps = creep.map(|[c, relax]| [Creep::new(c, relax).unwrap(); 2]);
+    let from = world.scene.body_pose(chassis).unwrap().position.x;
+    let mut out = Vec::new();
+    for _ in 0..(way / ROLL / STEP) as usize {
+        for (creep, corner) in creeps.iter_mut().flatten().zip(&corners) {
+            creep.apply(&mut world, corner, STEP).unwrap();
+        }
+        world.step(STEP).unwrap();
+        let x = world.scene.body_pose(chassis).unwrap().position.x - from;
+        let r = corners[1].reading(&world).unwrap();
+        out.push([x, r.travel]);
+    }
+    out
+}
+
+/// Travel over the way rolled from `travel` on, by hand. The tread moves sideways by its toe, as any
+/// rolling wheel, and by its creep. The creep follows the ground's side force over the relaxation
+/// length; that force is what the spring lacks against the load, over the sideways way of the tread
+/// per travel.
+fn by_hand(travel: Real, creep: Option<[Real; 2]>, way: Real) -> Vec<[Real; 2]> {
+    let linkage = linkage();
+    let (mut t, mut slope, mut x) = (travel, 0.0, 0.0);
+    let dx = 1e-4;
+    let mut out = vec![[x, t]];
+    while x < way {
+        let aside = |t: Real| linkage.at(t).unwrap().patch(RADIUS).z;
+        let per_travel = (aside(t + 1e-5) - aside(t - 1e-5)) / 2e-5;
+        let stance = linkage.at(t).unwrap();
+        let back = (slope - stance.toe()) / per_travel;
+        if let Some([stiffness, relaxation]) = creep {
+            let [spring, _, stop] = linkage.coil.forces(stance.spring_length, 0.0);
+            let carried = (spring + stop) * linkage.motion_ratio(t).unwrap();
+            let side = (RATES.load - carried - RATES.damping * ROLL * back) / per_travel;
+            slope += (side / stiffness - slope) * dx / relaxation;
+        }
+        t += back * dx;
+        x += dx;
+        out.push([x, t]);
+    }
+    out
+}
+
+/// Way after which the travel is within `near` of rest.
+fn back_after(path: &[[Real; 2]], near: Real) -> Option<Real> {
+    path.iter().find(|p| p[1] > -near).map(|p| p[0])
+}
+
+/// Whether the axle has rolled `way`, within one part in a hundred.
+fn arrived(path: &[[Real; 2]], way: Real) -> bool {
+    path.last().is_some_and(|p| (p[0] / way - 1.0).abs() < 0.01)
+}
+
+/// Largest distance in travel between two paths at the same way.
+fn apart(path: &[[Real; 2]], hand: &[[Real; 2]]) -> Real {
+    let mut k = 0;
+    let gaps = path.iter().map(|[x, t]| {
+        while k + 1 < hand.len() && hand[k][0] < *x {
+            k += 1;
+        }
+        (t - hand[k][1]).abs()
+    });
+    gaps.fold(0.0, Real::max)
+}
+
+#[test]
+fn a_creeping_tread_lets_an_extended_spring_come_back() {
+    let (near, way) = (0.01, 3.0);
+    let [stiffness, relaxation] = CREEP;
+    let kinds = [(1.0, 1.0), (0.5, 1.0), (2.0, 1.0), (1.0, 0.5), (1.0, 2.0)];
+    let (rigid, coasting, free) = std::thread::scope(|scope| {
+        let rigid = scope.spawn(|| rolled(None, THIN, way, true));
+        let coasting = scope.spawn(|| rolled(None, THIN, way, false));
+        let free = kinds.map(|(c, r)| {
+            let creep = Some([c * stiffness, r * relaxation]);
+            (creep, scope.spawn(move || rolled(creep, THIN, way, true)))
+        });
+        let free = free.map(|(creep, run)| (creep, run.join().unwrap()));
+        (rigid.join().unwrap(), coasting.join().unwrap(), free)
+    });
+    // The splayed wheels brake an axle that rolls freely to a standstill long before the end.
+    assert!(!arrived(&coasting, way));
+    let [first, last] = [rigid[0], rigid[rigid.len() - 1]];
+    let hand = by_hand(first[1], None, way);
+    let off = apart(&rigid, &hand);
+    println!("a rigid tread: {first:.4?} to {last:.4?} m, off by hand at most {off:.4} m");
+    assert!(first[1] < -0.03 && arrived(&rigid, way));
+    assert!(off < 0.005, "{off}");
+    // The earlier demand, a rigid tread still 30 mm extended at the end, came from an axle that had
+    // stopped after 0.78 m; by hand 8 mm are left after 3 m.
+    let slow = back_after(&hand, near).unwrap();
+    let mut passed = Vec::new();
+    for ((c, r), (creep, free)) in kinds.into_iter().zip(&free) {
+        let hand = back_after(&by_hand(free[0][1], *creep, way), near);
+        assert!(arrived(free, way));
+        let back = back_after(free, near);
+        let end = free.last().unwrap()[1];
+        println!(
+            "stiffness x{c}, relaxation x{r}: back after {back:.3?} m, by hand {hand:.3?} m, rigid {slow:.3} m; ends at {end:.4} m"
+        );
+        let (back, hand) = (back.unwrap(), hand.unwrap());
+        let on_time = (back / hand - 1.0).abs() < 0.15 && back < 0.5 * slow;
+        passed.push(on_time && end.abs() < 0.003);
+    }
+    assert!(passed.iter().all(|p| *p), "{passed:?}");
+}
+
+/// Travel at which a wide flat tread that creeps comes to rest, by hand, on the side of `travel`. Its two
+/// edges roll at one speed although the camber would let them run in a curve, so the ground drags one
+/// ahead and the other back. That yaw moment turns the wheel along its toe, away from rest. The spring
+/// also carries half of the arms and the side force that belongs to the toe.
+fn wide_by_hand(travel: Real, stiffness: Real) -> Real {
+    let linkage = linkage();
+    let slope = |of: &dyn Fn(Real) -> Real| (of(travel + 1e-4) - of(travel - 1e-4)) / 2e-4;
+    let toe = slope(&|t| linkage.at(t).unwrap().toe());
+    let aside = slope(&|t| linkage.at(t).unwrap().patch(RADIUS).z);
+    let arms = 0.5 * (linkage.lower.mass + linkage.upper.mass) * 9.81;
+    let unsprung = (linkage.upright_mass + linkage.wheel.mass) * 9.81;
+    let yaw = GRIP * (RATES.load + 2.0 * arms + unsprung) * 0.5 * WIDE;
+    let side = stiffness * linkage.at(travel).unwrap().toe() * aside;
+    (arms + yaw * toe * travel.signum() - side) / RATES.rate
+}
+
+#[test]
+fn a_wide_flat_tread_scrubs_against_its_spring() {
+    let [stiffness, relaxation] = CREEP;
+    let ends = std::thread::scope(|scope| {
+        let runs = [stiffness, 2.0 * stiffness]
+            .map(|c| scope.spawn(move || rolled(Some([c, relaxation]), WIDE, 2.0, true)));
+        runs.map(|run| run.join().unwrap().last().unwrap()[1])
+    });
+    for (end, c) in ends.into_iter().zip([stiffness, 2.0 * stiffness]) {
+        let hand = wide_by_hand(end, c);
+        println!("a wide tread ends at {end:.4} m, by hand {hand:.4} m");
+        assert!((end / hand - 1.0).abs() < 0.15, "{end} {hand}");
+    }
+    assert!(ends[0] > 0.0 && ends[1] < 0.0, "{ends:?}");
+}
+
+#[test]
+fn a_tread_at_rest_does_not_creep() {
+    let mut linkage = linkage();
+    linkage.wheel.friction = Some(1.0);
+    let (mut world, corner) = bench(&linkage);
+    let mut creep = Creep::new(CREEP[0], CREEP[1]).unwrap();
+    creep.slope = 0.1;
+    creep.apply(&mut world, &corner, STEP).unwrap();
+    let tread = world.scene.collider(corner.tread.unwrap()).unwrap();
+    assert_eq!(tread.surface_velocity.length(), 0.0);
+    assert!(Creep::new(0.0, 0.1).is_err() && Creep::new(1.0, 0.0).is_err());
+    let bare = self::linkage().insert(&mut world, corner.chassis).unwrap();
+    assert!(creep.apply(&mut world, &bare, STEP).is_err());
 }
 
 /// The limits above must catch a pivot 2 mm off, a wheel rate without its
