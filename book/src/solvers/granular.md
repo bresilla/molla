@@ -848,6 +848,24 @@ that run fails its own test too (offset +1.14 cells). The cause of the
 difference between the two runs is open. The flat ratio of the first run is
 one run, not a finding.
 
+All of this holds for 3 mm cells only. The same slots gave other ratios with
+other cells:
+
+| D | 3 mm | 2.5 mm | 2.25 mm | 2 mm |
+|---|---|---|---|---|
+| 30 mm | 0.77 | 1.10 | 0.82 | 1.10 |
+| 45 mm | 0.90 | - | 0.95 | 1.13 |
+| 60 mm | 0.96 | - | - | 1.08 |
+
+With 2 mm cells the 30 mm slot flows about 40% faster than with 3 mm. The ratio
+does not rise steadily as the cells get finer, and the cause is not known. The
+flow also depends on where the edges of the slot fall between the grid points.
+With 3 mm cells, moving the grid by half a cell changed the flow of the same
+slot by 24% at 31.5 mm, 11% at 46.5 mm and 5% at 61.5 mm. In each of these pairs
+the number of grid points in the opening changed by one; where it stayed the
+same, the flow changed by about 1%. Keep an opening at least 20 cells wide,
+compare flows only on the same grid, and do not rely on the absolute flow rate.
+
 An earlier version of this test, in a 0.5 m bin filled to 0.45 m, passed
 only because its offset search stopped at zero. Its free fit of exponent,
 offset and prefactor goes to whichever bound it is given: -3 cells with
@@ -858,9 +876,7 @@ conditions above, the first run's ratio is flat but the second run's rises
 from 0.900 to 0.968. Whether the rise came from the old bin is open until the
 two runs are reconciled.
 
-Because the slot shows no widening, an excess flow through a neck such as
-the hourglass's comes from something the slot lacks: a converging wall or a
-mirror face.
+Why sand flows too fast through a neck such as the hourglass's is open.
 
 ## A rocket jet on dusty ground
 
@@ -924,7 +940,7 @@ at 3000 K with a heat ratio of 1.3 and a viscosity of 75 µPa s; grains lifted b
 | `make test-granular A="--test jet_erosion"` | pressure and peak of the jet against closed forms, momentum shared between gas and dust to rounding, two grain sizes in one gas, and the landing of 7.5 t against the table above |
 | `make test-granular-repose` | angle of repose of a poured heap, on the cone and on the pyramid |
 | `make test-granular-collapse` | column collapse runout against Lube et al. |
-| `make test-granular-silo` | slot silo against Beverloo at exponent 3/2: offset within one cell, every width on the law within the spread of its flow rate, bin and fill within Mankoc et al.'s conditions |
+| `make test-granular-silo` | fails at present: slot silo against Beverloo at exponent 3/2: offset within one cell, every width on the law within the spread of its flow rate, bin and fill within Mankoc et al.'s conditions |
 | `make test-granular-bodies` | resting box load, penetration against impact energy |
 | `make test-granular-wheel` | plate sinkage and wheel loads against a Wong-Reece oracle kept in `tests/wong_reece` |
 | `make test-granular-footprint` | a pressed sole leaves its outline and heaves a rim |
