@@ -46,7 +46,9 @@ strand here with the first one of the winch. It now compares first with first; t
 The limit of 60 m/s for the time after the crown has touched the ground was added after 56 m/s had been
 seen there. The number itself had been agreed for the landing before that run.
 
-How firmly the leaves hold on is an estimate: three times the force estimated for single leaves. No number is claimed for leaves, splinters or twigs, and
+How firmly the leaves hold on is an estimate. The wood is computed with leaves that hold on as estimated
+for single leaves. The drawn ones hold on more firmly by the factor `LEAVES` of the scene; they follow the wood
+and do not act back on it. No number is claimed for leaves, splinters or twigs, and
 none for the landing. The trunk breaks under the pull, the crown loses a few thin twigs
 as it falls and breaks when it hits the ground.
 

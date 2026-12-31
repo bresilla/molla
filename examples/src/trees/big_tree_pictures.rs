@@ -28,14 +28,14 @@ impl Pictures {
 }
 
 impl TreeSim {
-    /// Poses of the cells, the leaves, and which bonds are torn.
+    /// Poses of the cells, the leaves that are drawn, and which bonds are torn.
     pub fn picture(&self) -> Vec<u8> {
         let mut numbers = Vec::new();
         for m in &self.state.motions {
             numbers.extend(m.pose.position.to_array().map(|x| x as f32));
             numbers.extend(m.pose.rotation.to_array().map(|x| x as f32));
         }
-        self.foliage.picture(&mut numbers);
+        self.shown().picture(&mut numbers);
         let mut bytes: Vec<u8> = numbers.iter().flat_map(|x| x.to_le_bytes()).collect();
         bytes.extend(self.state.damage.iter().map(|&d| u8::from(d >= 1.0)));
         bytes
@@ -53,7 +53,9 @@ impl TreeSim {
             m.pose.position = Vec3::from_array([0; 3].map(|_| take()));
             m.pose.rotation = Quat::from_array([0; 4].map(|_| take())).normalize();
         }
-        self.foliage
+        self.others
+            .first_mut()
+            .unwrap_or(&mut self.foliage)
             .show(&mut || Vec3::from_array([0; 3].map(|_| take())));
         if !take().is_nan() || self.state.motions.iter().any(|m| m.pose.position.is_nan()) {
             return Err("the picture belongs to another tree".into());
@@ -62,5 +64,40 @@ impl TreeSim {
             *damage = f64::from(torn);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trees::big_tree_model::BEECH;
+    use crate::trees::trunk_snap::{SHAPE, config};
+
+    /// A second set of leaves is drawn, written and read, and the leaves on the wood stay as they are.
+    #[test]
+    #[ignore = "requires a GPU or a software driver"]
+    fn the_second_set_of_leaves_is_the_one_in_the_pictures() {
+        let new = || TreeSim::new(SHAPE.grow(BEECH).unwrap(), config()).unwrap();
+        let mut sim = new();
+        let still = sim.picture();
+        sim.compare_leaves(&[0.5]);
+        let motions = sim.state.motions.clone();
+        for k in 0..200 {
+            let time = 0.008 * f64::from(k);
+            sim.others[0]
+                .step([&motions, &motions], 0.008, time, &|_| Vec3::X * 60.0)
+                .unwrap();
+        }
+        let loose = sim.others[0].loose();
+        assert!(loose > 0.1 && sim.foliage.loose() == 0.0, "{loose}");
+        let blown = sim.picture();
+        assert!(blown != still && sim.shown().loose() == loose);
+        let mut other = new();
+        other.compare_leaves(&[0.5]);
+        other.show(&blown).unwrap();
+        assert_eq!(other.shown().loose(), loose);
+        assert_eq!(other.foliage.loose(), 0.0);
+        other.others.clear();
+        assert_eq!(other.shown().loose(), 0.0);
     }
 }

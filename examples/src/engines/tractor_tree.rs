@@ -26,7 +26,7 @@ use std::sync::Arc;
 pub const SPEC: Spec = Spec {
     name: "tractor_tree",
     about: "Tractor of 30 tonnes, rope, and a trunk that splinters.",
-    look_for: "the rope tightens and rises, the engine works harder, the light spokes show the tyres beginning to slip, and the trunk bends; its first fibres tear, then it splinters under the pull; the crown loses leaves and a few thin twigs as it falls, and breaks where it hits the ground, and the freed tractor speeds up a little while the rope falls slack behind it. Under the pull the tyres are wound up like springs; when the trunk gives way they push the tractor on faster than its wheels turn, so the slip drops below zero for a moment. Once the crown is down the driver brakes; the wheels lock, and for a moment the slip leaves the graph at the bottom, until the tractor stands. Engine, gears, tyres, rope and every strand of the wood are simulated and pull on each other. The film begins once the rope pulls with 64 kN; tightening it that far is simulated too, but not shown. Assumed: the grip of the tyres on concrete, 0.85, and 55 % of the weight on the front axle. How firmly the leaves hold on is an estimate too. The engine has no turbocharger, the joint of the tractor is locked because it drives straight, and the two tyres at each end of an axle count as one wheel. The splinters that fly off and lie around are pieces of the computed wood; their yellow colour and their points are only drawn. The air stands still and is not dragged along by the falling tree, and loose leaves probably sink too slowly, so they stay up longer than real ones. How the rope whips after the break and how the wood breaks where the crown hits the ground is shown, but no number is claimed for either.",
+    look_for: "the rope tightens and rises, the engine works harder, the light spokes show the tyres beginning to slip, and the trunk bends; its first fibres tear, then it splinters under the pull; the crown loses leaves and a few thin twigs as it falls, and breaks where it hits the ground, and the freed tractor speeds up a little while the rope falls slack behind it. Under the pull the tyres are wound up like springs; when the trunk gives way they push the tractor on faster than its wheels turn, so the slip drops below zero for a moment. Once the crown is down the driver brakes; the wheels lock, and for a moment the slip leaves the graph at the bottom, until the tractor stands. Engine, gears, tyres, rope and every strand of the wood are simulated and pull on each other. The film begins once the rope pulls with 64 kN; tightening it that far is simulated too, but not shown. Assumed: the grip of the tyres on concrete, 0.85, and 55 % of the weight on the front axle. How firmly the leaves hold on is an estimate too. The drawn leaves follow the wood and do not act back on it; the wood is computed with leaves that hold on as estimated for single ones. The engine has no turbocharger, the joint of the tractor is locked because it drives straight, and the two tyres at each end of an axle count as one wheel. The splinters that fly off and lie around are pieces of the computed wood; their yellow colour and their points are only drawn. The air stands still and is not dragged along by the falling tree, and loose leaves probably sink too slowly, so they stay up longer than real ones. How the rope whips after the break and how the wood breaks where the crown hits the ground is shown, but no number is claimed for either.",
     view: View::Fixed(camera([2.0, 6.4, -2.2], 25.98, -1.67, -0.16)),
     seconds: 20.0,
     limits: Limits {
@@ -57,7 +57,8 @@ const SLACK: f64 = 0.2;
 /// Performance, ASAE 2003.
 const ROLLING: f64 = 0.02;
 const GRIP: f64 = 0.85;
-/// How many times more firmly than estimated for single leaves they hold on here, itself an estimate.
+/// How many times more firmly than estimated for single leaves the drawn ones hold on, itself an
+/// estimate. The wood is computed with leaves that hold on as estimated; the drawn ones follow it.
 const LEAVES: f64 = 3.0;
 /// Longest step between rope, tractor and tree (s).
 const STEP: f64 = 1.0e-3;
@@ -320,13 +321,7 @@ fn build() -> Result<Box<dyn Scene>> {
     };
     let mut sim = TreeSim::new(SHAPE.grow(BEECH)?, config)?;
     sim.show_pull = true;
-    sim.foliage.hold_firmer(LEAVES);
-    // TREE_LEAVES=3,10 also carries along leaves held 3 and 10 times as firmly as estimated.
-    let firmer = std::env::var("TREE_LEAVES").unwrap_or_default();
-    let firmer: Vec<f64> = firmer.split(',').filter_map(|x| x.parse().ok()).collect();
-    if !firmer.is_empty() {
-        sim.compare_leaves(&firmer);
-    }
+    sim.compare_leaves(&[LEAVES]);
     let mut swing = [0.0_f64; 2];
     for cell in sim.tree.model.fibers() {
         let at = cell.rest.position;
@@ -1149,20 +1144,6 @@ impl Scene for TractorTree {
         }
         if let (Some(path), Some(tape)) = (picture, self.pictures.path("tape")) {
             std::fs::write(&path, self.sim.picture())?;
-            for i in 0..self.sim.others.len() {
-                let folder = path.with_file_name(format!("firmer{i}"));
-                std::fs::create_dir_all(&folder)?;
-                let TreeSim {
-                    foliage, others, ..
-                } = &mut self.sim;
-                std::mem::swap(foliage, &mut others[i]);
-                let picture = self.sim.picture();
-                let TreeSim {
-                    foliage, others, ..
-                } = &mut self.sim;
-                std::mem::swap(foliage, &mut others[i]);
-                std::fs::write(folder.join(path.file_name().unwrap_or_default()), picture)?;
-            }
             let mut saved = Saved::default();
             saved.put(self.time);
             self.tape(&mut saved);

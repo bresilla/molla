@@ -57,6 +57,7 @@ pub struct TreeSim {
     counted: usize,
     pub foliage: Foliage,
     /// The same leaves held on more or less firmly, on the same moving wood. They change nothing else.
+    /// The first of them is drawn in place of `foliage`.
     pub others: Vec<Foliage>,
     pub spent: [f64; 3],
     /// Colour the fibres by how hard they are pulled.
@@ -271,7 +272,6 @@ impl TreeSim {
 
     /// Follow the leaves as well with these multiples of the force that holds them on. A saved state is
     /// restored for all of them.
-    #[allow(dead_code)]
     pub fn compare_leaves(&mut self, firmer: &[f64]) {
         for &times in firmer {
             let mut dice = Dice::new(GRIP);
@@ -596,6 +596,11 @@ impl TreeSim {
         sum / count
     }
 
+    /// The leaves that are drawn.
+    pub fn shown(&self) -> &Foliage {
+        self.others.first().unwrap_or(&self.foliage)
+    }
+
     pub fn draw(&self, canvas: &mut Canvas) {
         let count = 80_000 + 40 * self.foliage.twigs.len();
         canvas.triangles.reserve(count);
@@ -608,7 +613,7 @@ impl TreeSim {
         let foot = self.tree.foot;
         let plate = [-0.03, 0.012].map(|y| Vec3::Y * y);
         canvas.rod(plate[0], plate[1], 1.12 * foot, 64, palette::STEEL);
-        self.foliage.draw(canvas);
+        self.shown().draw(canvas);
     }
 }
 
