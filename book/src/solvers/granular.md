@@ -96,6 +96,11 @@ the edge of the blade:
 
 So the ground left behind by a tool is softer than it should be down to about two cells under its edge.
 
+The spacing of the clods is a property of the rule, not of soil. A slice 23.5 cm thick, cut by a blade at 45 degrees
+with 0.6 cm of slip, broke into 8 bands over 1.2 m in cells of 1.5 cm and into 6 in cells of 2 cm: about ten cells
+apart both times. With 0.6, 1.0 and 2.0 cm of slip the bands were about as far apart. A slice of 12 cm kept almost no
+clods. This was one run each on the reference solver; do not read clod sizes from it.
+
 ### Loose soil
 
 Loose layers under about 6 cells high creep instead of falling, and more slowly with smaller steps, because the
