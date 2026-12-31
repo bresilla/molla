@@ -793,6 +793,11 @@ impl RigidScene {
         self.dynamics_stamp.clone()
     }
 
+    /// Identity of forces, controls and joint settings; solver steps retain it.
+    pub fn solver_input_stamp(&self) -> DynamicsStamp {
+        self.solver_input_stamp.clone()
+    }
+
     fn touch_dynamics(&mut self) {
         let (version, overflow) = self.dynamics_stamp.1.overflowing_add(1);
         if overflow {
