@@ -1,5 +1,5 @@
 use molla_math::Real;
-use molla_terrain::{Column, ColumnLayer, Field, Ground, Layer, Surface, TILE, UNIT_MASS};
+use molla_terrain::{Column, ColumnLayer, Field, Ground, Layer, Slope, Surface, TILE, UNIT_MASS};
 
 const DARK: Layer = Layer {
     thickness: 0.25,
@@ -36,6 +36,11 @@ impl Dice {
         self.0 % n
     }
 }
+
+const SLOPE: Slope = Slope {
+    angle: 0.5,
+    wall: 0.05,
+};
 
 fn balance(f: &Field, given: u64) {
     let l = f.ledger();
@@ -124,10 +129,18 @@ fn no_unit_goes_astray_in_a_hundred_thousand_changes() {
     for n in 0..100_000 {
         let c = Column(dice.below(90 * 70) as u32);
         let units = dice.below(60_000) as u32;
-        match dice.below(3) {
+        match dice.below(5) {
             0 => f.press(c, dice.below(120) as Real * 1e-3).unwrap(),
             1 => f.add(c, units, [3, 7][dice.below(2) as usize]).unwrap(),
-            _ => assert!(f.take(c, units).unwrap() <= units),
+            2 => assert!(f.take(c, units).unwrap() <= units),
+            3 => {
+                let to = [1, 5, 11].map(|n| (Column((c.0 + n) % (90 * 70)), 3 * n + 1));
+                assert!(f.push(c, units, &to).unwrap() <= units);
+            }
+            _ => {
+                let closed = [c, Column(c.0 / 2)];
+                f.settle(&SLOPE, &closed, 1 + n % 3).unwrap();
+            }
         }
         if n % 997 == 0 {
             balance(&f, given);

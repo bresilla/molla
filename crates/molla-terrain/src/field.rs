@@ -56,6 +56,8 @@ pub struct Field {
     pub(crate) tiles: Vec<Box<Tile>>,
     pub(crate) ledger: Ledger,
     pub(crate) change: u64,
+    /// Tiles with hot columns.
+    pub(crate) restless: Vec<u32>,
     limit: u64,
 }
 
@@ -81,6 +83,7 @@ impl Field {
             tiles: Vec::new(),
             ledger: Ledger::default(),
             change: 0,
+            restless: Vec::new(),
             limit: 4 << 30,
         })
     }
@@ -311,7 +314,7 @@ impl Field {
             + Self::tile_bytes(self.tiles.len())
     }
 
-    fn check(&self, c: Column) -> Result<()> {
+    pub(crate) fn check(&self, c: Column) -> Result<()> {
         if (c.0 as usize) < self.size[0] * self.size[1] {
             Ok(())
         } else {
@@ -366,6 +369,16 @@ impl Field {
         Ok((t, cell))
     }
 
+    /// Has the slopes around a column looked at in the next round.
+    pub(crate) fn heat(&mut self, t: usize, cell: usize) {
+        let tile = &mut self.tiles[t];
+        tile.hot.set(cell);
+        if !tile.restless {
+            tile.restless = true;
+            self.restless.push(t as u32);
+        }
+    }
+
     /// Presses the surface of a column to `plastic` below its level. Loose soil on it becomes
     /// firm; no soil leaves the column.
     pub fn press(&mut self, c: Column, plastic: Real) -> Result<()> {
@@ -388,6 +401,7 @@ impl Field {
             tile.cover[cell] = 0;
             self.ledger.changed_kind += self.stack.others(firm, sum, kind);
         }
+        self.heat(t, cell);
         Ok(())
     }
 
@@ -403,6 +417,7 @@ impl Field {
 
     /// Lays loose soil of the given layer on a column that has room for it.
     pub(crate) fn lay(&mut self, t: usize, cell: usize, units: u32, layer: u8) {
+        self.heat(t, cell);
         let tile = &mut self.tiles[t];
         let have = (tile.cover[cell], tile.cover_layer[cell]);
         self.ledger.changed_kind += self.stack.mix(tile, cell, &[have, (units, layer)]);
@@ -433,6 +448,7 @@ impl Field {
         self.tiles[t].cover[cell] -= loose;
         let firm = self.tiles[t].ground[cell].min(units - loose);
         self.lower(t, cell, firm);
+        self.heat(t, cell);
         self.ledger.taken += u64::from(loose) + u64::from(firm);
         Ok(loose + firm)
     }

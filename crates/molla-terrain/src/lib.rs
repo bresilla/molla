@@ -6,14 +6,17 @@
 //!
 //! Mass is counted in whole units of [`UNIT_MASS`], so it is exact. The field knows no wheels
 //! and no pressure law: whoever presses on it reads a [`Footing`], decides how deep it goes and
-//! calls [`Field::press`].
+//! calls [`Field::press`], then [`Field::push`] for the share that goes aside and
+//! [`Field::settle`] to let slopes slip that have become too steep.
 
 mod field;
 mod ground;
+mod slope;
 mod tile;
 
 pub use field::{ColumnLayer, Field, Footing, Ledger};
 pub use ground::{Ground, Layer, Surface};
+pub use slope::{Settled, Slope};
 pub use tile::TILE;
 
 /// Mass of one unit of soil, kg: a power of two, so that sums of units are exact in `f64`.

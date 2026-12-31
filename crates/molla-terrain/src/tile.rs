@@ -22,6 +22,42 @@ pub(crate) struct Tile {
     pub cover: [u32; CELLS],
     /// Given layer that names the kind of the loose soil.
     pub cover_layer: [u8; CELLS],
+    /// Columns whose slopes have to be looked at, one bit each.
+    pub hot: Marks,
+    /// Whether the field lists this tile as holding hot columns.
+    pub restless: bool,
+    /// Columns at work in the present round, and those that take no part.
+    pub queued: Marks,
+    pub closed: Marks,
+}
+
+/// One bit per column of a tile.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Marks([u32; TILE]);
+
+impl Marks {
+    /// Sets the bit and returns whether it was clear.
+    pub fn set(&mut self, cell: usize) -> bool {
+        let bit = 1 << (cell % TILE);
+        let row = &mut self.0[cell / TILE];
+        let new = *row & bit == 0;
+        *row |= bit;
+        new
+    }
+
+    pub fn get(&self, cell: usize) -> bool {
+        self.0[cell / TILE] >> (cell % TILE) & 1 == 1
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = usize> {
+        self.0.into_iter().enumerate().flat_map(|(k, mut row)| {
+            std::iter::from_fn(move || {
+                let i = row.trailing_zeros() as usize;
+                row &= row.wrapping_sub(1);
+                (i < TILE).then_some(k * TILE + i)
+            })
+        })
+    }
 }
 
 impl Tile {
@@ -35,6 +71,10 @@ impl Tile {
             ground: [units; CELLS],
             cover: [0; CELLS],
             cover_layer: [0; CELLS],
+            hot: Marks::default(),
+            restless: false,
+            queued: Marks::default(),
+            closed: Marks::default(),
         }
     }
 }
