@@ -74,15 +74,18 @@ fn layout_need() -> LayoutNeed {
     FeatherstoneKernel::layout_need().max(VbdClothKernel::layout_need())
 }
 
+/// Workgroup memory of the coupled island: its mass matrix shader holds the most.
+const WORKGROUP_BYTES: u32 = MassMatrixKernel::WORKGROUP_BYTES;
+
 fn validate_device_limits(limits: &wgpu::Limits) -> Result<()> {
     layout_need().check(limits, "FEM device")?;
     if limits.max_compute_invocations_per_workgroup < 64
         || limits.max_compute_workgroup_size_x < 64
-        || limits.max_compute_workgroup_storage_size < 2060
+        || limits.max_compute_workgroup_storage_size < WORKGROUP_BYTES
     {
-        return Err(Error::Gpu(
-            "FEM device requires 64 compute invocations in X and 2060 workgroup bytes".into(),
-        ));
+        return Err(Error::Gpu(format!(
+            "FEM device requires 64 compute invocations in X and {WORKGROUP_BYTES} workgroup bytes"
+        )));
     }
     Ok(())
 }
@@ -133,8 +136,9 @@ pub fn request_fem_device_limits(
     requested.max_compute_invocations_per_workgroup =
         requested.max_compute_invocations_per_workgroup.max(64);
     requested.max_compute_workgroup_size_x = requested.max_compute_workgroup_size_x.max(64);
-    requested.max_compute_workgroup_storage_size =
-        requested.max_compute_workgroup_storage_size.max(2060);
+    requested.max_compute_workgroup_storage_size = requested
+        .max_compute_workgroup_storage_size
+        .max(WORKGROUP_BYTES);
     Ok(())
 }
 
@@ -172,7 +176,7 @@ mod device_limits_tests {
             max_buffers_and_acceleration_structures_per_shader_stage: need.buffers,
             max_compute_invocations_per_workgroup: 64,
             max_compute_workgroup_size_x: 64,
-            max_compute_workgroup_storage_size: 2060,
+            max_compute_workgroup_storage_size: WORKGROUP_BYTES,
             ..Default::default()
         }
     }
@@ -211,7 +215,10 @@ mod device_limits_tests {
                 requested.max_buffers_and_acceleration_structures_per_shader_stage,
                 need.storage + need.uniform
             );
-            assert_eq!(requested.max_compute_workgroup_storage_size, 2060);
+            assert_eq!(
+                requested.max_compute_workgroup_storage_size,
+                WORKGROUP_BYTES
+            );
             assert!(validate_device_limits(&requested).is_ok());
             let mut larger = requested.clone();
             larger.max_bind_groups += 1;

@@ -5,9 +5,7 @@ use super::Result;
 use super::look::{Canvas, palette};
 use crate::render::studio::Grain;
 use eframe::egui::Color32;
-use molla_granular::{
-    GranularConfig, GranularMaterial, GranularWorld, MaterialId, Particle, Variation,
-};
+use molla_granular::{GranularConfig, GranularMaterial, GranularWorld, Particle};
 use molla_math::{Transform, Vec3};
 use std::ops::Range;
 
@@ -24,14 +22,6 @@ pub const DAMP: [Color32; 2] = [
     Color32::from_rgb(138, 95, 58),
 ];
 
-/// `material` with the scatter of natural ground, unless it brings its own.
-fn natural(material: GranularMaterial, seed: u32) -> GranularMaterial {
-    GranularMaterial {
-        variation: material.variation.or(Some(Variation::natural(seed))),
-        ..material
-    }
-}
-
 /// A granular world and the grains of its last frame.
 pub struct Sand {
     pub world: GranularWorld,
@@ -42,11 +32,7 @@ pub struct Sand {
 impl Sand {
     pub fn new(config: GranularConfig, material: GranularMaterial) -> Result<Self> {
         let engine = super::gpu::cached(molla_granular::engine()?)?;
-        Ok(Self::of(GranularWorld::new(
-            &engine,
-            config,
-            natural(material, 0),
-        )?))
+        Ok(Self::of(GranularWorld::new(&engine, config, material)?))
     }
 
     /// The sand of a `world` that exists already.
@@ -56,11 +42,6 @@ impl Sand {
             grains: Vec::new(),
             scatter: Scatter::default(),
         }
-    }
-
-    pub fn add_material(&mut self, material: GranularMaterial) -> Result<MaterialId> {
-        let seed = self.world.materials().len() as u32;
-        Ok(self.world.add_material(natural(material, seed))?)
     }
 
     /// Advance one frame and read the grains back.
@@ -135,11 +116,14 @@ impl Sand {
 
 /// Extra speed of a small grain in free flight, at most, as a share of the speed it was thrown with.
 const EXTRA: f64 = 0.10;
-/// Time a grain is held before its small ones gather again (s).
-const GATHER: f64 = 0.1;
+/// Time after which a held grain counts as landed (s).
+const LANDED: f64 = 0.03;
+/// Time in which the small grains of one that hit something early gather, down to 1 / e (s).
+const GATHER: f64 = 0.03;
 
 /// Follows the flights of the grains, in which the small ones drawn for each drift apart: every one
-/// has a velocity a little of its own and so flies a parabola of its own.
+/// has a velocity a little of its own and so flies a parabola of its own. They come together again
+/// before the height of the throw is reached, so that nothing thrown hangs over the ground.
 #[derive(Default)]
 struct Scatter {
     flights: Vec<Flight>,
@@ -150,7 +134,9 @@ struct Scatter {
 #[derive(Clone, Copy, Default)]
 struct Flight {
     velocity: Vec3,
+    /// Speed (m/s) and height (m) at the throw.
     thrown: f64,
+    from: f64,
     held: f64,
 }
 
@@ -158,6 +144,8 @@ impl Scatter {
     /// Compare the velocities with those `dt` ago: a grain flies when only `gravity` changed its own.
     fn follow(&mut self, grains: &[Particle], gravity: Vec3, dt: f64) {
         let fall = gravity * dt;
+        let pull = gravity.length();
+        let up = -gravity / pull.max(1e-9);
         for g in grains {
             let i = g.id as usize;
             let velocity = Vec3::from_array(g.velocity.map(f64::from));
@@ -165,7 +153,7 @@ impl Scatter {
                 self.flights.resize(
                     i + 1,
                     Flight {
-                        held: GATHER,
+                        held: LANDED,
                         ..Flight::default()
                     },
                 );
@@ -173,21 +161,36 @@ impl Scatter {
             }
             let flight = &mut self.flights[i];
             let off = (velocity - flight.velocity - fall).length();
+            let height = Vec3::from_array(g.position.map(f64::from)).dot(up);
             if off < 0.3 * fall.length() + 0.01 * velocity.length() {
-                if flight.held > 0.0 {
+                if flight.held >= LANDED {
                     flight.thrown = velocity.length();
-                    if flight.held >= GATHER {
-                        self.apart[i] = 0.0;
-                    }
-                    flight.held = 0.0;
+                    flight.from = height;
                 }
-                self.apart[i] += (EXTRA * flight.thrown * dt) as f32;
+                flight.held = 0.0;
+                let extra = EXTRA * flight.thrown;
+                let left = time_above(height - flight.from, velocity.dot(up), pull);
+                let most = 2.0 * extra * left;
+                self.apart[i] = (f64::from(self.apart[i]) + extra * dt).min(most) as f32;
             } else {
                 flight.held += dt;
+                self.apart[i] *= (-dt / GATHER).exp() as f32;
             }
             flight.velocity = velocity;
         }
     }
+}
+
+/// Time until a grain `height` over the place of its throw and rising at `climb` falls back to it (s).
+fn time_above(height: f64, climb: f64, gravity: f64) -> f64 {
+    if gravity < 1e-9 {
+        return f64::INFINITY;
+    }
+    let square = climb * climb + 2.0 * gravity * height;
+    if square < 0.0 {
+        return 0.0;
+    }
+    ((climb + square.sqrt()) / gravity).max(0.0)
 }
 
 /// Extra way of one small grain as a share of the most, from the bits of `h`.
@@ -348,7 +351,7 @@ fn draw_grains(cfg: &GranularConfig, grains: &[Particle], canvas: &mut Canvas, v
         count[i as usize] = count[i as usize].saturating_add(1);
     }
     let spacing = f64::from(cfg.particle_spacing());
-    let (fill, crowd) = cells.fill(&count, cfg.particles_per_axis, &view);
+    let (fill, crowd) = cells.fill(&count, cfg.particles_per_cell(), &view);
     let split = Split {
         buried: cells.sunk(&fill),
         fill,
@@ -508,7 +511,7 @@ impl Cells {
     /// fill at the density of a settled bed; a cell packed tighter counts as full.
     /// The second list counts the room as at least half of the eight cells, so that a lone grain on
     /// a box stays lone.
-    fn fill(&self, count: &[u8], per_axis: u32, view: &GrainView) -> (Vec<f32>, Vec<f32>) {
+    fn fill(&self, count: &[u8], full: f32, view: &GrainView) -> (Vec<f32>, Vec<f32>) {
         let mut open = vec![1.0f32; count.len()];
         let share = |from: f64, to: f64| {
             let h = 0.5 * self.cell;
@@ -533,7 +536,6 @@ impl Cells {
                 open[i] *= 1.0 - share(-self.cell - at, self.cell - at) as f32;
             });
         }
-        let full = per_axis.pow(3) as f32;
         let mut fill: Vec<f32> = count
             .iter()
             .zip(&open)
@@ -939,6 +941,45 @@ mod tests {
             grain.velocity[0] = 0.3 * (i / 30) as f32 * i as f32;
         }
         assert_eq!(scatter.apart, [0.0]);
+    }
+
+    /// Thrown from the ground, once back to it and once into a wall half way.
+    #[test]
+    fn small_grains_are_together_again_when_their_grain_lands() {
+        let gravity = Vec3::NEG_Y * 1.62;
+        let dt = 1.0 / 120.0;
+        for flight in [1.6 / 0.81, 0.8 / 0.81] {
+            let mut scatter = Scatter::default();
+            let mut grain = Particle {
+                position: [0.0; 3],
+                velocity: [0.0; 3],
+                material: molla_granular::MaterialId(0),
+                tag: 0,
+                id: 0,
+                variation: 0,
+            };
+            let (mut most, mut before) = (0.0_f32, 0.0);
+            let frames = (flight / dt) as usize;
+            for i in 0..=frames {
+                let t = i as f64 * dt;
+                grain.position = [(3.0 * t) as f32, (1.6 * t - 0.81 * t * t) as f32, 0.0];
+                grain.velocity = [3.0, (1.6 - 1.62 * t) as f32, 0.0];
+                scatter.follow(&[grain], gravity, dt);
+                before = scatter.apart[0];
+                most = most.max(before);
+            }
+            assert!(most > 0.3, "{most}");
+            if flight > 1.5 {
+                assert!(before < 0.01, "{before} m apart at the landing");
+            }
+            grain.velocity = [0.0; 3];
+            for _ in 0..18 {
+                scatter.follow(&[grain], gravity, dt);
+                assert!(scatter.apart[0] <= before);
+                before = scatter.apart[0];
+            }
+            assert!(before < 0.004, "{before} m apart 0.15 s after it");
+        }
     }
 
     #[test]

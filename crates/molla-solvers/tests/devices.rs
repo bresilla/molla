@@ -205,6 +205,7 @@ fn propeller_thrust_and_reaction_torque_drive_a_free_body() {
                 torque: [0.001, 0.0],
                 limits: MotorLimits::default(),
                 max_torque: 10.0,
+                air: None,
             },
         )
         .unwrap();
@@ -431,6 +432,7 @@ fn quad() -> (
                         ..Default::default()
                     },
                     max_torque: f64::INFINITY,
+                    air: None,
                 },
             )
             .unwrap()

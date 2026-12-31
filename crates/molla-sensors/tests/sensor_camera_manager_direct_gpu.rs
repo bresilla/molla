@@ -536,7 +536,10 @@ fn maximum_camera_and_group_counts_preserve_ids_and_preflight_output_capacity() 
     let submitted = batch.submit().unwrap();
     assert_eq!(submitted.stats.encoded_frames, 64);
     assert_eq!(submitted.stats.kernel_dispatches, 0);
-    assert_eq!(submitted.stats.output_clears, 320);
+    assert_eq!(
+        submitted.stats.output_clears,
+        64 * u64::from(Ch::ALL.bits().count_ones())
+    );
 }
 
 #[test]
@@ -550,9 +553,11 @@ fn invalid_later_group_budgets_foreign_pools_empty_batches_and_loss_are_explicit
     let mut specs = specs()[..2].to_vec();
     specs[0].config.channels = Ch::NONE;
     let mut cameras = CameraBatch::new(&engine, &specs, Default::default()).unwrap();
+    // Depth 4, colour 4, normal 16, albedo 4, shape 4, bright colour 16, motion 8 and body 4 bytes.
+    let pixel = 4 + 4 + 16 + 4 + 4 + 16 + 8 + 4;
     let bytes = specs
         .iter()
-        .map(|s| s.config.width as u64 * s.config.height as u64 * 32 * 2)
+        .map(|s| s.config.width as u64 * s.config.height as u64 * pixel * 2)
         .sum::<u64>();
     assert!(
         cameras
@@ -685,6 +690,9 @@ fn warm_groups_preserve_independent_moving_images_and_fixed_slot_resources() {
     let engine = Engine::new_gpu().unwrap();
     let (_model, state, scene) = fixture(&engine);
     let specs = specs();
+    let channels = u64::from(Ch::ALL.bits().count_ones());
+    // The first two of the three groups draw every channel, image motion in a pass of its own.
+    let motion = 2 * u64::from(Ch::ALL.contains(Ch::MOTION));
     let mut cameras = CameraBatch::new(&engine, &specs, Default::default()).unwrap();
     let mut pool = cameras.output_pool(&engine, config(4)).unwrap();
     for round in 0..6 {
@@ -712,8 +720,8 @@ fn warm_groups_preserve_independent_moving_images_and_fixed_slot_resources() {
             assert_eq!(out.stamp.sample_id(), sample);
             let submitted = batch.submit().unwrap();
             assert_eq!(submitted.stats.encoded_frames, 3);
-            assert_eq!(submitted.stats.kernel_dispatches, 22);
-            assert_eq!(submitted.stats.output_clears, 15);
+            assert_eq!(submitted.stats.kernel_dispatches, 22 + motion);
+            assert_eq!(submitted.stats.output_clears, 3 * channels);
             assert_eq!(submitted.stats.input_upload_bytes, 4 * 32);
             assert_eq!(submitted.stats.submissions, 1);
             held.push((submitted, out, z));
@@ -767,7 +775,7 @@ fn warm_groups_preserve_independent_moving_images_and_fixed_slot_resources() {
     assert_eq!(cameras.stats().submissions, 0);
     for i in 0..3 {
         let pool = pool.group_stats(i).unwrap();
-        assert_eq!(pool.buffer_allocations, 20);
+        assert_eq!(pool.buffer_allocations, 4 * channels);
         assert_eq!(pool.reserved_frames, 24);
         assert_eq!(pool.backpressure, 6);
         let stats = cameras.group_stats(i).unwrap();

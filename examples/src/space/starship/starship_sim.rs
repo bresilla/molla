@@ -162,7 +162,7 @@ impl WindPreset {
             Self::Calm => WindField::calm(),
             Self::Moderate => WindField::boca_chica_moderate(),
             Self::StrongGusts => WindField {
-                surface_wind: Vec3::new(11.0, 0.0, -7.0),
+                surface_wind: Vec3::new(11.0, 0.0, -7.0).into(),
                 jet_stream_wind: Vec3::new(38.0, 0.0, 16.0),
                 jet_altitude_m: 11_000.0,
                 jet_sigma_m: 3_500.0,
@@ -374,7 +374,7 @@ impl StarshipSim {
                 planet_rotation_at_latitude(MARS_OMEGA_RAD_S, 18.4), // Jezero Crater latitude
                 WindPreset::Moderate,
                 WindField {
-                    surface_wind: Vec3::new(10.0, 0.0, -4.5),
+                    surface_wind: Vec3::new(10.0, 0.0, -4.5).into(),
                     jet_stream_wind: Vec3::new(32.0, 0.0, 8.0),
                     jet_altitude_m: 15_000.0,
                     jet_sigma_m: 5_000.0,

@@ -1,0 +1,290 @@
+//! A heavy body on a stiff bundle: contacts solved together with the joints carry it like a beam.
+
+use molla_math::{Mat3, Quat, Transform, Vec3};
+use molla_solvers::coupling::box_cell;
+use molla_solvers::strands::{
+    BundleDesc, CoupledConfig, ProxyCollider, ProxyShape, RigidCoupling, RigidProxy, StepConfig,
+    StrandModel, step_coupled, step_coupled_exact,
+};
+
+const G: f64 = 9.81;
+const RADIUS: f64 = 0.0075;
+const SPAN: f64 = 0.5;
+const YOUNG: f64 = 1.0e10;
+
+/// Seven strands lying along X with their underside at y = 0.
+fn beam(segments: usize, strength: f64) -> StrandModel {
+    let middle = Vec3::Y * (1.5 * 3.0_f64.sqrt() * RADIUS);
+    BundleDesc {
+        start: middle - Vec3::X * 0.29,
+        end: middle + Vec3::X * 0.29,
+        strand_radius: RADIUS,
+        rings: 1,
+        segments,
+        density: 500.0,
+        young_modulus: YOUNG,
+        shear_modulus: 6.0e8,
+        tensile_strength: strength,
+        shear_strength: 0.2 * strength,
+        interface_ratio: 1.0,
+        damage_rate: 0.0,
+        damping: 40.0,
+        pin_start: false,
+    }
+    .build()
+    .unwrap()
+    .model
+}
+
+fn block(at: Vec3, half: Vec3) -> (Transform, ProxyCollider) {
+    let collider = ProxyCollider {
+        shape: ProxyShape::Polytope(box_cell(half).unwrap()),
+        local: Transform::IDENTITY,
+        friction: 0.6,
+    };
+    (Transform::from_translation(at), collider)
+}
+
+fn weight(mass: f64, at: Vec3, half: Vec3) -> RigidProxy {
+    let (pose, collider) = block(at, half);
+    let square = half * half;
+    let inertia = Vec3::new(
+        square.y + square.z,
+        square.x + square.z,
+        square.x + square.y,
+    ) * (mass / 3.0);
+    RigidProxy {
+        inverse_mass: 1.0 / mass,
+        inverse_inertia: Mat3::from_diagonal(Vec3::ONE / inertia),
+        ..RigidProxy::kinematic(pose, Vec3::ZERO, Vec3::ZERO, vec![collider])
+    }
+}
+
+/// Free motion of a block whose centre of mass is its origin, under `pull` over `dt`.
+fn go_on(body: &mut RigidProxy, pull: Vec3, dt: f64) {
+    body.linear_velocity += pull * dt;
+    body.pose.position += body.linear_velocity * dt;
+    let turn = Quat::from_scaled_axis(body.angular_velocity * dt);
+    body.pose.rotation = (turn * body.pose.rotation).normalize();
+}
+
+fn config(dt: f64, gravity: f64) -> StepConfig {
+    StepConfig {
+        dt,
+        gravity: Vec3::NEG_Y * gravity,
+        air_damping: 0.0,
+        ground_height: None,
+        coupled: Some(CoupledConfig {
+            nonlinear_iterations: 3,
+            ..CoupledConfig::default()
+        }),
+        ..StepConfig::default()
+    }
+}
+
+/// Mean way down of a block of `mass` set down gently on the beam, and mean load on it, over the second half
+/// of a quarter second.
+fn stand(mass: f64, segments: usize, friction: f64, exact: bool) -> [f64; 2] {
+    // A swing of 100 kg on the beam takes 0.1 s; the last of it must not break pine of 40 MPa.
+    let mut wood = beam(segments, 1.0e9);
+    let top = 3.0 * 3.0_f64.sqrt() * RADIUS;
+    let half = Vec3::new(0.045, 0.05, 0.045);
+    let start = Vec3::Y * (top + half.y);
+    let mut bodies = vec![weight(mass, start, half)];
+    for side in [-1.0, 1.0] {
+        let size = Vec3::new(0.03, 0.02, 0.05);
+        let (pose, collider) = block(Vec3::new(side * (0.5 * SPAN + size.x), -size.y, 0.0), size);
+        bodies.push(RigidProxy::kinematic(
+            pose,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            vec![collider],
+        ));
+    }
+    for body in &mut bodies {
+        for collider in &mut body.colliders {
+            collider.friction = friction;
+        }
+    }
+    let mut coupling = RigidCoupling {
+        bodies,
+        pins: Vec::new(),
+        contact_margin: 0.004,
+    };
+    let dt = 1.0 / 1200.0;
+    let (mut down, mut load) = (0.0, 0.0);
+    for step in 0..300 {
+        let body = &mut coupling.bodies[0];
+        // All at once, the weight would swing up and down by its whole way.
+        let part = (f64::from(step) / 150.0).min(1.0);
+        let pull = G * part * part * (3.0 - 2.0 * part);
+        go_on(body, Vec3::NEG_Y * pull, dt);
+        let advance = if exact {
+            step_coupled_exact
+        } else {
+            step_coupled
+        };
+        let report = advance(&mut wood, config(dt, pull), &mut coupling).unwrap();
+        if step >= 150 {
+            down += (start.y - coupling.bodies[0].pose.position.y) / 150.0;
+            load += report.bodies[0].linear_impulse.y / dt / 150.0;
+        }
+    }
+    [down, load]
+}
+
+#[test]
+fn a_beam_carries_a_heavy_block_as_by_hand() {
+    // Two loads at the block's edges on a simple beam, bending and shear.
+    let r2 = RADIUS * RADIUS;
+    let area = 7.0 * 1.5 * 3.0_f64.sqrt() * r2;
+    let second = (7.0 * 5.0 * 3.0_f64.sqrt() / 16.0 + 9.0 * 1.5 * 3.0_f64.sqrt()) * r2 * r2;
+    let (each, arm) = (0.5 * G, 0.5 * SPAN - 0.045);
+    let hand = each * arm * arm * (3.0 * SPAN - 4.0 * arm) / (6.0 * YOUNG * second)
+        + each * arm / (6.0e8 * 0.9 * area);
+    // The underside stretches and slides outward on its supports; their friction holds it back and bends
+    // the beam the other way with the same moment all along.
+    let half_height = 1.5 * 3.0_f64.sqrt() * RADIUS;
+    let lifts = 0.5 * G * half_height * arm * (SPAN - arm) / (2.0 * YOUNG * second);
+    for (mass, segments, friction) in [
+        (9.0, 10, 0.0),
+        (9.0, 20, 0.0),
+        (9.0, 20, 0.6),
+        // Without friction nothing keeps such a weight from sliding down the bent beam sideways.
+        (100.0, 20, 0.6),
+    ] {
+        let hand = (hand - friction * lifts) * mass;
+        let [down, carried] = stand(mass, segments, friction, true);
+        let [turns, _] = stand(mass, segments, friction, false);
+        println!(
+            "{mass} kg on {segments} cells, friction {friction}: {:.3} mm down, by hand {:.3} mm, taking turns {:.3} mm; carries {carried:.2} N of {:.2} N",
+            1e3 * down,
+            1e3 * hand,
+            1e3 * turns,
+            mass * G
+        );
+        assert!((carried - mass * G).abs() < 0.03 * mass * G);
+        // Cells longer than two strand widths bend too stiffly, so only the finer beam has to match.
+        let near = if segments < 20 { 0.2 } else { 0.05 };
+        assert!((down - hand).abs() < near * hand);
+        assert!(turns > 2.0 * down);
+    }
+}
+
+#[test]
+fn a_hit_keeps_the_momentum_of_block_and_beam() {
+    let mut wood = beam(10, 4.0e7);
+    let half = Vec3::new(0.045, 0.05, 0.045);
+    let top = 3.0 * 3.0_f64.sqrt() * RADIUS;
+    let mut body = weight(6.0, Vec3::new(0.05, top + half.y + 0.002, 0.0), half);
+    body.linear_velocity = Vec3::NEG_Y * 4.2;
+    let mut coupling = RigidCoupling {
+        bodies: vec![body],
+        pins: Vec::new(),
+        contact_margin: 0.004,
+    };
+    let dt = 1.0 / 9600.0;
+    let total = |wood: &StrandModel, body: &RigidProxy| {
+        let fibers = wood.fibers().iter();
+        fibers.fold(body.linear_velocity / body.inverse_mass, |sum, f| {
+            sum + f.motion.linear_velocity * f.mass.mass
+        })
+    };
+    let before = total(&wood, &coupling.bodies[0]);
+    let mut moved: f64 = 0.0;
+    for _ in 0..60 {
+        let body = &mut coupling.bodies[0];
+        go_on(body, Vec3::ZERO, dt);
+        let report = step_coupled_exact(&mut wood, config(dt, 0.0), &mut coupling).unwrap();
+        moved = moved.max(report.bodies[0].linear_impulse.length());
+        let now = total(&wood, &coupling.bodies[0]);
+        assert!(
+            now.distance(before) < 1e-8 * before.length(),
+            "{now} from {before}"
+        );
+    }
+    assert!(moved > 0.0, "the block never touched the beam");
+}
+
+/// A beam with a block of 6 kg on it, on two supports or on a flat `plate`, while gravity leans by
+/// `lean`: how far the block and the middle of the beam are from their start after `seconds`.
+fn slope(lean: Vec3, plate: bool, seconds: f64) -> [Vec3; 2] {
+    let mut wood = beam(10, 4.0e7);
+    let half = Vec3::new(0.045, 0.02, 0.045);
+    let start = Vec3::Y * (3.0 * 3.0_f64.sqrt() * RADIUS + half.y);
+    let mut bodies = vec![weight(6.0, start, half)];
+    let supports = if plate {
+        vec![(0.0, Vec3::new(1.0, 0.02, 0.2))]
+    } else {
+        [-0.28, 0.28]
+            .map(|x| (x, Vec3::new(0.03, 0.02, 0.2)))
+            .to_vec()
+    };
+    for (x, size) in supports {
+        let (pose, collider) = block(Vec3::new(x, -size.y, 0.0), size);
+        bodies.push(RigidProxy::kinematic(
+            pose,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            vec![collider],
+        ));
+    }
+    let mut coupling = RigidCoupling {
+        bodies,
+        pins: Vec::new(),
+        contact_margin: 0.004,
+    };
+    let dt = 1.0 / 600.0;
+    let pull = (Vec3::NEG_Y + lean).normalize() * G;
+    for _ in 0..(seconds / dt) as usize {
+        let body = &mut coupling.bodies[0];
+        go_on(body, pull, dt);
+        let config = StepConfig {
+            gravity: pull,
+            ..config(dt, 0.0)
+        };
+        step_coupled_exact(&mut wood, config, &mut coupling).unwrap();
+    }
+    let fibers = wood.fibers();
+    let middle = |f: &dyn Fn(usize) -> Vec3| (0..fibers.len()).map(f).sum::<Vec3>();
+    let moved =
+        middle(&|i| fibers[i].center() - fibers[i].rest.transform_point(fibers[i].mass.local_com))
+            / fibers.len() as f64;
+    [coupling.bodies[0].pose.position - start, moved]
+}
+
+/// Block and beam stand on the underside of one strand, 7.5 mm wide: with their weight 59 mm above it
+/// they stand for a second while gravity leans by 2 degrees across the beam, and tip over beyond 3.6.
+#[test]
+fn a_heavy_block_does_not_creep_off_the_beam() {
+    let [block, beam] = slope(Vec3::Z * 2.0_f64.to_radians().tan(), false, 1.0);
+    println!(
+        "across: block {:.3} mm, beam {:.3} mm",
+        1e3 * block.z,
+        1e3 * beam.z
+    );
+    assert!(block.z.abs() < 5e-4 && beam.z.abs() < 5e-4);
+    let [block, _] = slope(Vec3::Z * 5.0_f64.to_radians().tan(), false, 1.0);
+    println!("across at 5 degrees: block {:.1} mm", 1e3 * block.z);
+    assert!(block.z > 0.02, "it stands beyond its edge");
+}
+
+/// Along the beam, friction of 0.6 holds on 20 degrees, and on 40 both slide as Coulomb's law says.
+#[test]
+fn a_steep_slope_overcomes_the_friction() {
+    let [block, beam] = slope(Vec3::X * 20.0_f64.to_radians().tan(), true, 0.4);
+    println!(
+        "20 degrees: block {:.3} mm, beam {:.3} mm",
+        1e3 * block.x,
+        1e3 * beam.x
+    );
+    assert!(block.x.abs() < 5e-4 && beam.x.abs() < 5e-4);
+    let angle = 40.0_f64.to_radians();
+    let [block, beam] = slope(Vec3::X * angle.tan(), true, 0.4);
+    let hand = 0.5 * G * (angle.sin() - 0.6 * angle.cos()) * 0.4 * 0.4;
+    println!(
+        "40 degrees: block {:.4} m, beam {:.4} m, by hand {hand:.4} m",
+        block.x, beam.x
+    );
+    assert!((beam.x - hand).abs() < 0.05 * hand && (block.x - hand).abs() < 0.05 * hand);
+}

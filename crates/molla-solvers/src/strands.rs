@@ -15,27 +15,34 @@ mod bundle;
 mod contact;
 mod coupled;
 mod cpu;
+mod explicit;
 #[cfg(feature = "gpu")]
 mod gpu;
 mod model;
 mod patch;
 mod rigid;
+mod saved;
 mod splinter;
 mod topology;
+mod weave;
 
 pub use bundle::{BundleDesc, FiberBundle};
 pub use coupled::CoupledConfig;
 pub use cpu::{ConstraintRow, PointGrab, StepConfig, StepReport, bond_rows, step_cpu};
+pub use explicit::{CellLoad, ExplicitConfig, ExplicitStrands, Relaxation, Strength, Yielding};
 #[cfg(feature = "gpu")]
-pub use gpu::{CoupledDiagnostics, GpuStrandLimits, GpuStrands};
+pub use gpu::{
+    CoupledDiagnostics, ExplicitState, GpuExplicitStrands, GpuStrandLimits, GpuStrands,
+};
 pub use model::{Bond, BondMaterial, Fiber, Pin, StrandModel};
 pub use patch::BondPatch;
 pub use rigid::{
     BodyFeedback, BodyPin, CoupledReport, PinLoad, ProxyCollider, ProxyShape, RigidCoupling,
-    RigidProxy, step_coupled,
+    RigidProxy, step_coupled, step_coupled_exact,
 };
 pub use splinter::{SplinterReport, SplinterTransaction};
 pub use topology::{CutReport, CutTransaction};
+pub use weave::{Grain, StrandPoint, Weave, WeaveDesc};
 
 use molla_core::Error;
 

@@ -1,6 +1,7 @@
 use molla_math::Vec3;
 use molla_solvers::attachments::{
     Anchor, Attachment, BladeFrame, Config, LeafBody, Particle, Petiole, step_cpu_blade,
+    step_cpu_hinged,
 };
 
 const MASS: f64 = 0.0001;
@@ -75,7 +76,11 @@ fn hinged_blade_at_rest_holds_its_twig_pose_and_weight() {
         step_cpu_blade(a, &mut p, anchor, rest(), config(Vec3::ZERO)).unwrap();
     }
     assert!(p.attached);
-    assert!(p.position.distance(start) < 1e-9, "{:?}", p.position - start);
+    assert!(
+        p.position.distance(start) < 1e-9,
+        "{:?}",
+        p.position - start
+    );
     assert!((p.force - Vec3::Y * (MASS * 9.81)).length() < 1e-9 * MASS * 9.81 + 1e-12);
 }
 
@@ -89,7 +94,11 @@ fn downwash_folds_the_blade_downstream_and_sheds_broadside_drag() {
     let broadside = 0.5 * 1.225 * leaf().area * 2.4 * 36.0;
     assert!(p.attached);
     assert!(p.leaf.unwrap().frame.direction.y < -0.5, "{:?}", p.leaf);
-    assert!(p.air_force.length() < 0.5 * broadside, "{} vs {broadside}", p.air_force.length());
+    assert!(
+        p.air_force.length() < 0.5 * broadside,
+        "{} vs {broadside}",
+        p.air_force.length()
+    );
     let joint = p.force;
     assert!(joint.is_finite() && joint.length() > MASS * 9.81);
 }
@@ -136,7 +145,10 @@ fn canopy_sheltering_scales_the_blade_air_force() {
         p.air_force
     };
     let (full, reduced) = (force(open), force(sheltered));
-    assert!((reduced - full * 0.3).length() < 0.02 * full.length(), "{full:?} {reduced:?}");
+    assert!(
+        (reduced - full * 0.3).length() < 0.02 * full.length(),
+        "{full:?} {reduced:?}"
+    );
     let mut invalid = open;
     invalid.petiole.as_mut().unwrap().sheltering = 1.5;
     let mut p = start;
@@ -208,12 +220,107 @@ fn gpu_hinged_blades_match_cpu() {
         assert_eq!(g.attached, c.attached, "leaf {i}");
         let (gl, cl) = (g.leaf.unwrap().frame, c.leaf.unwrap().frame);
         let scale = 1.0 + c.velocity.length();
-        assert!(g.position.distance(c.position) < 2e-3 * scale, "leaf {i}: {g:?} {c:?}");
+        assert!(
+            g.position.distance(c.position) < 2e-3 * scale,
+            "leaf {i}: {g:?} {c:?}"
+        );
         assert!(gl.direction.distance(cl.direction) < 0.03, "leaf {i}");
         assert!(gl.normal.distance(cl.normal) < 0.03, "leaf {i}");
         if c.attached {
-            assert!((g.force - c.force).length() < 0.05 * c.force.length() + 1e-5, "leaf {i}");
+            assert!(
+                (g.force - c.force).length() < 0.05 * c.force.length() + 1e-5,
+                "leaf {i}"
+            );
         }
     }
     assert!(!actual[3].attached && actual[0].attached);
+}
+
+#[test]
+fn hinged_leaf_hangs_still_and_carries_its_weight() {
+    let (a, mut p, anchor) = case(1.0);
+    p.position = anchor.position + Vec3::X * 0.058;
+    for _ in 0..240 {
+        step_cpu_hinged(a, &mut p, anchor, rest(), config(Vec3::ZERO)).unwrap();
+    }
+    assert!(p.velocity.length() < 1e-9, "{:?}", p.velocity);
+    let weight = Vec3::Y * (MASS * 9.81);
+    assert!(
+        (p.force - weight).length() < 1e-6 * weight.length(),
+        "{:?}",
+        p.force
+    );
+}
+
+#[test]
+fn hinged_leaf_swings_at_the_frequency_of_its_petiole() {
+    // A middling leaf, and the smallest and stiffest one of the big trees at their time step.
+    for (size, hertz, dt) in [(0.1, 4.5, 1e-3), (0.08, 4.0, 1e-3), (0.08, 4.0, 8e-3)] {
+        let (mut a, mut p, anchor) = case(1.0);
+        let share = size / 0.1;
+        a.mass = MASS * share * share;
+        let body = LeafBody {
+            length: size,
+            width: 0.06 * share,
+            area: a.mass * 10.0,
+            ..leaf()
+        };
+        // Almost no air force and no damping of its own.
+        a.petiole = Some(Petiole {
+            sheltering: 1e-6,
+            ..Petiole::from_frequency(a.mass, body, 0.008, hertz, 4.0, 0.0)
+        });
+        let (sin, cos) = 0.05_f64.sin_cos();
+        let direction = Vec3::new(cos, sin, 0.0);
+        p.leaf = Some(LeafBody {
+            frame: BladeFrame {
+                direction,
+                normal: Vec3::new(-sin, cos, 0.0),
+                angular_velocity: Vec3::ZERO,
+            },
+            ..body
+        });
+        p.position = anchor.position + direction * (0.008 + 0.5 * size);
+        let short = Config {
+            dt,
+            ..config(Vec3::ZERO)
+        };
+        let mut crossings = Vec::new();
+        let mut highest: f64 = 0.0;
+        for step in 0..(2.0 / dt) as usize {
+            let before = p.position.y - 1.0;
+            step_cpu_hinged(a, &mut p, anchor, rest(), short).unwrap();
+            let after = p.position.y - 1.0;
+            highest = highest.max(after);
+            if before * after < 0.0 {
+                crossings.push(dt * (step as f64 + before / (before - after)));
+            }
+        }
+        let half = (crossings[crossings.len() - 1] - crossings[0]) / (crossings.len() - 1) as f64;
+        assert!(
+            (0.5 / half / hertz - 1.0).abs() < 0.03,
+            "{size} m: {} Hz",
+            0.5 / half
+        );
+        assert!(
+            highest < 1.02 * sin * (0.008 + 0.5 * size),
+            "{size} m: {highest} m"
+        );
+    }
+}
+
+#[test]
+fn hinged_leaf_stays_on_a_shaken_twig_in_a_storm() {
+    let (a, mut p, mut anchor) = case(1e3);
+    let mut furthest: f64 = 0.0;
+    for step in 0..480 {
+        let phase = 40.0 * step as f64 * DT;
+        anchor.position = Vec3::Y * (1.0 + 0.02 * phase.sin());
+        anchor.velocity = Vec3::Y * (0.8 * phase.cos());
+        let wind = Vec3::new(20.0, -30.0, 10.0);
+        step_cpu_hinged(a, &mut p, anchor, rest(), config(wind)).unwrap();
+        let foot = p.position - p.leaf.unwrap().frame.direction * 0.05;
+        furthest = furthest.max((foot.distance(anchor.position) - 0.008).abs());
+    }
+    assert!(p.attached && furthest < 1e-9, "{furthest}");
 }

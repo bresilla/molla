@@ -50,8 +50,9 @@ There are two kinds of example:
 | `gradients` | ilqr_cartpole, ilqr_arm |
 | `actuators` | tendon_rig, muscle_arm |
 | `drones` | quadrotor, drone_payload, drone_swarm, [drone_flight](./drone_flight.md), apps [drone_orchard](./drone_orchard.md) and [ag_spray](./ag_spray.md) |
-| `trees` | apple_branch_break, apps [apple_tree](./apple_tree.md) and [leafy_tree](./leafy_tree.md) |
-| `space` | planetary_lander, solar_array, satellite_catch, debris_net, asteroid_bounce, apps space_docking and starship |
+| `wind` | wind_drones, wind_meadow, wind_race, see [Wind](../solvers/wind.md) |
+| `trees` | apple_branch_break, big_tree_storm, trunk_snap, tree_felling, apps [apple_tree](./apple_tree.md) and [leafy_tree](./leafy_tree.md) |
+| `space` | planetary_lander, solar_array, satellite_catch, debris_net, asteroid_bounce, wave_spiral, wing_flower, moon_landing, apps space_docking and starship |
 
 Every new feature lands with an example here: a scene with verify checks and a video.
 

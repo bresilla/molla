@@ -298,3 +298,48 @@ fn the_model_solver_couples_drives_and_brakes_into_its_contacts() {
     assert!((rate - law).abs() <= 1e-12 * law, "rate {rate} law {law}");
     assert!((drive + cap).abs() <= 1e-12, "drive {drive} past cap {cap}");
 }
+
+/// Known gap: the device keeps drives and brakes at the force they hold before the contact acts, so
+/// the slider leaves the ground 5.43, 8.44, 2.04 and 1.92 % faster than the laws of the tests above:
+/// a held drive, a held drive with a brake, a drive the contact pushes past its cap, and one it
+/// brings back inside. This test fails when the gap closes; then hold the device to `law`.
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires a hardware GPU"]
+fn known_gap_gpu_drives_keep_their_force_through_a_contact() {
+    let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
+    println!("adapter={:?}", engine.adapter_info().unwrap());
+    let (gain, spring) = (KD + H * KP, STIFFNESS * H + DAMPING);
+    let mut moved = Vec::new();
+    for limited in [false, true] {
+        for (name, cap, brake, target, force, held) in [
+            ("held", 1e6, 0.0, 0.0, 0.0, gain),
+            ("held and braked", 1e6, 30.0, 0.0, 0.0, gain + 30.0),
+            ("pushed past its cap", 2.0, 0.0, 0.0, -2.0, 0.0),
+            (
+                "brought back inside its cap",
+                16.0,
+                0.0,
+                0.02,
+                KP * 0.02,
+                gain,
+            ),
+        ] {
+            let law = H * (STIFFNESS * DEPTH + force) / (MASS + H * (spring + held));
+            let free = (KP * target / (1.0 + H * gain / MASS)).min(cap);
+            let fixed = H * (STIFFNESS * DEPTH + free) / (MASS + H * spring);
+            let (world, joint) = slider(cap, brake, target, DEPTH, limited);
+            let mut world = RigidWorld::from_scene_gpu(world.scene, engine.clone()).unwrap();
+            world.solver.substeps = 1;
+            world.step(H).unwrap();
+            let j = world.scene.joint_index(joint).unwrap().index();
+            let dof = world.scene.model().joint_dof_offset.host().unwrap()[j] as usize;
+            let rate = world.scene.state().joint_qd.host().unwrap()[dof];
+            println!("limited={limited} {name}: rate {rate:.7e} law {law:.7e} fixed {fixed:.7e}");
+            if (rate - fixed).abs() > 1e-4 * fixed {
+                moved.push(format!("limited={limited} {name}: {rate:.7e}"));
+            }
+        }
+    }
+    assert!(moved.is_empty(), "no longer the known gap: {moved:#?}");
+}

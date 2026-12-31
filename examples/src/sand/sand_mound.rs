@@ -125,7 +125,7 @@ fn build() -> Result<Box<dyn Scene>> {
     cfg.floor_friction = 0.6;
     cfg.max_particles = 1 << 20;
     let mut sand = Sand::new(cfg, GranularMaterial::dry_sand())?;
-    let damp = sand.add_material(GranularMaterial::damp_sand())?;
+    let damp = sand.world.add_material(GranularMaterial::damp_sand())?;
     let band = apex() / BANDS as f32;
     for (cx, material, base) in [(CENTRES[0], MaterialId(0), 0), (CENTRES[1], damp, 2)] {
         let points = mound(cx, cfg.particle_spacing());

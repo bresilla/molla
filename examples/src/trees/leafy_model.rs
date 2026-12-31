@@ -2,11 +2,19 @@ use super::apple_tree_model::{self, TreeModel};
 use molla_core::Result;
 use molla_math::{Quat, Transform, Vec3};
 use molla_solvers::{
-    attachments::{Attachment, Particle},
+    attachments::{Attachment, BladeFrame, Config, LeafBody, Particle, Petiole},
     strands::{Fiber, StrandModel},
 };
 
 pub const ATTACHMENT_STRENGTH: f64 = 2.2;
+/// Range of petiole bending frequencies of attached leaves, in hertz.
+pub const PETIOLE_BENDING_HZ: [f64; 2] = [2.5, 4.0];
+/// Fraction of the isolated-plate air force on a leaf inside the canopy.
+pub const PETIOLE_SHELTERING: f64 = 0.3;
+/// Petiole bending-to-torsion stiffness ratio EI/GJ.
+pub const PETIOLE_TWIST_TO_BEND: f64 = 4.0;
+/// Structural damping of the petiole as a fraction of critical.
+pub const PETIOLE_DAMPING_RATIO: f64 = 0.12;
 
 #[derive(Clone)]
 pub struct Leaf {
@@ -81,6 +89,90 @@ fn clear_of_wood(shoot: &Fiber, fibers: &[Fiber], excluded: &[u64]) -> Result<bo
         .vertices()
         .iter()
         .all(|&p| shoot.rest.transform_point(p).y >= 0.002))
+}
+
+/// Leaves around a shoot of the length `size` along z of `rest`, numbered from `first`.
+pub fn leaves_on(
+    owner: u64,
+    rest: Transform,
+    size: f64,
+    spacing: f64,
+    leaf_length: f64,
+    first: usize,
+) -> impl Iterator<Item = (Leaf, Attachment, Particle)> {
+    let count = (size / spacing).floor() as usize;
+    let sample_weight =
+        (size / 0.022).floor().max(1.0) / count.max(1) as f64 * (0.075 / leaf_length).powi(2);
+    let axis = rest.rotation * Vec3::Z;
+    (0..count).map(move |node| {
+        let index = first + node;
+        let t = (node as f64 + 0.7) / (count as f64 + 0.5);
+        let angle = node as f64 * std::f64::consts::TAU * 0.4 + random(index, 31) * 0.35;
+        let radial = rest.rotation * Vec3::new(angle.cos(), angle.sin(), 0.0);
+        let dir = (radial + Vec3::Y * 0.4 + axis * 0.2).normalize();
+        let normal = (Vec3::Y - dir * dir.y + radial * 0.15).normalize();
+        let normal = (normal - dir * normal.dot(dir)).normalize();
+        let len = leaf_length * (0.8 + 0.5 * random(index, 71));
+        let anchor = Vec3::Z * (size * (t - 0.5));
+        let offset = rest.rotation.conjugate() * dir * (len * 0.5 + 0.008);
+        let mass = 0.00025 * (len / 0.075).powi(2) * sample_weight;
+        let stiffness = mass * (std::f64::consts::TAU * 7.0).powi(2);
+        let leaf = Leaf {
+            owner,
+            rest,
+            anchor,
+            offset,
+            direction: rest.rotation.conjugate() * dir,
+            normal: rest.rotation.conjugate() * normal,
+            length: len,
+            tint: random(index, 91),
+            released_direction: dir,
+            released_normal: normal,
+        };
+        let hold = Attachment {
+            mass,
+            stiffness,
+            damping: 1.1 * (mass * stiffness).sqrt(),
+            strength: mass * 9.81 * (1.8 + 5.0 * random(index, 101)) * ATTACHMENT_STRENGTH,
+            drag: 0.00055 * (len / 0.075).powi(2) * sample_weight,
+            radius: 0.002,
+            petiole: None,
+        };
+        let body = Particle::attached(rest.transform_point(anchor + offset));
+        (leaf, hold, body)
+    })
+}
+
+/// Give a leaf its blade, an elastic petiole and the start pose under its own weight.
+pub fn hold_leaf(i: usize, leaf: &Leaf, a: &mut Attachment, p: &mut Particle) {
+    let direction = leaf.released_direction.normalize();
+    let normal =
+        (leaf.released_normal - direction * leaf.released_normal.dot(direction)).normalize();
+    let body = LeafBody {
+        frame: BladeFrame {
+            direction,
+            normal,
+            angular_velocity: Vec3::ZERO,
+        },
+        length: leaf.length,
+        width: leaf.length * 0.6,
+        area: a.mass * (8.0 + 5.0 * random(i, 1901)),
+        camber: leaf.length * (0.03 + 0.05 * random(i, 1902)),
+    };
+    let [low, high] = PETIOLE_BENDING_HZ;
+    a.petiole = Some(Petiole {
+        sheltering: PETIOLE_SHELTERING,
+        ..Petiole::from_frequency(
+            a.mass,
+            body,
+            leaf.offset.length() - 0.5 * leaf.length,
+            low + (high - low) * random(i, 1903),
+            PETIOLE_TWIST_TO_BEND,
+            PETIOLE_DAMPING_RATIO,
+        )
+    });
+    p.position += Config::default().gravity * (a.mass / a.stiffness);
+    p.leaf = Some(body);
 }
 
 pub fn build() -> Result<Canopy> {
@@ -188,46 +280,12 @@ pub fn build_with_foliage(spacing: f64, leaf_length: f64) -> Result<Canopy> {
     let mut particles = Vec::new();
     for &id in &twigs {
         let f = tree.model.fiber(id).unwrap();
-        let size = length(f);
-        let count = (size / spacing).floor() as usize;
-        let sample_weight =
-            (size / 0.022).floor().max(1.0) / count.max(1) as f64 * (0.075 / leaf_length).powi(2);
-        let axis = f.rest.rotation * Vec3::Z;
-        for node in 0..count {
-            let index = leaves.len();
-            let t = (node as f64 + 0.7) / (count as f64 + 0.5);
-            let angle = node as f64 * std::f64::consts::TAU * 0.4 + random(index, 31) * 0.35;
-            let radial = f.rest.rotation * Vec3::new(angle.cos(), angle.sin(), 0.0);
-            let dir = (radial + Vec3::Y * 0.4 + axis * 0.2).normalize();
-            let normal = (Vec3::Y - dir * dir.y + radial * 0.15).normalize();
-            let normal = (normal - dir * normal.dot(dir)).normalize();
-            let len = leaf_length * (0.8 + 0.5 * random(index, 71));
-            let anchor = Vec3::Z * (size * (t - 0.5));
-            let offset = f.rest.rotation.conjugate() * dir * (len * 0.5 + 0.008);
-            let mass = 0.00025 * (len / 0.075).powi(2) * sample_weight;
-            let stiffness = mass * (std::f64::consts::TAU * 7.0).powi(2);
-            leaves.push(Leaf {
-                owner: id,
-                rest: f.rest,
-                anchor,
-                offset,
-                direction: f.rest.rotation.conjugate() * dir,
-                normal: f.rest.rotation.conjugate() * normal,
-                length: len,
-                tint: random(index, 91),
-                released_direction: dir,
-                released_normal: normal,
-            });
-            attachments.push(Attachment {
-                mass,
-                stiffness,
-                damping: 1.1 * (mass * stiffness).sqrt(),
-                strength: mass * 9.81 * (1.8 + 5.0 * random(index, 101)) * ATTACHMENT_STRENGTH,
-                drag: 0.00055 * (len / 0.075).powi(2) * sample_weight,
-                radius: 0.002,
-                petiole: None,
-            });
-            particles.push(Particle::attached(f.rest.transform_point(anchor + offset)));
+        for (leaf, hold, body) in
+            leaves_on(id, f.rest, length(f), spacing, leaf_length, leaves.len())
+        {
+            leaves.push(leaf);
+            attachments.push(hold);
+            particles.push(body);
         }
     }
     Ok(Canopy {

@@ -1,6 +1,7 @@
 //! Granular material parameters and presets.
 
 use crate::variation::{self, Variation};
+use glam::Vec3;
 
 /// Evolution of the friction angle with accumulated plastic strain `q`:
 /// `phi(q) = h0 + (h1 * q - h3) * exp(-h2 * q)` in degrees.
@@ -69,6 +70,13 @@ pub struct GranularMaterial {
     /// Largest mean tensile stress, Pa, capped at the cone apex
     /// `cohesion / tan(friction_angle)`.
     pub tensile_strength: f32,
+    /// Plastic strain at which cohesion and tensile strength, falling steadily, are gone, so that
+    /// torn soil crumbles; `None` keeps both.
+    pub tear_strain: Option<f32>,
+    /// Normal stress on the plane of shear from which soil packs instead of opening, Pa. Below it,
+    /// plastic strain counts towards `tear_strain` the less the higher the stress; from it on, not
+    /// at all. `None` counts all of it.
+    pub tear_pressure: Option<f32>,
     /// Mean grain diameter, m; [`GranularConfig::with_grain_size`](crate::GranularConfig::with_grain_size)
     /// seeds one particle per grain of this size.
     pub grain_diameter: f32,
@@ -88,6 +96,8 @@ impl GranularMaterial {
             yield_surface: YieldSurface::DruckerPrager,
             cohesion: 0.0,
             tensile_strength: 0.0,
+            tear_strain: None,
+            tear_pressure: None,
             grain_diameter: 3.0e-4,
             variation: None,
         }
@@ -124,6 +134,31 @@ impl GranularMaterial {
             friction_angle: 27.0,
             grain_diameter: 0.0046,
             ..Self::dry_sand()
+        }
+    }
+
+    /// Share of the cohesion left after plastic strain `q`.
+    pub fn cohesion_left(&self, q: f32) -> f32 {
+        self.tear_strain
+            .map_or(1.0, |tear| (1.0 - q / tear).clamp(0.0, 1.0))
+    }
+
+    /// Share of a plastic strain step that counts towards the tearing of soil, for the principal
+    /// Kirchhoff stresses `tau` after it and a friction angle of `phi` degrees.
+    pub fn tearing(&self, tau: Vec3, phi: f32) -> f32 {
+        let (high, low) = (tau.max_element(), tau.min_element());
+        let normal = -0.5 * (high + low) - 0.5 * (high - low) * phi.to_radians().sin();
+        self.tear_pressure
+            .map_or(1.0, |full| (1.0 - normal / full).clamp(0.0, 1.0))
+    }
+
+    /// The material after plastic strain `q`, with what is left of its cohesion.
+    pub fn torn(&self, q: f32) -> Self {
+        let left = self.cohesion_left(q);
+        Self {
+            cohesion: self.cohesion * left,
+            tensile_strength: self.tensile_strength * left,
+            ..*self
         }
     }
 
@@ -191,6 +226,8 @@ impl GranularMaterial {
             && self.cohesion >= 0.0
             && self.tensile_strength.is_finite()
             && self.tensile_strength >= 0.0
+            && self.tear_strain.is_none_or(|q| q.is_finite() && q > 0.0)
+            && self.tear_pressure.is_none_or(|p| p.is_finite() && p > 0.0)
             && self.grain_diameter.is_finite()
             && self.grain_diameter > 0.0
             && self.variation.is_none_or(|v| v.valid());

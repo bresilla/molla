@@ -10,6 +10,9 @@
 //! the block sticks for any horizontal pseudo-gravity below `μ · g`
 //! and slips for any pseudo-gravity above it.
 
+#[path = "common/soft_brake.rs"]
+mod soft_brake;
+
 use molla_core::WorldId;
 use molla_math::{GRAVITY, Real, Vec3};
 use molla_sim::{ClothMeshId, Contacts, Model, ModelBuilder, TetMaterial};
@@ -497,7 +500,7 @@ fn flat_sheet_rebounds_to_e_squared_of_its_fall() {
 #[test]
 fn soft_block_holds_on_a_high_friction_ramp() {
     for iterations in [8, 32] {
-        let drift = soft_brake_drift(iterations);
+        let drift = soft_brake::cpu_drift(soft_brake::OUTSIDE, iterations);
         eprintln!("soft brake at {iterations} iterations: drift {drift:.5} m");
         assert!(
             drift < 5.0e-3,
@@ -506,104 +509,11 @@ fn soft_block_holds_on_a_high_friction_ramp() {
     }
 }
 
-/// Centre drift of the block on the ramp from 0.25 s to 1.25 s.
-fn soft_brake_drift(iterations: usize) -> Real {
-    let mut b = ModelBuilder::new();
-    b.set_linear_damping(0.05);
-    let ramp_tilt: Real = 25.0_f64.to_radians();
-    b.set_world_gravity(
-        WorldId(0),
-        Vec3::new(9.81 * ramp_tilt.sin(), -9.81 * ramp_tilt.cos(), 0.0),
-    );
-    let ramp_lo = Vec3::new(-0.75, 1.0, -0.30);
-    let ramp_hi = Vec3::new(0.75, 1.10, 0.30);
-    let mut ramp_verts: Vec<u32> = Vec::with_capacity(8);
-    for &z in &[ramp_lo.z, ramp_hi.z] {
-        for &y in &[ramp_lo.y, ramp_hi.y] {
-            for &x in &[ramp_lo.x, ramp_hi.x] {
-                let id = b.add_particle(Vec3::new(x, y, z), 0.0, 0.02, WorldId(0));
-                ramp_verts.push(id);
-            }
-        }
-    }
-    let rv: [u32; 8] = ramp_verts.as_slice().try_into().unwrap();
-    let ramp_tets = cube_to_six_tets(rv);
-    let ramp_id = b.add_tet_mesh(&ramp_tets, 1.0e6, 0.3, None).expect("ramp");
-    b.set_tet_mesh_friction(ramp_id, 1.0);
-    let bnx: u32 = 3;
-    let bdx: Real = 0.10;
-    let block_origin = Vec3::new(-0.50, 1.10 + 0.021, -bdx * (bnx as Real - 1.0) * 0.5);
-    let block_first = 8u32;
-    for kk in 0..bnx {
-        for jj in 0..bnx {
-            for ii in 0..bnx {
-                let p =
-                    block_origin + Vec3::new(ii as Real * bdx, jj as Real * bdx, kk as Real * bdx);
-                b.add_particle(p, 0.05, bdx * 0.5, WorldId(0));
-            }
-        }
-    }
-    let v_at_b = |i: u32, j: u32, k: u32| -> u32 { block_first + (k * bnx + j) * bnx + i };
-    let mut block_tets: Vec<[u32; 4]> = Vec::new();
-    for kk in 0..bnx - 1 {
-        for jj in 0..bnx - 1 {
-            for ii in 0..bnx - 1 {
-                let corners = [
-                    v_at_b(ii, jj, kk),
-                    v_at_b(ii + 1, jj, kk),
-                    v_at_b(ii, jj + 1, kk),
-                    v_at_b(ii + 1, jj + 1, kk),
-                    v_at_b(ii, jj, kk + 1),
-                    v_at_b(ii + 1, jj, kk + 1),
-                    v_at_b(ii, jj + 1, kk + 1),
-                    v_at_b(ii + 1, jj + 1, kk + 1),
-                ];
-                block_tets.extend_from_slice(&cube_to_six_tets(corners));
-            }
-        }
-    }
-    let materials = vec![TetMaterial::neo_hookean(1.0e6, 0.3).unwrap()];
-    let mat_idx: Vec<u32> = vec![0; block_tets.len()];
-    let block_id = b
-        .add_tet_mesh_per_material(&block_tets, &materials, &mat_idx, None)
-        .expect("block");
-    b.set_tet_mesh_friction(block_id, 1.0);
-    let block_n_verts = bnx * bnx * bnx;
-    let model = b.build().unwrap();
-    let mut solver = VbdSolver::new_cpu()
-        .with_iterations(iterations)
-        .with_contact_stiffness(2.0e5)
-        .with_vt_contact_margin(0.02);
-    let mut s_a = model.state().unwrap();
-    let mut s_b = model.state().unwrap();
-    let control = model.control();
-    let contacts = Contacts::with_capacity(8);
-    let dt: Real = 1.0 / 240.0;
-    for _ in 0..60 {
-        Solver::step(&mut solver, &model, &s_a, &control, &contacts, dt, &mut s_b).unwrap();
-        std::mem::swap(&mut s_a, &mut s_b);
-    }
-    let q_settle = s_a.particle_q.host().unwrap().to_vec();
-    let mut cx0: Real = 0.0;
-    let mut cz0: Real = 0.0;
-    for i in block_first..block_first + block_n_verts {
-        cx0 += q_settle[i as usize].x;
-        cz0 += q_settle[i as usize].z;
-    }
-    cx0 /= block_n_verts as Real;
-    cz0 /= block_n_verts as Real;
-    for _ in 0..240 {
-        Solver::step(&mut solver, &model, &s_a, &control, &contacts, dt, &mut s_b).unwrap();
-        std::mem::swap(&mut s_a, &mut s_b);
-    }
-    let q_final = s_a.particle_q.host().unwrap().to_vec();
-    let mut cx: Real = 0.0;
-    let mut cz: Real = 0.0;
-    for i in block_first..block_first + block_n_verts {
-        cx += q_final[i as usize].x;
-        cz += q_final[i as usize].z;
-    }
-    cx /= block_n_verts as Real;
-    cz /= block_n_verts as Real;
-    ((cx - cx0).powi(2) + (cz - cz0).powi(2)).sqrt()
+/// The same block started 15 mm inside the contact margin is thrown off the ramp and lands
+/// farther down, no more than 0.76 m: the 0.69 m measured, with a tenth on top.
+#[test]
+fn soft_block_started_inside_the_margin_lands_no_farther_down_the_ramp() {
+    let drift = soft_brake::cpu_drift(soft_brake::INSIDE, 8);
+    eprintln!("soft brake started inside the margin: drift {drift:.4} m");
+    assert!(drift < 0.76, "thrown block moves {drift} m down the ramp");
 }

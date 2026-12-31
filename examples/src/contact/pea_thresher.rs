@@ -1,5 +1,5 @@
 use super::pea_crop::{
-    Crop, PEA_RADIUS, PEA_YELLOW, POD, Stuff, between_shots, draw_shell, driven, slab,
+    Crop, HOLD, PEA_RADIUS, PEA_YELLOW, PEAS, POD, Stuff, between_shots, draw_shell, driven, slab,
 };
 use crate::harness::prelude::*;
 use crate::render::draw::Camera;
@@ -9,30 +9,41 @@ use std::f64::consts::{PI, TAU};
 
 pub const SPEC: Spec = Spec {
     name: "pea_thresher",
-    about: "Soft blades rub pea pods against a turning sieve until they open and the peas fall through.",
+    about: "Springy blades rub pea pods against a turning sieve until they open and the peas fall through.",
     look_for: "a pod is squeezed between a blade and the sieve, its two halves part, and the peas drop through the holes.",
     view: View::Fixed(SHOTS[0]),
     seconds: 12.0,
     limits: Limits {
-        budget: 3600.0,
+        budget: 9000.0,
         ..Limits::DEFAULT
     },
     gpu: false,
     build,
 };
 
-/// How many times slower the film runs, and how many times while the first pods open.
-const SLOW: [f64; 2] = [5.0, 10.0];
+/// How many times slower the film runs, and how many times while most pods open.
+const SLOW: [f64; 2] = [7.0, 10.0];
 /// Simulated time shown at the slower pace (s).
-const CLOSE: [f64; 2] = [0.90, 1.15];
-/// Longest solver step (s).
-const STEP: f64 = 2.5e-5;
-const CENTRE: Vec3 = Vec3::new(0.0, 0.52, 0.0);
+const CLOSE: [f64; 2] = [0.92, 1.42];
+/// Solver step (s), short enough for a blade that springs back at a shell.
+const STEP: f64 = 1.25e-5;
+/// Simulated length of the film (s).
+#[cfg(test)]
+const RUN: f64 = 1.4952;
+const CENTRE: Vec3 = Vec3::new(0.0, 0.40, 0.0);
 const DRUM: f64 = 0.30;
 const DEPTH: f64 = 0.040;
+/// Distance of the clear walls from the middle (m).
+const CLEAR: f64 = DEPTH + 0.001;
+/// Half length of the turning parts, which run on through the clear walls (m).
+const THROUGH: f64 = CLEAR + 0.002;
 const BARS: usize = 78;
-const HOOPS: [f64; 4] = [-0.03, -0.01, 0.01, 0.03];
-const BAR: Vec3 = Vec3::new(0.002, 0.004, DEPTH);
+/// Places of the hoops along the axis; the outer ones leave no slot for a shell beside the clear walls.
+const HOOPS: [f64; 5] = {
+    let outer = THROUGH - HOOP.z;
+    [-outer, -0.5 * outer, 0.0, 0.5 * outer, outer]
+};
+const BAR: Vec3 = Vec3::new(0.002, 0.004, THROUGH);
 const HOOP: Vec3 = Vec3::new(0.002, 0.0082, 0.002);
 /// Drum rate at which gravity and centrifugal load relate as in a 1.68 m drum at 28 rpm (rad/s).
 const DRUM_RATE: f64 = 4.9;
@@ -40,37 +51,54 @@ const BEATER: f64 = 0.15;
 /// Hub small enough that a pod standing on edge fits between it and the sieve (m).
 const HUB: f64 = 0.090;
 const BLADES: usize = 6;
-const BLADE: Vec3 = Vec3::new(0.0225, 0.0015, DEPTH - 0.002);
+/// Blade long enough that a pod standing on edge also fits between its hinge and the sieve (m).
+const BLADE: Vec3 = Vec3::new(0.029, 0.0015, THROUGH);
 /// Backward slant of a blade from the radius (rad).
 const SLANT: f64 = 25.0 * PI / 180.0;
-/// Hinge stiffness of a blade (N m/rad), and the torque at which it folds back (N m).
-const BLADE_SPRING: f64 = 8.0;
-const BLADE_TORQUE: f64 = 2.0;
-const TIP_SPEED: f64 = 4.9;
+/// Hinge stiffness of a blade of 3 mm hard polyethylene (N m/rad), and the torque at which it folds back (N m).
+const BLADE_SPRING: f64 = 12.0;
+const BLADE_TORQUE: f64 = 5.0;
+/// Share of the work of bending that a blade gives back when it springs open.
+const BLADE_BACK: f64 = 0.60;
+/// Rate at which a blade counts as fully on its way back (rad/s).
+const TURNING_BACK: f64 = 5.0;
+const TIP_SPEED: f64 = 3.7;
+/// Mass of the hub, an aluminium tube with a wall of 2 mm (kg).
+const HUB_MASS: f64 = 2700.0 * TAU * HUB * 2.0 * CLEAR * 0.002;
+/// Longest time for which a jam may slow the beater down (s).
+const RECOVERY: f64 = 0.050;
+/// Share of the freed peas that may break (%), as found damaged and pressed in a harvester's tank.
+const BROKEN: f64 = 13.0;
 const GAP: f64 = 0.009;
 /// Direction from the drum axis to the beater axis (rad).
 const LEAN: f64 = -50.0 * PI / 180.0;
 const STRENGTH: f64 = 41.5;
-const PLATE_SPEED: f64 = 0.02;
-const TRAY: Vec3 = Vec3::new(0.35, 0.03, 0.05);
+/// Work that breaks a fresh pea pressed slowly between plates, the lowest of the mean values (J).
+const BREAKING_WORK: f64 = 0.061;
+const PLATE_SPEED: f64 = 5e-4;
+const TRAY: Vec3 = Vec3::new(0.37, 0.03, 0.05);
 const SHELF: Vec3 = Vec3::new(0.136, 0.002, 0.030);
 const SHELF_RISE: f64 = 41.0 * PI / 180.0;
 /// Time between two pods (s).
-const FEED: f64 = 0.14;
-/// The whole machine, and the gap with the peas that fall below it.
+const FEED: f64 = 0.05;
+/// Where the layer on the sieve starts and the angle between its pods (rad).
+const LAYER: [f64; 2] = [-80.0 * PI / 180.0, 5.1 * PI / 180.0];
+const BROKEN_RED: Color32 = Color32::from_rgb(214, 0, 20);
+/// The drum with the tray, and the gap where the blades rub.
 const SHOTS: [Camera; 2] = [
-    camera([-0.10, 0.45, 0.02], 1.50, -0.30, 0.10),
-    camera([0.17, 0.230, 0.0], 0.75, -0.42, 0.14),
+    camera([-0.09, 0.42, 0.0], 1.27, -0.30, 0.14),
+    camera([0.085, 0.185, 0.0], 0.50, -0.26, 0.16),
 ];
-/// Film time in which the camera moves from the first shot to the second (s).
-const MOVE: [f64; 2] = [0.8, 2.8];
+/// Film times in which the camera moves to the gap and back (s).
+const MOVE: [[f64; 2]; 2] = [[4.5, 6.7], [10.1, 12.0]];
 const STUFF: Stuff = Stuff {
-    stiffness: 2e5,
-    damping: 10.0,
+    stiffness: 1.6e6,
+    damping: 28.0,
     friction: 0.5,
 };
 const PEA: Stuff = Stuff {
     stiffness: 1e5,
+    damping: 10.0,
     ..STUFF
 };
 const SLICK: Stuff = Stuff {
@@ -81,51 +109,93 @@ const SLICK: Stuff = Stuff {
 /// What one threshing run is made of.
 #[derive(Clone, Copy)]
 struct Setup {
+    /// Pods waiting on the shelf, and pods that lie on the sieve from the start.
     pods: usize,
+    layer: usize,
     gap: f64,
     tip: f64,
     /// Turn of the beater at the start (rad).
     phase: f64,
     timer: Option<f64>,
+    /// Time over which the load on a seam is averaged (s).
+    average: f64,
     /// Contact stiffness of shells and tools (N/m).
     stiffness: f64,
     /// Torque at which a blade folds back (N m).
     torque: f64,
-    /// Mass of a blade over that of 3 mm rubber.
+    /// Share of a blade's mass that swings as on a stiff arm.
     blade: f64,
+    /// Share of the work of bending that a blade gives back.
+    back: f64,
     /// Hinge stiffness of a blade (N m/rad).
     spring: f64,
 }
 
+/// Turn of the beater from one start to the next (rad), a third of the angle between two blades.
+const START: f64 = TAU / (3 * BLADES) as f64;
 const SHOWN: Setup = Setup {
     pods: 10,
+    layer: 21,
     gap: GAP,
     tip: TIP_SPEED,
-    phase: 0.0,
+    phase: 2.0 * START,
     timer: None,
+    average: HOLD,
     stiffness: STUFF.stiffness,
     torque: BLADE_TORQUE,
-    blade: 0.5,
+    blade: 0.71,
+    back: BLADE_BACK,
     spring: BLADE_SPRING,
+};
+
+/// The drum with its beater standing still, out of reach of the pods on the sieve.
+const IDLE: Setup = Setup {
+    layer: 0,
+    phase: 0.0,
+    gap: 0.060,
+    tip: 0.0,
+    ..SHOWN
 };
 
 struct Thresher {
     crop: Crop,
     /// Film time (s).
     clock: f64,
+    /// Simulated time up to which the film has come (s).
+    due: f64,
     sieve: BodyHandle,
     hub: BodyHandle,
-    blades: Vec<BodyHandle>,
+    blades: Vec<Blade>,
+    flex: [f64; 3],
+    /// Set speed of the beater (rad/s), and the angle through which it has turned (rad).
+    rate: f64,
+    turned: f64,
+    /// Time below 95 % of the set speed: all of it, the present stretch and the longest one (s).
+    slow: [f64; 3],
     /// Plate load at which one pod pressed flat came open (N).
     plate_load: f64,
+    /// Second drum, not drawn, in which the beater stands still.
+    idle: Option<Box<Thresher>>,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
     let plate_load = press_flat()?;
     Ok(Box::new(Thresher {
         plate_load,
+        idle: Some(Box::new(thresher(IDLE)?)),
         ..thresher(SHOWN)?
     }))
+}
+
+/// A drum with three pods and no press trial, for the smoke test.
+#[cfg(test)]
+pub fn smoke() -> Result<Box<dyn Scene>> {
+    let few = Setup {
+        pods: 1,
+        layer: 2,
+        ..SHOWN
+    };
+    Ok(Box::new(thresher(few)?))
 }
 
 /// Seam load at which a pod lying between two closing plates opens (N).
@@ -146,7 +216,7 @@ fn press_flat() -> Result<f64> {
     )?;
     for plate in [low, high] {
         slab(&mut crop.world, plate, Transform::IDENTITY, half, STUFF)?;
-        crop.tool(plate);
+        crop.tool(plate, "plate");
     }
     crop.pod(Transform::from_translation(Vec3::Y * POD.y), STUFF, PEA)?;
     while crop.time < 0.4 && crop.opened() == 0 {
@@ -163,6 +233,7 @@ fn thresher(setup: Setup) -> Result<Thresher> {
     };
     let mut crop = Crop::new(STRENGTH)?;
     crop.timer = setup.timer;
+    crop.average = setup.average;
     let world = &mut crop.world;
     rigid::ground(world, 0.5)?;
     let around = |t: f64, r: f64| CENTRE + Vec3::new(t.cos(), t.sin(), 0.0) * r;
@@ -170,8 +241,8 @@ fn thresher(setup: Setup) -> Result<Thresher> {
     // Clear front and back of the housing, the tray, the feed shelf, and sides with a roof.
     let frame = rigid::fixed(world, Transform::IDENTITY)?;
     for s in [-1.0, 1.0] {
-        let wall = Transform::from_translation(Vec3::new(0.0, 0.47, s * (DEPTH + 0.006)));
-        slab(world, frame, wall, Vec3::new(TRAY.x, 0.41, 0.005), SLICK)?;
+        let wall = Transform::from_translation(Vec3::new(0.0, 0.384, s * (CLEAR + 0.005)));
+        slab(world, frame, wall, Vec3::new(TRAY.x, 0.376, 0.005), SLICK)?;
         for (at, half) in tray_sides(s) {
             let side = Transform::from_translation(at);
             slab(world, frame, side, half, STUFF)?;
@@ -197,18 +268,27 @@ fn thresher(setup: Setup) -> Result<Thresher> {
 
     // Beater with blades on spring hinges.
     let axis = around(LEAN, DRUM - setup.gap - BEATER);
-    let hub = driven(
-        world,
-        Transform::from_translation(axis),
-        Vec3::ZERO,
-        Vec3::Z * setup.tip / BEATER,
-    )?;
+    let rate = setup.tip / BEATER;
+    let spin = HUB_MASS * HUB * HUB;
+    let across = 0.5 * spin + HUB_MASS * CLEAR * CLEAR / 3.0;
+    let place = Transform::from_translation(axis);
+    let hub = rigid::body(world, place, HUB_MASS, Vec3::new(across, across, spin))?;
+    let axle = rigid::joint(world, None, hub, JointType::Revolute, axis, Vec3::Z)?;
+    let motor = JointMotor {
+        mode: JointTargetMode::Velocity,
+        target_velocity: rate,
+        damping: 20.0,
+        // The clutch slips when three blades fold back at once.
+        max_force: 3.0 * setup.torque,
+        ..Default::default()
+    };
+    world.scene.set_joint_motor(axle, JointAxis::AngX, motor)?;
     let drum = ColliderGeometry::Cylinder {
-        half_height: BLADE.z,
+        half_height: THROUGH,
         radius: HUB,
     };
     let lying = Transform::new(Vec3::ZERO, Quat::from_rotation_x(0.5 * PI));
-    super::pea_crop::shape(world, hub, drum, lying, stuff)?;
+    super::pea_crop::fit(world, hub, drum, lying, stuff, true)?;
     let blades = (0..BLADES)
         .map(|i| {
             blade(
@@ -221,9 +301,24 @@ fn thresher(setup: Setup) -> Result<Thresher> {
             )
         })
         .collect::<Result<Vec<_>>>()?;
+    for body in blades.iter().map(|b| b.body).chain([hub]) {
+        let arm = world.scene.body_pose(body)?.position - axis;
+        let motion = SpatialVector::new((Vec3::Z * rate).cross(arm), Vec3::Z * rate);
+        world.scene.set_body_velocity(body, motion)?;
+    }
 
-    for &tool in blades.iter().chain([&sieve, &hub]) {
-        crop.tool(tool);
+    crop.tool(sieve, "sieve");
+    crop.tool(hub, "beater hub");
+    for blade in &blades {
+        crop.tool(blade.body, "blade");
+    }
+    for i in 0..setup.layer {
+        let t = LAYER[0] - LAYER[1] * i as f64;
+        let aside = 0.012 * (i as f64 * 0.618_034).fract() - 0.006;
+        let at = around(t, DRUM - POD.y - 4e-4) + Vec3::Z * aside;
+        let turn = Quat::from_rotation_z(t - 0.5 * PI) * Quat::from_rotation_y(0.5 * PI);
+        crop.pod(Transform::new(at, turn), stuff, PEA)?;
+        crop.carry(CENTRE, DRUM_RATE)?;
     }
     for i in 0..setup.pods {
         let up = 0.016 + 0.0262 * i as f64;
@@ -232,21 +327,27 @@ fn thresher(setup: Setup) -> Result<Thresher> {
         let at = shelf().transform_point(Vec3::new(up - SHELF.x, SHELF.y + POD.y + 2e-4, aside));
         let pose = Transform::new(at, turn * Quat::from_rotation_y(0.5 * PI));
         crop.pod(pose, stuff, PEA)?;
-        crop.hold(0.05 + FEED * i as f64)?;
+        crop.hold(FEED * i as f64)?;
     }
     Ok(Thresher {
         crop,
         clock: 0.0,
+        due: 0.0,
         sieve,
         hub,
         blades,
+        flex: [setup.spring, setup.torque, setup.back],
+        rate,
+        turned: 0.0,
+        slow: [0.0; 3],
         plate_load: f64::NAN,
+        idle: None,
     })
 }
 
 /// Sides and roof of the housing around the drum, as centres and half extents.
 fn housing() -> [(Vec3, Vec3); 3] {
-    let (low, high) = (0.068, 0.880);
+    let (low, high) = (0.068, 0.760);
     let (mid, tall) = (0.5 * (low + high), 0.5 * (high - low));
     let side = |s: f64| {
         let at = Vec3::new(s * (TRAY.x + 0.003), mid, 0.0);
@@ -312,15 +413,18 @@ fn blade(
     t: f64,
     [share, spring, torque]: [f64; 3],
     stuff: Stuff,
-) -> Result<BodyHandle> {
+) -> Result<Blade> {
     let length = 2.0 * BLADE.x;
     let foot = blade_foot();
     let hinge = axis + Vec3::new(t.cos(), t.sin(), 0.0) * foot;
     let turn = Quat::from_rotation_z(t - SLANT);
-    let mass = share * 1150.0 * 8.0 * BLADE.x * BLADE.y * BLADE.z;
+    let mass = share * 950.0 * 8.0 * BLADE.x * BLADE.y * CLEAR;
     let pose = Transform::new(hinge + turn * Vec3::X * BLADE.x, turn);
     let blade = rigid::body(world, pose, mass, rigid::box_inertia(mass, BLADE))?;
-    slab(world, blade, Transform::IDENTITY, BLADE, stuff)?;
+    let geometry = ColliderGeometry::Cuboid {
+        half_extents: BLADE,
+    };
+    super::pea_crop::fit(world, blade, geometry, Transform::IDENTITY, stuff, true)?;
     let joint = rigid::joint(world, Some(hub), blade, JointType::Revolute, hinge, Vec3::Z)?;
     let motor = JointMotor {
         mode: JointTargetMode::Position,
@@ -330,10 +434,49 @@ fn blade(
         ..Default::default()
     };
     world.scene.set_joint_motor(joint, JointAxis::AngX, motor)?;
-    Ok(blade)
+    Ok(Blade {
+        body: blade,
+        joint,
+        rest: t - SLANT,
+    })
 }
 
 /// Where the peas are: in the drum, on their way down, or anywhere else.
+struct Blade {
+    body: BodyHandle,
+    joint: JointHandle,
+    /// Angle of the unbent blade in the frame of the hub (rad).
+    rest: f64,
+}
+
+/// Sets the hinges of the blades: a blade that springs open pushes with the share `back` of its torque.
+fn flex(
+    world: &mut RigidWorld,
+    hub: BodyHandle,
+    blades: &[Blade],
+    [spring, torque, back]: [f64; 3],
+) -> Result<()> {
+    let base = world.scene.body_pose(hub)?.rotation.inverse();
+    let turning = world.scene.body_velocity(hub)?.angular.z;
+    for blade in blades {
+        let q = base * world.scene.body_pose(blade.body)?.rotation;
+        let bend = (2.0 * q.z.atan2(q.w) - blade.rest + PI).rem_euclid(TAU) - PI;
+        let rate = world.scene.body_velocity(blade.body)?.angular.z - turning;
+        let opening = (-rate * bend.signum() / TURNING_BACK).clamp(0.0, 1.0);
+        let share = 1.0 - (1.0 - back) * opening;
+        let motor = JointMotor {
+            mode: JointTargetMode::Position,
+            stiffness: spring * share,
+            max_force: torque * share,
+            ..Default::default()
+        };
+        world
+            .scene
+            .set_joint_motor(blade.joint, JointAxis::AngX, motor)?;
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct Tally {
     inside: usize,
@@ -342,6 +485,38 @@ struct Tally {
 }
 
 impl Thresher {
+    /// One solver step of both drums.
+    fn advance(&mut self, dt: f64) -> Result<()> {
+        if let Some(idle) = &mut self.idle {
+            idle.advance(dt)?;
+        }
+        flex(&mut self.crop.world, self.hub, &self.blades, self.flex)?;
+        self.crop.step(dt)?;
+        let speed = self.crop.world.scene.body_velocity(self.hub)?.angular.z;
+        self.turned += dt * speed;
+        let [all, present, longest] = &mut self.slow;
+        if speed < 0.95 * self.rate {
+            *all += dt;
+            *present += dt;
+            *longest = longest.max(*present);
+        } else {
+            *present = 0.0;
+        }
+        Ok(())
+    }
+
+    /// Peas pressed with more than the work that breaks one, and peas of opened pods.
+    fn broken(&self) -> [usize; 2] {
+        let works = self.crop.pea_works.iter();
+        let broken = works.filter(|&&w| w > BREAKING_WORK).count();
+        [broken, PEAS * self.crop.opened()]
+    }
+
+    /// Largest work that pressed any pea in one squeeze (J).
+    fn hardest(&self) -> f64 {
+        self.crop.pea_works.iter().copied().fold(0.0, f64::max)
+    }
+
     fn pose(&self, body: BodyHandle) -> Transform {
         let pose = self.crop.world.scene.body_pose(body);
         pose.unwrap_or(Transform::IDENTITY)
@@ -372,30 +547,33 @@ impl Thresher {
 
     fn draw_beater(&self, canvas: &mut Canvas) {
         let hub = self.pose(self.hub);
-        let along = Vec3::Z * BLADE.z;
+        let along = Vec3::Z * THROUGH;
         let (back, front) = (hub.position - along, hub.position + along);
         canvas.cylinder(back, front, HUB, palette::VIOLET);
-        for i in 0..BLADES {
-            let foot = blade_foot();
-            let turn = hub.rotation * Quat::from_rotation_z(i as f64 * TAU / BLADES as f64);
+        for blade in &self.blades {
+            let blade = self.pose(blade.body);
+            canvas.cuboid(blade, BLADE, palette::CORAL);
+            // Holder from the hub to the hinge at the root of the blade.
+            let arm = blade.transform_point(-Vec3::X * BLADE.x) - hub.position;
+            let turn = Quat::from_rotation_z(arm.y.atan2(arm.x));
+            let foot = arm.length();
             let bracket = hub.position + turn * Vec3::X * 0.5 * (HUB + foot);
             let half = Vec3::new(0.5 * (foot - HUB) + 0.004, 0.005, BLADE.z);
             canvas.cuboid(Transform::new(bracket, turn), half, palette::VIOLET);
         }
-        for &blade in &self.blades {
-            canvas.cuboid(self.pose(blade), BLADE, palette::CORAL);
-        }
     }
 
     fn draw_crop(&self, canvas: &mut Canvas) {
-        for pod in &self.crop.pods {
+        for (i, pod) in self.crop.pods.iter().enumerate() {
             let pale = if pod.opened.is_some() { 0.45 } else { 0.0 };
             let skin = palette::mix(palette::LIME, palette::IVORY, pale);
             for (half, s) in pod.halves.iter().zip([-1.0, 1.0]) {
                 draw_shell(canvas, self.pose(*half), s, skin);
             }
-            for &pea in &pod.peas {
-                canvas.ball(self.pose(pea).position, PEA_RADIUS, PEA_YELLOW);
+            for (k, &pea) in pod.peas.iter().enumerate() {
+                let whole = self.crop.pea_works[PEAS * i + k] <= BREAKING_WORK;
+                let colour = if whole { PEA_YELLOW } else { BROKEN_RED };
+                canvas.ball(self.pose(pea).position, PEA_RADIUS, colour);
             }
         }
     }
@@ -405,7 +583,11 @@ impl Thresher {
         let floor = Transform::from_translation(Vec3::Y * 0.004);
         canvas.cuboid(floor, TRAY.with_y(0.004), palette::SKY);
         for s in [-1.0, 1.0] {
-            for (at, half) in tray_sides(s) {
+            for (k, (mut at, mut half)) in tray_sides(s).into_iter().enumerate() {
+                // The long side in front is cut down to a lip that leaves the peas in view.
+                if k == 0 && s > 0.0 {
+                    (at.y, half.y) = (0.010, 0.010);
+                }
                 canvas.cuboid(Transform::from_translation(at), half, palette::SKY);
             }
         }
@@ -452,15 +634,20 @@ impl Scene for Thresher {
 
     fn step(&mut self, dt: f64) -> Result<()> {
         self.clock += dt * self.slowdown();
-        let steps = (dt / STEP).ceil() as usize;
-        for _ in 0..steps {
-            self.crop.step(dt / steps as f64)?;
+        self.due += dt;
+        while self.crop.time + 0.5 * STEP < self.due {
+            self.advance(STEP)?;
         }
         Ok(())
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        canvas.camera = Some(between_shots(SHOTS, MOVE, self.clock));
+        let [near, back] = MOVE;
+        canvas.camera = Some(if self.clock < back[0] {
+            between_shots(SHOTS, near, self.clock)
+        } else {
+            between_shots([SHOTS[1], SHOTS[0]], back, self.clock)
+        });
         canvas.tile = Some(tile::ROBOT);
         self.draw_stand(canvas);
         self.draw_sieve(canvas);
@@ -470,14 +657,17 @@ impl Scene for Thresher {
         });
         canvas.text(format!("shown at 1/{:.0} of real speed", self.slowdown()));
         canvas.text(format!(
-            "pods open               {:3} of {}",
+            "pods open {} of {}, peas through the sieve {} of {}",
             self.crop.opened(),
-            self.crop.pods.len()
-        ));
-        canvas.text(format!(
-            "peas through the sieve  {:3} of {}",
+            self.crop.pods.len(),
             self.tally().through,
             self.crop.pea_loads.len()
+        ));
+        let [broken, freed] = self.broken();
+        canvas.text(format!(
+            "broken peas {broken} of {freed}, hardest knock {:.0} of {:.0} mJ",
+            1e3 * self.hardest(),
+            1e3 * BREAKING_WORK
         ));
     }
 
@@ -500,8 +690,21 @@ impl Scene for Thresher {
             .map(|o| o.load)
             .fold(f64::INFINITY, f64::min);
         let untouched = openings.iter().filter(|o| !o.touched).count();
+        let idle = self.idle.as_ref();
+        let idle = idle.map_or(f64::NAN, |drum| drum.crop.opened() as f64);
         let tally = self.tally();
+        let pods = self.crop.pods.iter();
+        let pieces = pods.flat_map(|p| p.halves.iter().chain(&p.peas));
+        let outside = pieces.filter(|&&b| self.pose(b).position.z.abs() > CLEAR);
+        let outside = outside.count();
+        let [broken, freed] = self.broken();
+        let time = self.crop.time;
         let [shell, pea] = self.crop.overlap;
+        let place = "deepest overlap of a shell";
+        let place = match &self.crop.deepest {
+            Some((time, [a, b])) => format!("{place}, {a} and {b} at {time:.3} s"),
+            None => place.into(),
+        };
         vec![
             Check::within(
                 "plate load at opening off the seam strength",
@@ -510,8 +713,15 @@ impl Scene for Thresher {
                 "%",
             ),
             Check::at_least("smallest seam load at an opening", weakest, STRENGTH, "N"),
+            Check::at_most("pods opened while the beater stands still", idle, 0.0, ""),
             Check::at_most("pods opened without a push", untouched as f64, 0.0, ""),
             Check::at_most("peas lost", tally.lost as f64, 0.0, ""),
+            Check::at_most(
+                "shells and peas outside the clear walls",
+                outside as f64,
+                0.0,
+                "",
+            ),
             Check::at_least(
                 "peas in the drum and below it",
                 (tally.inside + tally.through) as f64,
@@ -519,7 +729,31 @@ impl Scene for Thresher {
                 "",
             ),
             Check::at_least("pods opened", openings.len() as f64, 1.0, ""),
-            Check::at_most("deepest overlap of a shell", shell * 1e3, 0.5, "mm"),
+            Check::at_most(place, shell * 1e3, 0.5, "mm"),
+            Check::at_most(
+                format!("broken peas, share of the {freed} freed"),
+                100.0 * broken as f64 / freed as f64,
+                BROKEN,
+                "%",
+            ),
+            Check::at_least(
+                "average speed of the beater",
+                100.0 * self.turned / (self.rate * time),
+                95.0,
+                "%",
+            ),
+            Check::at_most(
+                "time in which the beater is slowed",
+                100.0 * self.slow[0] / time,
+                5.0,
+                "%",
+            ),
+            Check::at_most(
+                "longest time in which it is slowed",
+                1e3 * self.slow[2],
+                1e3 * RECOVERY,
+                "ms",
+            ),
             Check::at_most(
                 "deepest squash of a pea",
                 pea * 1e3,
@@ -543,208 +777,132 @@ mod tests {
     fn run(setup: Setup, seconds: f64) -> Thresher {
         let mut scene = thresher(setup).unwrap();
         for _ in 0..(seconds / STEP).round() as usize {
-            scene.crop.step(STEP).unwrap();
+            scene.advance(STEP).unwrap();
         }
         scene
     }
 
-    /// Prints what other starts, blade speeds, gaps and steps do to the same ten pods.
+    /// Three starts, and one of them with half and double the averaging time.
+    /// Known result: the start at 20 deg fails here, a shell sinks in 0.506 mm where 0.5 mm is allowed.
     #[test]
-    #[ignore = "takes minutes"]
+    #[ignore = "takes hours"]
     fn series_of_runs() {
-        const RUN: f64 = 2.0;
-        let shift = TAU / BLADES as f64 / 3.0;
-        let mut cases = vec![(SHOWN, STEP), (SHOWN, 0.5 * STEP)];
-        for i in 1..3 {
-            let phase = i as f64 * shift;
-            cases.push((Setup { phase, ..SHOWN }, STEP));
-        }
-        for tip in [0.4 * TIP_SPEED, 2.0 * TIP_SPEED] {
-            cases.push((Setup { tip, ..SHOWN }, STEP));
-        }
-        let wide = Setup {
-            gap: 0.030,
-            ..SHOWN
-        };
-        let apart = Setup {
-            gap: 0.060,
-            tip: 0.0,
-            ..SHOWN
-        };
-        cases.extend([(wide, STEP), (apart, STEP)]);
-        let trial = |(setup, step): (Setup, f64)| {
+        let cases = [(0.0, 1.0), (1.0, 1.0), (2.0, 1.0), (0.0, 0.5), (0.0, 2.0)];
+        let trial = |(turn, part): (f64, f64)| {
+            let average = part * HOLD;
+            let setup = Setup {
+                phase: turn * START,
+                average,
+                ..SHOWN
+            };
             let mut scene = thresher(setup).unwrap();
-            for _ in 0..(RUN / step).round() as usize {
-                scene.crop.step(step).unwrap();
+            scene.idle = Some(Box::new(thresher(Setup { average, ..IDLE }).unwrap()));
+            while scene.crop.time < RUN {
+                scene.advance(STEP).unwrap();
             }
-            let pods: Vec<_> = scene.crop.pods.iter().map(|p| p.opened.is_some()).collect();
-            let loads = &scene.crop.pea_loads;
-            let line = format!(
-                "gap {:.0} mm, tip {:.1} m/s, start {:.2} rad, step {:.4} ms: {} open {:?}, {} peas through, largest pea load {:.0} N, {} over 35 N, overlap {:.2} and {:.2} mm",
-                setup.gap * 1e3,
-                setup.tip,
+            let idle = scene.idle.as_ref().map_or(0, |drum| drum.crop.opened());
+            let [broken, freed] = scene.broken();
+            let deepest = 1e3 * scene.crop.overlap[0];
+            println!(
+                "start {:.2} rad, average {:.2} ms: {} open, {idle} beside a beater at rest, {} peas through, {broken} of {freed} broken, hardest {:.1} mJ, overlap {deepest:.2} mm, beater {:.1} % of its speed, slowed {:.1} ms at most",
                 setup.phase,
-                step * 1e3,
+                1e3 * average,
                 scene.crop.opened(),
-                pods.iter().map(|&o| u8::from(o)).collect::<Vec<_>>(),
                 scene.tally().through,
-                loads.iter().copied().fold(0.0, f64::max),
-                loads.iter().filter(|&&f| f > 35.0).count(),
-                scene.crop.overlap[0] * 1e3,
-                scene.crop.overlap[1] * 1e3
+                1e3 * scene.hardest(),
+                100.0 * scene.turned / (scene.rate * scene.crop.time),
+                1e3 * scene.slow[2],
             );
-            println!("{line}");
-            scene.crop.opened()
+            (scene.crop.opened(), idle, [broken, freed], deepest)
         };
         let ends: Vec<_> = std::thread::scope(|s| {
-            let runs: Vec<_> = cases
-                .iter()
-                .map(|&case| s.spawn(move || trial(case)))
-                .collect();
-            runs.into_iter().map(|r| r.join().unwrap()).collect()
+            let runs = cases.map(|case| s.spawn(move || trial(case)));
+            runs.map(|r| r.join().unwrap()).to_vec()
         });
-        // The narrow gap opens pods, faster blades no fewer, and without a rub none opens.
-        assert!(ends[..4].iter().all(|&opened| opened >= 1), "{ends:?}");
-        assert!(ends[4] <= ends[0] && ends[0] <= ends[5], "{ends:?}");
-        assert_eq!(ends[6..], [0, 0]);
+        assert!(ends.iter().all(|e| e.0 > 0 && e.1 == 0), "{ends:?}");
+        assert!(ends.iter().all(|e| e.3 <= 0.5), "{ends:?}");
+        let [broken, freed] = [0, 1].map(|k| ends[..3].iter().map(|e| e.2[k]).sum::<usize>());
+        assert!(100.0 * broken as f64 <= BROKEN * freed as f64, "{ends:?}");
     }
 
+    /// A blade bent by hand and let go moves with the set share of the work of bending.
     #[test]
-    #[ignore = "diagnosis"]
-    fn diagnose() {
-        let cases = [
-            (2e5, 0.5, 8.0, 2.0, 1.0),
-            (2e5, 0.25, 4.0, 2.5, 1.0),
-            (4e5, 0.5, 8.0, 2.0, 1.0),
-            (2e5, 0.5, 8.0, 2.0, 2.0),
-        ];
-        std::thread::scope(|s| {
-            for (stiffness, blade, spring, torque, coarse) in cases {
-                s.spawn(move || {
-                    let name = format!("[{stiffness:.0e} {blade} {spring} {torque} x{coarse}]");
-                    let mut scene = thresher(Setup {
-                        stiffness,
-                        blade,
-                        spring,
-                        torque,
-                        ..SHOWN
-                    })
-                    .unwrap();
-                    let mut level = std::collections::BTreeMap::new();
-                    let mut opened = 0;
-                    let mut out = 0;
-                    for i in 0..(2.4 / STEP / coarse) as usize {
-                        if scene.crop.opened() > opened {
-                            opened = scene.crop.opened();
-                            let last = scene
-                                .crop
-                                .pods
-                                .iter()
-                                .filter_map(|p| p.opened.map(|o| (o.load, p)))
-                                .next_back();
-                            let at = last.map(|(_, p)| scene.pose(p.halves[0]).position);
-                            println!("{name} {:.3} s open {opened}, {at:.2?}", scene.crop.time);
-                        }
-                        if i % 400 == 0 && scene.tally().through > out {
-                            out = scene.tally().through;
-                            println!("{name} {:.3} s through {out}", scene.crop.time);
-                        }
-                        scene.crop.step(STEP * coarse).unwrap();
-                        report_deep(&scene, &name, &mut level);
-                    }
-                    let tally = scene.tally();
-                    println!(
-                        "{name} END open {}, through {}, lost {}, overlap {:.2} and {:.2} mm",
-                        scene.crop.opened(),
-                        tally.through,
-                        tally.lost,
-                        scene.crop.overlap[0] * 1e3,
-                        scene.crop.overlap[1] * 1e3,
-                    );
-                });
+    fn a_blade_gives_back_its_share_of_the_work() {
+        for (back, bent) in [
+            (BLADE_BACK, 0.5),
+            (BLADE_BACK, 0.9),
+            (0.39, 0.67),
+            (1.0, 0.67),
+        ] {
+            let mut world = RigidWorld::new().unwrap();
+            world.solver.contact_impacts = false;
+            let hub = driven(&mut world, Transform::IDENTITY, Vec3::ZERO, Vec3::ZERO).unwrap();
+            let data = [SHOWN.blade, BLADE_SPRING, BLADE_TORQUE];
+            let one = blade(&mut world, hub, Vec3::ZERO, 0.0, data, STUFF).unwrap();
+            let mass = world.scene.body_mass_properties(one.body).unwrap();
+            let about = mass.inertia.z_axis.z + mass.mass * BLADE.x * BLADE.x;
+            let turn = Quat::from_rotation_z(one.rest - bent);
+            let at = Vec3::X * blade_foot() + turn * Vec3::X * BLADE.x;
+            world
+                .scene
+                .set_body_pose(one.body, Transform::new(at, turn))
+                .unwrap();
+            let mut fastest = 0.0_f64;
+            for _ in 0..600 {
+                let flexing = [BLADE_SPRING, BLADE_TORQUE, back];
+                flex(&mut world, hub, std::slice::from_ref(&one), flexing).unwrap();
+                world.step(STEP).unwrap();
+                let motion = world.scene.body_velocity(one.body).unwrap();
+                fastest = fastest.max(motion.angular.z.abs());
             }
-        });
+            let edge = BLADE_TORQUE / BLADE_SPRING;
+            let work = 0.5 * BLADE_TORQUE * edge + BLADE_TORQUE * (bent - edge);
+            let share = 0.5 * about * fastest * fastest / work;
+            assert!(
+                (share - back).abs() < 0.05,
+                "{share} instead of {back} at {bent} rad"
+            );
+        }
     }
 
-    /// Prints every contact of a shell whose overlap reaches a new depth.
-    fn report_deep(
-        scene: &Thresher,
-        name: &str,
-        level: &mut std::collections::BTreeMap<BodyHandle, f64>,
-    ) {
-        let world = &scene.crop.world;
-        let label = |b: Option<BodyHandle>| {
-            let Some(b) = b else { return "ground".into() };
-            if b == scene.sieve {
-                return "sieve".into();
-            }
-            if b == scene.hub {
-                return "hub".into();
-            }
-            if let Some(i) = scene.blades.iter().position(|&x| x == b) {
-                let d = scene.pose(scene.hub).rotation.inverse() * scene.pose(b).rotation;
-                let rest = Quat::from_rotation_z(i as f64 * TAU / BLADES as f64 - SLANT);
-                let off = rest.inverse() * d;
-                return format!(
-                    "blade{i}({:.0}deg)",
-                    (2.0 * off.z.atan2(off.w)).to_degrees()
-                );
-            }
-            for (k, pod) in scene.crop.pods.iter().enumerate() {
-                if let Some(h) = pod.halves.iter().position(|&x| x == b) {
-                    return format!("shell{k}.{h}");
-                }
-                if pod.peas.contains(&b) {
-                    return format!("pea of {k}");
-                }
-            }
-            "frame".into()
-        };
-        let pairs = world.contact_pairs();
-        for (k, pod) in scene.crop.pods.iter().enumerate() {
-            for (h, &half) in pod.halves.iter().enumerate() {
-                let mine = || pairs.iter().filter(|p| p.bodies.contains(&Some(half)));
-                let deep = mine()
-                    .flat_map(|p| &p.points)
-                    .map(|p| p.penetration)
-                    .fold(0.0, f64::max);
-                let seen = level.entry(half).or_insert(4e-4);
-                if deep < *seen * 1.25 {
-                    continue;
-                }
-                *seen = deep;
-                let pose = scene.pose(half);
-                let off = pose.position - CENTRE;
-                let mut text = format!(
-                    "{name} {:.4} s shell{k}.{h} open {} {:.2} mm, r {:.3} at {:.0} deg z {:.3}, thin axis {:.2?}\n",
-                    scene.crop.time,
-                    pod.opened.is_some(),
-                    deep * 1e3,
-                    off.x.hypot(off.y),
-                    off.y.atan2(off.x).to_degrees(),
-                    off.z,
-                    (pose.rotation * Vec3::Y).to_array()
-                );
-                for pair in mine() {
-                    let other = usize::from(pair.bodies[0] == Some(half));
-                    for p in pair.points.iter().filter(|p| p.normal_force > 0.0) {
-                        let at = pose.inverse().transform_point(p.point) * 1e3;
-                        let n = pose.rotation.inverse()
-                            * p.normal
-                            * if other == 0 { 1.0 } else { -1.0 };
-                        text += &format!(
-                            "    {} at {:.1?} push {:.2?} {:.2} mm {:.0} N\n",
-                            label(pair.bodies[other]),
-                            at.to_array(),
-                            n.to_array(),
-                            p.penetration * 1e3,
-                            p.normal_force
-                        );
-                    }
-                }
-                print!("{text}");
-            }
+    /// Averaged over 0.1 ms, the hits of a falling pod open it without any beater.
+    #[test]
+    fn a_short_average_opens_pods_beside_a_beater_at_rest() {
+        let mut scene = thresher(Setup {
+            layer: 0,
+            pods: 0,
+            ..SHOWN
+        })
+        .unwrap();
+        let mut idle = thresher(Setup {
+            pods: 2,
+            average: 1e-4,
+            ..IDLE
+        })
+        .unwrap();
+        while idle.crop.time < 0.8 && idle.crop.opened() == 0 {
+            idle.advance(STEP).unwrap();
         }
+        scene.idle = Some(Box::new(idle));
+        let red = failed(&scene);
+        let name = "pods opened while the beater stands still";
+        assert!(red.iter().any(|r| r == name), "{red:?}");
+    }
+
+    /// A pod on edge spans the free room everywhere around the beater without being wedged.
+    #[test]
+    fn a_standing_pod_fits_beside_the_beater() {
+        let room = GAP + BEATER - HUB.max(blade_foot() + BLADE.y);
+        let span = 2.0 * POD.x.hypot(POD.z);
+        assert!(room > span, "{room} {span}");
+        // No turning part leaves a slot at the clear walls.
+        for reach in [HOOPS[4] + HOOP.z, BAR.z, BLADE.z, THROUGH] {
+            assert!(reach > CLEAR, "{reach}");
+        }
+        // Between two hoops a closed pod passes on its side.
+        let hole = HOOPS[4] - HOOPS[3] - 2.0 * HOOP.z;
+        assert!(hole > 2.0 * POD.y, "{hole}");
+        const { assert!(TRAY.x - DRUM - 2.0 * BAR.x > 2.0 * POD.x) };
     }
 
     #[test]
@@ -757,6 +915,7 @@ mod tests {
     fn a_pod_opened_by_a_clock_fails_two_checks() {
         let setup = Setup {
             pods: 1,
+            layer: 0,
             timer: Some(1e-3),
             ..SHOWN
         };

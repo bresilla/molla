@@ -89,6 +89,7 @@ const LEAF_DROOP: u32 = 2u;
 const LEAF_CAMBER: u32 = 4u;
 const LEAF_PLATE: u32 = 8u;
 const LEAF_PETIOLE: u32 = 16u;
+const LEAF_PLAIN: u32 = 32u;
 // World position and unit normal (towards the instance normal) of a canonical leaf vertex.
 fn leaf_geometry(v: LeafVertex, i: LeafInstance) -> array<vec3<f32>,2> {
     let d = i.direction_code.xyz; let n = i.normal_flags.xyz; let s = normalize(cross(d,n));
@@ -99,7 +100,8 @@ fn leaf_geometry(v: LeafVertex, i: LeafInstance) -> array<vec3<f32>,2> {
     if kind > 0u {
         var corner = base;
         if (flags & LEAF_PETIOLE) != 0u && kind < 3u {
-            corner = i.anchor_bulge.xyz+s*select(0.0007,-0.0007,kind == 1u);
+            let wide = select(0.0007,0.002,(flags & LEAF_PLAIN) != 0u);
+            corner = i.anchor_bulge.xyz+s*select(wide,-wide,kind == 1u);
         }
         return array<vec3<f32>,2>(corner,n*v.shape.z);
     }
@@ -131,6 +133,7 @@ fn leaf_geometry(v: LeafVertex, i: LeafInstance) -> array<vec3<f32>,2> {
         let lateral = select(v.shape.y,-v.shape.y,(flags & LEAF_MIRROR) != 0u);
         uv = vec2<f32>(0.5+0.5*lateral/0.33,1.0-v.shape.x);
         color = vec4<f32>(i.tint_span.xyz,select(5.0,4.0,v.shape.z > 0.0)+i.direction_code.w);
+        if (flags & LEAF_PLAIN) != 0u { color.a = 6.0; }
     }
     return project(geometry[0],geometry[1],color,uv);
 }

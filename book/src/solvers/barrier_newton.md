@@ -77,6 +77,19 @@ friction always, and springs and membranes only when the solve needs it
   and counted in `split_steps`, or accepted at its rounding floor and
   counted in `floor_steps`.
 
+  **Distance from the origin on the GPU.** Positions are absolute 32-bit
+  numbers, so contacts lose accuracy away from the origin. Cloth with
+  contacts belongs within about 1 m of it, and 1 m is already at the
+  limit. A CPU model of 400 vertex-triangle contacts at `d̂` = 1 mm,
+  pressed 20 µm and 200 µm past the contact distance, gives the residual
+  that rounding the exact solution leaves, against a tolerance of 10 µm:
+
+  | Offset on every axis | Median, 20 / 200 µm | Largest, 20 / 200 µm |
+  |---|---|---|
+  | 0 | 0.3 / 0.8 µm | 1.2 / 4.0 µm |
+  | 1 m | 9 / 28 µm | 26 / 71 µm |
+  | 10 m | 20 / 188 µm | 511 / 943 µm |
+
   **The GPU barrier is not converged at its defaults.** On a limp
   0.2 m sheet clamped along one edge (8 by 8 nodes, 1 MPa, 0.5 mm,
   120 steps a second), 953 of 960 steps end above `GpuNewton::tol`
@@ -331,6 +344,12 @@ Pair (cloth-on-cloth) friction runs on BOTH backends: the device
 freezes the pair set, frames, λ and anchors at step start
 (`pair_friction_lag`) — the layer-on-layer discriminator lands the
 same 0.62 mm hold on GPU as the f64 oracle.
+
+Runs with cloth touching cloth do not repeat exactly on the GPU. Two sheets
+of 8 by 8 cells falling onto a ball, run four times, agree to the bit for
+11 steps of 1/240 s, until they press on each other; after 24 steps (0.1 s)
+two runs lie up to 4 mm apart. The order in which the GPU lists the contact
+pairs is not the only cause: with the pairs sorted, runs still drift apart.
 
 ## PPF fail examples
 

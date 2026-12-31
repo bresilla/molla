@@ -76,6 +76,7 @@
 - [CRBA / RNEA / Jacobian](./sim/spatial_kernels.md)
 - [Analysis queries](./sim/analysis.md)
 - [Inverse kinematics](./sim/ik.md)
+- [Saved states and sleeping parts](./sim/saved_states.md)
 
 ---
 
@@ -90,6 +91,7 @@
 - [Rigid impacts](./solvers/impacts.md)
 - [Convex constraint solver](./solvers/convex_constraints.md)
 - [Fluids coupled to rigid bodies](./solvers/sph_coupling.md)
+- [Ropes and nets](./solvers/ropes.md)
 - [Wind](./solvers/wind.md)
 - [Wind turbine rotor](./solvers/wind_turbine.md)
 
@@ -163,6 +165,7 @@
 # Vehicle
 
 - [molla-vehicle overview](./vehicle/overview.md)
+- [Suspension](./vehicle/suspension.md)
 - [molla-combustion overview](./combustion/overview.md)
 - [molla-electric overview](./electric/overview.md)
 - [molla-fuelcell overview](./fuelcell/overview.md)
@@ -189,6 +192,7 @@
     - [Apple tree video](./examples/apple_tree_showcase.md)
   - [Leafy tree](./examples/leafy_tree.md)
     - [Leafy bending detail](./examples/leafy_detail.md)
+  - [Big trees](./examples/big_trees.md)
   - [Drone orchard](./examples/drone_orchard.md)
     - [Drone flight](./examples/drone_flight.md)
     - [Agricultural spray](./examples/ag_spray.md)

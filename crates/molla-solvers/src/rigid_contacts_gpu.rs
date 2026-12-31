@@ -274,7 +274,7 @@ impl RuntimeContacts {
                     .checked_mul(2)
                     .and_then(u32::checked_next_power_of_two)
                     .ok_or_else(|| Error::Gpu("impact episode capacity overflow".into()))?,
-                approach_speed: 1e-4,
+                approach_speed: crate::rigid_impact::IMPACT_ONSET_SPEED as f32,
                 normal_similarity: 0.95,
             },
         )?;
@@ -319,7 +319,7 @@ impl RuntimeContacts {
             &[],
             scalar,
             Some(solver.gpu_velocity_delta_buffer().unwrap()),
-            impact.islands().articulation_islands_buffer(),
+            &impact,
             capacity.contacts_per_island,
             &dt,
             narrow.status_buffer(),
@@ -344,7 +344,7 @@ impl RuntimeContacts {
                 dofs: model.joint_dof_total as u32,
             },
         )?;
-        let position = ResidentImpactPositionResponse::new(
+        let position = ResidentImpactPositionResponse::after_impact(
             engine,
             model,
             &states.each_ref(),
@@ -352,6 +352,7 @@ impl RuntimeContacts {
             &[],
             distance.as_ref().and_then(|d| d.scalar_position_buffers()),
             episodes.onset_buffer(),
+            &impact,
             narrow.status_buffer(),
             ImpactPositionConfig {
                 row_capacity: rows,

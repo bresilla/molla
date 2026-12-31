@@ -863,6 +863,8 @@ and Two-Way Rigid Body Coupling_. ACM Transactions on Graphics 37(4).**
 The momentum the grid loses at a body is given to the body. Molla passes it on
 once per exchange to a body of a jointed machine, and hands the load of the
 joints back to the body the grains see.
+Thin blades follow its transfer that keeps the two faces of a body apart; the mean
+arm of the cut nodes and the hold half a cell above the face are Molla's own.
 
 **Yoshida, K. and Ishigami, G. (2004). _Steering Characteristics of a Rigid
 Wheel for Exploration on Loose Soil_. Proc. IEEE/RSJ IROS, 3995–4000.**
@@ -893,6 +895,16 @@ read as reproduced in Jones, A. L., Kramer, S. L. and Arduino, P. (2002),
 Earthquake Engineering_](https://peer.berkeley.edu/sites/default/files/0216_a._jones_s._kramer_p._arduino.pdf),
 PEER 2002/16. The coefficients of variation of `Variation::natural` lie within
 the ranges given there; its scale of fluctuation is chosen.
+**Schjønning, P. (1991). _Soil mechanical properties of seven Danish soils_
+(Jordmekaniske egenskaber for syv danske jorde). Tidsskrift for Planteavls
+Specialserie, Beretning S 2176, Statens Planteavlsforsøg.**
+[Report](https://dcapub.au.dk/pub/S_beretning_2176_1991.pdf).
+Its field measurements give 9.7 to 16.8 kPa of cohesion in the plough layer; the
+firm soil of the board and share checks has 12 kPa.
+
+**ASABE D497. _Agricultural Machinery Management Data_.**
+Its draft formula for ploughs, good to 40 %, is what the pull of the shares is
+compared with.
 
 ### [48] Drawing water from particles
 
@@ -1040,6 +1052,37 @@ an elastic half-space (Boussinesq 1885, Flamant 1892). The packed grains, their
 stress on waking, the held border and the rules for rest are Molla's own. It is
 an independent Rust implementation; no source code or figures were copied.
 
+### [52] Pea pods, threshing beaters and pressed peas
+
+**Muthamil Selvan, M. and Mani, I. (2020). Indian Journal of Agricultural Sciences 90(2).**
+Sizes and masses of pea pods and peas, the roller gap of a sheller, and the 41.5 N
+used as seam strength.
+
+**Azadbakht, M., Ghajarjazi, E., Amiri, E. and Abdigaol, F. (2015). _Determination of
+Some Physical and Mechanical Properties of Pofaki Variety of Pea_. International
+Journal of Agricultural and Biosystems Engineering 9(5).**
+[Record](https://zenodo.org/records/1100769). Force, deformation and work at which
+fresh peas break between plates.
+
+**Findura, P., Turan, J., Jobbágy, J., Angelovič, M. and Ponjican, O. (2013).
+Research in Agricultural Engineering 59(2), 56–60.**
+Share of damaged and pressed peas in the tank of a pea harvester at two speeds.
+
+**Dusunceli, N. and Colak, O. U. (2008). Materials & Design 29(6), 1117–1124**, as
+redrawn in **da Costa Haveroth, T. C., Haveroth, G. A., Bittencourt, M. L. and Boldrini, J. L.
+(2022), [arXiv 2201.04002](https://arxiv.org/abs/2201.04002)**. Pull test of hard polyethylene to
+5 % strain and back; the share of work given back is our own reading of that figure.
+
+**Patents US 3709231, _Multi-beater thresher_ (O. L. Looker and others), and
+US 4489735, _Threshing machine_ (Y. R. Akesson).**
+[US 3709231](https://patents.google.com/patent/US3709231A/en) ·
+[US 4489735](https://patents.google.com/patent/US4489735A/en).
+Speeds of the beaters and the damage to the crop at three speeds; beater arms that
+swing on their axles. Read as text of the scans; some numbers there cannot be read.
+
+Used by `pea_thresher` for sizes, loads and speeds only. No drawing or design of a
+machine is copied.
+
 ### [55] Wind
 
 **Jakob Mann (1994). _The spatial structure of neutral atmospheric surface-layer
@@ -1055,7 +1098,18 @@ boundaries_. Journal of Fluid Mechanics 84, 209–235.**
 [doi:10.1017/S0022112078000130](https://doi.org/10.1017/S0022112078000130).
 The flow without rotation that keeps the ground closed to every wave.
 
-`molla-wind` draws the waves of its turbulence from this tensor, with the eddy
+**S. Sun (2020). _Quadrotor Fault Tolerant Flight Control and Aerodynamic Model
+Identification_. Dissertation, Delft University of Technology.**
+[doi:10.4233/uuid:f0bdac3d-376d-4b24-9241-3a1e35731373](https://doi.org/10.4233/uuid:f0bdac3d-376d-4b24-9241-3a1e35731373).
+Chapter 3: the loads of a small rotor in moving air (`RotorAir::sun_2020`) and the
+lean of a drone in a wind tunnel, read from figure 3.9 for a test.
+
+**Mark K. R. Docton (1996). _The simulation of transient cross winds on passenger
+vehicles_. Doctoral thesis, Durham University.** Table 9.2: coefficients of a car at
+full scale over the yaw angle of the wind (`DOCTON_1996`); its roll moments are read
+from figure 9.6.
+
+`molla-wind` draws the waves of its turbulence from Mann's tensor, with the eddy
 length and shear of IEC 61400-1. The random choice of waves and the single gusts
 are Molla's own. It is an independent Rust and WGSL implementation; no source
 code or figures were copied.
@@ -1082,6 +1136,83 @@ Lift and drag beyond the measured angles.
 
 `molla_wind::rotor` is an independent Rust implementation; no source code or figures were
 copied.
+
+### [57] Propellers
+
+**Brandt, J. B., Deters, R. W., Ananda, G. K., Dantsker, O. D. and Selig, M. S. _UIUC Propeller
+Data Site_, volume 1. University of Illinois at Urbana-Champaign.**
+[Data](https://m-selig.ae.illinois.edu/props/propDB.html).
+Thrust and power of a propeller of 19 by 12 inches, standing and in a wind tunnel. Source of
+`Coefficients::PITCH_12_OF_19` in `molla_wind::propeller` and of the values its tests compare with.
+
+### [58] Rocket jets on dusty ground
+
+**Philip Metzger. _Erosion rate of lunar soil under a landing rocket_, part 1: _identifying the
+rate-limiting physics_, and part 2: _benchmarking and predictions_. 2024.**
+[arXiv:2403.18583](https://arxiv.org/abs/2403.18583), [arXiv:2403.18584](https://arxiv.org/abs/2403.18584).
+Erosion rule, soil values and the eroded masses that `molla_granular::erosion` is tested against.
+
+**Robert E. Hutton. _Comparison of Soil Erosion Theory with Scaled LM Jet Erosion Tests_. NASA CR-66704,
+1968.** [NTRS 19690001354](https://ntrs.nasa.gov/citations/19690001354).
+Leonard Roberts' equations for the gas under a descent engine, used in `molla_granular::jet`.
+
+**John E. Lane and Philip T. Metzger. _Estimation of Apollo lunar dust transport using optical
+extinction measurements_. 2015.** [arXiv:1503.00154](https://arxiv.org/abs/1503.00154).
+The earlier estimate of 2.6 t for one landing, given in the book beside the newer one.
+
+**Christopher Immer et al. _Apollo video photogrammetry estimation of plume impingement effects_.
+2008.** [NTRS 20130012063](https://ntrs.nasa.gov/citations/20130012063).
+Angle of the dust sheet over the ground in `moon_landing`.
+
+Reviewed 2026-12-27. Equations and values only. The sharing of momentum between gas and dust, the
+drawing of the dust and the lander are Molla's own.
+
+### [48] Explicit bonded cells, green wood and wind on trees
+
+- D. O. Potyondy and P. A. Cundall, *A bonded-particle model for rock*,
+  International Journal of Rock Mechanics and Mining Sciences 41, 2004:
+  cells joined by bonds with their own strength, stepped explicitly.
+- P. A. Cundall and O. D. L. Strack, *A discrete numerical model for granular
+  assemblies*, Géotechnique 29, 1979: contact springs with sliding friction.
+- Forest Products Laboratory, *Wood Handbook*, FPL-GTR-282, 2021: stiffness
+  and strength of green American beech.
+- S. Vollsinger, S. J. Mitchell, K. E. Byrne, M. D. Novak and M. Rudnicki,
+  *Wind tunnel measurements of crown streamlining and drag relationships for
+  several hardwood species*, Canadian Journal of Forest Research 35, 2005:
+  drag coefficient of 0.15 to 0.22 at 20 m/s.
+  DOI: <https://doi.org/10.1139/x05-051>
+- J. C. Jenkins, D. C. Chojnacky, L. S. Heath and R. A. Birdsey,
+  *National-scale biomass estimators for United States tree species*, Forest
+  Science 49, 2003: mass above ground and of the leaves of a beech.
+- T. Jackson and others, *An architectural understanding of natural sway
+  frequencies in trees*, Journal of the Royal Society Interface 16, 2019:
+  measured sway of free-standing broadleaf trees and their leaf mass.
+  DOI: <https://doi.org/10.1098/rsif.2019.0116>
+- A. Gavranović, S. Bogdan, M. Lanšćak, I. Čehulić and M. Ivanković, *Seed Yield
+  and Morphological Variations of Beechnuts in Four European Beech Populations in
+  Croatia*, South-east European Forestry 9(1), 2018: height, stem diameter and
+  crown size of dominant beech trees. DOI: <https://doi.org/10.15177/seefor.18-06>
+- R. Grote, *Foliage and branch biomass estimation of coniferous and deciduous tree
+  species*, Silva Fennica 36(4), 2002: mass of the leaves and leafy twigs of
+  beeches.
+- A. L. Shigo, *How tree branches are attached to trunks*, Canadian Journal of
+  Botany 63, 1985: the collars of branch and trunk wood around the foot of a
+  branch.
+- Northern Tornadoes Project, *Enhanced Fujita Scale, Damage Indicators and
+  Degrees of Damage (Canadian Implementation)*, revision 3d, 2026: gusts at which
+  limbs of trees break.
+- Nop and others, *Forests* 15(1), 150, 2024: bending strength, stiffness and work of green
+  European beech. DOI: <https://doi.org/10.3390/f15010150>
+- B. Bohannan, 1966, cited second-hand: strength of wood in bending falls with size.
+- Louf, Nelson, Kang, Song, Zehnbauer and Jung, *How wind drives the correlation between leaf
+  shape and mechanical properties*, Scientific Reports 8, 16314, 2018: section of the joint
+  between stalk and twig. DOI: <https://doi.org/10.1038/s41598-018-34588-0>
+- S. G. Gwanpua and others, *Slow softening of Kanzi apples is associated with preservation of
+  pectin integrity in middle lamella*, manuscript, KU Leuven: strength of apple flesh in tension.
+- E. Virot, A. Ponomarenko, É. Dehandschoewercker, D. Quéré and C. Clanet,
+  *Critical wind speed at which trees break*, Physical Review E 93, 023001,
+  2016: breakage near 42 m/s, whatever the size of the tree.
+  DOI: <https://doi.org/10.1103/PhysRevE.93.023001>
 
 ## Citation and attribution notes
 

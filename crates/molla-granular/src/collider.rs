@@ -45,6 +45,8 @@ pub struct Collider {
     pub angular_velocity: [f32; 3],
     /// Coulomb friction coefficient against the medium.
     pub friction: f32,
+    /// Keeps the sand on both faces apart although the body is thinner than a cell. Boxes only.
+    pub thin: bool,
 }
 
 /// Force and torque the medium exerted on a collider, averaged over the last step.
@@ -64,6 +66,7 @@ impl Collider {
             linear_velocity: [0.0; 3],
             angular_velocity: [0.0; 3],
             friction: 0.5,
+            thin: false,
         }
     }
 
@@ -75,6 +78,12 @@ impl Collider {
     pub fn with_velocity(mut self, linear: [f32; 3], angular: [f32; 3]) -> Self {
         self.linear_velocity = linear;
         self.angular_velocity = angular;
+        self
+    }
+
+    /// Mark a box as a thin blade.
+    pub fn with_thin(mut self, thin: bool) -> Self {
+        self.thin = thin;
         self
     }
 

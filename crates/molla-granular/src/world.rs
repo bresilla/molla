@@ -1,6 +1,10 @@
 //! GPU granular world: buffers, pipelines and stepping.
 
+mod grains;
 mod ground;
+mod off_card;
+#[cfg(test)]
+mod sort_tests;
 
 use std::sync::Arc;
 
@@ -10,6 +14,7 @@ use molla_compute::Engine;
 use molla_compute_primitives::{RadixSortDispatch, RadixSortKernel};
 use molla_core::{Error, Result};
 
+use self::grains::{GrainCopy, Grains, Reorder, STRIDES, encode_copy};
 use self::ground::CardGround;
 use crate::body::{Body, BodyId, GpuBody};
 use crate::collider::{Collider, ColliderShape, GpuCollider, HOLDING_CELLS, ThinCollider, Wrench};
@@ -18,7 +23,9 @@ use crate::emitter::{Emitter, EmitterState, box_lattice, nozzle_layer};
 use crate::grid::{BlockGrid, GridUsage, grown_capacity};
 use crate::material::{GranularMaterial, YieldSurface};
 use crate::sdf::{GpuSdfHead, SdfGrid, SdfId};
-use crate::{MAX_TAG, MaterialId, Particle};
+use crate::{GrainStrain, MAX_TAG, MaterialId, Particle};
+
+mod saved;
 
 const WG: u32 = 128;
 const MAX_MATERIALS: usize = 16;
@@ -29,7 +36,6 @@ const MAX_COLLIDERS: usize = 64;
 const PARAM_STRIDE: u64 = 256;
 const SORT_BUCKET: u32 = 1 << 15;
 const SUBMIT_CHUNK: u32 = 16;
-const PARTICLE_BYTES: u64 = 16 + 16 + 48 + 48 + 32 + 4;
 
 /// Handle to an emitter of a [`GranularWorld`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -75,6 +81,7 @@ struct GpuMaterial {
     hardening: [f32; 4],
     cohesion: [f32; 4],
     spread: [f32; 4],
+    tear: [f32; 4],
 }
 
 impl GpuMaterial {
@@ -90,39 +97,13 @@ impl GpuMaterial {
                 m.cohesion,
                 m.tensile_strength,
                 f32::from(u8::from(m.yield_surface == YieldSurface::DruckerPrager)),
-                0.0,
+                m.tear_strain.map_or(0.0, |q| 1.0 / q),
             ],
             spread: m
                 .variation
                 .map_or([0.0; 4], |v| [v.log_spread(), v.friction, v.density, 0.0]),
+            tear: [m.tear_pressure.map_or(0.0, |p| 1.0 / p), 0.0, 0.0, 0.0],
         }
-    }
-}
-
-struct ParticleSet {
-    x: wgpu::Buffer,
-    v: wgpu::Buffer,
-    c: wgpu::Buffer,
-    f: wgpu::Buffer,
-    s: wgpu::Buffer,
-    id: wgpu::Buffer,
-}
-
-impl ParticleSet {
-    fn new(device: &wgpu::Device, capacity: u64) -> Self {
-        let make = |label, stride: u64| storage(device, label, capacity * stride);
-        Self {
-            x: make("granular x", 16),
-            v: make("granular v", 16),
-            c: make("granular C", 48),
-            f: make("granular F", 48),
-            s: make("granular stress", 32),
-            id: make("granular id", 4),
-        }
-    }
-
-    fn buffers(&self) -> [&wgpu::Buffer; 6] {
-        [&self.x, &self.v, &self.c, &self.f, &self.s, &self.id]
     }
 }
 
@@ -130,7 +111,6 @@ impl ParticleSet {
 struct Checkpoint {
     count: u32,
     next_id: u32,
-    current: usize,
     substeps: u64,
     time: f64,
     colliders: Vec<Collider>,
@@ -192,6 +172,15 @@ fn layout_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
         },
         count: None,
     }
+}
+
+/// The bindings of the grains for each of their turns.
+fn particle_groups(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    grains: &Grains,
+) -> [wgpu::BindGroup; 3] {
+    [0, 1, 2].map(|turn| bind_group(device, layout, &grains.buffers_at(turn)))
 }
 
 fn bind_group(
@@ -256,7 +245,7 @@ struct Pipelines {
     g2p: wgpu::ComputePipeline,
     body: wgpu::ComputePipeline,
     keys: wgpu::ComputePipeline,
-    permute: wgpu::ComputePipeline,
+    tops: wgpu::ComputePipeline,
     activity: wgpu::ComputePipeline,
     leaving: wgpu::ComputePipeline,
 }
@@ -280,10 +269,11 @@ pub struct GranularWorld {
     collider_buf: wgpu::Buffer,
     body_buf: wgpu::Buffer,
     params: wgpu::Buffer,
-    sets: [ParticleSet; 2],
-    current: usize,
+    grains: Grains,
     grid: BlockGrid,
     layout_grid: wgpu::BindGroupLayout,
+    layout_particles: wgpu::BindGroupLayout,
+    layout_sort: wgpu::BindGroupLayout,
     peak_blocks: u32,
     blocks_stale: bool,
     wrench: wgpu::Buffer,
@@ -295,9 +285,11 @@ pub struct GranularWorld {
     sdf_heads: wgpu::Buffer,
     sdf_values: wgpu::Buffer,
     ground: CardGround,
-    bg_particles: [wgpu::BindGroup; 2],
+    /// By the turn of the grains.
+    bg_particles: [wgpu::BindGroup; 3],
     bg_grid: wgpu::BindGroup,
-    bg_sort: [wgpu::BindGroup; 2],
+    bg_sort: wgpu::BindGroup,
+    reorder: Reorder,
     pipelines: Pipelines,
     sorter: Sorter,
     colliders: Vec<Collider>,
@@ -309,8 +301,15 @@ pub struct GranularWorld {
     time: f64,
     substeps: u64,
     wrench_time: f32,
-    backup: Option<(ParticleSet, u64)>,
+    /// Upward impulse on every collider and body since the last look, N s, and
+    /// the time it took; `None` while nobody asks for it.
+    pushes: Option<(Vec<f32>, f32)>,
+    backup: Option<GrainCopy>,
     redone_steps: u32,
+    /// Why no further step is possible.
+    stopped: Option<String>,
+    /// Room for grains and blocks of the grid to make again while the grains are off the card.
+    away: Option<(u64, u32)>,
 }
 
 impl GranularWorld {
@@ -386,7 +385,7 @@ impl GranularWorld {
         });
         let layout_sort = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("granular sort"),
-            entries: &(0..8).map(|b| layout_entry(b, false)).collect::<Vec<_>>(),
+            entries: &(0..2).map(|b| layout_entry(b, false)).collect::<Vec<_>>(),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("granular"),
@@ -418,7 +417,7 @@ impl GranularWorld {
             g2p: pipeline("g2p"),
             body: pipeline("body_update"),
             keys: pipeline("sort_keys"),
-            permute: pipeline("permute"),
+            tops: pipeline("column_tops"),
             activity: pipeline("tile_activity"),
             leaving: pipeline("leaving_keys"),
         };
@@ -442,10 +441,7 @@ impl GranularWorld {
             "granular colliders",
             (MAX_COLLIDERS * std::mem::size_of::<GpuCollider>()) as u64,
         );
-        let sets = [
-            ParticleSet::new(&device, capacity),
-            ParticleSet::new(&device, capacity),
-        ];
+        let grains = Grains::new(&device, capacity);
         let grid = BlockGrid::new(&device, config.block_capacity);
         let wrench = storage(
             &device,
@@ -477,19 +473,10 @@ impl GranularWorld {
                 &ground.tiles,
             ],
         );
-        let bg_particles =
-            [0, 1].map(|i| bind_group(&device, &layout_particles, &sets[i].buffers()));
+        let bg_particles = particle_groups(&device, &layout_particles, &grains);
         let bg_grid = grid.bind_group(&device, &layout_grid, &wrench);
-        let bg_sort = [0, 1].map(|i| {
-            let dst = sets[1 - i].buffers();
-            bind_group(
-                &device,
-                &layout_sort,
-                &[
-                    &sort_keys, &sort_ids, dst[0], dst[1], dst[2], dst[3], dst[4], dst[5],
-                ],
-            )
-        });
+        let bg_sort = bind_group(&device, &layout_sort, &[&sort_keys, &sort_ids]);
+        let reorder = Reorder::new(&device, &module, &layout_params, &grains, &sort_ids);
         let kernel = RadixSortKernel::new(device.clone(), queue.clone(), SORT_BUCKET as usize)?;
 
         let mut world = Self {
@@ -502,10 +489,11 @@ impl GranularWorld {
             collider_buf,
             body_buf,
             params,
-            sets,
-            current: 0,
+            grains,
             grid,
             layout_grid,
+            layout_particles,
+            layout_sort,
             peak_blocks: 0,
             blocks_stale: true,
             wrench,
@@ -520,6 +508,7 @@ impl GranularWorld {
             bg_particles,
             bg_grid,
             bg_sort,
+            reorder,
             pipelines,
             sorter: Sorter {
                 kernel,
@@ -536,8 +525,11 @@ impl GranularWorld {
             time: 0.0,
             substeps: 0,
             wrench_time: 0.0,
+            pushes: None,
             backup: None,
             redone_steps: 0,
+            stopped: None,
+            away: None,
         };
         world.add_material(material)?;
         Ok(world)
@@ -579,17 +571,17 @@ impl GranularWorld {
     /// [`particle_count`](Self::particle_count) entries. The buffer changes when
     /// particles are reordered, so fetch it again after every step.
     pub fn position_buffer(&self) -> &wgpu::Buffer {
-        &self.sets[self.current].x
+        &self.grains.x
     }
 
     /// Per-particle `vec4<f32>` velocities, same order as [`position_buffer`](Self::position_buffer).
     pub fn velocity_buffer(&self) -> &wgpu::Buffer {
-        &self.sets[self.current].v
+        &self.grains.v
     }
 
     /// Per-particle `u32` spawn ids, same order as [`position_buffer`](Self::position_buffer).
     pub fn id_buffer(&self) -> &wgpu::Buffer {
-        &self.sets[self.current].id
+        &self.grains.id
     }
 
     /// Sparse grid occupancy of the last step and the memory held by grid and particles.
@@ -599,11 +591,11 @@ impl GranularWorld {
             peak_blocks: self.peak_blocks,
             capacity_blocks: self.grid.capacity,
             grid_bytes: self.grid.bytes(),
-            particle_bytes: particles * (2 * PARTICLE_BYTES + 8)
+            particle_bytes: particles * (Grains::BYTES + 8)
                 + self
                     .backup
                     .as_ref()
-                    .map_or(0, |(_, len)| len * PARTICLE_BYTES),
+                    .map_or(0, |copy| copy.room * STRIDES.iter().sum::<u64>()),
             redone_steps: self.redone_steps,
         }
     }
@@ -732,13 +724,13 @@ impl GranularWorld {
                 [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, word as f32]
             })
             .collect();
-        let set = &self.sets[self.current];
+        let set = &self.grains;
         let base = u64::from(self.count);
         let q = &self.queue;
         molla_core::gpu_write_buffer!(q, &set.x, base * 16, bytemuck::cast_slice(&x));
         molla_core::gpu_write_buffer!(q, &set.v, base * 16, bytemuck::cast_slice(&v));
-        molla_core::gpu_write_buffer!(q, &set.c, base * 48, bytemuck::cast_slice(&c));
-        molla_core::gpu_write_buffer!(q, &set.f, base * 48, bytemuck::cast_slice(&f));
+        molla_core::gpu_write_buffer!(q, set.c(), base * 48, bytemuck::cast_slice(&c));
+        molla_core::gpu_write_buffer!(q, set.f(), base * 48, bytemuck::cast_slice(&f));
         molla_core::gpu_write_buffer!(q, &set.s, base * 32, bytemuck::cast_slice(&s));
         let ids: Vec<u32> = (0..n as u32)
             .map(|k| self.next_id.wrapping_add(k))
@@ -838,6 +830,9 @@ impl GranularWorld {
     }
 
     fn check_shape(&self, c: &Collider) -> Result<()> {
+        if c.thin {
+            return Err(Error::Build("thin blades run on `CpuGranular` only".into()));
+        }
         match c.shape {
             ColliderShape::Grid { sdf } if sdf.0 as usize >= self.sdfs.len() => {
                 Err(Error::Build(format!(
@@ -937,6 +932,15 @@ impl GranularWorld {
             return Err(Error::Build(
                 "granular body needs positive mass and inertia".into(),
             ));
+        }
+        if let Some((min, max)) = body.collider.bounds(&self.sdfs)
+            && let Some(where_) = body.beyond(&self.config, min, max)
+        {
+            tracing::warn!(
+                "granular body {} sticks out of the domain box and is pushed back into it: {where_}; \
+                 make the box larger or the body unconfined",
+                self.bodies.len()
+            );
         }
         self.bodies.push(body);
         self.body_loads.push(Wrench::default());
@@ -1105,6 +1109,9 @@ impl GranularWorld {
                 "invalid granular substeps {n} x {substep}"
             )));
         }
+        if let Some(why) = &self.stopped {
+            return Err(Error::Solver(why.clone()));
+        }
         loop {
             if self.blocks_stale {
                 self.measure_blocks()?;
@@ -1115,25 +1122,24 @@ impl GranularWorld {
                 s.spans.clear();
             }
             if self.try_substeps(substep, n, &saved, stamps.as_deref_mut())? {
-                return Ok(());
+                return self.add_pushes();
             }
-            self.restore(saved);
+            self.rewind(saved);
         }
     }
 
     /// Host state a step changes, and room on the GPU for the particles it starts from.
     fn checkpoint(&mut self) -> Checkpoint {
         let need = u64::from(self.count);
-        if self.backup.as_ref().is_none_or(|(_, len)| *len < need) {
+        if self.config.redo_steps && self.backup.as_ref().is_none_or(|b| b.room < need) {
             let len = need
                 .next_power_of_two()
                 .min(u64::from(self.config.max_particles));
-            self.backup = Some((ParticleSet::new(&self.device, len), len));
+            self.backup = Some(GrainCopy::new(&self.device, len));
         }
         Checkpoint {
             count: self.count,
             next_id: self.next_id,
-            current: self.current,
             substeps: self.substeps,
             time: self.time,
             colliders: self.colliders.clone(),
@@ -1143,42 +1149,24 @@ impl GranularWorld {
         }
     }
 
-    /// Copy the first `count` particles between two sets.
-    fn encode_particle_copy(
-        encoder: &mut wgpu::CommandEncoder,
-        from: &ParticleSet,
-        to: &ParticleSet,
-        count: u32,
-    ) {
-        let n = u64::from(count);
-        if n == 0 {
-            return;
-        }
-        let strides = [16, 16, 48, 48, 32, 4];
-        for ((a, b), stride) in from.buffers().into_iter().zip(to.buffers()).zip(strides) {
-            encoder.copy_buffer_to_buffer(a, 0, b, 0, n * stride);
-        }
-    }
-
     /// Return the particles and the host state to `saved`.
-    fn restore(&mut self, saved: Checkpoint) {
-        if let Some((backup, _)) = &self.backup {
+    fn rewind(&mut self, saved: Checkpoint) {
+        if let Some(backup) = &self.backup {
             let mut encoder = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("granular restore"),
                 });
-            Self::encode_particle_copy(
+            encode_copy(
                 &mut encoder,
-                backup,
-                &self.sets[saved.current],
+                backup.buffers(),
+                self.grains.buffers(),
                 saved.count,
             );
             self.queue.submit(Some(encoder.finish()));
         }
         self.count = saved.count;
         self.next_id = saved.next_id;
-        self.current = saved.current;
         self.substeps = saved.substeps;
         self.time = saved.time;
         self.colliders = saved.colliders;
@@ -1203,11 +1191,11 @@ impl GranularWorld {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("granular step"),
             });
-        if let Some((backup, _)) = &self.backup {
-            Self::encode_particle_copy(
+        if let Some(backup) = &self.backup {
+            encode_copy(
                 &mut encoder,
-                &self.sets[saved.current],
-                backup,
+                self.grains.buffers(),
+                backup.buffers(),
                 saved.count,
             );
         }
@@ -1331,6 +1319,19 @@ impl GranularWorld {
         self.peak_blocks = peak;
         let capacity = self.grid.capacity;
         let lost = overflow != 0 || peak > capacity;
+        if lost && !self.config.redo_steps {
+            let why = format!(
+                "granular world stopped at {:.4} s: a step needed {} grid slots and had {capacity}, and with redo_steps off there is no copy of the grains to redo it from; their number is unchanged, their places and speeds are not usable; start with a larger block_capacity, take shorter steps or turn redo_steps on",
+                saved.time,
+                if peak > capacity {
+                    peak.to_string()
+                } else {
+                    "more".into()
+                }
+            );
+            self.stopped = Some(why.clone());
+            return Err(Error::Solver(why));
+        }
         if lost || peak > capacity / 2 {
             self.grow_grid(grown_capacity(peak.max(capacity)))?;
         }
@@ -1517,9 +1518,9 @@ impl GranularWorld {
 
     fn bind(&self, pass: &mut wgpu::ComputePass<'_>, offset: u32) {
         pass.set_bind_group(0, &self.bg_params, &[offset]);
-        pass.set_bind_group(1, &self.bg_particles[self.current], &[]);
+        pass.set_bind_group(1, &self.bg_particles[self.grains.turn()], &[]);
         pass.set_bind_group(2, &self.bg_grid, &[]);
-        pass.set_bind_group(3, &self.bg_sort[self.current], &[]);
+        pass.set_bind_group(3, &self.bg_sort, &[]);
     }
 
     fn encode_sort(
@@ -1567,17 +1568,13 @@ impl GranularWorld {
         if let Some((_, sort)) = &self.sorter.prepared {
             sort.encode(encoder);
         }
-        {
-            let mut pass = begin_pass(
-                encoder,
-                "granular permute",
-                span.map(|(q, _, e)| (q, u32::MAX, e)),
-            );
-            self.bind(&mut pass, offset);
-            pass.set_pipeline(&self.pipelines.permute);
-            dispatch(&mut pass, self.count);
-        }
-        self.current = 1 - self.current;
+        self.reorder.encode(
+            encoder,
+            &mut self.grains,
+            (&self.bg_params, offset),
+            self.count,
+            span.map(|(q, _, e)| (q, e)),
+        );
         Ok(())
     }
 
@@ -1689,7 +1686,7 @@ impl GranularWorld {
             return Ok(Vec::new());
         }
         let n = u64::from(self.count);
-        let set = &self.sets[self.current];
+        let set = &self.grains;
         let x = self.read_buffer(&set.x, n * 16)?;
         let v = self.read_buffer(&set.v, n * 16)?;
         let s = self.read_buffer(&set.s, n * 32)?;
@@ -1711,12 +1708,39 @@ impl GranularWorld {
             .collect())
     }
 
+    /// Blocking readback of what each particle has been strained by, in the order of
+    /// [`GranularWorld::read_particles`].
+    pub fn read_strain(&self) -> Result<Vec<GrainStrain>> {
+        if self.count == 0 {
+            return Ok(Vec::new());
+        }
+        let n = u64::from(self.count);
+        let set = &self.grains;
+        let s = self.read_buffer(&set.s, n * 32)?;
+        let v = self.read_buffer(&set.v, n * 16)?;
+        let f = self.read_buffer(set.f(), n * 48)?;
+        let s: &[[f32; 8]] = bytemuck::cast_slice(&s);
+        let v: &[[f32; 4]] = bytemuck::cast_slice(&v);
+        let f: &[[[f32; 4]; 3]] = bytemuck::cast_slice(&f);
+        let volume = |f: &[[f32; 4]; 3]| {
+            let [a, b, c] = f.map(|c| Vec3::new(c[0], c[1], c[2]));
+            a.dot(b.cross(c))
+        };
+        Ok((0..self.count as usize)
+            .map(|i| GrainStrain {
+                plastic: s[i][3],
+                gain: v[i][3],
+                volume: volume(&f[i]),
+            })
+            .collect())
+    }
+
     /// Blocking readback of particle positions.
     pub fn read_positions(&self) -> Result<Vec<[f32; 3]>> {
         if self.count == 0 {
             return Ok(Vec::new());
         }
-        let x = self.read_buffer(&self.sets[self.current].x, u64::from(self.count) * 16)?;
+        let x = self.read_buffer(&self.grains.x, u64::from(self.count) * 16)?;
         Ok(bytemuck::cast_slice::<u8, [f32; 4]>(&x)
             .iter()
             .map(|p| [p[0], p[1], p[2]])

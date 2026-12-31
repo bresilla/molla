@@ -411,3 +411,57 @@ fn many_independent_mounts_snapshots_empty_batches_and_capacity_rejection() {
     let foreign = Engine::new_gpu().expect("second GPU engine required");
     assert!(batch.dispatch(&foreign, &model, &state, &[]).is_err());
 }
+
+#[test]
+#[ignore = "requires a GPU"]
+fn changed_shape_colors_are_refused_until_uploaded() {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let engine = Engine::new_gpu().expect("GPU required");
+    let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+    let mut batch = LidarBatch::new(&engine, 1, 1).unwrap();
+    let mut ring = ReadbackRing::new(
+        &engine,
+        ReadbackConfig {
+            slots: 1,
+            bytes_per_slot: 8,
+            max_total_bytes: 8,
+        },
+    )
+    .unwrap();
+    let mut measure = |model: &Model, state: &State| {
+        let scan = LidarScan::grid(0, nadir(Vec3::Y * 2.0, 1));
+        let view = batch.dispatch(&engine, model, state, &[scan])?;
+        let sources = [
+            view.intensity.readback_source(0..1)?,
+            view.hits.shape.readback_source(0..1)?,
+        ];
+        let ticket = ring
+            .try_enqueue(&sources, ReadbackStamp::default())?
+            .unwrap();
+        let frame = ring.wait(&ticket, Duration::from_secs(10))?;
+        Ok::<_, molla_core::Error>((frame.channel::<Real>(0)?[0], frame.channel::<i32>(1)?[0]))
+    };
+
+    let mut empty = ModelBuilder::new().build().unwrap();
+    empty.upload_to_device(device, queue).unwrap();
+    assert_eq!(measure(&empty, &empty.state().unwrap()).unwrap().1, -1);
+
+    let mut builder = ModelBuilder::new();
+    builder
+        .add_shape_plane(BodyId::NONE, Vec3::Y, Transform::IDENTITY)
+        .unwrap();
+    let mut model = builder.build().unwrap();
+    model.upload_to_device(device, queue).unwrap();
+    let state = model.state().unwrap();
+    let (white, shape) = measure(&model, &state).unwrap();
+    assert_eq!(shape, 0);
+    model.shape_color.host_mut().unwrap()[0] = Vec3::splat(0.25);
+    let stale = measure(&model, &state);
+    assert!(
+        stale.is_err(),
+        "stale colours gave {stale:?}, white is {white}"
+    );
+    model.upload_to_device(device, queue).unwrap();
+    let (grey, _) = measure(&model, &state).unwrap();
+    assert!((grey / white - 0.25).abs() < 1e-5, "{grey} against {white}");
+}

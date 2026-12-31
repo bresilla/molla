@@ -1709,6 +1709,7 @@ dependencies = [
 name = "molla-electric"
 version = "0.0.1"
 dependencies = [
+ "molla-core",
  "molla-math",
 ]
 
@@ -1767,6 +1768,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "molla-gas"
+version = "0.0.1"
+dependencies = [
+ "glam",
+ "molla-core",
+ "molla-granular",
+ "molla-math",
+ "rayon",
+]
+
+[[package]]
 name = "molla-geometry"
 version = "0.0.1"
 dependencies = [
@@ -1794,6 +1806,7 @@ dependencies = [
  "molla-compute-primitives",
  "molla-core",
  "pollster",
+ "rayon",
  "tracing",
  "wgpu 30.0.0",
 ]
@@ -1878,6 +1891,7 @@ dependencies = [
  "bytemuck",
  "criterion",
  "glam",
+ "libc",
  "molla-actuators",
  "molla-compute",
  "molla-core",
@@ -1890,6 +1904,7 @@ dependencies = [
  "molla-sim",
  "molla-storage",
  "molla-vehicle",
+ "molla-wind",
  "naga 30.0.0",
  "rayon",
  "serde_json",

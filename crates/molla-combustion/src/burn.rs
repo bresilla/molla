@@ -44,6 +44,8 @@ pub struct Spark {
     pub reference: Real,
     /// Growth of the duration with a power of the crank speed.
     pub exponent: Real,
+    /// Growth of the duration with the excess air above one, over that without excess air.
+    pub thinning: Real,
     /// Air over stoichiometric air of the mixture.
     pub excess_air: Real,
     /// Share of the burnable fuel that burns.
@@ -54,7 +56,8 @@ impl Spark {
     /// Start and length of burning at a crank speed.
     pub fn window(&self, speed: Real) -> [Real; 2] {
         let ratio = (speed / self.reference).max(0.1);
-        let duration = self.duration * ratio.powf(self.exponent);
+        let thin = 1.0 + self.thinning * (self.excess_air - 1.0).max(0.0);
+        let duration = self.duration * thin * ratio.powf(self.exponent);
         let start = match self.timing {
             SparkTiming::Start(angle) => angle,
             SparkTiming::Half(angle) => angle - self.wiebe.half() * duration,

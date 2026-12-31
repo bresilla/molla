@@ -23,10 +23,6 @@ struct Uniforms {
 
 const WORKGROUP_SIZE: u32 = 1;
 
-/// Workgroup memory of `crba.wgsl`: three 128-joint index arrays, two 2304-float
-/// motion-subspace arrays and one 1280-float inertia array.
-const CRBA_WORKGROUP_BYTES: u32 = (3 * 128 + 2 * 2304 + 1280) * 4;
-
 /// Retained CRBA bindings for one model, state and output buffer.
 pub struct MassMatrixDispatch {
     pipeline: wgpu::ComputePipeline,
@@ -66,6 +62,10 @@ pub struct MassMatrixKernel {
 }
 
 impl MassMatrixKernel {
+    /// Workgroup memory of `crba.wgsl`: three 128-joint index arrays, two 2304-float
+    /// motion-subspace arrays and one 1280-float inertia array.
+    pub const WORKGROUP_BYTES: u32 = (3 * 128 + 2 * 2304 + 1280) * 4;
+
     pub fn new(engine: &Engine, model: &Model) -> Result<Self> {
         let device = engine
             .device()
@@ -87,7 +87,7 @@ impl MassMatrixKernel {
     ) -> Result<Self> {
         molla_core::require_workgroup_storage(
             "CRBA",
-            CRBA_WORKGROUP_BYTES,
+            Self::WORKGROUP_BYTES,
             device.limits().max_compute_workgroup_storage_size,
         )?;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -346,17 +346,18 @@ impl MassMatrixKernel {
                 buffer_entry(11, model.joint_reversed.device_buffer())?,
                 buffer_entry(12, model.joint_motion_flags.device_buffer())?,
                 buffer_entry(13, model.body_flags.device_buffer())?,
-                buffer_entry(14, model.joint_limit_lower.device_buffer())?,
-                buffer_entry(15, model.joint_limit_upper.device_buffer())?,
-                wgpu::BindGroupEntry {
-                    binding: 16,
-                    resource: model
-                        .joint_armature
-                        .device_buffer()
-                        .filter(|_| model.joint_dof_total > 0)
-                        .unwrap_or(&self.dummy_buf)
-                        .as_entire_binding(),
-                },
+                buffer_entry(
+                    14,
+                    Some(model.joint_limit_lower.device_buffer_or(&self.dummy_buf)?),
+                )?,
+                buffer_entry(
+                    15,
+                    Some(model.joint_limit_upper.device_buffer_or(&self.dummy_buf)?),
+                )?,
+                buffer_entry(
+                    16,
+                    Some(model.joint_armature.device_buffer_or(&self.dummy_buf)?),
+                )?,
             ],
         });
 

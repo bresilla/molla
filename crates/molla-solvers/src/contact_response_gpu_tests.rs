@@ -1622,3 +1622,39 @@ fn coordinate_null_mass_is_supported_and_oblique_rank_deficiency_fails_closed() 
         }
     }
 }
+
+/// Repeated disk solves skip the checks of their Gram, free velocity and block kinds. The
+/// stages recorded between two solves of a substep are `caps` and `recap`, and they write
+/// only the disk inputs, which every solve checks, the island marks and the status.
+#[test]
+fn cap_rounds_write_only_disk_inputs_and_island_marks() {
+    use wgpu::naga;
+    let module = naga::front::wgsl::parse_str(concat!(
+        include_str!("../../molla-kernels/shaders/rounding_barrier.wgsl"),
+        include_str!("../shaders/contact_response.wgsl")
+    ))
+    .unwrap();
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap();
+    for stage in ["caps", "recap"] {
+        let index = module
+            .entry_points
+            .iter()
+            .position(|entry| entry.name == stage)
+            .unwrap();
+        let mut written: Vec<_> = module
+            .global_variables
+            .iter()
+            .filter(|(handle, _)| {
+                info.get_entry_point(index)[*handle].contains(naga::valid::GlobalUse::WRITE)
+            })
+            .map(|(_, variable)| variable.name.as_deref().unwrap())
+            .collect();
+        written.sort_unstable();
+        assert_eq!(written, ["disk_input", "skipped", "status"], "{stage}");
+    }
+}

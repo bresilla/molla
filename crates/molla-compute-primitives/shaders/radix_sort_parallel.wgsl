@@ -2,7 +2,7 @@ struct Uniforms {
     n: u32,
     shift: u32,
     num_blocks: u32,
-    pad: u32,
+    row: u32,
 }
 
 @group(0) @binding(0) var<storage, read> keys_in: array<u32>;
@@ -63,10 +63,11 @@ var<workgroup> offsets: array<u32, 256>;
 @compute @workgroup_size(256)
 fn scatter_parallel(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {
     let lane = lid.x;
+    let block = wid.x + wid.y * u.row;
     for (var i = lane; i < 2048u; i += 256u) { atomicStore(&membership[i], 0u); }
-    offsets[lane] = bins[lane * u.num_blocks + wid.x] + bins[256u * u.num_blocks + lane];
+    offsets[lane] = bins[lane * u.num_blocks + block] + bins[256u * u.num_blocks + lane];
     workgroupBarrier();
-    let index = wid.x * 256u + lane;
+    let index = block * 256u + lane;
     var key = 0u;
     var digit = 0u;
     if index < u.n {

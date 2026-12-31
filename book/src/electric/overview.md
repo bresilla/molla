@@ -60,8 +60,6 @@ braking torque between the motor and the friction brakes. The motor needs
 no clutch: let the coupling grip at every speed with `engage` far below zero, and give the gearbox one
 gear.
 
-## How well it fits
-
 ## Several machines on one battery
 
 A `Machine` is an inverter and a motor without a battery. Turned by its shaft with a negative pedal it
@@ -76,6 +74,11 @@ let step = line.step(&mut line_state, &[stack_power], &[step.power], dt);
 
 In every step sources + battery + missing - refused = loads. An empty battery leaves power `missing`,
 a full one leaves power `refused`; whoever steers the machines has to act on both.
+
+A `Machine` can also be the engine of a `Driveline` in `molla-vehicle` (`EngineModel::Machine`). The
+caller then sets its supply before each step and books what it drew on the line.
+
+## How well it fits
 
 The constants come from published measurements. The tests `measured_cell`, `measured_motor` and
 `predicted` print every number.

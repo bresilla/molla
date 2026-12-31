@@ -30,12 +30,28 @@ const CRATE_DENSITY: f64 = 200.0;
 const SUBSTEPS: u32 = 32;
 /// Most substeps that run out of coupling rounds and ask RigidWorld every density iteration (%).
 const FALLBACKS: f64 = 1.0;
-/// Most coupling rounds restarted on half the response, as refused and stopped ones are (%).
+/// Most coupling rounds restarted on half the response (%).
 const RESTARTS: f64 = 1.0;
 /// Most coupling rounds a substep takes on average.
 const ROUNDS: f64 = 2.0;
 /// Crate penetration into a wall or another crate allowed at any substep.
 const SLOP: f64 = 0.1 * S as f64;
+/// Most speed the water may give a crate in one substep of `dt` (m/s), the
+/// larger of a steady push and a slap. Steady: the pressure of the column's
+/// whole head on the crate's largest shadow. Slap: a crate and its added
+/// mass, the water it displaces under, meeting at the speed of a fall down
+/// the column and moving on together.
+fn push_limit(dt: f64) -> f64 {
+    let h = 2.0 * CRATE_HALF;
+    let faces = Vec3::new(h.y * h.z, h.x * h.z, h.x * h.y);
+    let mass = CRATE_DENSITY * h.x * h.y * h.z;
+    let head = 9.81 * f64::from(COLUMN[1]);
+    let steady = 1000.0 * head * faces.length() * dt / mass;
+    let added = 1000.0 * h.x * h.y * h.z;
+    let slap = (2.0 * head).sqrt() * added / (mass + added);
+    steady.max(slap)
+}
+
 /// The volume under the surface is averaged from this time on (s).
 const CALMING: f64 = 5.0;
 const LOOK: Look = Look {
@@ -67,11 +83,13 @@ struct DamBreak {
     /// Deepest crate corner in a tank wall, and deepest crate-crate overlap, at any substep.
     wall_depth: f64,
     overlap: f64,
+    /// Most speed the water gave a crate in one substep (m/s).
+    push: f64,
 }
 
 fn solver() -> DfsphSettings {
     DfsphSettings {
-        max_density_error: 5e-4,
+        max_density_error: 1e-4,
         max_iterations: 100,
         max_divergence_iterations: 20,
         ..DfsphSettings::default()
@@ -171,6 +189,7 @@ fn build() -> Result<Box<dyn Scene>> {
         swell: Vec::new(),
         wall_depth: 0.0,
         overlap: f64::NEG_INFINITY,
+        push: 0.0,
     }))
 }
 
@@ -263,8 +282,14 @@ impl Scene for DamBreak {
         let frame = self.dt as f64 * self.substeps as f64;
         for _ in 0..(dt / frame).round().max(1.0) as usize {
             for _ in 0..self.substeps {
-                self.coupled
-                    .step(&mut self.world, &mut self.sim, &self.engine, self.dt, 1)?;
+                let wrenches =
+                    self.coupled
+                        .step(&mut self.world, &mut self.sim, &self.engine, self.dt, 1)?;
+                for (w, &body) in wrenches.iter().zip(&self.crates) {
+                    let mass = molla_solvers::coupling::body_state(&self.world, body)?.mass;
+                    let push = w.force.length() * f64::from(self.dt) / mass;
+                    self.push = self.push.max(push);
+                }
                 let mut poses = Vec::with_capacity(self.crates.len());
                 for &body in &self.crates {
                     poses.push(self.world.scene.body_pose(body)?);
@@ -307,8 +332,8 @@ impl Scene for DamBreak {
             "front speed in theory  {:6.2} m/s",
             self.bore_speed
         ));
-        let speed = reading(self.measured_bore_speed(), 6, 2);
-        canvas.text(format!("front speed measured   {speed} m/s"));
+        let speed = reading(self.measured_bore_speed(), 3, 1);
+        canvas.text(format!("front speed measured, about {speed} m/s"));
     }
 
     fn rows(&self) -> Option<RowTotals> {
@@ -353,6 +378,12 @@ impl Scene for DamBreak {
                 SLOP * 1e3,
                 "mm",
             ),
+            Check::at_most(
+                "most speed the water gives a crate in a substep",
+                self.push,
+                push_limit(f64::from(self.dt)),
+                "m/s",
+            ),
             Check::within(
                 "water level off its volume at the end",
                 1e3 * swell,
@@ -384,8 +415,8 @@ impl Scene for DamBreak {
                 "%",
             ),
             Check::at_most(
-                "stopped rounds asked about",
-                coupling.stops_asked as f64,
+                "substeps ending off their judged density",
+                coupling.unsettled as f64,
                 0.0,
                 "",
             ),

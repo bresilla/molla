@@ -555,7 +555,10 @@ fn warm_aperture_outputs_keep_history_across_slot_reuse_and_parameter_changes() 
         drop(held);
         drain(&engine);
     }
-    assert_eq!(pool.stats().buffer_allocations, 20);
+    assert_eq!(
+        pool.stats().buffer_allocations,
+        4 * u64::from(Ch::ALL.bits().count_ones())
+    );
     assert_eq!(c.dispatch_stats().rays_preparations, 1);
     assert_eq!(c.dispatch_stats().trace_preparations, 4);
     assert_eq!(c.dispatch_stats().accumulator_preparations, 4);
@@ -779,7 +782,9 @@ fn moving_triangle_and_terrain_replacement_preserve_leased_geometry_and_strict_r
             .unwrap()
             .unwrap();
         let submitted = batch.submit().unwrap();
-        assert_eq!(submitted.stats.kernel_dispatches, 18);
+        // Bounds, rays and colour of four samples, and one pass for image motion.
+        let motion = u64::from(c.config().channels.contains(Ch::MOTION));
+        assert_eq!(submitted.stats.kernel_dispatches, 18 + motion);
         held.push((
             submitted.frame(&out.frame).unwrap().clone(),
             out.scene_stamp,

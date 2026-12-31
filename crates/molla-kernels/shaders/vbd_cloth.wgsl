@@ -71,7 +71,8 @@ struct Uniforms {
     /// Air density times the pressure and friction drag coefficients.
     air_normal:        f32,
     air_friction:      f32,
-    pad_air0:          f32,
+    /// One when every particle has its own wind.
+    wind_varies:       f32,
     pad_air1:          f32,
     pad_air2:          f32,
 };
@@ -106,6 +107,8 @@ const IDENTITY3 = mat3x3<f32>(
 @group(0) @binding(4) var<storage, read>      particle_world:   array<i32>;
 @group(0) @binding(5) var<storage, read>      gravity:          array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read>      particle_rest:    array<vec4<f32>>;
+// Wind at each particle.
+@group(0) @binding(7) var<storage, read>      particle_wind:    array<vec4<f32>>;
 
 // ── Group 1: spring topology + per-vertex CSR adjacency ─────────────
 @group(1) @binding(0) var<storage, read>      spring_a:                 array<u32>;
@@ -264,7 +267,7 @@ fn air_velocity_change(i: u32, inv_m: f32) -> vec3<f32> {
     if (u.air_normal == 0.0 && u.air_friction == 0.0) {
         return vec3<f32>(0.0);
     }
-    let wind = vec3<f32>(u.wind_x, u.wind_y, u.wind_z);
+    let uniform_wind = vec3<f32>(u.wind_x, u.wind_y, u.wind_z);
     var dv = vec3<f32>(0.0);
     var rate = 0.0;
     for (var slot = vertex_adj_membranes_offsets[i]; slot < vertex_adj_membranes_offsets[i + 1u]; slot += 2u) {
@@ -279,6 +282,12 @@ fn air_velocity_change(i: u32, inv_m: f32) -> vec3<f32> {
             continue;
         }
         let n = cr / twice_area;
+        var wind = uniform_wind;
+        if (u.wind_varies > 0.5) {
+            // Mean of the corners, exact where they are equal.
+            let first = particle_wind[a].xyz;
+            wind = first + ((particle_wind[b].xyz - first) + (particle_wind[c].xyz - first)) / 3.0;
+        }
         let rel = (particle_qd_in[a].xyz + particle_qd_in[b].xyz + particle_qd_in[c].xyz) / 3.0 - wind;
         let un = dot(rel, n);
         let ut = rel - n * un;

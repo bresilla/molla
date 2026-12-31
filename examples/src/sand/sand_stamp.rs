@@ -118,7 +118,7 @@ fn build() -> Result<Box<dyn Scene>> {
     let spacing = cfg.particle_spacing();
     cfg.max_particles = (2.0 * SIDE * SIDE * BED / spacing.powi(3) * 1.1) as u32 + 4096;
     let mut sand = Sand::new(cfg, GranularMaterial::dry_sand())?;
-    let damp = sand.add_material(GranularMaterial::damp_sand())?;
+    let damp = sand.world.add_material(GranularMaterial::damp_sand())?;
     let band = BED / BANDS as f32;
     for b in 0..BANDS {
         let y = b as f32 * band;

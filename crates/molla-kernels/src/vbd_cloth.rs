@@ -47,7 +47,9 @@ struct Uniforms {
     air_normal: f32,
     /// Air density times the friction drag coefficient (kg/m³).
     air_friction: f32,
-    _pad: [f32; 3],
+    /// One when every particle has its own wind.
+    wind_varies: f32,
+    _pad: [f32; 2],
 }
 
 const WORKGROUP_SIZE: u32 = 64;
@@ -299,12 +301,16 @@ pub struct VbdClothKernel {
     stretch_limit_sweeps: u32,
     /// Wind and the density-weighted pressure and friction drag coefficients of the air.
     air: ([f32; 3], f32, f32),
+    /// Wind at every particle, in place of the one of `air`.
+    particle_wind: Option<wgpu::Buffer>,
     /// Friction-load table read by the next substep; flips after every substep.
     load_parity: u32,
 
     /// 1-element placeholder buffers for any bind group whose model
     /// arrays may be empty (no springs / no shapes / no tets).
     dummy_u32: Buffer<u32>,
+    /// Cable map of a model without cables, one word: `cable_slot` needs more than `spring_count`.
+    no_cables: Buffer<u32>,
     dummy_real: Buffer<Real>,
     dummy_vec3: Buffer<Vec3>,
     dummy_i32: Buffer<i32>,
@@ -515,6 +521,7 @@ impl VbdClothKernel {
         );
 
         let mut dummy_u32 = Buffer::from_vec(vec![0u32; 2], BufferUsage::Storage);
+        let mut no_cables = Buffer::from_vec(vec![u32::MAX], BufferUsage::Storage);
         let mut dummy_real = Buffer::from_vec(vec![0.0_f64; 1], BufferUsage::Storage);
         let mut dummy_vec3 = Buffer::from_vec(vec![Vec3::ZERO; 1], BufferUsage::Storage);
         let mut dummy_i32 = Buffer::from_vec(vec![0i32; 1], BufferUsage::Storage);
@@ -526,6 +533,8 @@ impl VbdClothKernel {
         let mut dummy_real_rw = Buffer::from_vec(vec![0.0_f64; 1], BufferUsage::StorageReadWrite);
         let _ = dummy_u32.ensure_device(device);
         let _ = dummy_u32.upload(queue);
+        let _ = no_cables.ensure_device(device);
+        let _ = no_cables.upload(queue);
         let _ = dummy_real.ensure_device(device);
         let _ = dummy_real.upload(queue);
         let _ = dummy_vec3.ensure_device(device);
@@ -594,8 +603,10 @@ impl VbdClothKernel {
             friction_epsilon: 0.0,
             stretch_limit_sweeps: 0,
             air: ([0.0; 3], 0.0, 0.0),
+            particle_wind: None,
             load_parity: 0,
             dummy_u32,
+            no_cables,
             dummy_real,
             dummy_vec3,
             dummy_i32,
@@ -639,6 +650,11 @@ impl VbdClothKernel {
     /// of the drag on cloth triangles.
     pub fn set_air(&mut self, wind: [f32; 3], normal: f32, friction: f32) {
         self.air = (wind, normal, friction);
+    }
+
+    /// Sets a buffer of four floats a particle with the wind at each, or the uniform wind.
+    pub fn set_particle_wind(&mut self, wind: Option<wgpu::Buffer>) {
+        self.particle_wind = wind;
     }
 
     /// Push a fresh per-spring stiffness table (host-side) and re-upload
@@ -1352,6 +1368,12 @@ impl VbdClothKernel {
                     buffer_entry(4, model.particle_world.device_buffer())?,
                     buffer_entry(5, model.gravity.device_buffer())?,
                     buffer_entry(6, model.initial_particle_q.device_buffer())?,
+                    buffer_entry(
+                        7,
+                        self.particle_wind
+                            .as_ref()
+                            .or_else(|| self.dummy_vec3.device_buffer()),
+                    )?,
                 ],
             },
         );
@@ -1360,6 +1382,10 @@ impl VbdClothKernel {
             .dummy_u32
             .device_buffer()
             .ok_or_else(|| Error::Gpu("dummy_u32 missing".into()))?;
+        let no_cables_buf = self
+            .no_cables
+            .device_buffer()
+            .ok_or_else(|| Error::Gpu("no_cables missing".into()))?;
         let dummy_real_buf = self
             .dummy_real
             .device_buffer()
@@ -1799,7 +1825,7 @@ impl VbdClothKernel {
         };
         let cables = match self.cables.as_ref().and_then(|c| c.0.as_ref()) {
             Some(cables) => [&cables.map, &cables.state],
-            None => [dummy_u32_buf, dummy_mat3_rw_buf],
+            None => [no_cables_buf, dummy_mat3_rw_buf],
         };
         tet_group_entries.extend(
             caps.iter()
@@ -1862,6 +1888,7 @@ impl VbdClothKernel {
         let (contact_damping, friction_epsilon) = (self.contact_damping, self.friction_epsilon);
         let stretch_sweeps = self.stretch_limit_sweeps;
         let air = self.air;
+        let wind_varies = f32::from(u8::from(self.particle_wind.is_some()));
         let load_parity = self.load_parity;
         if !matches!(
             mode,
@@ -1904,7 +1931,8 @@ impl VbdClothKernel {
             wind: air.0,
             air_normal: air.1,
             air_friction: air.2,
-            _pad: [0.0; 3],
+            wind_varies,
+            _pad: [0.0; 2],
         };
 
         // Predict, the seed force pass, and the seed start, flagged when the seed ran.
@@ -2377,8 +2405,8 @@ fn mixed_entries(count: u32, writable: &[u32]) -> Vec<wgpu::BindGroupLayoutEntry
 /// Bind group entries of the material pipelines.
 fn layout_groups() -> [Vec<wgpu::BindGroupLayoutEntry>; 6] {
     [
-        // State.
-        storage_entries(7, true),
+        // State, the wind at each particle at 7.
+        storage_entries(8, true),
         // Topology.
         storage_entries(9, true),
         // Output and scratch: contact_lambda at 4, the seed scratch and body index at 5 and

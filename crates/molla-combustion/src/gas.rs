@@ -5,7 +5,7 @@
 //! species. Hot air and burnt gas are in chemical equilibrium.
 
 use crate::dissociation::Dissociation;
-use crate::molecule::{AR, CO2, H2O, Molecule, N2, O2};
+use crate::molecule::{AR, CO2, H2, H2O, Molecule, N2, O2};
 use molla_math::Real;
 use std::sync::Arc;
 
@@ -111,6 +111,10 @@ pub struct Gas {
     pub latent: Real,
     /// Cetane number, for the ignition delay of a diesel spray.
     pub cetane: Real,
+    /// Least and most fuel that a spark lights, over the fuel that the air can burn.
+    pub flammable: [Real; 2],
+    /// Carbon dioxide and water in the burnt gas, by mass.
+    pub made: [Real; 2],
     /// Equilibrium of the hot gas; the gas stays frozen without it.
     pub dissociation: Option<Arc<Dissociation>>,
 }
@@ -137,6 +141,17 @@ impl Gas {
             0.0,
             e * unit * 1e6,
         ];
+        let fuel = Species::new(MOLAR / mass, fuel, fuel, 1000.0);
+        Self {
+            latent,
+            cetane,
+            ..Self::burning(carbon, hydrogen, fuel, heating)
+        }
+    }
+
+    /// Gaseous fuel `C_n H_m` of this heat capacity and heating value.
+    fn burning(carbon: Real, hydrogen: Real, fuel: Species, heating: Real) -> Self {
+        let mass = carbon * 12.011e-3 + hydrogen * 1.008e-3;
         let oxygen = carbon + hydrogen / 4.0;
         let [o, n, ar] = AIR.map(|x| x / AIR[0] * oxygen);
         let per_mass = |moles: [Real; 5]| {
@@ -147,15 +162,13 @@ impl Gas {
         let (air, needed) = per_mass([0.0, 0.0, n, ar, o]);
         let (burnt, _) = per_mass([carbon, 0.5 * hydrogen, n, ar, 0.0]);
         Self {
-            species: [
-                Species::blend(&air),
-                Species::new(MOLAR / mass, fuel, fuel, 1000.0),
-                Species::blend(&burnt),
-            ],
+            species: [Species::blend(&air), fuel, Species::blend(&burnt)],
             air_fuel: needed / mass,
             heating,
-            latent,
-            cetane,
+            latent: 0.0,
+            cetane: 0.0,
+            flammable: [0.5, 2.0],
+            made: [burnt[0] * CO2.mass, burnt[1] * H2O.mass],
             dissociation: Some(Arc::new(Dissociation::new(air, burnt))),
         }
     }
@@ -170,6 +183,19 @@ impl Gas {
     pub fn diesel() -> Self {
         let vapour = [-9.1063, 246.97, -143.74, 32.329, 0.0518];
         Self::hydrocarbon(10.8, 18.7, vapour, 42.8e6, 270e3, 50.0)
+    }
+
+    /// Hydrogen. It burns between 4 and 75 percent by volume in air.
+    pub fn hydrogen() -> Self {
+        let scale =
+            |a: &[Real; 7]| [a[0], a[1], a[2], a[3], a[4], 0.0].map(|a| a * MOLAR / H2.mass);
+        let fuel = Species::new(MOLAR / H2.mass, scale(&H2.low), scale(&H2.high), 1000.0);
+        let heat = H2.enthalpy(REFERENCE) + 0.5 * O2.enthalpy(REFERENCE) - H2O.enthalpy(REFERENCE);
+        let rich = |share: Real| share / (1.0 - share) / (2.0 * AIR[0]);
+        Self {
+            flammable: [rich(0.04), rich(0.75)],
+            ..Self::burning(0.0, 2.0, fuel, heat / H2.mass)
+        }
     }
 
     /// Chemical energy of the fuel vapour at [`REFERENCE`], J/kg.

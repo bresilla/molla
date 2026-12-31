@@ -184,6 +184,11 @@ on a grid. Under that distance only incident primitives are dropped. A
 fold tighter than two cells then cannot pass through itself.
 `ModelBuilder::set_soft_self_contact_rings` fixes the rings instead.
 
+**Outside forces.** The CPU backend takes the forces in
+`State::particle_f` (N) the same way, as force over mass, and holds them
+over all substeps of a step. The GPU backend refuses a step in which any
+of them is not zero.
+
 **Division planes.** On the CPU, every soft-contact pair found at a
 detection gets a plane between its closest points [Chen 2026]. Each
 displacement stops at 85% of its distance to its planes, so the two

@@ -1486,7 +1486,7 @@ test-strands-rigid:
 test-strands-rigid-gpu:
 	@$(MAKE) test-gpu P=molla-solvers T=strands_rigid_gpu GPU_FEATURES=resource-counters RELEASE=1 A='--nocapture --test-threads=1'
 
-.PHONY: test-air-drag test-sph test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu test-sph-dfsph-gpu test-sph-strong-gpu test-sph-coupled-gpu test-fluids-gpu
+.PHONY: test-air-drag test-sph test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu test-sph-dfsph-gpu test-sph-strong-gpu test-sph-coupled-gpu test-sph-pinch-gpu test-sph-grid-gpu test-fluids-gpu
 SPH_GPU = $(MAKE) test-gpu P=molla-solvers GPU_FEATURES=resource-counters RELEASE=1 A='--nocapture --test-threads=1'
 
 test-air-drag:
@@ -1516,7 +1516,13 @@ test-sph-strong-gpu:
 test-sph-coupled-gpu:
 	@$(SPH_GPU) T=sph_coupled_step_gpu
 
-test-fluids-gpu: test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu test-sph-dfsph-gpu test-sph-strong-gpu test-sph-coupled-gpu
+test-sph-pinch-gpu:
+	@$(SPH_GPU) T=sph_pinch_gpu
+
+test-sph-grid-gpu:
+	@$(SPH_GPU) T=sph_grid_gpu
+
+test-fluids-gpu: test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu test-sph-dfsph-gpu test-sph-strong-gpu test-sph-coupled-gpu test-sph-pinch-gpu test-sph-grid-gpu
 
 # --- G1 autograd ---
 AUTOGRAD_TESTS := semi_implicit_adjoint featherstone_adjoint trajopt_ilqr

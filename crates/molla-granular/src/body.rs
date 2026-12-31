@@ -4,6 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Quat, Vec3};
 
 use crate::collider::{Collider, ColliderShape};
+use crate::config::GranularConfig;
 
 /// Handle to a body of a [`GranularWorld`](crate::GranularWorld).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -29,7 +30,8 @@ pub struct Body {
     pub applied_force: [f32; 3],
     /// Torque applied besides the medium, world frame, N m.
     pub applied_torque: [f32; 3],
-    /// The faces of the domain box hold the body on its free axes.
+    /// The floor and the sides of the domain box hold the body on its free axes.
+    /// The top is open to bodies unless it is a mirror plane.
     pub confined: bool,
 }
 
@@ -107,6 +109,34 @@ impl Body {
         self
     }
 
+    /// Which faces of the domain box this body sticks out of although they hold
+    /// it, in words, for a body that spans `min` to `max`.
+    pub(crate) fn beyond(&self, config: &GranularConfig, min: Vec3, max: Vec3) -> Option<String> {
+        if !self.confined {
+            return None;
+        }
+        let mut found = Vec::new();
+        for (a, name) in ["x", "y", "z"].into_iter().enumerate() {
+            let (low, high) = (config.domain_min[a], config.domain_max[a]);
+            if !self.free_linear[a] {
+                continue;
+            }
+            if min[a] < low {
+                found.push(format!(
+                    "past the -{name} face at {low:.3} m by {:.3} m",
+                    low - min[a]
+                ));
+            }
+            if max[a] > high && (a != 1 || config.mirror[1][1]) {
+                found.push(format!(
+                    "past the +{name} face at {high:.3} m by {:.3} m",
+                    max[a] - high
+                ));
+            }
+        }
+        (!found.is_empty()).then(|| found.join("; "))
+    }
+
     /// Inverse inertia tensor in the world frame.
     pub fn inverse_inertia_world(&self) -> Mat3 {
         let r = Mat3::from_quat(Quat::from_array(self.collider.rotation).normalize());
@@ -154,6 +184,38 @@ pub(crate) struct GpuBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_outside_the_box_is_named_where_the_box_holds_it() {
+        let mut config = GranularConfig::new([-1.0, 0.0, -1.0], [1.0, 0.5, 1.0]);
+        let at = |x: f32, y: f32| {
+            let half_extents = [0.2, 0.4, 0.2];
+            let c = Collider::new(ColliderShape::Box { half_extents }, [x, y, 0.0]);
+            (Body::new(c, 1.0, [1.0; 3]), Vec3::new(x, y, 0.0))
+        };
+        let half = Vec3::new(0.2, 0.4, 0.2);
+        let says = |(body, p): (Body, Vec3), config: &GranularConfig| {
+            body.beyond(config, p - half, p + half)
+        };
+        // taller than the box: the top is open
+        assert_eq!(says(at(0.0, 0.4), &config), None);
+        let side = says(at(0.9, 0.4), &config).unwrap();
+        assert_eq!(side, "past the +x face at 1.000 m by 0.100 m");
+        let (body, p) = at(0.9, 0.4);
+        let locked = body.with_free_axes([false, true, true], [true; 3]);
+        assert_eq!(says((locked, p), &config), None);
+        assert!(
+            says(at(0.0, 0.3), &config)
+                .unwrap()
+                .starts_with("past the -y face at 0.000 m by 0.100")
+        );
+        config = config.with_mirror(1, 1);
+        assert!(
+            says(at(0.0, 0.4), &config)
+                .unwrap()
+                .starts_with("past the +y face at 0.500 m by 0.300")
+        );
+    }
 
     #[test]
     fn solid_mass_and_inertia() {

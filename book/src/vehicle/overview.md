@@ -17,12 +17,17 @@ on `molla-math` and is re-exported through the facade as `molla::vehicle`.
 | `terrain` | `FlatTerrain`, `HeightfieldTerrain`, SDF and triangle-mesh terrain queries; granular soil is `molla-granular` |
 | `soil_state` | World-tile coordinates and bounded soil residency metadata |
 
+Turning gears lose a share of the power that passes, in either direction. Below 2 rad/s at their
+input the loss fades, and gears that stand still pass on the full torque. A real gearbox can hold
+back a little torque at standstill through friction between its teeth; molla leaves that out.
+
 ## On RigidWorld (`molla-solvers`)
 
 | Module | What it does |
 |--------|--------------|
 | `wheel_forces` | `WheelDesc` / `WheelForces`: tyre force elements on stable body handles, with relaxed transient slip |
 | `vehicle` | A wheeled machine: the driveline is solved on every world substep against that substep's tyre torque |
+| `suspension` | Wheel suspensions from bodies and joints: see [Suspension](./suspension.md) |
 | `track_forces` | `TrackDesc` / `TrackForces`: belt contacts (normal support from the machine load, damped while closing, and the friction ellipse) and sprocket servos solved together by backward Euler; the generic contact solve skips the contacts the law owns |
 | `tracked` | `TrackedVehicle`: skid steer through a steering drive and a differential |
 | `soil` | `SoilForces`: a soil contact model on a heightfield. Ball, cuboid and cylinder footprints press grid columns by Bekker pressure, shear them by Janosi-Hanamoto and leave plastic ruts; belt footprints react on their sprocket |

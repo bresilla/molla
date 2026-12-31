@@ -83,6 +83,7 @@ fn quick_burning_at_top_dead_centre_gives_the_otto_efficiency() {
             duration,
             reference: SPEED,
             exponent: 0.0,
+            thinning: 0.0,
             excess_air: 1.0,
             completeness: 1.0,
         });

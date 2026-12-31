@@ -30,6 +30,7 @@ mod soft;
 mod space;
 mod trees;
 mod vehicles;
+mod wind;
 
 use catalog::Entry;
 use harness::{Result, Spec};

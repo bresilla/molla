@@ -47,9 +47,13 @@ pub struct ResidentContactResponse {
 struct ResponseCore {
     islands: ResidentContactIslands,
     solver: ResponseSolver,
+    /// Mass matrices and body Jacobians at the input poses.
+    mass: wgpu::Buffer,
+    jacobians: wgpu::Buffer,
+    /// Empty when an earlier response fills those buffers.
     mass_dispatch: Vec<Option<MassMatrixDispatch>>,
     jacobian_dispatch: Vec<Option<JacobianDispatch>>,
-    pipelines: [wgpu::ComputePipeline; 9],
+    pipelines: [wgpu::ComputePipeline; 10],
     groups: Vec<wgpu::BindGroup>,
     scratch: wgpu::Buffer,
     gram: wgpu::Buffer,
@@ -63,7 +67,7 @@ struct ResponseCore {
     scalar_solutions: wgpu::Buffer,
     predicted_contacts: wgpu::Buffer,
     filter_predicted: bool,
-    work: [u32; 9],
+    work: [u32; 10],
     impact: bool,
     skipped: wgpu::Buffer,
 }
@@ -157,7 +161,8 @@ impl ResidentContactResponse {
         })
     }
 
-    /// Solve only groups not selected by an earlier impact response.
+    /// Solve only groups not selected by an earlier impact response, with its mass matrices
+    /// and Jacobians: record both for the same state index, the impact first.
     /// Predicted-rate buffers must contain that response's corrected rates; excluded
     /// groups retain them unchanged. The retained predictor delta still describes
     /// the original force predictor for the remaining friction/scalar groups.
@@ -170,7 +175,7 @@ impl ResidentContactResponse {
         dependencies: &[[u32; 2]],
         scalar: Option<ScalarConstraintBuffers<'_>>,
         predictor_delta: Option<&wgpu::Buffer>,
-        impact_articulations: &wgpu::Buffer,
+        impact: &ResidentImpactResponse,
         contact_limit: u32,
         step_size: &wgpu::Buffer,
         status: &wgpu::Buffer,
@@ -192,7 +197,7 @@ impl ResidentContactResponse {
                 false,
                 None,
                 false,
-                Some(impact_articulations),
+                Some(&impact.core),
             )?,
         })
     }
@@ -206,6 +211,7 @@ impl ResidentContactResponse {
     }
     /// Write each solved row's normal force `lambda_n / dt` into its row (`normal.w`
     /// and the normal part of `force_on_b`), replacing the explicit estimate.
+    /// Loaded rows of a group that an impact solved instead end with none.
     /// Record it after the last [`Self::encode`] that reuses the rows.
     pub fn encode_publish(&self, encoder: &mut wgpu::CommandEncoder, state: usize) -> Result<()> {
         self.core.publish(encoder, state)
@@ -460,6 +466,62 @@ impl ResidentImpactPositionResponse {
         status: &wgpu::Buffer,
         config: ImpactPositionConfig,
     ) -> Result<Self> {
+        Self::build(
+            engine,
+            model,
+            states,
+            contact_rows,
+            dependencies,
+            scalar,
+            onsets,
+            status,
+            config,
+            None,
+        )
+    }
+
+    /// Uses the mass matrices and Jacobians of `impact`, which must be recorded first for the
+    /// same state index.
+    #[allow(clippy::too_many_arguments)]
+    pub fn after_impact(
+        engine: &Engine,
+        model: &Model,
+        states: &[&State],
+        contact_rows: &wgpu::Buffer,
+        dependencies: &[[u32; 2]],
+        scalar: Option<ScalarPositionBuffers<'_>>,
+        onsets: &wgpu::Buffer,
+        impact: &ResidentImpactResponse,
+        status: &wgpu::Buffer,
+        config: ImpactPositionConfig,
+    ) -> Result<Self> {
+        Self::build(
+            engine,
+            model,
+            states,
+            contact_rows,
+            dependencies,
+            scalar,
+            onsets,
+            status,
+            config,
+            Some(&impact.core),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        engine: &Engine,
+        model: &Model,
+        states: &[&State],
+        contact_rows: &wgpu::Buffer,
+        dependencies: &[[u32; 2]],
+        scalar: Option<ScalarPositionBuffers<'_>>,
+        onsets: &wgpu::Buffer,
+        status: &wgpu::Buffer,
+        config: ImpactPositionConfig,
+        earlier: Option<&ResponseCore>,
+    ) -> Result<Self> {
         let device = engine
             .device()
             .ok_or_else(|| Error::Gpu("missing position response device".into()))?;
@@ -500,7 +562,7 @@ impl ResidentImpactPositionResponse {
                 true,
                 Some(onsets),
                 true,
-                None,
+                earlier,
             )?,
         })
     }
@@ -569,13 +631,16 @@ impl ResponseCore {
         impact: bool,
         onsets: Option<&wgpu::Buffer>,
         position: bool,
-        excluded_impacts: Option<&wgpu::Buffer>,
+        earlier: Option<&ResponseCore>,
     ) -> Result<Self> {
         let invalid =
             || Error::Gpu("invalid articulated contact response metadata or buffers".into());
         let device = engine.device().ok_or_else(invalid)?;
         let queue = engine.queue().ok_or_else(invalid)?;
         let limits = device.limits();
+        let excluded_impacts = earlier
+            .filter(|_| !impact)
+            .map(|e| e.islands.articulation_islands_buffer());
         let starts = if model.articulation_count == 0 {
             vec![0, model.joint_count as u32]
         } else {
@@ -591,7 +656,8 @@ impl ResponseCore {
         let masses = model.body_mass.host()?;
         let inertias = model.body_inertia.host()?;
         if (position && (!impact || onsets.is_none()))
-            || (excluded_impacts.is_some() && (impact || onsets.is_some()))
+            || (excluded_impacts.is_some() && onsets.is_some())
+            || earlier.is_some_and(|e| e.groups.len() != states.len())
             || states.is_empty()
             || config.row_capacity == 0
             || starts.len() < 2
@@ -800,8 +866,15 @@ impl ResponseCore {
         molla_core::gpu_write_buffer!(queue, &body_data, 0, bytemuck::cast_slice(&bodies));
         let art_data = alloc("contact response articulations", arts.len() as u64 * 16);
         molla_core::gpu_write_buffer!(queue, &art_data, 0, bytemuck::cast_slice(&arts));
-        let mass = alloc("contact response mass", factor_words * 4);
-        let jacobians = alloc("contact response jacobians", jacobian_words * 4);
+        let (mass, jacobians) = match earlier {
+            Some(e) => (e.mass.clone(), e.jacobians.clone()),
+            None => (
+                alloc("contact response mass", factor_words * 4),
+                alloc("contact response jacobians", jacobian_words * 4),
+            ),
+        };
+        check(&mass, factor_words * 4)?;
+        check(&jacobians, jacobian_words * 4)?;
         let scratch = alloc("contact response scratch", scratch_words * 4);
         let gram = alloc("contact response gram", gram_words * 4);
         let free = alloc("contact response free", slots * row_width * 4);
@@ -992,6 +1065,7 @@ impl ResponseCore {
             "caps",
             "publish",
             "recap",
+            "retire",
         ]
         .map(|entry| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -1075,6 +1149,9 @@ impl ResponseCore {
                         .collect::<Vec<_>>(),
                 }),
             );
+            if earlier.is_some() {
+                continue;
+            }
             mass_dispatch.push(if model.joint_dof_total == 0 {
                 None
             } else {
@@ -1087,6 +1164,8 @@ impl ResponseCore {
         Ok(Self {
             islands,
             solver,
+            mass,
+            jacobians,
             mass_dispatch,
             jacobian_dispatch,
             pipelines,
@@ -1113,6 +1192,7 @@ impl ResponseCore {
                 config.disks.island_capacity,
                 slots as u32,
                 config.disks.island_capacity,
+                config.row_capacity,
             ],
             impact,
             skipped,
@@ -1141,7 +1221,7 @@ impl ResponseCore {
         ] {
             encoder.clear_buffer(b, 0, None);
         }
-        if let Some(j) = &self.jacobian_dispatch[state] {
+        if let Some(Some(j)) = self.jacobian_dispatch.get(state) {
             j.encode(encoder);
         }
         if self.filter_predicted {
@@ -1152,7 +1232,7 @@ impl ResponseCore {
             molla_core::gpu_metrics::record_dispatch();
         }
         self.islands.encode(encoder);
-        if let Some(m) = &self.mass_dispatch[state] {
+        if let Some(Some(m)) = self.mass_dispatch.get(state) {
             m.encode(encoder);
         }
         for stage in 0..5 {
@@ -1179,6 +1259,7 @@ impl ResponseCore {
             .get(state)
             .ok_or_else(|| Error::Gpu("invalid contact response state binding".into()))?;
         if !self.impact {
+            self.dispatch(encoder, group, 9);
             self.dispatch(encoder, group, 7);
         }
         Ok(())

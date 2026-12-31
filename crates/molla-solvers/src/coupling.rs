@@ -394,8 +394,33 @@ impl StrandRigid {
         config: StepConfig,
     ) -> Result<CoupledReport> {
         world.step(config.dt)?;
+        self.after_step(world, model, config)
+    }
+
+    /// The strands' part of [`StrandRigid::step`], for a caller that has just stepped `world` by
+    /// `config.dt` itself.
+    pub fn after_step(
+        &self,
+        world: &mut RigidWorld,
+        model: &mut StrandModel,
+        config: StepConfig,
+    ) -> Result<CoupledReport> {
         let mut coupling = self.coupling(world)?;
         let report = crate::strands::step_coupled(model, config, &mut coupling)?;
+        self.apply(world, &report, &coupling)?;
+        Ok(report)
+    }
+
+    /// [`StrandRigid::after_step`] through [`crate::strands::step_coupled_exact`]: a heavy body on a
+    /// stiff bundle does not sink into it.
+    pub fn after_step_exact(
+        &self,
+        world: &mut RigidWorld,
+        model: &mut StrandModel,
+        config: StepConfig,
+    ) -> Result<CoupledReport> {
+        let mut coupling = self.coupling(world)?;
+        let report = crate::strands::step_coupled_exact(model, config, &mut coupling)?;
         self.apply(world, &report, &coupling)?;
         Ok(report)
     }

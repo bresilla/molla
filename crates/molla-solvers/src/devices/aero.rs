@@ -1,10 +1,9 @@
 //! Aerodynamics: the air bodies move through and the drag they feel.
 //!
-//! The wind is uniform unless the host gives a body its own (a gust sampled
-//! where the body is). Drag is quadratic in the airspeed along each axis of a
-//! drag frame on the body and acts at the frame's origin, the centre of
-//! pressure, every substep. Propellers take their speed of advance from the
-//! airspeed as well.
+//! The wind is a [`Wind`] sampled at the centre of pressure of every drag
+//! element and at every rotor, unless the host gives a body its own velocity.
+//! Drag is quadratic in the airspeed along each axis of a drag frame on the
+//! body and acts at the frame's origin, the centre of pressure, every substep.
 
 use std::collections::BTreeMap;
 
@@ -12,6 +11,7 @@ use molla_core::{Error, Result};
 use molla_math::{Real, SpatialVector, Transform, Vec3};
 use molla_sim::State;
 use molla_sim::runtime::{BodyHandle, BodyKind, RigidScene};
+use molla_wind::Wind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DragId(pub u64);
@@ -44,15 +44,19 @@ pub struct DragReading {
 /// Wind and drag of a rigid world.
 #[derive(Clone, Default)]
 pub struct Aero {
-    wind: Vec3,
+    wind: Wind,
+    /// Start of this step and of the next one (s).
+    time: Real,
+    next_time: Real,
     body_wind: BTreeMap<BodyHandle, Vec3>,
     next: u64,
     drags: BTreeMap<DragId, (DragSpec, DragReading)>,
 }
 
 impl Aero {
-    /// The wind everywhere without a body wind of its own (m/s, world).
-    pub fn set_wind(&mut self, wind: Vec3) -> Result<()> {
+    /// The wind of every body without one of its own: a velocity (m/s, world) or a field.
+    pub fn set_wind(&mut self, wind: impl Into<Wind>) -> Result<()> {
+        let wind = wind.into();
         if !wind.is_finite() {
             return Err(Error::Build("wind must be finite".into()));
         }
@@ -75,12 +79,26 @@ impl Aero {
         }
     }
 
-    pub fn wind(&self) -> Vec3 {
-        self.wind
+    pub fn wind(&self) -> &Wind {
+        &self.wind
     }
 
-    pub fn wind_at(&self, body: BodyHandle) -> Vec3 {
-        self.body_wind.get(&body).copied().unwrap_or(self.wind)
+    /// The air velocity at `point` of `body` now.
+    pub fn wind_at(&self, body: BodyHandle, point: Vec3) -> Vec3 {
+        match self.body_wind.get(&body) {
+            Some(wind) => *wind,
+            None => self.wind.at(point, self.time),
+        }
+    }
+
+    /// Time at which the wind is sampled (s): the start of the last step.
+    pub fn time(&self) -> Real {
+        self.time
+    }
+
+    pub fn set_time(&mut self, time: Real) {
+        self.time = time;
+        self.next_time = time;
     }
 
     pub fn insert(&mut self, scene: &RigidScene, spec: DragSpec) -> Result<DragId> {
@@ -115,7 +133,9 @@ impl Aero {
         !self.drags.is_empty()
     }
 
-    pub(crate) fn before_step(&mut self) {
+    pub(crate) fn before_step(&mut self, dt: Real) {
+        self.time = self.next_time;
+        self.next_time += dt;
         self.body_wind.retain(|_, w| w.is_finite());
         for (_, reading) in self.drags.values_mut() {
             reading.force = Vec3::ZERO;
@@ -135,7 +155,7 @@ impl Aero {
         let poses = state.body_q.host()?;
         let velocities = state.body_qd.host()?;
         let centers = scene.model().body_com.host()?;
-        let (wind, body_wind) = (self.wind, &self.body_wind);
+        let (wind, time, body_wind) = (&self.wind, self.time, &self.body_wind);
         for (spec, reading) in self.drags.values_mut() {
             let (Some(body), Some(desc)) = (scene.body_index(spec.body), scene.body(spec.body))
             else {
@@ -147,7 +167,10 @@ impl Aero {
             let i = body.index();
             let frame = poses[i].compose(&spec.frame);
             let arm = frame.position - poses[i].transform_point(centers[i]);
-            let air_wind = body_wind.get(&spec.body).copied().unwrap_or(wind);
+            let air_wind = match body_wind.get(&spec.body) {
+                Some(wind) => *wind,
+                None => wind.at(frame.position, time),
+            };
             let air = velocities[i].linear + velocities[i].angular.cross(arm) - air_wind;
             let local = frame.rotation.conjugate() * air;
             let drag = -0.5 * spec.density * spec.area * local.abs() * local;

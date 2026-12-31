@@ -26,6 +26,7 @@ pub mod attachments;
 pub mod barrier_contact;
 pub mod barrier_solver;
 mod body_wrenches;
+pub mod cloth_coupling;
 mod cone_constraints;
 #[cfg(feature = "gpu")]
 pub mod constraint_rows_gpu;
@@ -109,6 +110,7 @@ pub mod sph_diff;
 pub mod sph_oracle;
 pub mod sph_scene;
 pub mod strands;
+pub mod suspension;
 #[cfg(feature = "gpu")]
 pub mod tire_gpu;
 pub mod track_forces;
@@ -125,6 +127,8 @@ mod vbd_soft_pairs;
 mod vbd_stretch_cap;
 pub mod vehicle;
 pub mod wheel_forces;
+#[cfg(feature = "gpu")]
+mod wind_samples;
 pub mod world_reset;
 mod xpbd;
 

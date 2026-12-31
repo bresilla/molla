@@ -96,7 +96,13 @@ on `q` (a double pendulum) its energy error shrinks linearly with `dt`.
 `with_integrator(Integrator::Rk4)` runs the classic fourth-order
 Runge-Kutta scheme instead: four dynamics evaluations per substep, each
 stage starting from the substep's coordinates moved by the previous
-stage rate. The GPU backend runs Euler only.
+stage rate. Ball and free joints turn by the exact rotation of a rate.
+Turns do not commute, so two commutators of the stage rates correct it,
+which keeps rotations fourth order too: halving the step cuts their error
+to about a sixteenth. This is the Runge-Kutta-Munthe-Kaas scheme in
+section 2 of Celledoni, Marthinsen and Owren, "An introduction to Lie
+group integrators" (2012). Earlier versions were only second order for
+rotations, lower than the name says. The GPU backend runs Euler only.
 
 ### Refined substeps
 
@@ -267,6 +273,16 @@ a chain's tip whips into something.
 
 A normal that turns within the substep, as on a sharp edge, is still seen only
 at the next one.
+
+**Known limits of the GPU rigid runtime:**
+
+- It leaves this change out. For a foot turning at 7.8 rad/s on springs its
+  contacts push about 2 % harder than on the CPU in one substep of 2 ms.
+- Its friction can be too low where two contacts of a body move almost alike: the
+  solve gets stuck, there with 1 mm/s of slip left, and the result is accepted
+  because the stop is 2 mm/s. In one substep the heel of such a
+  foot gives 0.239 N s along the foot and counts as sticking, where it should
+  slide at its limit of 0.364 N s.
 
 ### Pass 5 — refresh body poses
 
@@ -451,6 +467,39 @@ energy error still grows secularly:
 - that is no better than Euler.
 
 Do not use it in place of the implicit solve.
+
+### Bodies that spin freely for long
+
+A free body that spins near its middle axis turns over again and again,
+and the time between two flips depends strongly on its energy. A small
+drift in energy therefore changes the number of flips over many turns.
+A `RigidWorld` as it comes has such a drift. Set its integrator for a
+long free spin:
+
+```rust
+world.solver.integrator = Integrator::SymplecticEuler;
+```
+
+The measurement is one wing nut with principal moments 1 : 3.45 : 4.01.
+It spins at 3.1 turns a second, 5° off its middle axis, and by the exact
+formula turns over 38 times in 24 s. The errors are the largest ones over
+the run.
+
+| Runtime | Integrator | Steps a second | Flips | Energy | Angular momentum |
+|---|---|---|---|---|---|
+| `RigidWorld`, as it comes | Euler | 960, 8 substeps | 70 | 11 % | 9e-14 |
+| `RigidWorld`, as it comes | Euler | 1920, 8 substeps | 60 | 6.5 % | 3e-13 |
+| `RigidWorld`, as it comes | Euler | 3840, 8 substeps | 51 | 3.3 % | 3e-13 |
+| `RigidWorld` | SymplecticEuler | 960, 8 substeps | 38 | 1.8e-7 | 4e-14 |
+| `FeatherstoneSolver` | SymplecticEuler | 960 | 38 | 1.2e-5 | 3e-14 |
+| `FeatherstoneSolver` | RK4 | 960 | 38 | 2.9e-5 | 2.9e-5 |
+
+- Euler in a `RigidWorld` keeps the angular momentum to rounding, but its
+  energy error only halves with half the step.
+- After 24 s the nut is 2e-5 of a flip off in a `RigidWorld` with
+  SymplecticEuler, 1.6e-3 in the bare solver with it and 1.5e-2 with RK4.
+- The error shows for spins near the middle axis over many turns. How much
+  it matters elsewhere has not been measured.
 
 ### The SymplecticEuler scheme
 

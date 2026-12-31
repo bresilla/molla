@@ -17,7 +17,7 @@
 //!
 //! - Springs and cloth edges with optional strain caps, held in the sweep by an augmented
 //!   Lagrangian and projected outward from the pins after it.
-//! - Quadratic air drag on cloth triangles in a uniform wind, applied with gravity.
+//! - Quadratic air drag on cloth triangles in the wind, applied with gravity.
 //! - Membranes and tets from the shared constitutive library (Stable Neo-Hookean,
 //!   corotated, quartic, Baraff-Witkin), with von Mises plasticity and viscosity on tets.
 //! - Kirchhoff plate bending on hinges, coupled between hinges of one triangle.
@@ -55,6 +55,7 @@ use super::vbd_projection::Projection;
 
 mod bending;
 pub(crate) mod bodies;
+mod saved;
 mod viscosity;
 
 /// Backend selector for [`VbdSolver`]. Mirrors `XpbdBackend` —
@@ -84,6 +85,47 @@ pub struct GpuBackend {
     /// Stage 33.2 — GPU VT contact pipelines. Same lazy-construct
     /// pattern as `soft_bvh_gpu`.
     pub(crate) soft_vt_kernel: Option<crate::kernels::SoftVtContactKernel>,
+    /// Sampling pass of a wind that varies, and the wind at every particle.
+    pub(crate) wind: Option<(crate::wind_samples::WindSamples, wgpu::Buffer)>,
+}
+
+#[cfg(feature = "gpu")]
+impl GpuBackend {
+    /// Samples a wind that varies at every particle and hands it to the kernel.
+    fn set_wind(&mut self, model: &Model, state: &State, air: &super::vbd_air::Air) -> Result<()> {
+        if air.is_still() || air.wind.as_uniform().is_some() {
+            self.kernel.set_particle_wind(None);
+            return Ok(());
+        }
+        let count = model.particle_count as u32;
+        let (samples, buffer) = self.wind.get_or_insert_with(|| {
+            let buffer = molla_core::gpu_create_buffer!(
+                self.device,
+                &wgpu::BufferDescriptor {
+                    label: Some("wind at cloth particles"),
+                    size: u64::from(count) * 16,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                }
+            );
+            (crate::wind_samples::WindSamples::new(&self.device), buffer)
+        });
+        let particles = state
+            .particle_q
+            .device_buffer()
+            .ok_or_else(|| Error::Gpu("cloth particles are not on the device".into()))?;
+        let wind = (&air.wind, air.time);
+        samples.write(
+            &self.device,
+            &self.queue,
+            wind,
+            (particles, 1),
+            count,
+            buffer,
+        )?;
+        self.kernel.set_particle_wind(Some(buffer.clone()));
+        Ok(())
+    }
 }
 
 /// AVBD contact treatment. **Soft** is the Stage-20 v1 quadratic
@@ -440,6 +482,7 @@ impl VbdSolver {
                 kernel,
                 soft_bvh_gpu: None,
                 soft_vt_kernel: None,
+                wind: None,
             }),
             gpu_scratch: None,
         })
@@ -554,8 +597,8 @@ impl VbdSolver {
         self
     }
     /// Sets the wind of the air.
-    pub fn set_wind(&mut self, wind: Vec3) {
-        self.air.wind = wind;
+    pub fn set_wind(&mut self, wind: impl Into<molla_wind::Wind>) {
+        self.air.wind = wind.into();
     }
     /// Gauss-Seidel sweeps of the edge stretch-limit projection. Defaults to 4.
     #[must_use]
@@ -704,6 +747,15 @@ impl Solver for VbdSolver {
         // driver can re-borrow `self` (scratch state + substep helper).
         #[cfg(feature = "gpu")]
         if matches!(self.backend, VbdBackend::Gpu(_)) {
+            if state_in
+                .particle_f
+                .host()
+                .is_ok_and(|f| f.iter().any(|f| *f != Vec3::ZERO))
+            {
+                return Err(Error::Solver(
+                    "VBD GPU: particle forces run on the CPU backend only".into(),
+                ));
+            }
             if tet_materials(model)?
                 .iter()
                 .any(|m| m.model != ElasticModel::StableNeoHookean)
@@ -786,13 +838,18 @@ impl Solver for VbdSolver {
                 let rings = self.soft_rings(model)?;
                 let inv_mass = model.particle_inv_mass.host()?.to_vec();
                 let about_mean = model.shape_count == 0 && inv_mass.iter().all(|&w| w > 0.0);
+                let forces = state_in.particle_f.host()?;
                 for _ in 0..n_sub {
-                    let air: Vec<Vec3> = super::vbd_air::velocity_change(
+                    let external: Vec<Vec3> = super::vbd_air::velocity_change(
                         model, &self.air, &p_in, &v_in, &inv_mass, dt_sub,
                     )?
                     .into_iter()
-                    .map(|dv| dv / dt_sub)
+                    .enumerate()
+                    .map(|(i, dv)| {
+                        dv / dt_sub + forces.get(i).copied().unwrap_or(Vec3::ZERO) * inv_mass[i]
+                    })
                     .collect();
+                    self.air.time += dt_sub;
                     let bvh = self
                         .soft_bvh
                         .get_or_insert_with(|| crate::geometry::SoftBvh::build(model, state_in));
@@ -838,7 +895,7 @@ impl Solver for VbdSolver {
                         &mut self.seed_accel,
                         &mut self.cable_stretch,
                         &mut self.stretch_cap,
-                        &air,
+                        &external,
                         &fp,
                         dt_sub,
                         self.iterations,
@@ -1174,11 +1231,14 @@ impl VbdSolver {
             self.friction_epsilon as f32,
             self.stretch_limit_sweeps as u32,
         );
+        let uniform_wind = self.air.wind.as_uniform();
+        gpu.set_wind(model, state_in, &self.air)?;
         gpu.kernel.set_air(
-            self.air.wind.as_vec3().to_array(),
+            uniform_wind.unwrap_or_default().as_vec3().to_array(),
             (self.air.density * self.air.normal_drag) as f32,
             (self.air.density * self.air.skin_friction) as f32,
         );
+        self.air.time += dt;
         // Soft contact pairs are gathered before the solve, again within it when the travel bound
         // shortened a step, and their loads and restitution handled after it.
         let has_vt = model.has_soft_contact() && self.contact_stiffness > 0.0;

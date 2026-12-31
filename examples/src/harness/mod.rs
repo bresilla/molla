@@ -20,6 +20,7 @@ pub mod cloud;
 pub mod follow;
 pub mod framing;
 pub mod gpu;
+mod holds;
 pub mod landing;
 pub mod look;
 pub mod outdoor;
@@ -31,12 +32,15 @@ pub mod sand;
 pub mod sheet;
 pub mod soft;
 pub mod tone;
+#[allow(dead_code)]
+pub mod touches;
 pub mod tracked;
 pub mod water;
 
 use crate::render::draw::Camera;
 pub use checks::{Check, Sample};
 pub use look::Canvas;
+use molla_core::SavedState;
 use molla_solvers::RowTotals;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -141,6 +145,14 @@ pub trait Scene {
     }
     /// Scene-specific invariants over everything stepped so far.
     fn checks(&self) -> Vec<Check>;
+    /// Everything the steps have changed, for a run in several holds.
+    fn save(&self) -> Result<SavedState> {
+        Err("this scene cannot be saved".into())
+    }
+    /// Go on from what [`Scene::save`] took of the same scene.
+    fn restore(&mut self, _saved: &SavedState) -> Result<()> {
+        Err("this scene cannot be restored".into())
+    }
 }
 
 #[allow(unused_imports)]
@@ -150,6 +162,8 @@ pub mod prelude {
     pub use super::look::{Canvas, palette, reading, tile};
     pub use super::panel::{self, Panel};
     pub use super::rigid;
+    #[allow(unused_imports)]
+    pub use super::touches::{Link, Touches};
     pub use super::{Limits, Result, Scene, Spec, View, camera};
     pub use eframe::egui::Color32;
     pub use molla_math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};
@@ -181,12 +195,13 @@ mod tests {
         assert_eq!(names.len(), before, "duplicate example name");
     }
 
-    /// Cheaper builds of scenes whose full build runs a long optimisation.
+    /// Cheaper builds of scenes whose full build runs a long optimisation or trial.
     type Build = fn() -> Result<Box<dyn Scene>>;
     const SMOKE_BUILDS: &[(&str, Build)] = &[
         ("ilqr_cartpole", crate::gradients::ilqr_cartpole::smoke),
         ("ilqr_arm", crate::gradients::ilqr_arm::smoke),
         ("learned_policy", crate::robots::learned_policy::smoke),
+        ("pea_thresher", crate::contact::pea_thresher::smoke),
     ];
     /// Frames stepped per scene, and their length (s).
     const SMOKE_FRAMES: usize = 2;

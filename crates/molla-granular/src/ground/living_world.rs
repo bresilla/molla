@@ -4,6 +4,7 @@ use molla_compute::Engine;
 use molla_core::Result;
 
 use super::living::{Disturber, Living, LivingConfig};
+use super::load::LoadTrend;
 use crate::config::GranularConfig;
 use crate::material::GranularMaterial;
 use crate::world::GranularWorld;
@@ -12,14 +13,15 @@ use crate::world::GranularWorld;
 /// rest elsewhere.
 ///
 /// Call [`wake`](Self::wake) before the world steps and [`rest`](Self::rest)
-/// after it, or [`step`](Self::step) for all three. Colliders without an
+/// after it, or [`step`](Self::step) for all three. Between the two any number
+/// of world steps may run: loads are averaged over all of them. Colliders without an
 /// extent, such as half-spaces, disturb nothing. Heights of ground at rest
 /// know nothing of grains in the air above it.
 pub struct LivingGround {
     living: Living,
     world: GranularWorld,
-    /// Upward force of the medium on every disturber in the last two steps.
-    loads: Vec<[f32; 2]>,
+    /// Upward force of the medium on every disturber.
+    loads: Vec<LoadTrend>,
     started: f64,
 }
 
@@ -47,6 +49,7 @@ impl LivingGround {
         for m in &materials[1..] {
             world.add_material(*m)?;
         }
+        world.watch_pushes();
         Ok(Self {
             living,
             world,
@@ -67,6 +70,12 @@ impl LivingGround {
         &self.living
     }
 
+    /// Upward force of the medium on every collider, then every body, averaged
+    /// over the steps between the last [`wake`](Self::wake) and [`rest`](Self::rest), N.
+    pub fn loads(&self) -> impl Iterator<Item = f32> + '_ {
+        self.loads.iter().map(|l| l.load)
+    }
+
     /// Boxes, velocities and loads of all colliders and bodies.
     fn disturbers(&self) -> Vec<Disturber> {
         let sdfs = self.world.sdfs();
@@ -76,15 +85,13 @@ impl LivingGround {
             .enumerate()
             .filter_map(|(i, c)| {
                 let (min, max) = c.bounds(sdfs)?;
-                let [last, before] = self.loads.get(i).copied().unwrap_or_default();
-                let dt = (self.world.time() - self.started) as f32;
-                let rate = if dt > 0.0 { (last - before) / dt } else { 0.0 };
+                let trend = self.loads.get(i).copied().unwrap_or_default();
                 Some(Disturber {
                     min: min.to_array(),
                     max: max.to_array(),
                     velocity: c.linear_velocity,
-                    load: last.max(0.0),
-                    load_rate: rate,
+                    load: trend.load,
+                    load_rate: trend.rise(self.living.config().look_ahead),
                 })
             })
             .collect()
@@ -101,21 +108,11 @@ impl LivingGround {
     /// Puts quiet ground away.
     pub fn rest(&mut self) -> Result<()> {
         let dt = (self.world.time() - self.started) as f32;
-        let mut forces: Vec<f32> = self
-            .world
-            .read_wrenches()?
-            .iter()
-            .map(|w| w.force[1])
-            .collect();
-        let bodies = (0..self.world.bodies().len()).map(crate::BodyId);
-        forces.extend(
-            bodies
-                .filter_map(|b| self.world.body_load(b))
-                .map(|w| w.force[1]),
-        );
-        self.loads.resize(forces.len(), [0.0; 2]);
-        for (l, f) in self.loads.iter_mut().zip(forces) {
-            *l = [f, l[0]];
+        if let Some((forces, over)) = self.world.take_pushes() {
+            self.loads.resize(forces.len(), LoadTrend::default());
+            for (l, f) in self.loads.iter_mut().zip(forces) {
+                l.add(f, over);
+            }
         }
         let near = self.disturbers();
         self.living.rest(&mut self.world, &near, dt)

@@ -35,6 +35,9 @@ use breakage::BreakableForceStep;
 mod model_solver;
 pub use breakage::JointBreakEvent;
 
+#[path = "rigid_saved.rs"]
+pub(crate) mod saved;
+
 #[path = "rigid_coupled.rs"]
 mod coupled;
 pub use coupled::CoupledStep;
@@ -732,6 +735,13 @@ impl RigidWorld {
                 devices
                     .borrow_mut()
                     .apply(scene, state, wrenches, sub_dt, acc.weight)?;
+                devices.borrow_mut().apply_springs(
+                    scene,
+                    &mut response,
+                    wrenches,
+                    sub_dt,
+                    acc.weight,
+                )?;
                 acc.substep += 1;
                 local_substep += 1;
                 acc.track_step
@@ -918,9 +928,15 @@ impl RigidWorld {
         crate::rigid_islands::RigidIslands::build(scene, connections)
     }
 
+    /// Whether [`Self::contact_pairs`] still tells of the last step: a pose or a velocity set after it
+    /// makes the list empty.
+    pub fn contacts_are_current(&self) -> bool {
+        self.contact_revision == Some(self.scene.stamp())
+    }
+
     /// All substep samples grouped by stable collider pair; sum impulses, not instantaneous forces.
     pub fn contact_pairs(&self) -> Vec<ContactPair> {
-        if self.contact_revision != Some(self.scene.stamp()) {
+        if !self.contacts_are_current() {
             return Vec::new();
         }
         self.solver_contact_pairs()

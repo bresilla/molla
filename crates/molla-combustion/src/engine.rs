@@ -794,7 +794,10 @@ impl CombustionEngine {
                     fire.armed = false;
                     let rich = fuel * self.gas.air_fuel / air.max(1e-12);
                     let mixed = burnt < 0.5 * c.gas.contents.total();
-                    if running && mixed && (0.5..2.0).contains(&rich) {
+                    if running
+                        && mixed
+                        && (self.gas.flammable[0]..=self.gas.flammable[1]).contains(&rich)
+                    {
                         fire.amount = spark.completeness * burnable;
                         fire.lit = Some(start.max(from));
                         fire.duration = duration;

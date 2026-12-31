@@ -259,6 +259,11 @@ fn validate(scene: &RigidScene) -> Result<()> {
 
 fn validate_paired(scene: &RigidScene, capture: bool) -> Result<()> {
     let model = scene.model();
+    if model.body_count != 0 && model.joint_dof_total == 0 {
+        return Err(unsupported(
+            "paired rates for bodies that are all held by fixed joints",
+        ));
+    }
     if capture
         || scene.colliders().next().is_some()
         || scene.loop_joints().next().is_some()
@@ -693,6 +698,16 @@ impl RigidWorld {
                             segment_dt,
                             segment_dt / dt,
                         )?;
+                        self.devices.apply_springs(
+                            &self.scene,
+                            &mut crate::articulated_response::ArticulatedResponse::new(
+                                self.scene.model(),
+                                eval_state,
+                            ),
+                            &mut wrenches,
+                            segment_dt,
+                            segment_dt / dt,
+                        )?;
                     }
                     let mut woke_any = false;
                     for (index, wrench) in wrenches.iter().enumerate() {
@@ -759,6 +774,16 @@ impl RigidWorld {
                     self.devices.apply(
                         &self.scene,
                         self.scene.state(),
+                        &mut discard,
+                        actual_dt,
+                        actual_dt / dt,
+                    )?;
+                    self.devices.apply_springs(
+                        &self.scene,
+                        &mut crate::articulated_response::ArticulatedResponse::new(
+                            self.scene.model(),
+                            self.scene.state(),
+                        ),
                         &mut discard,
                         actual_dt,
                         actual_dt / dt,
