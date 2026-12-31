@@ -341,11 +341,13 @@ impl CameraBatch {
     ) -> Result<CameraBatchOutputPool> {
         self.check_engine(engine)?;
         let bytes = self.groups.iter().try_fold(0u64, |bytes, group| {
-            let n = group.output_specs()[0].capacity() as u64;
-            n.checked_mul(32)
-                .and_then(|n| n.checked_mul(config.slots as u64))
+            let overflow = || Error::Storage("camera batch: output budget overflow".into());
+            let slot = group.output_specs().iter().try_fold(0u64, |sum, spec| {
+                sum.checked_add(spec.bytes()?).ok_or_else(overflow)
+            })?;
+            slot.checked_mul(config.slots as u64)
                 .and_then(|n| bytes.checked_add(n))
-                .ok_or_else(|| Error::Storage("camera batch: output budget overflow".into()))
+                .ok_or_else(overflow)
         })?;
         if config.slots == 0 || config.slots > 64 || bytes > config.max_total_bytes {
             return Err(Error::Storage(
