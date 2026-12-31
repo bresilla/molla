@@ -25,6 +25,7 @@ separate example package that depends on the member crates directly.
             │ molla-fem                               │
             │ molla-vehicle                           │
             │ molla-wind                              │
+            │ molla-terrain                           │
             └──────────────────────────────────────────┘
 ```
 
@@ -59,6 +60,7 @@ separate example package that depends on the member crates directly.
 | `molla-fem` | `fem` | the FEM stack and its GPU kernels |
 | `molla-vehicle` | `vehicle` | terrain, tyre models, suspension, powertrain, the 3-DOF vehicle, real-tyre FEM; see [the molla-vehicle chapter](../vehicle/overview.md) |
 | `molla-wind` | `wind` | one wind field for a whole scene: mean profile, turbulence, travelling gusts, and its WGSL twin; see [Wind](../solvers/wind.md) |
+| `molla-terrain` | `terrain` | fields of soil columns: tiles that take memory once touched, mass in whole units, ruts and loose soil |
 
 ## Workspace members
 

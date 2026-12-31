@@ -1637,6 +1637,7 @@ dependencies = [
  "molla-sim",
  "molla-solvers",
  "molla-storage",
+ "molla-terrain",
  "molla-vehicle",
  "molla-wind",
  "pollster",
@@ -1921,6 +1922,14 @@ dependencies = [
  "molla-core",
  "molla-math",
  "wgpu 30.0.0",
+]
+
+[[package]]
+name = "molla-terrain"
+version = "0.0.1"
+dependencies = [
+ "molla-core",
+ "molla-math",
 ]
 
 [[package]]
