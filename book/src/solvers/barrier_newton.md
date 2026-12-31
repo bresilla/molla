@@ -345,6 +345,12 @@ freezes the pair set, frames, λ and anchors at step start
 (`pair_friction_lag`) — the layer-on-layer discriminator lands the
 same 0.62 mm hold on GPU as the f64 oracle.
 
+Runs with cloth touching cloth do not repeat exactly on the GPU. Two sheets
+of 8 by 8 cells falling onto a ball, run four times, agree to the bit for
+11 steps of 1/240 s, until they press on each other; after 24 steps (0.1 s)
+two runs lie up to 4 mm apart. The order in which the GPU lists the contact
+pairs is not the only cause: with the pairs sorted, runs still drift apart.
+
 ## PPF fail examples
 
 The `fail-examples/` gallery of `st-tech/ppf-contact-solver` is mirrored in
