@@ -634,4 +634,98 @@ mod tests {
         assert!((twig.ends[0].distance(twig.ends[1]) - twig.size).abs() < 1e-9);
         assert!(bent > 0.2 && turned > 2.0 * bent, "{turned} {bent}");
     }
+
+    /// Greatest pull on the foot of a leaf whose foot swings along `way` with the greatest
+    /// acceleration `fast`, over leaf mass times that acceleration. `air` scales the force of the air.
+    fn passed_on(blade: &Blade, way: Vec3, rate: f64, fast: f64, [dt, air]: [f64; 2]) -> f64 {
+        let (mut hold, leaf) = (blade.hold, &blade.leaf);
+        hold.petiole.as_mut().unwrap().sheltering *= air;
+        let mut body = blade.body;
+        let frame = BladeFrame {
+            direction: leaf.direction,
+            normal: leaf.normal,
+            angular_velocity: Vec3::ZERO,
+        };
+        let turn = TAU * rate;
+        let place = |t: f64| way * (fast / (turn * turn) * (1.0 - (turn * t).cos()));
+        let blade = body.leaf.as_mut().unwrap();
+        blade.frame = frame;
+        body.position = frame.direction * (hold.petiole.unwrap().length + 0.5 * blade.length);
+        body.velocity = Vec3::ZERO;
+        let config = Config {
+            dt,
+            gravity: Vec3::ZERO,
+            wind: Vec3::ZERO,
+            strength_scale: 1e6,
+            ..Config::default()
+        };
+        let (mut time, mut most) = (0.0, 0.0_f64);
+        while time < 3.0 {
+            time += dt;
+            let anchor = Anchor {
+                position: place(time) + Vec3::Y * 100.0,
+                velocity: (place(time) - place(time - dt)) / dt,
+                valid: true,
+            };
+            if time < 1.5 * dt {
+                body.position += Vec3::Y * 100.0;
+            }
+            step_cpu_hinged(hold, &mut body, anchor, frame, config).unwrap();
+            if time > 2.0 {
+                most = most.max(body.force.dot(way).abs());
+            }
+        }
+        most / (hold.mass * fast)
+    }
+
+    #[test]
+    fn a_shaken_leaf_pulls_on_its_foot_like_a_hinged_plate() {
+        for first in [0, 40, 80] {
+            let (twig, _) = twig(first);
+            let blade = &twig.blades[1];
+            let (d, n) = (blade.leaf.direction, blade.leaf.normal);
+            let (stalk, body) = (blade.hold.petiole.unwrap(), blade.body.leaf.unwrap());
+            let mass = blade.hold.mass;
+            let arm = stalk.length + 0.5 * body.length;
+            // The blade turns about its foot in its own plane as a stiff plate on a spring.
+            let size = body.length.powi(2) + body.width.powi(2);
+            let inertia = mass * (size / 16.0 + arm * arm);
+            // The damping is a share of the critical one of the swing across the blade, which takes air along.
+            let taken = TAU / 8.0 * AIR * body.area * body.length;
+            let across = mass * (body.length.powi(2) / 16.0 + arm * arm)
+                + taken * (body.length.powi(2) / 32.0 + arm * arm);
+            let free = (stalk.bending / inertia).sqrt();
+            eprintln!(
+                "leaf {:.2} g, {:.0} mm from foot to middle, {:.1} Hz, lets go at {:.2} N",
+                1e3 * mass,
+                1e3 * arm,
+                free / TAU,
+                blade.hold.strength
+            );
+            for (rate, fast) in [(5.0, 10.0), (20.0, 100.0), (80.0, 1000.0)] {
+                let w = TAU * rate / free;
+                let share = mass * arm * arm / inertia;
+                let (a, b) = (
+                    1.0 - w * w,
+                    2.0 * stalk.damping_ratio * w * (across / inertia).sqrt(),
+                );
+                let turned = share * w * w / (a * a + b * b);
+                let by_hand = (1.0 + turned * a).hypot(turned * b);
+                let fine = 1.0 / 2000.0;
+                let small = 0.05 * fast;
+                let found =
+                    [d, d.cross(n), n].map(|way| passed_on(blade, way, rate, small, [fine, 1e-6]));
+                let air =
+                    [d, d.cross(n), n].map(|way| passed_on(blade, way, rate, fast, [fine, 1.0]));
+                let coarse =
+                    [d, d.cross(n), n].map(|way| passed_on(blade, way, rate, fast, [STEP, 1.0]));
+                eprintln!(
+                    "{rate} Hz: along the stalk {:.3}, sideways {:.3} (by hand {by_hand:.3}), across the blade {:.3}; in air {air:.3?}, with the step of the scenes {coarse:.3?}",
+                    found[0], found[1], found[2]
+                );
+                assert!((found[0] - 1.0).abs() < 0.1);
+                assert!((found[1] - by_hand).abs() < 0.05 + 0.1 * by_hand);
+            }
+        }
+    }
 }
