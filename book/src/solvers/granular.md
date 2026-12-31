@@ -298,6 +298,10 @@ share `strays` of its grains go farther than `still` cells from their places wit
 back within `swing`, and neither the whole tile nor any block of two by two cells at its top
 moves faster than `creep` cells per second. Places are renewed every `rest_time`.
 
+Only tiles wholly inside the solver's box can be grains. Soil thrown beyond them wakes nothing there: the wall of
+the box holds it, and `counts().outside` says how many tiles that were. A body that comes so near to the side of
+the box that ground beyond it had to wake is refused with an error.
+
 `rest_beyond` puts tiles farther than a given distance from every body to rest
 even while grains in them creep. It is off by default and an approximation:
 the motion left there is cut off. `counts().cut` says how many tiles it took.

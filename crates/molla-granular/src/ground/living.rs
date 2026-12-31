@@ -302,6 +302,8 @@ pub struct GroundCounts {
     /// Tiles that had to wake but found no room in the solver. One that still
     /// has to in the next step counts again.
     pub refused: u64,
+    /// Tiles not wholly inside the solver's box that moving soil has reached. They stay at rest.
+    pub outside: u64,
 }
 
 /// Ground of any extent whose tiles are grains near disturbers and at rest elsewhere.
@@ -318,6 +320,8 @@ pub struct Living {
     awake: BTreeMap<TileKey, Awake>,
     rims: BTreeMap<TileKey, Rim>,
     pending: BTreeSet<TileKey>,
+    /// Tiles reached that the solver's box has no room for.
+    outside: BTreeSet<TileKey>,
     next_id: u32,
     counts: GroundCounts,
     /// Grains the solver holds for the ground, and all grains of the tiles
@@ -424,6 +428,7 @@ impl Living {
             awake: BTreeMap::new(),
             rims: BTreeMap::new(),
             pending: BTreeSet::new(),
+            outside: BTreeSet::new(),
             next_id: 0,
             counts: GroundCounts::default(),
             moving: 0,
@@ -545,13 +550,45 @@ impl Living {
             .fold(f32::NEG_INFINITY, f32::max)
     }
 
-    /// Turns the ground near `disturbers` into grains. Call before every step.
+    /// How far the tile sticks out of the box from `low` to `high`, m; grains stand half a
+    /// spacing inside its sides.
+    fn sticks_out(&self, key: TileKey, [low, high]: [[f32; 2]; 2]) -> Option<f32> {
+        let side = self.config.ground.side();
+        let over = [key.x, key.z].into_iter().enumerate().map(|(a, k)| {
+            let first = f64::from(k) * side;
+            (f64::from(low[a]) - first).max(first + side - f64::from(high[a]))
+        });
+        let over = over.fold(f64::NEG_INFINITY, f64::max) as f32;
+        (over > 0.25 * self.config.ground.spacing).then_some(over)
+    }
+
+    /// Turns the ground near `disturbers` into grains. Call before every step. A disturber near
+    /// ground beyond the solver's box is refused; soil that is thrown there wakes nothing, and
+    /// the wall of the box holds it.
     pub fn wake(&mut self, host: &mut impl GrainHost, disturbers: &[Disturber]) -> Result<()> {
-        let mut want = std::mem::take(&mut self.pending);
+        let extent = host.extent();
+        let mut want = BTreeSet::new();
         for d in disturbers {
             want.extend(self.reached(d, self.margin(d)));
         }
         want.retain(|k| !self.awake.contains_key(k));
+        let over = want.iter().filter_map(|k| self.sticks_out(*k, extent));
+        let over = over.fold(0.0, f32::max);
+        if over > 0.0 {
+            let [low, high] = extent;
+            return Err(Error::Build(format!(
+                "living ground: a body is so close to the side of the solver's box, x {} to {} m and z {} to {} m, that ground beyond it has to be grains; make the box {over:.2} m larger on that side or keep the body away from it",
+                low[0], high[0], low[1], high[1]
+            )));
+        }
+        for k in std::mem::take(&mut self.pending) {
+            if self.sticks_out(k, extent).is_some() {
+                self.outside.insert(k);
+            } else if !self.awake.contains_key(&k) {
+                want.insert(k);
+            }
+        }
+        self.counts.outside = self.outside.len() as u64;
         if want.is_empty() {
             return Ok(());
         }
@@ -1087,7 +1124,7 @@ impl Living {
         }
         let width = REACH * self.config.cell;
         let side = self.config.ground.side() as f32;
-        let mut edge = Vec::new();
+        let mut edge: Vec<Grain> = Vec::new();
         for (key, rim) in &self.rims {
             let beside: Vec<[f32; 2]> = around(*key)
                 .filter(|k| self.awake.contains_key(k))
@@ -1106,6 +1143,11 @@ impl Living {
         for tile in self.awake.values() {
             edge.extend(&tile.footing);
         }
+        // the wall holds the grains there
+        edge.retain(|g| {
+            let p = [g.position.x, g.position.z];
+            (0..2).all(|a| p[a] >= low[a] && p[a] <= high[a])
+        });
         host.set_border(solid, &edge)
     }
 

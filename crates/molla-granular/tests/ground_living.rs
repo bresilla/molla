@@ -886,3 +886,59 @@ fn a_slide_ends_where_it_would_without_resting() {
     assert!(when.is_some());
     assert!(far < 0.1, "{far} cells");
 }
+
+/// Soil flung against the wall of the solver's box, beyond which the ground goes on.
+#[test]
+fn soil_thrown_at_the_wall_wakes_nothing_beyond_it() {
+    let mut living = Living::new(ground(), &[GranularMaterial::dry_sand()]).unwrap();
+    let mut sim = solver();
+    // the last tile whose far side is the wall at 0.96 m
+    let last = TileKey { z: 0, x: 7 };
+    let beyond = TileKey { z: 0, x: 8 };
+    living.wake(&mut sim, &[tool(0.9, 0.06, 0.0)]).unwrap();
+    assert!(living.is_awake(last) && !living.is_awake(beyond));
+    // the wall holds the soil there, not frozen grains beyond it
+    assert!(!sim.edge.is_empty() && sim.edge.iter().all(|p| p.x.x <= 0.96));
+    let count = sim.particles.len();
+    let mut thrown = 0;
+    for p in &mut sim.particles {
+        if p.x.y > -0.02 && p.x.x > 0.9 {
+            p.v = Vec3::new(2.0, 1.0, 0.0);
+            thrown += 1;
+        }
+    }
+    let mut steps = 0;
+    while living.awake().next().is_some() {
+        sim.substep(DT, 0.0);
+        living.rest(&mut sim, &[], DT).unwrap();
+        living.wake(&mut sim, &[]).unwrap();
+        assert!(!living.is_awake(beyond), "step {steps}");
+        steps += 1;
+        assert!(steps < 10_000, "{:?}", living.counts());
+    }
+    let kept: usize = living.store().iter().map(|(_, t)| t.len()).sum();
+    println!(
+        "{thrown} of {count} grains thrown, at rest after {steps} steps; {:?}",
+        living.counts()
+    );
+    assert!(thrown > 50 && kept + sim.particles.len() >= count);
+    assert_eq!(living.counts().outside, 1);
+}
+
+/// A tool so close to the side of the box that ground beyond it had to be grains is refused, whether
+/// the box ends between two tiles or in the middle of one.
+#[test]
+fn a_tool_that_reaches_past_the_box_is_refused() {
+    for end in [0.96, 0.9] {
+        let mut cfg = solver().config;
+        cfg.domain_max[0] = end;
+        let mut sim = CpuGranular::new(cfg, GranularMaterial::dry_sand());
+        let mut living = Living::new(ground(), &[GranularMaterial::dry_sand()]).unwrap();
+        let near = tool(end - 0.03, 0.06, 0.0);
+        let error = living.wake(&mut sim, &[near]).unwrap_err().to_string();
+        println!("{error}");
+        assert!(error.contains("box") && error.contains("larger"), "{error}");
+        assert!(sim.particles.is_empty() && living.awake().next().is_none());
+        living.wake(&mut sim, &[tool(0.3, 0.06, 0.0)]).unwrap();
+    }
+}
