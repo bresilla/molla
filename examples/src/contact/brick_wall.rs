@@ -142,7 +142,7 @@ fn build_gpu() -> Result<Box<dyn Scene>> {
     let mut wall = wall(RigidWorld::new()?)?;
     let capacity = molla_solvers::rigid_world::GpuContactCapacity {
         pairs: 512,
-        contacts_per_island: 512,
+        contacts_per_island: 400,
     };
     let scene = std::mem::replace(
         &mut wall.world.scene,
