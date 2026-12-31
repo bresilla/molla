@@ -200,6 +200,12 @@ What is left:
   to 2.4 J too much. A smaller step helps: half the step gives about a quarter
   of the depth, 3.9 mm at 600 and 0.9 mm at 1200 steps/s. This describes the
   processor; the card has not been checked.
+- Impacts of driven articulations may not settle on the GPU, and then the run
+  stops. In a test of 32 legs with four driven hinges each, the impacts of four
+  legs do not settle within 512 iterations at step 57. It is not silent: the
+  step returns an error that names the islands and their residuals. The same
+  legs run through on the CPU, which leaves an impact that does not settle to
+  the resting contacts.
 - The GPU impact path (`impact_constraints_gpu`, fed by
   `contact_response_gpu`) leaves out the articulations' drives and brakes.
   On the GPU they neither resist an impact nor yield to it, so a driven
