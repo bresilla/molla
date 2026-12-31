@@ -279,9 +279,13 @@ pub struct Devices {
 
 impl Devices {
     pub fn is_empty(&self) -> bool {
+        self.springs.is_empty() && self.only_springs()
+    }
+
+    /// No devices but springs.
+    pub(crate) fn only_springs(&self) -> bool {
         self.motors.is_empty()
             && self.propellers.is_empty()
-            && self.springs.is_empty()
             && self.belts.is_empty()
             && self.connectors.is_empty()
             && self.copters.is_empty()

@@ -1,6 +1,7 @@
 //! Camera that follows a moving subject, and the meter of the camera path of a recording.
 
 use super::Spec;
+use super::checks::Check;
 use super::look::Canvas;
 use crate::render::draw::Camera;
 use molla_math::Vec3;
@@ -288,6 +289,36 @@ impl CameraPath {
             }
         }
         text
+    }
+}
+
+/// Path of a scene's camera as a recording moves it, for the checks of the scene. It takes the camera of
+/// every picture, the one before the first step too; the scene looks at the same subject throughout.
+pub struct Filmed {
+    follow: Follow,
+    path: CameraPath,
+    dt: f64,
+}
+
+impl Filmed {
+    pub fn new(dt: f64) -> Self {
+        Self {
+            follow: Follow::default(),
+            path: CameraPath::new(dt),
+            dt,
+        }
+    }
+
+    pub fn add(&mut self, mut camera: Camera) {
+        camera.target = self.follow.step(0, camera.target, LAG, self.dt);
+        self.path.add(&camera);
+    }
+
+    /// Largest change of acceleration per frame of the eye and of the aim, against its limit.
+    pub fn check(&self) -> Check {
+        let most = self.path.eye_step.0.max(self.path.aim_step.0);
+        let name = "camera: change of acceleration per frame";
+        Check::at_most(name, most, STEP_LIMIT, "")
     }
 }
 

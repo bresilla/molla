@@ -218,8 +218,10 @@ impl RigidWorld {
         if self.gpu.is_some() {
             return Err(invalid("a world on the GPU is not supported"));
         }
-        if !self.wheels.is_empty() || !self.tracks.is_empty() || !self.devices.is_empty() {
-            return Err(invalid("wheels, tracks and devices are not supported"));
+        if !self.wheels.is_empty() || !self.tracks.is_empty() || !self.devices.only_springs() {
+            return Err(invalid(
+                "wheels, tracks and devices other than springs are not supported",
+            ));
         }
         if self.scene.breakable_joints().next().is_some() {
             return Err(invalid("joints that can break are not supported"));
@@ -254,7 +256,7 @@ impl RigidWorld {
         Ok(())
     }
 
-    /// Everything the steps have changed, for [`Self::restore`]: motion, contacts and sleep. Kinds of
+    /// Everything the steps have changed, for [`Self::restore`]: motion, contacts, sleep and springs. Kinds of
     /// bodies and joints broken by then are kept too; the rest of the scene, its motors and the
     /// settings are not.
     pub fn save(&self) -> Result<Vec<u8>> {
@@ -299,6 +301,7 @@ impl RigidWorld {
         self.settling.save(&order, &mut pack);
         self.sleeping
             .save(&self.scene, &self.wheels, &order, &mut pack);
+        self.devices.springs.save(&mut pack);
         Ok(pack.finish())
     }
 
@@ -353,6 +356,7 @@ impl RigidWorld {
             .restore(&self.scene, &self.wheels, &order, &mut unpack)?;
         self.sleeping
             .restore(&self.scene, &self.wheels, &order, &mut unpack)?;
+        self.devices.springs.restore(&mut unpack)?;
         unpack.end()?;
         self.contact_revision = None;
         self.contact_epoch += 1;

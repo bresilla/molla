@@ -692,15 +692,16 @@ pub fn record(
     let mut path_seen = CameraPath::new(1.0 / f64::from(FPS));
     let mut shutter = Shutter::default();
     let mut shoot = |canvas: Canvas, time: f64, clock: f64| -> Result<()> {
-        if time < from {
-            return Ok(());
-        }
+        // Camera, light and tiles follow the run from its start, also before the film begins.
         let camera = shutter.camera(&canvas, || {
             let camera = operator.camera(spec, &canvas, time, zoom_out);
             path_seen.add(&camera);
             camera
         });
         let setup = *studio.get_or_insert_with(|| setup(spec, &canvas, seconds));
+        if time < from {
+            return Ok(());
+        }
         let start = Instant::now();
         let framing = render(
             &mut capture,

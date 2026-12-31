@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use molla_core::{Error, Result};
+use molla_core::{Error, Pack, Result, Unpack};
 use molla_math::{Real, SpatialVector, Vec3};
 use molla_sim::runtime::{BodyHandle, BodyKind, RigidScene};
 
@@ -232,6 +232,34 @@ impl Springs {
             }
         }
         Ok(ends)
+    }
+
+    pub(crate) fn save(&self, pack: &mut Pack) {
+        for Spring { reading: r, .. } in self.springs.values() {
+            pack.reals(&[r.length, r.speed, r.spring_force, r.damper_force]);
+            pack.reals(&[r.stop_force, r.damper_loss, r.stop_loss]);
+            pack.reals(&[r.limited, r.full_damping_substep]);
+        }
+    }
+
+    pub(crate) fn restore(&mut self, unpack: &mut Unpack<'_>) -> Result<()> {
+        for spring in self.springs.values_mut() {
+            let [length, speed, spring_force, damper_force] = unpack.reals()?;
+            let [stop_force, damper_loss, stop_loss] = unpack.reals()?;
+            let [limited, full_damping_substep] = unpack.reals()?;
+            spring.reading = SpringReading {
+                length,
+                speed,
+                spring_force,
+                damper_force,
+                stop_force,
+                damper_loss,
+                stop_loss,
+                limited,
+                full_damping_substep,
+            };
+        }
+        Ok(())
     }
 
     pub(super) fn before_step(&mut self) {

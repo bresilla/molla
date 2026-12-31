@@ -21,6 +21,7 @@ pub mod follow;
 pub mod framing;
 pub mod gpu;
 mod holds;
+pub mod ground_work;
 pub mod landing;
 pub mod look;
 pub mod outdoor;
@@ -31,6 +32,7 @@ pub mod run;
 pub mod sand;
 pub mod sheet;
 pub mod soft;
+pub mod steering;
 pub mod tone;
 #[allow(dead_code)]
 pub mod touches;

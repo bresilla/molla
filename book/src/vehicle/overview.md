@@ -82,3 +82,11 @@ drawbar pull over slip against Janosi-Hanamoto.
     law only, with no rigid contact pairs.
   - `make test-vehicles-gpu` checks the device pass against the host law on the
     same runtime, not against a settling bound.
+
+## Locked wheels in a rigid world
+
+`Differential` shares a torque between two wheels whose speeds are known. In a `RigidWorld` it cannot hold
+two wheels at one speed by itself: `set_joint_equality` lets one joint follow another, but the leading
+joint feels no force from it. A real lock would have to push back on the leader. Until the library has
+such a coupling, `twist_climb` holds both wheels on one speed with their motors, reads the torques that
+this takes, and tries the step again until they add up to the torque of the axle.

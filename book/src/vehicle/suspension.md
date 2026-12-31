@@ -58,6 +58,49 @@ These are the usual front-view constructions of suspension textbooks, such as
 Milliken and Milliken, *Race Car Vehicle Dynamics*, and Gillespie, *Fundamentals
 of Vehicle Dynamics*.
 
+## Sideways creep
+
+A wheel with its own tread (`friction: Some(..)`) is rigid. Rolling without sliding it holds any side
+force up to its friction for ever, and with it a wishbone wheel that has to move sideways to spring
+back: a spring that a bump has extended stays extended. `Creep` lets such a tread drift while it rolls,
+by `side force / stiffness` per way rolled, through the surface velocity of its collider.
+
+- It is off unless a scene calls `Creep::apply` before every step.
+- A wheel at rest does not drift.
+- It is the slope at small slip. Near the friction limit a tyre drifts faster.
+- `slope` is the only state; keep it with a saved world.
+
+A flat, wide, rigid tread also twists against its suspension. With camber its two edges would roll in a
+curve, the axle makes them go straight, and the ground drags one ahead and the other back. The yaw
+moment, up to `friction x load x half the width`, acts through the toe on the spring and holds it away
+from rest on whichever side it came from. The side force shows nothing of it, and `Creep` does not take
+it away. A real tyre gives way there.
+
+As a rule of thumb the wheel feels up to
+
+```text
+force at the wheel = friction x load x width / 2 x toe per travel
+```
+
+For friction 3.0, a load of 3300 N and 0.22 rad of toe per metre of travel this gives 218 N on a tread
+0.20 m wide and 54 N on one 0.05 m wide; the solver gave 208 N and 54 N. Divided by the wheel rate it
+is the travel by which the spring misses its rest. Where that matters, take a narrow or a rounded tread.
+
+`rover_course` uses 12 N/rad per newton of wheel load and a relaxation length of 0.10 m. The first is
+from a bicycle tyre test, not measured for this wheel; the second is assumed.
+
+## A step by hand
+
+`rover_course` compares the pitch of the rover, as its rear wheels climb the last step, with a slow
+climb by hand: wheels at their limit of grip, springs at rest under the load they then carry. The hand
+value takes the height of the step that is left when the pitch is read, because the rear wheels have
+risen a few millimetres by then. This correction was found after a miss: with the whole step the drive
+of 28 December was 1.53 deg below the hand value, with a limit of 1.5 deg.
+
+About 1 deg stays. The dampers, which hold back springs that are still moving, account for 0.5 deg of
+it; they are not in the hand value, since their speed would have to come from the drive itself. The
+other 0.5 deg is not explained.
+
 ## Steps and stability
 
 A substep limits damping to `1 / (h w)`, where `w` is the speed a unit impulse
@@ -83,6 +126,9 @@ mass:
 | Ride frequency and damping ratio | 1 %, 1 % |
 | Energy of spring, damper and stops after a hard drop | 1 % of what they took |
 | Opening of the loop in that drop | 0.05 mm |
+| Way over which a creeping tread lets an extended spring come back, at half and double stiffness and relaxation too | 15 % of the way by hand |
+| Rest of a spring on a thin creeping tread | 3 mm |
+| Rest of a spring on a wide flat tread, held by the yaw moment | 15 % of the hand value |
 
 `tests/suspension_kinds.rs` does the same for the other kinds, and
 `tests/vehicle_suspension.rs` for whole cars:

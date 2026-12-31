@@ -18,7 +18,10 @@ world.restore(saved.part("bodies")?)?;
 ```
 
 The description of the scene is not in the file: bodies, shapes, materials, motors and settings come
-from the code that builds it. A file of another scene, a cut one or a damaged one is refused.
+from the code that builds it. A file of another scene, a cut one or a damaged one is refused, and so is one
+of another layout: the message names both layouts. The layout number rises whenever a solver packs
+something else, and older files are then not read any more. The plain bytes of `RigidWorld::save` carry no
+such number: they only fit the version of molla that wrote them.
 
 `RigidWorld::save` keeps poses, velocities, joint coordinates, the pairs that touch and the points
 where they do, the contact forces of the last step, which groups sleep and how long the others have
