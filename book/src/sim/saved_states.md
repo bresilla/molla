@@ -31,8 +31,8 @@ cuts the same joints and sets the same kinds in the new world before it takes th
 targets, accelerations of driven bodies and loads from outside belong to the scene and have to be set
 again. The joint reactions of the last step are there again after the first new step.
 
-Not supported yet, and refused with an error: worlds on the GPU, wheels, tracks, devices and joints
-with a break limit.
+Not supported yet, and refused with an error: worlds on the GPU, wheels, tracks, devices other than
+springs, and joints with a break limit. Of a spring the last forces and the energy it has lost are kept.
 
 ## How exact it is
 
