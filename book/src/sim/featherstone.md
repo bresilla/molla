@@ -296,6 +296,10 @@ most scenes: with whole changes, one more round moved a cap by over 0.1 % in no
 group of `gripper_pick`, 0.1 % of those of `quadruped_walk` and 3.6 % of those of
 `domino_run`.
 
+Better settled caps can make overlaps smaller, but not every single knock softer:
+in seven repeated hits of a drum on pea pods, four of them separate, the deepest
+overlap fell every time, and the hardest knock on a pea rose in three.
+
 **Known limit:** caps that all creep one way gain nothing from this. The body
 `legssteep_221` in `contact_friction_cases.rs` keeps 0.093 m/s after eight rounds
 and needs 35. `row_stats().unsettled_caps` counts the groups whose last round
