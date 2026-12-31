@@ -23,6 +23,7 @@ fn alone(exact: bool, speed: f32) -> (GranularConfig, Vec<Particle>) {
             position: [X + at(i % 3), 0.62 + at(i / 3 % 3), at(i / 9)],
             velocity: [speed, -speed, 0.5 * speed],
             material: MaterialId(0),
+            variation: 0,
             tag: i as u32,
             id: 0,
         })
@@ -65,6 +66,7 @@ fn a_slow_grain_far_away_gets_there_on_the_processor() {
                 volume_gain: 0.0,
                 plastic: 0.0,
                 material: 0,
+                variation: 0,
                 tag: g.tag,
                 id: g.tag,
             });
