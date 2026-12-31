@@ -5,8 +5,8 @@ use molla_sim::BodyParams;
 use molla_sim::runtime::{BodyDesc, BodyHandle, BodyKind};
 use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::suspension::{
-    AntiRollBar, Arm, Coil, Corner, DoubleWishbone, Linkage, SolidAxle, Steer, Strut, TrailingArm,
-    WheelBody, WheelRates,
+    AntiRollBar, Arm, Coil, Corner, DoubleWishbone, LeafAxle, Linkage, SolidAxle, Steer, Strut,
+    TrailingArm, WheelBody, WheelRates,
 };
 
 const STEP: Real = 1.0 / 240.0;
@@ -331,4 +331,131 @@ fn mirrored_parts_stand_on_the_other_side() {
     let [a, b] = [strut.at(0.04).unwrap(), strut.mirrored().at(0.04).unwrap()];
     assert!((a.camber() - b.camber()).abs() < 1e-12);
     assert!((a.centre - b.centre * Vec3::new(1.0, 1.0, -1.0)).length() < 1e-12);
+}
+
+/// Axle on leaf springs whose front half is a little shorter than the rear one.
+fn leaf() -> LeafAxle {
+    LeafAxle {
+        eye: Vec3::new(0.55, 0.0, 0.45),
+        seat: Vec3::new(0.0, 0.0, 0.45),
+        shackle: [Vec3::new(-0.68, 0.12, 0.45), Vec3::new(-0.65, 0.0, 0.45)],
+        bending: [1.0; 2],
+        load: 0.0,
+        twisting: 50.0,
+        leaf_mass: 8.0,
+        damper_body: Vec3::new(-0.1, 0.42, 0.35),
+        damper_axle: Vec3::new(-0.05, -0.05, 0.4),
+        damper: NO_COIL,
+        axle_mass: 60.0,
+        wheel: WHEEL,
+    }
+    .with_wheel_rates(RATES)
+    .unwrap()
+}
+
+/// Ride, wind-up and roll stiffness of leaf springs: `k`, `k a b` a side with the
+/// lengths `a` and `b` of the halves and the bending part of `k`, and `2 k s^2` with the springs `s` from the middle.
+#[test]
+fn leaf_springs_carry_and_hold_their_axle() {
+    let spec = leaf();
+    let (mut world, chassis) = bench();
+    let axle = spec.insert(&mut world, chassis).unwrap();
+    let [right, left] = &axle.corners;
+    let travels = |world: &RigidWorld| [right, left].map(|c| c.reading(world).unwrap().travel);
+    press(&mut world, &[(right, 3000.0), (left, 3000.0)]);
+    let rest = travels(&world);
+    println!("travel at rest {rest:?}");
+    assert!(rest.iter().all(|z| z.abs() < 5e-4));
+
+    press(&mut world, &[(right, 3400.0), (left, 3400.0)]);
+    let [a, b] = travels(&world);
+    println!("rate {} {}", 400.0 / (a - rest[0]), 400.0 / (b - rest[1]));
+    assert!((400.0 / (a - rest[0]) / RATES.rate - 1.0).abs() < 0.02);
+    assert!((a - b).abs() < 1e-5);
+
+    press(&mut world, &[(right, 3200.0), (left, 2800.0)]);
+    let [a, b] = travels(&world);
+    let roll = (a - b) / (2.0 * WHEEL.centre.z);
+    let stiffness = 2.0 * RATES.rate * 0.45 * 0.45 + spec.twisting;
+    let expected = 2.0 * 200.0 * WHEEL.centre.z / stiffness;
+    println!("roll {roll} vs {expected}");
+    assert!((roll / expected - 1.0).abs() < 0.03);
+
+    // A torque on the axle, as from braking.
+    let torque = 400.0;
+    let twist = SpatialVector::new(Vec3::ZERO, Vec3::Z * torque);
+    world.scene.reset_body_forces(axle.axle).unwrap();
+    world.scene.add_body_wrench(axle.axle, twist).unwrap();
+    press(&mut world, &[(right, 3000.0), (left, 3000.0)]);
+    let forward = world.scene.body_pose(axle.axle).unwrap().rotation * Vec3::X;
+    let [front, rear] = spec.bending;
+    let rate = RATES.rate + 3000.0 * (0.55 / 1.2) * (0.03 / 0.12) * (1.0 / 0.55 + 1.0 / 0.65);
+    assert!(((front + rear) / (rate * 0.55 * 0.65) - 1.0).abs() < 1e-9);
+    let expected = torque / (2.0 * (front + rear));
+    println!("wind-up {} vs {expected}", forward.y.asin());
+    assert!((forward.y.asin() / expected - 1.0).abs() < 0.03);
+    for corner in &axle.corners {
+        assert!(corner.reading(&world).unwrap().gap < 1e-6);
+    }
+}
+
+/// Travel of a leaf spring under `load`, from the least energy of two stiff
+/// halves with bending springs and a shackle of fixed length.
+fn leaf_travel(spec: &LeafAxle, load: Real) -> Real {
+    let front = spec.eye.x - spec.seat.x;
+    let rear = spec.seat.x - spec.shackle[1].x;
+    let hang = spec.shackle[0] - spec.shackle[1];
+    let moment = spec.load * front * rear / (front + rear);
+    let [soft, hard] = spec.bending;
+    let bent = [-moment / soft, -moment / hard];
+    let energy = |lift: Real| {
+        let seat = [spec.eye.x - front * lift.cos(), front * lift.sin()];
+        // Turn of the rear half that keeps the length of the shackle.
+        let mut turn: Real = 0.0;
+        for _ in 0..30 {
+            let gap = |turn: Real| {
+                let x = seat[0] - rear * turn.cos() - spec.shackle[0].x;
+                let y = seat[1] - rear * turn.sin() - spec.shackle[0].y;
+                x.hypot(y) - hang.length()
+            };
+            turn -= gap(turn) * 2e-6 / (gap(turn + 1e-6) - gap(turn - 1e-6));
+        }
+        // The axle takes the pitch that splits the bending.
+        let pitch = (hard * (turn - bent[1]) + soft * (bent[0] - lift)) / (soft + hard);
+        0.5 * soft * (pitch + lift - bent[0]).powi(2)
+            + 0.5 * hard * (turn - pitch - bent[1]).powi(2)
+            - load * seat[1]
+    };
+    let (mut low, mut high) = (-0.3, 0.3);
+    for _ in 0..60 {
+        let lift = 0.5 * (low + high);
+        if energy(lift + 1e-5) > energy(lift - 1e-5) {
+            high = lift;
+        } else {
+            low = lift;
+        }
+    }
+    front * low.sin()
+}
+
+/// Half and one and a half times the load to which the spring was fitted.
+#[test]
+fn leaf_springs_keep_their_law_at_other_loads() {
+    let spec = leaf();
+    let (mut world, chassis) = bench();
+    let axle = spec.insert(&mut world, chassis).unwrap();
+    let [right, left] = &axle.corners;
+    for load in [1500.0, 3000.0, 4500.0] {
+        let mut found = [0.0; 2];
+        let shifts = [-150.0, 150.0];
+        for (z, shift) in found.iter_mut().zip(shifts) {
+            press(&mut world, &[(right, load + shift), (left, load + shift)]);
+            *z = right.reading(&world).unwrap().travel;
+        }
+        let expected = shifts.map(|shift| leaf_travel(&spec, load + shift));
+        let [rate, wanted] = [found, expected].map(|z| 300.0 / (z[1] - z[0]));
+        println!("load {load}: rate {rate:.0} vs {wanted:.0}, travel {found:?} vs {expected:?}");
+        assert!((rate / wanted - 1.0).abs() < 0.01);
+        assert!((found[0] - expected[0]).abs() < 5e-4);
+    }
 }
