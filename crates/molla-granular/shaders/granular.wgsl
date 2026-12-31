@@ -1088,6 +1088,15 @@ fn project(strain: vec3<f32>, vc: f32, mu: f32, lambda: f32, cone: Cone) -> Proj
     );
 }
 
+// Spacing of the numbers around `x` by axis, read from the exponent; at least 2^-40 m. A grain moves
+// by whole spacings, so the rest is known without taking a rounded sum apart again, which shader
+// compilers simplify to nothing. A grain that passes a power of two on its way out can lose half of
+// the wider spacing there, once.
+fn place_unit(x: vec3<f32>) -> vec3<f32> {
+    let exponent = max(bitcast<vec3<u32>>(x) & vec3<u32>(0x7f800000u), vec3<u32>(110u << 23u));
+    return bitcast<vec3<f32>>(exponent - vec3<u32>(23u << 23u));
+}
+
 @compute @workgroup_size(WG)
 fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
     let p = thread_index(gid, nwg);
@@ -1122,8 +1131,10 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     var carried = vec3<f32>(f0.w, f1.w, f2.w);
     if P.exact != 0u {
         let way = P.dt * vel + carried;
-        x = xw.xyz + way;
-        carried = way - (x - xw.xyz);
+        let unit = place_unit(xw.xyz);
+        let moved = round(way / unit) * unit;
+        x = xw.xyz + moved;
+        carried = way - moved;
     }
     for (var a = 0; a < 3; a++) {
         if x[a] < P.domain_min[a] { x[a] = P.domain_min[a]; vel[a] = max(vel[a], 0.0); carried[a] = 0.0; }
