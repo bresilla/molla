@@ -1224,6 +1224,28 @@ drawing of the dust and the lander are Molla's own.
   2016: breakage near 42 m/s, whatever the size of the tree.
   DOI: <https://doi.org/10.1103/PhysRevE.93.023001>
 
+### [62] Separated grains and the density of loose soil
+
+**Andre Pradhana Tampubolon, Theodore Gast, Gergely Klár, Chuyuan Fu, Joseph
+Teran, Chenfanfu Jiang and Ken Museth (2017). _Multi-species simulation of
+porous sand and water mixtures_. ACM Transactions on Graphics 36(4), 105.**
+[doi:10.1145/3072959.3073651](https://doi.org/10.1145/3072959.3073651).
+Section 4.3.4: the volume that a point gained while it was pulled apart is kept
+and used up when it is pressed together again. `volume_gain` in `molla-granular`
+is this number.
+
+**Sachith Dunatunga and Ken Kamrin (2015). _Continuum modelling and simulation
+of granular flows through their many phases_. Journal of Fluid Mechanics 779,
+483-513.** [arXiv:1411.5447](https://arxiv.org/abs/1411.5447).
+Below a critical density the grains have lost contact and carry nothing. The
+rule of `loose_density` uses this criterion for crumbled soil. In the paper a
+point takes its density from its own motion; here it is counted from the grains
+around it, and the limit on what a grain remembers is Molla's own.
+
+**Ponjičan et al. (2009). _Tillage using a rotary tiller and its effect on soil
+volume weight_. Letopis naučnih radova 33(1), 175-183.**
+Table 1, the density before and after a rotary tiller, gives the value 0.78.
+
 ## Citation and attribution notes
 
 Suggested short attribution:

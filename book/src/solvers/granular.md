@@ -188,9 +188,23 @@ others at up to 3 m/s nor one whose grains fly apart at up to 3 m/s loses it. So
 and came to lie is not reliable.
 
 `loose_density` therefore says how densely crumbled soil lies. Soil that has a `tear_strain` and none of its
-cohesion left carries nothing until its density reaches that share of the full one, whatever it remembers. The
-density of loose soil in such a scene is given, not computed; its height, its shape and how fast it comes down are
+cohesion left carries nothing until its density reaches that share of the full one. The density is counted from the
+grains around, against the mean one of the material where that varies. The density of loose soil in such a scene is given, not computed; its height, its shape and how fast it comes down are
 computed. Sand and soil with any cohesion left keep their rules.
+
+What a grain remembers counts only up to a limit. A grain that flies alone sees 2 to 5 % of the full density and
+opens by up to 3.5; if it kept that, it would carry nothing after it has landed among others. Behind the tiller
+below, 31 % of the grains in soil denser than 0.85 were like that, with the limit 0.5 %. Forgetting everything does
+not work either: soil at rest opens by about a millionth all the time, and 78 of 1000 grains then took up load or
+dropped it in every step, with the limit 0.04. The limit is the relative scatter of the density that grains see,
+`0.15 n^(-5/6)` with `n` grains per cell: 0.027 at 8, 0.054 at 3.4.
+
+Soil or dust thrown sideways against a wall or a body packs too densely at its foot, to 1.4 times the density of
+undisturbed ground in cubes of 3 cm and more in single cells, so do not use `loose_density` for that. Grains arrive
+one by one in a cell that is already full, and none of them is pressed: in such a corner the grains came twice as
+close together and recorded 0.2 % of compression. Where a tiller throws crumbled soil onto one place in the open the
+same can happen under the surface. Single grains falling straight down also lie closer than they should, at 0.67 to
+0.75 in the lowest cell for a value of 0.65.
 
 For firm field soil behind a rotary tiller 0.78 is measured. Ponjican et al. (2009), "Tillage using a rotary tiller and its effect on soil volume
 weight", Letopis naucnih radova 33(1), 175-183, table 1, measured a chernozem before and after a rotary tiller
@@ -205,15 +219,16 @@ and density from 10 cm under it to the top:
 | `loose_density` | start | after 0.25 s | after 1 s | after 2 s |
 |---|---|---|---|---|
 | none | 14.8 cm, 0.35 | 14.1 cm, 0.36 | 12.7 cm, 0.38 | 11.8 cm, 0.39 |
-| 0.6 | the same | 4.4 cm, 0.59 | 3.3 cm, 0.63 | |
-| 0.667 | the same | 3.2 cm, 0.64 | 2.2 cm, 0.69 | |
-| 0.78 | the same | 1.6 cm, 0.73 | 0.5 cm, 0.79 | 0.3 cm, 0.81 |
-| 0.8 | the same | 1.3 cm, 0.75 | 0.3 cm, 0.81 | |
+| 0.6 | the same | 4.7 cm, 0.58 | 3.7 cm, 0.62 | |
+| 0.667 | the same | 3.5 cm, 0.63 | 2.5 cm, 0.67 | |
+| 0.78 | the same | 1.8 cm, 0.72 | 0.8 cm, 0.78 | 0.5 cm, 0.79 |
+| 0.8 | the same | 1.5 cm, 0.74 | 0.5 cm, 0.80 | |
 
 The value is a lower limit. The density differs from grain to grain and the soil rests only when most of them
-have reached the value, so it comes to lie 4 to 6 % denser: 0.826 in the middle at a value of 0.78. Reckon with
-that when you enter a measured density. The soil creeps on for seconds, ever more slowly, as soil without the value
-does too: with 0.78 the middle sinks at 1.7 mm/s after 1 s and about 0.5 after 2 s.
+have reached the value, so it comes to lie up to 6 % denser: with 0.78 the 6 cm under the old surface have 0.81
+after 2.75 s and 0.83 after 10 s. Reckon with that when you enter a measured density. The soil creeps on for
+seconds, ever more slowly, as soil without the value does too: with 0.78 the same layer sinks at 2.0 mm/s after 1 s,
+0.55 after 2 s, 0.06 after 5 s and 0.01 after 10 s.
 
 Where the walls of the domain or a body cut off part of what a grain sees, that part is taken out, or crumbled soil
 would pack too densely in a layer about one cell thick on a tyre or a wall. A body counts as flat within a cell and

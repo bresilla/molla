@@ -165,10 +165,15 @@ impl GranularMaterial {
     }
 
     /// Volume, as a logarithm, that crumbled soil lying at `density`, kg/m^3, has to close before it
-    /// carries load, where it remembers `opening`.
-    pub fn loose_opening(&self, opening: f32, density: f32) -> f32 {
+    /// carries load. What it remembers, `opening`, counts up to `noise`, the relative scatter of the
+    /// density that grains see: a grain that opened far while it flew alone lets go of that once it
+    /// lies among others. Ask the material and not a grain of it as varied: all grains around tell
+    /// the density, so it counts against the mean.
+    pub fn loose_opening(&self, opening: f32, density: f32, noise: f32) -> f32 {
         self.loose_density.map_or(opening, |share| {
-            opening.max((share * self.density / density).ln())
+            opening
+                .min(noise)
+                .max((share * self.density / density).ln())
         })
     }
 

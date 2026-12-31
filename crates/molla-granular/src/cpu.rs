@@ -337,7 +337,10 @@ impl CpuGranular {
             let fx = xp - base;
             let w = bspline(fx);
             let b = base.as_ivec3();
-            let mass = self.materials[p.material as usize].density * volume;
+            let mass = self.materials[p.material as usize]
+                .varied(p.variation)
+                .density
+                * volume;
             let push = p.tau * (-dt * volume * 4.0 * inv_dx * inv_dx / mass);
             let arms = cut_arms(&blades, p.sides, p.x, w, fx, dx);
             let mut vel = Vec3::ZERO;
@@ -422,7 +425,8 @@ impl CpuGranular {
             let opening = if m.settles(p.plastic) && seen > 0.0 {
                 let first = origin + base * dx;
                 let density = around * inv_dx.powi(3) / (seen * room(&cfg, first, w));
-                m.loose_opening(p.volume_correction, density)
+                let mean = &self.materials[p.material as usize];
+                mean.loose_opening(p.volume_correction, density, cfg.density_noise())
             } else {
                 p.volume_correction
             };

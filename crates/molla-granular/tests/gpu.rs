@@ -288,6 +288,15 @@ fn crumbled_soil_with_a_loose_density_matches_cpu() {
     let far = far.fold(0.0, f32::max);
     println!("the given density moves a grain by up to {far:.4} m");
     assert!(far > 1e-3, "the given density changed nothing: {far} m");
+    let varied = GranularMaterial {
+        variation: Some(Variation {
+            density: 0.1,
+            length: 0.05,
+            ..Variation::natural(3)
+        }),
+        ..settles
+    };
+    impact_parity(&engine, varied);
     let half_extents = [0.05, 0.02, 0.2];
     let step = Collider::new(ColliderShape::Box { half_extents }, [0.24, 0.013, 0.15]);
     impact_parity_on(&engine, settles, &[step.with_friction(0.4)]);
