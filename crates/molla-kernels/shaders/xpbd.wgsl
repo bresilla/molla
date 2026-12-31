@@ -98,6 +98,10 @@ const B_SIDE_BIT:     u32 = 0x80000000u;
 @group(3) @binding(8) var<storage, read> contact_point:    array<vec4<f32>>;
 @group(3) @binding(9) var<storage, read> contact_rolling_friction:   array<f32>;
 @group(3) @binding(10) var<storage, read> contact_torsional_friction: array<f32>;
+// Sum of the normal multipliers each contact took in this substep's
+// position pass, written by the thread of body a, or of b when a is
+// static or kinematic. Cleared by the host before the pass.
+@group(3) @binding(11) var<storage, read_write> contact_lambda: array<f32>;
 
 // ── Group 4 — Uniforms ───────────────────────────────────────────────
 @group(4) @binding(0) var<uniform> uniforms: Uniforms;
@@ -312,6 +316,9 @@ fn project_position(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (current <= 0.0) { continue; }
 
         let lambda = current / denom;
+        if (!is_b || other_kin) {
+            contact_lambda[c] = contact_lambda[c] + lambda;
+        }
 
         let lin_imp = select(-n_ab, n_ab, is_b) * lambda;
         let ang_imp = select(-ra_x_n, rb_x_n, is_b) * lambda;
@@ -453,6 +460,8 @@ fn project_velocity(@builtin(global_invocation_id) gid: vec3<u32>) {
         var v_b_pre = v_other_pre;
         if (is_b) { v_a_pre = v_other_pre; v_b_pre = v_self_pre; }
         let v_n_pre = dot(v_b_pre - v_a_pre, n_ab);
+        // A contact found ahead of time acts only once the bodies touch.
+        if (contact_depth[c] < 0.0 && contact_lambda[c] <= 0.0) { continue; }
         if (v_n_pre >= 0.0) { continue; }
 
         let v_self_now = v_self + cross(w_self, r_self);

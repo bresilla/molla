@@ -748,6 +748,7 @@ test-primitives-rigid-engine-gpu:
 	@$(MAKE) test-gpu P=molla-solvers T=featherstone_gpu_parity A='--nocapture --test-threads=1'
 	@$(MAKE) test-gpu P=molla-solvers T=xpbd_gpu_parity A='--nocapture --test-threads=1'
 	@$(MAKE) test-gpu P=molla-solvers T=xpbd_equality_gpu A='--nocapture --test-threads=1'
+	@$(MAKE) test-gpu P=molla-solvers T=xpbd_gap_gpu A='--nocapture --test-threads=1'
 	@$(MAKE) test-gpu P=molla-solvers T=featherstone_feedback_gpu A='--nocapture --test-threads=1'
 	@$(MAKE) test-gpu P=molla-solvers T=featherstone_stop_momentum A='--nocapture --test-threads=1'
 	@$(MAKE) test-gpu P=molla-solvers T=armature A='--nocapture --test-threads=1'
