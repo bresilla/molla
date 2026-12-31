@@ -1077,7 +1077,7 @@ swing on their axles. Read as text of the scans; some numbers there cannot be re
 International Agrophysics 8, 299–303.** Share of its speed that a pea of 13 to 75 % moisture keeps on steel, concrete and
 wood; our values are read off their figure.
 
-Used by `pea_thresher` for sizes, loads and speeds only. No drawing or design of a
+Used by `pea_thresher` and `pea_belts` for sizes, loads, speeds and the bounce only. No drawing or design of a
 machine is copied.
 
 ### [55] Wind

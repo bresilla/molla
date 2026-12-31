@@ -132,7 +132,7 @@ Each scene adds its own invariants:
 | `walking_linkage` | RigidWorld | travel per crank turn within 5 % of the linkage geometry; axle height within 10 mm of it; loop gaps <= 1 mm |
 | `soft_press` | RigidWorld + hydroelastic patches | patch force within 5 % of the closed-form pressure integral for a ball, a bar and a ring; within 0.5 % of the held load |
 | `pea_thresher` | RigidWorld, slow motion x7 and x10 | a pod pressed flat opens within 5 % of the set seam strength; no seam opens below that strength or without a push from a blade, the sieve or a pressed pod; none of 10 pods opens beside a beater at rest; at least one pod opens; every pea is in the drum or below it; no pea or shell gets outside the clear walls; shells overlap <= 0.5 mm, bare peas <= 0.78 mm; at most 13 % of the freed peas are pressed with more than the 61 mJ that break one between plates on average; the beater keeps 95 % of its set speed on average, is slower for at most 5 % of the time and never for longer than 50 ms. [What is measured and what is assumed](#what-is-assumed-about-the-pea-pods) |
-| `pea_belts` | RigidWorld + air drag, slow motion x2 | a pea rolls down each belt within 3 % of `g sin(slope) / 1.4`; a shell rides with the middle belt within 1 % and slips <= 5 % on a sloping one; fall speeds in still air within 2 %; >= 95 % of the peas end in the pea tray and >= 90 % of shells and leaves in the others; nothing comes to rest outside a tray or is still on its way at the end. [What is assumed](#what-is-assumed-about-the-pea-belts) |
+| `pea_belts` | RigidWorld + air drag, slow motion x2 | a pea rolls down each belt within 3 % of `g sin(slope) / 1.4`; a shell rides with the middle belt within 1 % and slips <= 5 % on a sloping one; fall speeds in still air within 2 %; >= 95 % of the peas end in the pea tray and >= 90 % of shells and leaves in the others; nothing lies or moves outside the trays at the end. [What is assumed](#what-is-assumed-about-the-pea-belts) |
 | `long_chain` | RigidWorld on the GPU Featherstone kernel, 8 substeps, armature 1e-3 on every joint | revolute separation <= 1 mm; no joint more than 0.02 rad past its 0.45 rad limit; widest joint reaches >= 0.36 rad |
 | `chain_whip` | RigidWorld | energy plus losses to air and hinges <= 1 % of the fall above the start; energy never regained by more than 0.1 %; <= 25 % left after 16 s; last full swing within 6 % of 2 pi / 1.2024 sqrt(L / g), the small swing of a hanging chain; fastest joint >= 20 rad/s, <= 3 rad/s in the last 2 s; bend of a hinge <= 1.02 rad; hinge separation <= 1e-6 mm |
 | `vehicle_terrain` | RigidWorld + WheelForces | tyre sink <= 10 % of the radius; >= 12 m driven; chassis stays upright; tyres keep contact |
@@ -676,13 +676,28 @@ blows across the falling stream. Skirts of 6 cm line all three belts.
 | fall speed of a pea | 10 m/s | measured values for green peas are 9.2 to 11.9 m/s |
 | fall speed of a shell | 4.24 m/s | calculated for a flat plate of its size and 1.7 g, density assumed |
 | fall speed of a leaf, wind, friction, contact stiffness | 1.5 m/s, 5 m/s, 0.2 to 1.0, 2e3 N/m | assumed |
+| damping set for peas and trays, belts, shells and leaves | 0.12, 0.2, 0.58 N s/m | set for the bounce of a pea on a tray; shells keep the bounce on trays they had before |
 
 **Air.** The drag grows with the square of the speed through the air and is set so that a piece
 falls at its fall speed. It acts at the centre of a piece and does not turn it. The stream is a box
 with one speed inside and still air outside; the streaks in the picture move at that speed.
 
-**Lost peas.** A pea that lands in the hollow of a shell rides up with it and leaves over the top end.
-In a run with 144 peas in which every shell lay hollow side up, this took 17 of the 19 peas that
+**How a pea bounces.** A pea falling straight down keeps 0.57 to 0.62 of its speed here, at 1 to 3 m/s. Rataj, Jech and Ponican
+1994 dropped peas on steel; at 60 to 75 % moisture they kept 0.60 to 0.63, read off their figure. They give no height of
+fall in the text we could read. A pea can also be thrown up: when it lands together with a shell, the shell, four times as heavy,
+comes down on it and pushes it out. The solver averages the damping of two bodies, so not every pair can have its own
+value: a pea on a shell keeps about 0.46, which nobody measured, and shells bounce less on the belts than they would with the belts' own value.
+
+**How well it sorts.** In 16 starts, with all drops shifted by up to 0.4 mm, no piece was lost. Of 144 peas 133 to 139 ended in the pea tray,
+92 to 97 %, on average 95.1 %. Three to eight bounced into the leaf tray, one to four rode over the top in a shell. Five of the 16 starts stay
+below the 95 % the scene demands; the one shown has 139 peas, 96.5 %, the best of all. Three shells or leaves in all starts together fell among the peas.
+
+**Two repairs.** Peas bounced over the front of the lower trays at 42 mm, where the lip was 34.5 mm high; it is 60 mm now. Shells came to rest at the
+foot of the steep belt when the upper edge of the skirt below it was level with the belt: for one of them the skirt carried 44 % of the load on the slope, so
+the belt pulled with 0.0079 N where the weight along the slope is 0.0091 N. The skirt now ends 5 mm lower.
+
+**Peas in shells.** A pea that lands in the hollow of a shell rides up with it and leaves over the top end.
+In an earlier run with 144 peas in which every shell lay hollow side up, this took 17 of the 19 peas that
 missed the tray. Here every second shell lies with its hollow side down. We found no measured loss for a real cleaning belt; the limit of 5 % is ours.
 
 **A shell needs time.** On the steep belt friction leaves a shell little more than 1 m/s2 uphill, so it

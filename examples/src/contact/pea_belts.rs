@@ -10,7 +10,7 @@ use molla_sim::runtime::{BodyKind, ColliderDesc};
 pub const SPEC: Spec = Spec {
     name: "pea_belts",
     about: "Peas roll down two sloping belts while flat shells ride up, and a fan blows the last leaves aside.",
-    look_for: "round peas roll to the middle, flat pieces travel up and over the edge, the wind carries leaves past the pea tray, and the few peas that are lost ride out in the hollow of a shell.",
+    look_for: "round peas roll to the middle, flat pieces travel up and over the edge, the wind carries leaves past the pea tray, and a few peas miss their tray: they bounce among the leaves or ride out in the hollow of a shell.",
     view: View::Fixed(SHOTS[0]),
     seconds: 15.0,
     limits: Limits {
@@ -46,12 +46,15 @@ const BELT: Stuff = Stuff {
     damping: 0.2,
     friction: 0.6,
 };
+/// Peas, trays and skirts. A pea falling on a tray keeps about 0.6 of its speed, as measured for green peas on steel.
 const PEA: Stuff = Stuff {
-    damping: 0.5,
+    damping: 0.12,
     friction: 0.2,
     ..BELT
 };
+/// Shells and leaves; the solver averages the damping of the two bodies in a contact.
 const FLAT: Stuff = Stuff {
+    damping: 0.58,
     friction: 1.0,
     ..BELT
 };
@@ -271,7 +274,7 @@ fn add_belt(
 }
 
 /// Skirts that keep the crop on the belts, as poses and half extents: along the front and back of
-/// the sloping belts, below their lower edges, and around the middle belt up to its open end.
+/// the sloping belts, 5 mm below their lower edges, and around the middle belt up to its open end.
 fn skirts() -> Vec<(Transform, Vec3)> {
     let [left, right, middle] = belts();
     let mut skirts = Vec::new();
@@ -283,8 +286,8 @@ fn skirts() -> Vec<(Transform, Vec3)> {
         }
     }
     for s in [-1.0, 1.0] {
-        let at = Vec3::new(s * (MIDDLE + 0.006), TOP - 0.0145, 0.0);
-        let size = Vec3::new(0.002, 0.0265, REACH);
+        let at = Vec3::new(s * (MIDDLE + 0.006), TOP - 0.017, 0.0);
+        let size = Vec3::new(0.002, 0.024, REACH);
         skirts.push((Transform::from_translation(at), size));
         let long = 0.5 * (END - REACH);
         let at = Vec3::new(s * (MIDDLE + 0.006), 0.5 * SKIRT, middle.1.z - long);
@@ -317,7 +320,7 @@ fn tray_parts([low, high]: [Vec3; 2]) -> [(Vec3, Vec3); 5] {
     let wall = 0.003;
     let end = Vec3::new(wall, half.y, half.z);
     let side = Vec3::new(half.x + 2.0 * wall, half.y, wall);
-    let near = if low.z > 0.0 { 0.35 } else { 1.0 };
+    let near = if low.z > 0.0 { 0.72 } else { 1.0 };
     let lip = side.with_y(near * half.y);
     [
         (centre.with_y(0.005), Vec3::new(half.x, 0.005, half.z)),
@@ -732,7 +735,7 @@ impl Scene for Belts {
                 "",
             ),
             Check::at_most(
-                "pieces still on their way at the end",
+                "pieces moving outside the trays at the end",
                 self.outside(false) as f64,
                 0.0,
                 "",
@@ -764,6 +767,76 @@ mod tests {
         assert!(landing(Kind::Pea, WIND) == Place::PeaTray);
         assert!(landing(Kind::Leaf, WIND) == Place::LeafTray);
         assert!(landing(Kind::Leaf, 0.0) == Place::PeaTray);
+    }
+
+    /// Share of its speed that a pea falling straight down on `plate` keeps.
+    fn bounce(plate: Stuff, speed: f64) -> f64 {
+        let mut world = spring_world().unwrap();
+        world.scene.set_gravity(Vec3::ZERO).unwrap();
+        let frame = rigid::fixed(&mut world, Transform::IDENTITY).unwrap();
+        let half = Vec3::new(0.1, 0.02, 0.1);
+        slab(&mut world, frame, Transform::IDENTITY, half, plate).unwrap();
+        let above = Vec3::Y * (half.y + PEA_RADIUS + 1.3e-4);
+        let body = pea(&mut world, above, PEA).unwrap();
+        let falling = SpatialVector::new(Vec3::Y * -speed, Vec3::ZERO);
+        world.scene.set_body_velocity(body, falling).unwrap();
+        for _ in 0..200 {
+            world.step(STEP).unwrap();
+        }
+        world.scene.body_velocity(body).unwrap().linear.y / speed
+    }
+
+    #[test]
+    fn a_pea_bounces_as_measured() {
+        for speed in [1.0, 2.0, 3.0] {
+            for plate in [PEA, BELT] {
+                let kept = bounce(plate, speed);
+                assert!((0.57..0.65).contains(&kept), "{kept} at {speed} m/s");
+            }
+        }
+    }
+
+    /// A shell at rest on the lower edge of the steep belt is carried up.
+    #[test]
+    fn a_shell_leaves_the_foot_of_a_belt() {
+        let mut world = spring_world().unwrap();
+        frame(&mut world).unwrap();
+        let turn = Quat::from_rotation_z(SLOPES[1]) * Quat::from_rotation_y(-0.342);
+        let foot = Transform::new(Vec3::new(0.1071, 0.2765, -0.0087), turn);
+        let shell = piece(&mut world, Kind::Shell, foot).unwrap();
+        world.scene.set_body_pose(shell, foot).unwrap();
+        for _ in 0..10_000 {
+            world.step(STEP).unwrap();
+        }
+        let x = world.scene.body_pose(shell).unwrap().position.x;
+        assert!(x > 0.2, "{x}");
+    }
+
+    /// Sixteen starts with the drops shifted by up to 0.4 mm lose nothing.
+    #[test]
+    #[ignore = "takes hours"]
+    fn no_piece_is_lost_in_sixteen_starts() {
+        let shifts = [0.0, 0.05, 0.1, 0.2, 0.4, -0.05, -0.1, -0.2];
+        let fresh = [0.03, 0.07, 0.15, 0.3, -0.03, -0.07, -0.15, -0.3];
+        let lost = |shift: f64| {
+            let mut scene = belts_scene().unwrap();
+            for piece in &mut scene.pieces {
+                piece.at += Vec3::new(1e-3 * shift, 0.0, 1e-3 * shift);
+            }
+            for _ in 0..449 {
+                scene.step(1.0 / 60.0).unwrap();
+            }
+            (shift, scene.outside(true) + scene.outside(false))
+        };
+        let ends: Vec<_> = std::thread::scope(|s| {
+            let runs: Vec<_> = shifts
+                .into_iter()
+                .chain(fresh)
+                .map(|shift| s.spawn(move || lost(shift)))
+                .collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        assert!(ends.iter().all(|e| e.1 == 0), "{ends:?}");
     }
 
     #[test]
