@@ -190,6 +190,59 @@ fn contact(island: u32, a: vec3<f32>, tangent: vec3<f32>, velocity: vec3<f32>, m
     return best.xyz * (speed / scale);
 }
 
+// True if the matrix, scaled to a unit diagonal, is positive semidefinite up to rounding.
+// The largest remaining diagonal goes first. In a fixed order a small pivot of almost parallel
+// rows magnifies the rounding of the rows after it, and a valid singular matrix looks indefinite.
+fn positive_semidefinite(matrix: u32, factor: u32, stride: u32, n: u32) -> bool {
+    for (var i = 0u; i < n; i += 1u) {
+        for (var j = 0u; j < n; j += 1u) {
+            let scale = sqrt(gram[matrix+i*stride+i])*sqrt(gram[matrix+j*stride+j]);
+            var value = 0.0;
+            if scale > 0.0 { value = gram[matrix+max(i,j)*stride+min(i,j)]/scale; }
+            if !finite(value) { return false; }
+            swrite(factor+i*stride+j,value);
+        }
+    }
+    for (var k = 0u; k < n; k += 1u) {
+        var pivot = k;
+        for (var i = k+1u; i < n; i += 1u) {
+            if sread(factor+i*stride+i) > sread(factor+pivot*stride+pivot) { pivot = i; }
+        }
+        let diagonal = sread(factor+pivot*stride+pivot);
+        if diagonal <= 1e-4 {
+            for (var i = k; i < n; i += 1u) {
+                if sread(factor+i*stride+i) < -5e-3 { return false; }
+                for (var j = k; j < i; j += 1u) {
+                    if abs(sread(factor+i*stride+j)) > 5e-3 { return false; }
+                }
+            }
+            return true;
+        }
+        if pivot != k {
+            for (var j = k; j < n; j += 1u) {
+                let value = sread(factor+k*stride+j);
+                swrite(factor+k*stride+j,sread(factor+pivot*stride+j));
+                swrite(factor+pivot*stride+j,value);
+            }
+            for (var i = k; i < n; i += 1u) {
+                let value = sread(factor+i*stride+k);
+                swrite(factor+i*stride+k,sread(factor+i*stride+pivot));
+                swrite(factor+i*stride+pivot,value);
+            }
+        }
+        for (var i = k+1u; i < n; i += 1u) {
+            let left = sread(factor+i*stride+k)/diagonal;
+            for (var j = k+1u; j <= i; j += 1u) {
+                let value = sread(factor+i*stride+j)-left*sread(factor+j*stride+k);
+                if !finite(value) { return false; }
+                swrite(factor+i*stride+j,value);
+                swrite(factor+j*stride+i,value);
+            }
+        }
+    }
+    return true;
+}
+
 @compute @workgroup_size(64)
 fn solve_impacts(@builtin(global_invocation_id) id: vec3<u32>) {
     let island = id.x;
@@ -242,20 +295,8 @@ fn solve_impacts(@builtin(global_invocation_id) id: vec3<u32>) {
                 if value != 0.0 { fault(island, INPUT); return; }
             }
         }
-        for (var j = 0u; j <= i; j += 1u) {
-            let scale = sqrt(di)*sqrt(gram[matrix+j*stride+j]);
-            var value = 0.0;
-            if scale > 0.0 { value = gram[matrix+i*stride+j]/scale; }
-            for (var k = 0u; k < j; k += 1u) { value -= sread(factor+i*stride+k)*sread(factor+j*stride+k); }
-            if !finite(value) || (i == j && value < -5e-3) { fault(island, PSD); return; }
-            if i == j {
-                swrite(factor+i*stride+j, select(0.0, sqrt(value), value > 1e-4));
-            } else {
-                let pivot = sread(factor+j*stride+j);
-                swrite(factor+i*stride+j, select(0.0, value/pivot, pivot > 0.0));
-            }
-        }
     }
+    if !positive_semidefinite(matrix,factor,stride,n) { fault(island, PSD); return; }
     var iterations = 0u;
     for (var i = 0u; i < n; i += 1u) { swrite(x+i, 0.0); }
     let max_transitions = min(count, 8u);
