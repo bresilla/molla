@@ -149,7 +149,7 @@ Each scene adds its own invariants:
 | `net_catch` | VbdSolver (tension elements + bodies) | tie pull at rest within 2 % of the weight of net and crates; every crate held; rope stretch <= 25 % |
 | `twisted_bar` | VbdSolver (Neo-Hookean tets) | long scene; clamp torque at a quarter turn within 15 % of Saint-Venant torsion; volume change <= 3 %; no energy gain after release |
 | `soft_gripper` | VbdSolver (tets + bodies) | long scene; carrier load within 3 % of the weight of pads and ball; rough ball slips <= 3 mm; the ball that needs more friction than it has stays behind |
-| `silk_over_sphere` | VbdSolver GPU (cloth) | thread stretch <= 3 % in both sheets; no sheet inside a ball; no frame in which a sheet crosses itself or the other |
+| `silk_over_sphere` | VbdSolver GPU (cloth) | thread stretch <= 3 % in both sheets; no sheet inside a ball; no frame in which a sheet crosses itself or the other. Known failure: both sheets run at the 3 % limit and one passes it, the silk in one build (3.33 %, stiff 2.99 %), the stiff sheet in another (3.47 %, silk 2.96 %); whether that is scatter between runs is not tested. The scene is to move to `BarrierSolver` on the GPU |
 | `trampoline` | VbdSolver (membrane + bodies) | total energy never rises over its lowest value by more than 1 %; every ball bounces >= 3 times on the sheet |
 | `soft_drop` | VbdSolver (Neo-Hookean tets) | standing height of five cubes, 8 kPa to 1 MPa, within 3 mm of the uniaxial law integrated under self-weight; at rest at the end |
 | `quadrotor` | airflow Quadrotor | hover error <= 50 mm (altitude <= 30 mm); tracking error <= 0.25 m; waypoint hold error <= 50 mm |
