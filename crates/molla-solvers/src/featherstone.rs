@@ -1013,6 +1013,15 @@ impl FeatherstoneSolver {
         }
     }
 
+    /// Counts of [`crate::kernels::FeatherstoneKernel::motor_solve_counts`].
+    #[cfg(feature = "gpu")]
+    pub(crate) fn gpu_motor_solve_counts(&self) -> Option<(&wgpu::Buffer, u64)> {
+        match &self.backend {
+            FeatherstoneBackend::Gpu(gpu) => gpu.kernel.motor_solve_counts(),
+            FeatherstoneBackend::Cpu => None,
+        }
+    }
+
     #[cfg(feature = "gpu")]
     pub(crate) fn gpu_bind_groups_created(&self) -> Option<u64> {
         match &self.backend {

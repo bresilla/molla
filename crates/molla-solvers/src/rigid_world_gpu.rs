@@ -55,6 +55,56 @@ pub(super) struct RuntimeGpu {
     wait_after_substep: bool,
 }
 
+/// Solves counted by how they ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct JointSolveCounts {
+    pub solved: u64,
+    /// Solves that ended short of their goal and still count.
+    pub unfinished: u64,
+    /// Largest error a solve ended with.
+    pub largest_error: f32,
+}
+
+impl JointSolveCounts {
+    /// Sums the four-word counts from `offset` to the end of `source`.
+    fn read(engine: &Engine, source: &wgpu::Buffer, offset: u64) -> Result<Self> {
+        let missing = || Error::Gpu("missing GPU device".into());
+        let device = engine.device().ok_or_else(missing)?;
+        let size = source.size() - offset;
+        let readback = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("runtime joint solve counts"),
+                size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }
+        );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(source, offset, &readback, 0, size);
+        (engine.queue().ok_or_else(missing)?).submit([encoder.finish()]);
+        map_read(device, &readback)?;
+        let mut total = Self::default();
+        for words in molla_core::gpu_readback!(readback.slice(..)).chunks_exact(16) {
+            let [solved, unfinished, error, _]: [f32; 4] = bytemuck::pod_read_unaligned(words);
+            total.solved += solved as u64;
+            total.unfinished += unfinished as u64;
+            total.largest_error = total.largest_error.max(error);
+        }
+        readback.unmap();
+        Ok(total)
+    }
+}
+
+/// How the solves over several joints ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GpuJointSolves {
+    /// Angle limits of joints that turn about several axes, with the angle past a limit in rad.
+    pub limits: JointSolveCounts,
+    /// Speed motors of one articulation solved together, with the speed error in rad/s or m/s.
+    pub motors: JointSolveCounts,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GpuRuntimeDiagnostics {
     pub model_compilations: u64,
@@ -351,6 +401,25 @@ impl RigidWorld {
             return Ok(None);
         };
         contacts.friction_polish(&gpu.engine).map(Some)
+    }
+
+    /// Solves over several joints since the scene compiled that may end short of their goal and
+    /// still count; a blocking readback, `None` before the first step on the GPU.
+    pub fn gpu_joint_solves(&self) -> Result<Option<GpuJointSolves>> {
+        let Some((gpu, compiled)) =
+            (self.gpu.as_ref()).and_then(|g| Some((g, g.compiled.as_ref()?)))
+        else {
+            return Ok(None);
+        };
+        let read = |counts: Option<(&wgpu::Buffer, u64)>| {
+            counts.map_or(Ok(JointSolveCounts::default()), |(buffer, offset)| {
+                JointSolveCounts::read(&gpu.engine, buffer, offset)
+            })
+        };
+        Ok(Some(GpuJointSolves {
+            limits: read(compiled.distance.as_ref().map(|d| d.limit_solve_counts()))?,
+            motors: read(self.solver.gpu_motor_solve_counts())?,
+        }))
     }
 
     /// Construct GPU tree dynamics and supported external constraints; unsupported features return errors.

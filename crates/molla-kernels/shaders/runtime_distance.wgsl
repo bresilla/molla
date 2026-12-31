@@ -298,6 +298,37 @@ fn interval_feasible(row: Row, trial: u32, position_trial: u32, slot: u32) -> bo
     return true;
 }
 
+// How far the predicted angles of a row lie past its limits, in rad.
+fn interval_excess(row: Row, trial: u32, position_trial: u32, slot: u32) -> f32 {
+    let geometry=interval_prediction(row,trial,position_trial,slot);
+    let pitch=row.transverse0.xy+row.transverse0_low.xy;
+    let bounds=row.primary+row.primary_low;
+    let lower=vec3<f32>(bounds.x,pitch.x,bounds.z);
+    let upper=vec3<f32>(bounds.y,pitch.y,bounds.w);
+    var excess=0.0;
+    for (var axis=0u; axis<3u; axis++) {
+        if geometry.scales.z==0.0 && axis!=1u { continue; }
+        let angle=geometry.angles[axis];
+        if finite(lower[axis]) { excess=max(excess,lower[axis]-angle); }
+        if finite(upper[axis]) { excess=max(excess,angle-upper[axis]); }
+    }
+    if geometry.scales.z==0.0 {
+        let phase=geometry.phase;
+        if finite(phase.y) { excess=max(excess,phase.y-phase.x); }
+        if finite(phase.z) { excess=max(excess,phase.x-phase.z); }
+    }
+    return excess;
+}
+
+// Per island in the last words of the scratch: solves with an angle limit over several axes,
+// those accepted before the predicted angles kept it, and the largest angle one was past it.
+fn count_limit_solve(index: u32, kept: bool, excess: f32) {
+    let slot=arrayLength(&scratch)-4u*params.count+4u*index;
+    scratch[slot]+=1.0;
+    if !kept { scratch[slot+1u]+=1.0; }
+    scratch[slot+2u]=max(scratch[slot+2u],excess);
+}
+
 fn load_prediction(island: Island, trial: u32, position_trial: u32, contact: bool) {
     for (var a=0u;a<island.art_count;a++) {
         let art=arts[island.art_start+a];
@@ -997,6 +1028,18 @@ fn execute(index: u32, export_rows: bool) {
     if prediction_converged { break; }
     }
     if !prediction_converged && n <= 32u { atomicOr(&status,512u); return; }
+    if nonlinear {
+        var excess=0.0;
+        if !prediction_converged {
+            for (var i=0u;i<r;i++) {
+                let row=rows[island.row_start+i];
+                if euler_row(row.kind) && ((row.enabled.y>>1u)&7u)==0u {
+                    excess=max(excess,interval_excess(row,trial,position_trial,4u*(island.row_start+i)+3u));
+                }
+            }
+        }
+        count_limit_solve(index,prediction_converged,excess);
+    }
     let accept_tol_scale = select(2e-5, 2e-3, n > 32u);
     for (var i = 0u; i < r; i++) {
         var residual = -scratch[rhs+i];
