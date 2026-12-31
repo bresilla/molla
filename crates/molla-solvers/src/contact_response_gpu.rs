@@ -53,7 +53,7 @@ struct ResponseCore {
     /// Empty when an earlier response fills those buffers.
     mass_dispatch: Vec<Option<MassMatrixDispatch>>,
     jacobian_dispatch: Vec<Option<JacobianDispatch>>,
-    pipelines: [wgpu::ComputePipeline; 9],
+    pipelines: [wgpu::ComputePipeline; 10],
     groups: Vec<wgpu::BindGroup>,
     scratch: wgpu::Buffer,
     gram: wgpu::Buffer,
@@ -67,7 +67,7 @@ struct ResponseCore {
     scalar_solutions: wgpu::Buffer,
     predicted_contacts: wgpu::Buffer,
     filter_predicted: bool,
-    work: [u32; 9],
+    work: [u32; 10],
     impact: bool,
     skipped: wgpu::Buffer,
 }
@@ -211,6 +211,7 @@ impl ResidentContactResponse {
     }
     /// Write each solved row's normal force `lambda_n / dt` into its row (`normal.w`
     /// and the normal part of `force_on_b`), replacing the explicit estimate.
+    /// Loaded rows of a group that an impact solved instead end with none.
     /// Record it after the last [`Self::encode`] that reuses the rows.
     pub fn encode_publish(&self, encoder: &mut wgpu::CommandEncoder, state: usize) -> Result<()> {
         self.core.publish(encoder, state)
@@ -1064,6 +1065,7 @@ impl ResponseCore {
             "caps",
             "publish",
             "recap",
+            "retire",
         ]
         .map(|entry| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -1190,6 +1192,7 @@ impl ResponseCore {
                 config.disks.island_capacity,
                 slots as u32,
                 config.disks.island_capacity,
+                config.row_capacity,
             ],
             impact,
             skipped,
@@ -1256,6 +1259,7 @@ impl ResponseCore {
             .get(state)
             .ok_or_else(|| Error::Gpu("invalid contact response state binding".into()))?;
         if !self.impact {
+            self.dispatch(encoder, group, 9);
             self.dispatch(encoder, group, 7);
         }
         Ok(())

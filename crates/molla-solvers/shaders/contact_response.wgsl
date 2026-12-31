@@ -551,6 +551,19 @@ fn readout(@builtin(global_invocation_id) id: vec3<u32>) {
     world_impulses[index] = vec4<f32>(value, coefficient);
 }
 
+// A loaded contact whose group the impact solved has no spring force: its explicit estimate goes.
+@compute @workgroup_size(64)
+fn retire(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if (u.impact != 0u || i >= u.rows || atomicLoad(&status) != 0u) { return; }
+    let row = rows[i];
+    if (row.coefficients.w == 0.0 || row.normal.w <= 0.0) { return; }
+    let first = min(owner(row.endpoints.z), owner(row.endpoints.w));
+    if (first == NONE || art_islands[first] != NONE) { return; }
+    rows[i].normal.w = 0.0;
+    rows[i].force = vec4<f32>(0.0, 0.0, 0.0, row.force.w);
+}
+
 // Solved normal force of each friction-island contact, written over its explicit estimate.
 @compute @workgroup_size(64)
 fn publish(@builtin(global_invocation_id) id: vec3<u32>) {

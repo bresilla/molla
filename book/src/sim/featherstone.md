@@ -274,6 +274,16 @@ a chain's tip whips into something.
 A normal that turns within the substep, as on a sharp edge, is still seen only
 at the next one.
 
+**Known limits of the GPU rigid runtime:**
+
+- It leaves this change out. For a foot turning at 7.8 rad/s on springs its
+  contacts push about 2 % harder than on the CPU in one substep of 2 ms.
+- Its friction can be too low where two contacts of a body move almost alike: the
+  solve gets stuck, there with 1 mm/s of slip left, and the result is accepted
+  because the stop is 2 mm/s. In one substep the heel of such a
+  foot gives 0.239 N s along the foot and counts as sticking, where it should
+  slide at its limit of 0.364 N s.
+
 ### Pass 5 — refresh body poses
 
 After integration, a final FK pass writes `state_out.body_q` from the
