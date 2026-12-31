@@ -2,7 +2,7 @@
 
 use crate::harness::prelude::*;
 use crate::render::draw::Camera;
-use molla_sim::runtime::{BodyDesc, BodyKind, ColliderDesc, JointDesc};
+use molla_sim::runtime::{BodyDesc, BodyKind, ColliderDesc, ColliderHandle, JointDesc};
 use molla_sim::{BodyParams, ColliderMass, MassProperties};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -13,12 +13,13 @@ pub const PEA_RADIUS: f64 = 0.003885;
 pub const PEA_MASS: f64 = 4.106e-4;
 /// 1.93 cm3 of wall at 0.9 g/cm3 (kg).
 pub const SHELL_MASS: f64 = 0.0017;
-const WALL: f64 = 0.0005;
+pub const WALL: f64 = 0.0005;
 const RIM: f64 = 0.00005;
 /// Distance of a half shell's body origin from the seam plane (m).
 const ORIGIN: f64 = 0.003;
-/// Time over which the load on a seam is averaged (s).
-pub const HOLD: f64 = 1e-4;
+/// Time over which the load on a seam is averaged (s): half a swing of a pod on a spring as stiff as a
+/// pea, 11.9 N/mm.
+pub const HOLD: f64 = 2.1e-3;
 
 /// Contact law and friction shared by crop and tools.
 #[derive(Clone, Copy)]
@@ -28,12 +29,31 @@ pub struct Stuff {
     pub friction: f64,
 }
 
+/// Collision group of the fixed shapes.
+const FIXED: u32 = 1 << 1;
+
 pub fn shape(
     world: &mut RigidWorld,
     on: BodyHandle,
     geometry: ColliderGeometry,
     pose: Transform,
     stuff: Stuff,
+) -> Result<()> {
+    let through = world
+        .scene
+        .body(on)
+        .is_some_and(|body| body.kind == BodyKind::Kinematic);
+    fit(world, on, geometry, pose, stuff, through)
+}
+
+/// Shape on the body `on`; with `through` it may run through fixed shapes.
+pub fn fit(
+    world: &mut RigidWorld,
+    on: BodyHandle,
+    geometry: ColliderGeometry,
+    pose: Transform,
+    stuff: Stuff,
+    through: bool,
 ) -> Result<()> {
     let mut desc = ColliderDesc::new(geometry);
     desc.parent = Some(on);
@@ -42,6 +62,15 @@ pub fn shape(
     desc.mass = ColliderMass::Mass(0.0);
     desc.contact_material.stiffness = stuff.stiffness;
     desc.contact_material.damping = stuff.damping;
+    if world
+        .scene
+        .body(on)
+        .is_some_and(|body| body.kind == BodyKind::Fixed)
+    {
+        desc.memberships = FIXED;
+    } else if through {
+        desc.filter = !FIXED;
+    }
     world.scene.insert_collider(desc)?;
     Ok(())
 }
@@ -141,9 +170,18 @@ pub struct Opening {
 
 #[derive(Clone, Copy)]
 enum Role {
-    Tool,
+    Tool(&'static str),
     Shell(usize),
     Pea(usize),
+}
+
+fn called(role: Option<Role>) -> String {
+    match role {
+        Some(Role::Tool(name)) => name.into(),
+        Some(Role::Shell(pod)) => format!("shell of pod {pod}"),
+        Some(Role::Pea(pea)) => format!("pea {pea}"),
+        None => "housing".into(),
+    }
 }
 
 /// Pods and the tools that work on them in one world.
@@ -153,12 +191,20 @@ pub struct Crop {
     pub time: f64,
     /// Average seam load at which a pod opens (N).
     pub strength: f64,
+    /// Time over which the load on a seam is averaged (s).
+    pub average: f64,
     /// Opens every seam at this time, whatever its load.
     pub timer: Option<f64>,
     /// Largest contact load so far on each pea (N).
     pub pea_loads: Vec<f64>,
+    /// Largest work that pressed each pea together in one squeeze (J).
+    pub pea_works: Vec<f64>,
+    /// Depth and work so far of every contact that presses a pea.
+    squeezes: BTreeMap<[ColliderHandle; 2], [f64; 2]>,
     /// Deepest overlap so far of a shell, and of a pea away from shells (m).
     pub overlap: [f64; 2],
+    /// Time of the deepest overlap of a shell (s), and the two bodies in it.
+    pub deepest: Option<(f64, [String; 2])>,
     roles: BTreeMap<BodyHandle, Role>,
 }
 
@@ -173,15 +219,19 @@ impl Crop {
             pods: Vec::new(),
             time: 0.0,
             strength,
+            average: HOLD,
             timer: None,
             pea_loads: Vec::new(),
+            pea_works: Vec::new(),
+            squeezes: BTreeMap::new(),
             overlap: [0.0; 2],
+            deepest: None,
             roles: BTreeMap::new(),
         })
     }
 
-    pub fn tool(&mut self, body: BodyHandle) {
-        self.roles.insert(body, Role::Tool);
+    pub fn tool(&mut self, body: BodyHandle, name: &'static str) {
+        self.roles.insert(body, Role::Tool(name));
     }
 
     pub fn pod(&mut self, pose: Transform, shell: Stuff, inner: Stuff) -> Result<()> {
@@ -210,6 +260,7 @@ impl Crop {
         for &p in &peas {
             self.roles.insert(p, Role::Pea(self.pea_loads.len()));
             self.pea_loads.push(0.0);
+            self.pea_works.push(0.0);
         }
         self.pods.push(Pod {
             halves,
@@ -234,6 +285,19 @@ impl Crop {
         Ok(())
     }
 
+    /// Set the last pod moving with a drum that turns at `rate` about the z axis through `centre`.
+    pub fn carry(&mut self, centre: Vec3, rate: f64) -> Result<()> {
+        let spin = Vec3::Z * rate;
+        if let Some(pod) = self.pods.last() {
+            for &body in pod.peas.iter().chain(&pod.halves) {
+                let off = self.world.scene.body_pose(body)?.position - centre;
+                let velocity = SpatialVector::new(spin.cross(off), spin);
+                self.world.scene.set_body_velocity(body, velocity)?;
+            }
+        }
+        Ok(())
+    }
+
     fn let_go(&mut self) -> Result<()> {
         let due = |pod: &&mut Pod| pod.held.is_some_and(|t| self.time >= t);
         for pod in self.pods.iter_mut().filter(due) {
@@ -253,20 +317,26 @@ impl Crop {
         self.open_seams(dt)
     }
 
-    /// Pea loads, overlaps, and which pods are pressed by a tool, directly or through pods.
+    /// Pea loads and works, overlaps, and which pods are pressed by a tool, directly or through pods.
     fn read_contacts(&mut self) {
+        let before = std::mem::take(&mut self.squeezes);
+        let mut works = vec![0.0; self.pea_loads.len()];
         let mut pressed = vec![false; self.pods.len()];
         let mut links = Vec::new();
         for pair in self.world.contact_pairs() {
             let force: f64 = pair.points.iter().map(|p| p.normal_force).sum();
             let depths = pair.points.iter().map(|p| p.penetration);
             let deepest = depths.fold(0.0, f64::max);
+            let sides = pair.colliders;
             let role = |b: Option<BodyHandle>| b.and_then(|b| self.roles.get(&b).copied());
             let pair = [role(pair.bodies[0]), role(pair.bodies[1])];
             let shell = pair.iter().flatten().any(|r| matches!(r, Role::Shell(_)));
             let pea = pair.iter().flatten().any(|r| matches!(r, Role::Pea(_)));
             if shell {
-                self.overlap[0] = self.overlap[0].max(deepest);
+                if deepest > self.overlap[0] {
+                    self.overlap[0] = deepest;
+                    self.deepest = Some((self.time, pair.map(called)));
+                }
             } else if pea {
                 self.overlap[1] = self.overlap[1].max(deepest);
             }
@@ -276,14 +346,21 @@ impl Crop {
             for r in pair.iter().flatten() {
                 if let Role::Pea(i) = r {
                     self.pea_loads[*i] = self.pea_loads[*i].max(force);
+                    let [depth, work] = before.get(&sides).copied().unwrap_or_default();
+                    let work = work + force * (deepest - depth).max(0.0);
+                    self.squeezes.insert(sides, [deepest, work]);
+                    works[*i] += work;
                 }
             }
             match pair {
-                [Some(Role::Shell(i)), Some(Role::Tool)]
-                | [Some(Role::Tool), Some(Role::Shell(i))] => pressed[i] = true,
+                [Some(Role::Shell(i)), Some(Role::Tool(_))]
+                | [Some(Role::Tool(_)), Some(Role::Shell(i))] => pressed[i] = true,
                 [Some(Role::Shell(i)), Some(Role::Shell(j))] if i != j => links.push((i, j)),
                 _ => {}
             }
+        }
+        for (most, work) in self.pea_works.iter_mut().zip(works) {
+            *most = most.max(work);
         }
         let mut spreading = true;
         while spreading {
@@ -300,9 +377,9 @@ impl Crop {
         }
     }
 
-    /// Open every seam whose load, averaged over [`HOLD`], reaches the strength.
+    /// Open every seam whose load, averaged over some time, reaches the strength.
     fn open_seams(&mut self, dt: f64) -> Result<()> {
-        let steps = (HOLD / dt).round().max(1.0) as usize;
+        let steps = (self.average / dt).round().max(1.0) as usize;
         let due = self.timer.is_some_and(|t| self.time >= t);
         let mut torn = Vec::new();
         for pod in self.pods.iter_mut().filter(|p| p.opened.is_none()) {
@@ -319,7 +396,7 @@ impl Crop {
             if load >= self.strength || due {
                 pod.opened = Some(Opening {
                     load,
-                    touched: self.time - pod.touched <= HOLD,
+                    touched: self.time - pod.touched <= self.average,
                 });
                 torn.push(pod.seam);
             }
@@ -383,5 +460,38 @@ pub fn between_shots(shots: [Camera; 2], span: [f64; 2], t: f64) -> Camera {
         distance: from.distance * (to.distance / from.distance).powf(s),
         yaw: mix(from.yaw, to.yaw),
         pitch: mix(from.pitch, to.pitch),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pea thrown at a fixed plate gives all its kinetic energy to the squeeze.
+    #[test]
+    fn the_work_in_a_pea_is_the_energy_it_strikes_with() {
+        let mut crop = Crop::new(1.0).unwrap();
+        crop.world.scene.set_gravity(Vec3::ZERO).unwrap();
+        let stuff = Stuff {
+            stiffness: 1e5,
+            damping: 10.0,
+            friction: 0.5,
+        };
+        let plate = rigid::fixed(&mut crop.world, Transform::IDENTITY).unwrap();
+        let half = Vec3::new(0.05, 0.01, 0.05);
+        slab(&mut crop.world, plate, Transform::IDENTITY, half, stuff).unwrap();
+        let start = Vec3::Y * (half.y + PEA_RADIUS + 1e-4);
+        let ball = pea(&mut crop.world, start, stuff).unwrap();
+        crop.roles.insert(ball, Role::Pea(0));
+        (crop.pea_loads, crop.pea_works) = (vec![0.0], vec![0.0]);
+        let down = SpatialVector::new(Vec3::Y * -3.0, Vec3::ZERO);
+        crop.world.scene.set_body_velocity(ball, down).unwrap();
+        for _ in 0..80 {
+            crop.step(2.5e-5).unwrap();
+        }
+        let energy = 0.5 * PEA_MASS * 3.0_f64.powi(2);
+        let share = crop.pea_works[0] / energy;
+        assert!((share - 1.0).abs() < 0.1, "{share}");
+        assert!(crop.world.scene.body_velocity(ball).unwrap().linear.y > 0.0);
     }
 }

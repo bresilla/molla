@@ -1045,6 +1045,37 @@ an elastic half-space (Boussinesq 1885, Flamant 1892). The packed grains, their
 stress on waking, the held border and the rules for rest are Molla's own. It is
 an independent Rust implementation; no source code or figures were copied.
 
+### [52] Pea pods, threshing beaters and pressed peas
+
+**Muthamil Selvan, M. and Mani, I. (2020). Indian Journal of Agricultural Sciences 90(2).**
+Sizes and masses of pea pods and peas, the roller gap of a sheller, and the 41.5 N
+used as seam strength.
+
+**Azadbakht, M., Ghajarjazi, E., Amiri, E. and Abdigaol, F. (2015). _Determination of
+Some Physical and Mechanical Properties of Pofaki Variety of Pea_. International
+Journal of Agricultural and Biosystems Engineering 9(5).**
+[Record](https://zenodo.org/records/1100769). Force, deformation and work at which
+fresh peas break between plates.
+
+**Findura, P., Turan, J., Jobbágy, J., Angelovič, M. and Ponjican, O. (2013).
+Research in Agricultural Engineering 59(2), 56–60.**
+Share of damaged and pressed peas in the tank of a pea harvester at two speeds.
+
+**Dusunceli, N. and Colak, O. U. (2008). Materials & Design 29(6), 1117–1124**, as
+redrawn in **da Costa Haveroth, T. C., Haveroth, G. A., Bittencourt, M. L. and Boldrini, J. L.
+(2022), [arXiv 2201.04002](https://arxiv.org/abs/2201.04002)**. Pull test of hard polyethylene to
+5 % strain and back; the share of work given back is our own reading of that figure.
+
+**Patents US 3709231, _Multi-beater thresher_ (O. L. Looker and others), and
+US 4489735, _Threshing machine_ (Y. R. Akesson).**
+[US 3709231](https://patents.google.com/patent/US3709231A/en) ·
+[US 4489735](https://patents.google.com/patent/US4489735A/en).
+Speeds of the beaters and the damage to the crop at three speeds; beater arms that
+swing on their axles. Read as text of the scans; some numbers there cannot be read.
+
+Used by `pea_thresher` for sizes, loads and speeds only. No drawing or design of a
+machine is copied.
+
 ### [55] Wind
 
 **Jakob Mann (1994). _The spatial structure of neutral atmospheric surface-layer

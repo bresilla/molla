@@ -185,12 +185,13 @@ mod tests {
         assert_eq!(names.len(), before, "duplicate example name");
     }
 
-    /// Cheaper builds of scenes whose full build runs a long optimisation.
+    /// Cheaper builds of scenes whose full build runs a long optimisation or trial.
     type Build = fn() -> Result<Box<dyn Scene>>;
     const SMOKE_BUILDS: &[(&str, Build)] = &[
         ("ilqr_cartpole", crate::gradients::ilqr_cartpole::smoke),
         ("ilqr_arm", crate::gradients::ilqr_arm::smoke),
         ("learned_policy", crate::robots::learned_policy::smoke),
+        ("pea_thresher", crate::contact::pea_thresher::smoke),
     ];
     /// Frames stepped per scene, and their length (s).
     const SMOKE_FRAMES: usize = 2;

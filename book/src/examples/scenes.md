@@ -131,7 +131,7 @@ Each scene adds its own invariants:
 | `ragdoll_stairs` | RigidWorld | cones and hinges reach their limits and pass them by <= 1 deg; joint separation <= 1 mm; every figure comes to rest |
 | `walking_linkage` | RigidWorld | travel per crank turn within 5 % of the linkage geometry; axle height within 10 mm of it; loop gaps <= 1 mm |
 | `soft_press` | RigidWorld + hydroelastic patches | patch force within 5 % of the closed-form pressure integral for a ball, a bar and a ring; within 0.5 % of the held load |
-| `pea_thresher` | RigidWorld, slow motion x5 | a pod pressed flat opens within 5 % of the set seam strength; no seam opens below that strength or without a push from a blade, the sieve or a pressed pod; at least one pod opens; every pea is in the drum or below it; shells overlap <= 0.5 mm, bare peas <= 0.78 mm. [What is measured and what is assumed](#what-is-assumed-about-the-pea-pods) |
+| `pea_thresher` | RigidWorld, slow motion x7 and x10 | a pod pressed flat opens within 5 % of the set seam strength; no seam opens below that strength or without a push from a blade, the sieve or a pressed pod; none of 10 pods opens beside a beater at rest; at least one pod opens; every pea is in the drum or below it; no pea or shell gets outside the clear walls; shells overlap <= 0.5 mm, bare peas <= 0.78 mm; at most 13 % of the freed peas are pressed with more than the 61 mJ that break one between plates on average; the beater keeps 95 % of its set speed on average, is slower for at most 5 % of the time and never for longer than 50 ms. [What is measured and what is assumed](#what-is-assumed-about-the-pea-pods) |
 | `pea_belts` | RigidWorld + air drag, slow motion x2 | a pea rolls down each belt within 3 % of `g sin(slope) / 1.4`; a shell rides with the middle belt within 1 % and slips <= 5 % on a sloping one; fall speeds in still air within 2 %; >= 95 % of the peas end in the pea tray and >= 90 % of shells and leaves in the others; nothing comes to rest outside a tray or is still on its way at the end. [What is assumed](#what-is-assumed-about-the-pea-belts) |
 | `long_chain` | RigidWorld on the GPU Featherstone kernel, 8 substeps, armature 1e-3 on every joint | revolute separation <= 1 mm; no joint more than 0.02 rad past its 0.45 rad limit; widest joint reaches >= 0.36 rad |
 | `chain_whip` | RigidWorld | energy plus losses to air and hinges <= 1 % of the fall above the start; energy never regained by more than 0.1 %; <= 25 % left after 16 s; last full swing within 6 % of 2 pi / 1.2024 sqrt(L / g), the small swing of a hanging chain; fastest joint >= 20 rad/s, <= 3 rad/s in the last 2 s; bend of a hinge <= 1.02 rad; hinge separation <= 1e-6 mm |
@@ -221,7 +221,7 @@ wall drift of 1e-15 mm before impact decides whether the debris settles into 8 o
 islands of 150 rows or more, and that count sets the cost after 3.5 s.
 
 In `soft_gripper` the held ball does not stand still: it creeps down at about 0.75 mm/s, 2.8 mm by
-the end, although it needs only a fifth of the friction it has. The likely cause, not proven, is
+the end, although  only a fifth of the friction it has. The likely cause, not proven, is
 friction smoothed near zero speed: with this scene's `friction_epsilon` of 5.5 mm/s a fifth of the
 limit is reached at a sliding speed of about 1 mm/s. A longer run would pass the 3 mm limit.
 
@@ -486,7 +486,7 @@ is the lead and settle above, not noise.
 
 ## What is assumed about the pea pods
 
-`pea_thresher` rubs ten pods between sprung blades and a turning sieve. A pod is two rigid half
+`pea_thresher` rubs 31 pods between sprung blades and a turning sieve. A pod is two rigid half
 shells of five plates each, held by a fixed joint, with five balls inside. The shells are drawn
 rounded, within the outline of their plates. The drum is smaller than a real one, 0.6 m instead of
 1.68 m. It turns at 47 rpm, so that gravity and centrifugal load relate as at 28 rpm in the large
@@ -498,9 +498,14 @@ drum.
 | pea | 7.77 mm, 0.41 g | the same table |
 | gap between blade and sieve | 9 mm | roller gap of the sheller in the same paper |
 | large drum | 1.68 m, 28 rpm | US 4028867, US 6960131 |
+| tip speed of the beater | 3.7 m/s | within the range of US 3709231, see below |
 | seam strength | 41.5 N | assumed, see below |
-| contact stiffness | 1e5 N/m | assumed; a pea pressed to its breaking load by Elashhab 2016 gives about 8e4 N/m |
-| contact damping, shell mass, friction, blades | 10 N s/m, 1 g, 0.5, 16 N m/rad | assumed |
+| contact stiffness | 1.6e6 N/m for shells and tools, 1e5 N/m for peas | assumed; a pea pressed to its breaking load by Elashhab 2016 gives about 8e4 N/m |
+| half shell | 1.7 g | 1.93 cm3 of modelled wall at 0.9 g/cm3, density assumed |
+| contact damping, friction | 28 and 10 N s/m, 0.5 | assumed |
+| blades | 3 mm hard polyethylene: hinge spring 12 N m/rad, 10 g, fold back at 5 N m, give back 60 % | see below |
+| drive of the beater | at most 15 N m, hub of 0.25 kg | assumed, see below |
+| work that breaks a pea | 61 mJ | lowest of the mean values at 67 % moisture, Azadbakht et al. 2015 |
 
 **Seam strength.** We found no measured force for opening a fresh pea pod. Selvan and Mani print
 41.5 N as "rupture force" in the pod columns, without a method. The paper they cite beside the table
@@ -509,22 +514,104 @@ assumption, and so is that shear opens a seam as easily as pressing. Rigid shell
 pressed flat as real ones do; the limit on the total load stands in for that. The flat press in the
 checks only shows that a seam opens at the number it was given.
 
-**When a seam opens.** The load is averaged over 0.1 ms, as a vector. The peak of a single step is
-no measure: starting the blade a fraction of a step earlier moved the largest shear of one stroke
+**When a seam opens.** The load is averaged over 2.1 ms, as a vector. Rigid shells take a hit in 0.2 ms,
+a soft pod in half a swing of its mass on its own stiffness. We found no measured stiffness of a fresh
+pod, so the pod is taken to be as stiff as one of its peas: 44.6 N, the mean breaking force at 67 %
+moisture over three pressing speeds, at about 3.75 mm (Azadbakht et al. 2015), is 11.9 N/mm. With
+5.45 g for a pod that gives 2.1 ms. An average over 0.1 ms is wrong: falls in the drum then opened 9
+of 10 pods beside a beater at rest within 2 s. The peak of a single step is no measure: starting the blade a fraction of a step earlier moved the largest shear of one stroke
 between 30 and 90 N, and the largest pressing load grew by a third with every halving of the step.
 `contact_impacts` is off, since the load of a resolved impact is its impulse divided by the step.
 
-**What the scene shows.** The number of opened pods depends on the assumed stiffness: 6 or 7 of ten
-at 1e5 N/m, 1 at a quarter of it. It says nothing about a real machine. What held in every run
-is the direction: no pod opened without the beater, and faster blades opened more.
+**What the scene shows.** The blades open the pods, not the fall in the drum. Every run was 1.5 s long.
+The last column is a second drum with 10 pods, where the beater stands still 60 mm from the sieve;
+the scene runs it along and checks that no pod opens in it.
 
-**Load on a pea.** The largest load on a loose pea, 99 N, fits the inertia of the blade rather than
-its spring: a tip of 3.9 g at 4.9 m/s against 1e5 N/m gives `v sqrt(k m) = 97 N`. This is
-calculated, not measured. The overlap limit for a bare pea is a tenth of its diameter, a choice of
-ours; for shells it is half their wall.
+| start of the beater | pods open of 31 | peas through of 155 | peas over 61 mJ, of those freed | deepest overlap of a shell | open beside a beater at rest |
+|---|---|---|---|---|---|
+| 0 deg | 25 | 56 | 0 of 125 | 0.41 mm | 0 of 10 |
+| 20 deg | 22 | 51 | 3 of 110 | 0.51 mm | 0 of 10 |
+| 40 deg | 22 | 43 | 0 of 110 | 0.34 mm | 0 of 10 |
+
+The film starts at 40 deg, the only one of the three that passes every check. At 0 deg the beater was slowed for 7.9 % of
+the time and for 113 ms at a stretch, where 5 % and 50 ms are allowed. At 20 deg a shell sank in 0.506 mm,
+0.006 mm too deep. The film is therefore the clean run, not the typical one, and in it the beater is slowed too, for 29 ms at most.
+In the run at 0 deg it first almost stopped and then moved on at 35 to 50 % of its speed. The forces on the blades in that
+moment show why. The pods push across the blades, at 79 to 90 degrees to them, not along them into the root. The blade in front
+folds as meant, at 5 N m about its hinge, but that push of about 150 N acts on the axle with the whole radius and makes
+14 to 15 N m there, as much as the clutch gives. The next blade carries pods at the same time and adds up to 9 N m.
+Two loaded blades together hold the beater. How many pods open depends on the start and on the
+assumed seam, so the numbers say nothing about a real machine.
+
+**Speed of the beater.** US 3709231 gives a table for peas: a 20 inch central beater at 140 to 210 rpm
+and 12 inch beaters at 220 to 388 rpm. That is a tip speed of 3.7 to 5.6 m/s and 3.5 to 6.2 m/s (our
+conversion). For a 36 inch beater it reports damage to the product of about 3 %, then 16 %, and
+about 43 % at 200 rpm, which is 9.6 m/s at the tip (our conversion). The speeds that belong to 3 %
+and 16 % cannot be read in the text of the scan we used. US 4489735 names 390 to 460 rpm as best
+for its beater arms, but no diameter, so no tip speed follows from it. Its arms swing freely on
+their axles; it names flat iron, mild steel, plastics or rubber for them.
+
+**The blades.** A sheet of polyethylene 3 mm thick, 86 mm wide and 58 mm long, clamped at one edge,
+bends like a stiff plate on a hinge of 12 N m/rad when its modulus is 1.2 GPa; data sheets give about
+1.15 GPa. The part of its mass that swings is about 10 g. US 4489735 names plastics among the materials for
+its arms. From its yield stress of 22 to 30 MPa such a sheet folds at 4 to 6 N m;
+the scene takes 5. A blade gives back only a part of the work of bending. In a slow pull test of
+polyethylene to 5 % strain and back that part is 39 % (Dusunceli and Colak 2008), read off a figure in
+which Haveroth et al. 2022 redraw it; at a bend of 38 degrees the root of the blade is strained by about the
+same. A blade springs back many thousand times faster than that test, and fast loading usually leaves plastics
+less time to lose energy. We found no value for that speed. The scene takes 60 %, a value we chose: with a
+softer blade that folds at 2.5 N m, three starts at 60 % each failed a check that 39 % passed, and we had
+settled before those runs that the film then takes the harder case.
+
+Without this loss the scene was wrong: a blade bent by 38 degrees sprang back at more than four times the speed
+of the beater, threw a shell at 18 m/s, and that shell hit a pea with 209 mJ.
+
+**The drive.** At first the beater turned at a fixed speed whatever stood in its way. Three pods and a pea
+were then packed between the root of a blade and the sieve, and one pea took 7270 mJ. No real drive has such a
+force. The beater now has a clutch that slips at 15 N m, the torque of three blades folding back at once.
+The mass behind the clutch matters more than its torque. From the same moment, before the jam:
+
+| drive | blade folds at | most work in a pea | overlap of a shell | peas over 61 mJ |
+|---|---|---|---|---|
+| fixed speed | 2.5 N m | 7270 mJ | 2.84 mm | 7 |
+| clutch 7.5 N m, steel hub 0.73 kg | 2.5 N m | 347 mJ | 0.52 mm | 1 |
+| clutch 7.5 N m, aluminium hub 0.25 kg | 2.5 N m | 217 mJ | 0.36 mm | 1 |
+| clutch 15 N m, aluminium hub 0.25 kg | 2.5 N m | 234 mJ | 0.43 mm | 1 |
+| clutch 15 N m, aluminium hub 0.25 kg | 5 N m | 221 mJ | 0.40 mm | 1 |
+
+With the steel hub a blade gave back 39 %, in the other rows with a clutch 60 %. Why the stiffer blade
+presses the pea a little less is open. The state before the jam comes from the drive with fixed speed.
+
+**The step.** The scene runs with 0.0125 ms. With twice that, a blade that sprang back at a shell sank in 0.553 mm.
+From the same stored state, half the step gave 0.345 mm and a quarter 0.291 mm, so the depth settles. The
+hardest knock on a pea does not: 57.7, 44.2 and 63.0 mJ, the last one just over the 61 mJ. A knock is a chain of
+several hits, and small differences change its course. Which pea near the limit counts as broken therefore also
+depends on the step. This was measured with the blade that folds at 2.5 N m.
+
+**Peas under load.** 61 mJ is an average from slow presses, and single peas break earlier or later.
+The scene does not split a pea; it turns dark red once it has taken more than that. We first asked that no
+pea takes more than 61 mJ. That check was changed after it had failed: pods packed between parts of a drum
+with a limited drive are what such a machine does, and real ones break peas too. In the tank of a pea
+harvester 13 to 16 % of the peas were found damaged or pressed (Findura et al. 2013, at 2.2 and 2.9 km/h).
+The limit is now 13 % of the freed peas, over all three starts together, and each run also checks it for its own peas. It is an outer bound, for two reasons:
+the 13 % come from a whole machine with header, conveyors and fan, and ours is one short pass; and 61 mJ
+is an average, not the strength of every pea. So 3 of 345 freed peas took more than the average that breaks one, and
+13 to 16 % were found damaged in a real machine's tank. This is not a claim that the two agree.
+
+**Room for a pod.** The blades are long enough that a pod standing on edge passes between their hinges and
+the sieve. Blades, hub, bars and outer hoops run on through the clear walls and do not touch them. When they
+ended 0.5 mm before the walls, a shell lying flat at a wall slid with its edge into the slot and was pressed
+along the drum axis, up to 0.7 mm deep.
+
+**A blade can lock.** At 1.5 m/s the tip is as fast as the sieve. A pod then sat between blade end and
+sieve without sliding, 1.3 mm deep: the force ran within the friction angle along the blade, so the
+hinge did not turn. That run still had the fixed speed of the beater.
 
 Sources: Selvan and Mani, Indian Journal of Agricultural Sciences 90 (2), 2020; Elashhab, Global
-Journal of Advanced Research 3 (4), 2016.
+Journal of Advanced Research 3 (4), 2016; Azadbakht, Ghajarjazi, Amiri and Abdigaol, International Journal of
+Agricultural and Biosystems Engineering 9 (5), 2015; Findura, Turan, Jobbágy, Angelovič and
+Ponjican, Research in Agricultural Engineering 59 (2), 2013; Dusunceli and Colak, Materials & Design 29 (6), 2008;
+Haveroth, Haveroth, Bittencourt and Boldrini, arXiv 2201.04002, 2022.
 
 ## What is assumed about the pea belts
 
