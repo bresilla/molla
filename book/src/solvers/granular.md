@@ -96,6 +96,11 @@ the edge of the blade:
 
 So the ground left behind by a tool is softer than it should be down to about two cells under its edge.
 
+A slice breaks into slabs, and the crumbled bands between them are about as wide as three cells, wider than cracks
+in a real field. Cut 19 cm deep by a blade at 45 degrees in cells of 1.5 cm with 1 cm of slip, the longest piece
+stays at about 35 cm over the first metre and is 26 cm after 1.2 m, and half of the lifted soil has lost all its
+cohesion. Whether the bands get narrower with the cells has not been tested. `loose_density` changes none of this.
+
 ### Loose soil
 
 Loose layers under about 6 cells high creep instead of falling, and more slowly with smaller steps, because the
