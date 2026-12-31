@@ -250,6 +250,12 @@ the cable lab run on the GPU. The others run on the CPU: `cloth_snap`,
 `soft_gripper`, `jelly_cube`, `jelly_stairs`, `twisted_bar` and
 `sensor_field`.
 
+**Crowded steps on the GPU.** A step holds up to 32 close pairs per particle,
+and in total 8 per particle but at least 1024. Pairs beyond that are left out
+of this step without a message, so layers can pass through each other. The
+buffers grow only for the next step. How often this happens has not been
+measured; use the CPU for dense, fast piles.
+
 *Limit: layers that already touch.* A cut inside the contact margin
 stands, so parts of a pile that touch and move apart from each other
 drag each other along. With four layers 5 mm apart, margin 6 mm and
