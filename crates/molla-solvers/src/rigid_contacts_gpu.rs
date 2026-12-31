@@ -959,8 +959,8 @@ impl RuntimeContacts {
             .ok_or_else(|| Error::Gpu("missing GPU queue".into()))?
             .submit([encoder.finish()]);
         super::map_read(device, &readback)?;
-        let counts: [u32; 4] =
-            bytemuck::pod_read_unaligned(&molla_core::gpu_readback!(readback.slice(..))[..16]);
+        let counts: [u32; 5] =
+            bytemuck::pod_read_unaligned(&molla_core::gpu_readback!(readback.slice(..))[..20]);
         readback.unmap();
         Ok(FrictionPolishCounts::from(counts))
     }
