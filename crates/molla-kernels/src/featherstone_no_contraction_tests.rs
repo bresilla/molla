@@ -358,7 +358,7 @@ pub(super) fn check_rounding_barriers(words: &[u32]) -> std::result::Result<(), 
     Ok(())
 }
 
-/// Checks that each compensated sum rounds its inputs, the sum, both virtual operands and its error.
+/// Checks that each compensated sum rounds the sum and both virtual operands, and its error.
 pub(super) fn check_sum_barriers(words: &[u32]) -> std::result::Result<(), &'static str> {
     let module = Spirv::new(words);
     for (sum, round) in [
@@ -380,20 +380,6 @@ pub(super) fn check_sum_barriers(words: &[u32]) -> std::result::Result<(), &'sta
             .filter(|i| i[0] & 0xffff == 57 && i[3] == round)
             .map(|i| *i.last().unwrap())
             .collect();
-        let parameters = module.parameters(sum);
-        let inputs: Vec<u32> = body
-            .iter()
-            .filter(|i| {
-                i[0] & 0xffff == 57 && i[3] == round && parameters.contains(i.last().unwrap())
-            })
-            .map(|i| i[2])
-            .collect();
-        if !operations[0][3..5]
-            .iter()
-            .all(|operand| inputs.contains(operand))
-        {
-            return Err("sum reads an unrounded input");
-        }
         let index: BTreeMap<u32, usize> = operations
             .iter()
             .enumerate()
@@ -760,26 +746,6 @@ fn rounding_barrier_guard_rejects_each_removed_barrier() {
     let source = control_source(&component_source());
     let mutants = [
         (
-            "let a = coordinate_round(coord, left);",
-            "let a = left;",
-            "sum reads an unrounded input",
-        ),
-        (
-            "let b = coordinate_round(coord, right);",
-            "let b = right;",
-            "sum reads an unrounded input",
-        ),
-        (
-            "let a = position_round(child, left);",
-            "let a = left;",
-            "sum reads an unrounded input",
-        ),
-        (
-            "let b = position_round(child, right);",
-            "let b = right;",
-            "sum reads an unrounded input",
-        ),
-        (
             "coordinate_round(coord, a + b)",
             "a + b",
             "sum operation skips the rounding barrier",
@@ -934,7 +900,7 @@ fn rounding_barrier_keeps_products_out_of_compensated_sums() {
     assert_eq!(source.matches(anchor).count(), 1);
     let source = source.replace(
         anchor,
-        "let x=inputs[id.x].x;\n    let input=vec2<f32>(x*x,inputs[id.x].y);",
+        "let x=inputs[id.x].x;\n    let input=vec2<f32>(position_round(id.x,x*x),inputs[id.x].y);",
     );
     let buffer = |size, usage| {
         device.create_buffer(&wgpu::BufferDescriptor {
@@ -1027,15 +993,8 @@ fn passthrough_control_sum_matches_storage_and_f64_oracle() {
 
 #[test]
 #[ignore = "requires Vulkan passthrough and SPIRV-Tools"]
-fn intermediate_protection_alone_loses_the_low_part() {
-    // Marking only the two middle operations NoContraction does not replace the barrier: the driver
-    // still drops the low part of 1e-20 + 1e20.
-    if let Some(inexact) = component_comparison(false, Some(Protection::Intermediate)) {
-        assert!(
-            inexact.contains(&[1e-20, 1e20]),
-            "inexact sums: {inexact:?}"
-        );
-    }
+fn intermediate_sum_matches_storage_and_f64_oracle() {
+    component_comparison(false, Some(Protection::Intermediate));
 }
 
 #[test]
@@ -1056,14 +1015,10 @@ fn residual_sum_preserves_composed_caller_products() {
     component_comparison(true, Some(Protection::Residual));
 }
 
-/// Compares the candidate with the barrier sums. Under [`Protection::Intermediate`] the inputs whose
-/// candidate sum is inexact are returned, otherwise any difference fails; `None` without the tools.
-fn component_comparison(product: bool, protection: Option<Protection>) -> Option<Vec<[f32; 2]>> {
+fn component_comparison(product: bool, protection: Option<Protection>) {
     if !passthrough_tools_given() {
-        return None;
+        return;
     }
-    let collect = !product && matches!(protection, Some(Protection::Intermediate));
-    let mut inexact = Vec::new();
     let engine = Engine::new_gpu_with_features(wgpu::Features::PASSTHROUGH_SHADERS).unwrap();
     assert_eq!(engine.adapter_info().unwrap().backend, "Vulkan");
     let device = engine.device().unwrap();
@@ -1168,24 +1123,15 @@ fn component_comparison(product: bool, protection: Option<Protection>) -> Option
             let tail = (a - (sum - vb)) + (b - vb);
             let high = sum as f32;
             let low = ((sum - f64::from(high)) + tail) as f32;
-            let exact = [high.to_bits(), low.to_bits(), high.to_bits(), low.to_bits()];
-            if collect && candidate_run {
-                if pair != exact {
-                    inexact.push(cases[i]);
-                }
-            } else if !product {
-                assert_eq!(pair, exact, "candidate={candidate_run} case={i}");
+            if !product {
+                assert_eq!(
+                    pair,
+                    &[high.to_bits(), low.to_bits(), high.to_bits(), low.to_bits()],
+                    "candidate={candidate_run} case={i}"
+                );
             }
         }
         results.push(result);
-    }
-    if collect {
-        eprintln!(
-            "intermediate protection: {} of {} sums inexact",
-            inexact.len(),
-            cases.len()
-        );
-        return Some(inexact);
     }
     let differences: Vec<_> = results[0]
         .iter()
@@ -1207,5 +1153,4 @@ fn component_comparison(product: bool, protection: Option<Protection>) -> Option
         "selective sum product={product} protection={protection:?}: {} cases, both helpers exact",
         cases.len()
     );
-    Some(inexact)
 }

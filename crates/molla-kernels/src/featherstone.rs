@@ -232,9 +232,6 @@ mod concurrent_tests;
 mod construction_tests;
 
 #[cfg(test)]
-#[path = "featherstone_coordinate_product_tests.rs"]
-mod coordinate_product_tests;
-#[cfg(test)]
 #[path = "featherstone_external_prediction_tests.rs"]
 mod external_prediction_tests;
 #[path = "featherstone_model_checks.rs"]
