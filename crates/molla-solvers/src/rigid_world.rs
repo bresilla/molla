@@ -352,6 +352,8 @@ impl RigidWorld {
         )
     }
 
+    /// Sets the mass of a body to its additional mass plus the masses of its colliders. The mass of a
+    /// collider counts only once this or `set_body_additional_mass` has been called.
     pub fn recompute_body_mass(&mut self, id: BodyHandle) -> Result<()> {
         molla_geometry::mass_properties::recompute_body_mass(&mut self.scene, id)
     }
