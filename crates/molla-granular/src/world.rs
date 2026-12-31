@@ -68,7 +68,8 @@ struct Params {
     bodies: u32,
     capacity: u32,
     mirror: u32,
-    pad: [u32; 3],
+    exact: u32,
+    pad: [u32; 2],
 }
 
 #[repr(C)]
@@ -1479,7 +1480,8 @@ impl GranularWorld {
             bodies: self.bodies.len() as u32,
             capacity: self.grid.capacity,
             mirror: c.mirror_mask(),
-            pad: [0; 3],
+            exact: u32::from(c.exact_places),
+            pad: [0; 2],
         }
     }
 

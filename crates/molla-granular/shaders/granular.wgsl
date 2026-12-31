@@ -29,7 +29,8 @@ struct Params {
     capacity: u32,
     // bit 2 * axis + side marks a mirror face, side 0 at domain_min
     mirror: u32,
-    pad0: u32,
+    // 1 to carry along what the places round away
+    exact: u32,
     pad1: u32,
     pad2: u32,
 }
@@ -96,7 +97,7 @@ struct SdfHead {
 @group(1) @binding(0) var<storage, read_write> px: array<vec4<f32>>;
 @group(1) @binding(1) var<storage, read_write> pv: array<vec4<f32>>;
 @group(1) @binding(2) var<storage, read_write> pc: array<mat3x3<f32>>;
-@group(1) @binding(3) var<storage, read_write> pf: array<mat3x3<f32>>;
+@group(1) @binding(3) var<storage, read_write> pf: array<vec4<f32>>;
 @group(1) @binding(4) var<storage, read_write> ps: array<vec4<f32>>;
 @group(1) @binding(5) var<storage, read_write> pid: array<u32>;
 
@@ -1114,13 +1115,22 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
         }
     }
     let cmat = bm * (4.0 * P.inv_dx * P.inv_dx);
+    let f0 = pf[3u * p];
+    let f1 = pf[3u * p + 1u];
+    let f2 = pf[3u * p + 2u];
     var x = xw.xyz + P.dt * vel;
+    var carried = vec3<f32>(f0.w, f1.w, f2.w);
+    if P.exact != 0u {
+        let way = P.dt * vel + carried;
+        x = xw.xyz + way;
+        carried = way - (x - xw.xyz);
+    }
     for (var a = 0; a < 3; a++) {
-        if x[a] < P.domain_min[a] { x[a] = P.domain_min[a]; vel[a] = max(vel[a], 0.0); }
-        if x[a] > P.domain_max[a] { x[a] = P.domain_max[a]; vel[a] = min(vel[a], 0.0); }
+        if x[a] < P.domain_min[a] { x[a] = P.domain_min[a]; vel[a] = max(vel[a], 0.0); carried[a] = 0.0; }
+        if x[a] > P.domain_max[a] { x[a] = P.domain_max[a]; vel[a] = min(vel[a], 0.0); carried[a] = 0.0; }
     }
     let ident = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
-    let f_trial = (ident + P.dt * cmat) * pf[p];
+    let f_trial = (ident + P.dt * cmat) * mat3x3<f32>(f0.xyz, f1.xyz, f2.xyz);
 
     let material = ps[2u * p + 1u].w;
     let mat = materials[u32(material)];
@@ -1156,7 +1166,7 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     for (var c = 0u; c < 3u; c++) {
         pc_words[3u * p + c] = vec4<f32>(cmat[c], pc_words[3u * p + c].w);
     }
-    pf[p] = f_new;
+    for (var c = 0u; c < 3u; c++) { pf[3u * p + c] = vec4<f32>(f_new[c], carried[c]); }
     ps[2u * p] = vec4<f32>(tau[0][0], tau[1][1], tau[2][2], s0.w + counted);
     ps[2u * p + 1u] = vec4<f32>(tau[1][0], tau[2][0], tau[2][1], material);
 }

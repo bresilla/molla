@@ -115,7 +115,7 @@ impl GranularWorld {
 
     /// Appends `grains` with their stress; frozen ones carry a negative
     /// plastic strain.
-    fn append_grains(&mut self, grains: &[Grain], frozen: bool) -> Result<()> {
+    pub(super) fn append_grains(&mut self, grains: &[Grain], frozen: bool) -> Result<()> {
         let n = grains.len();
         let room = (self.config.max_particles - self.count) as usize;
         if n > room {

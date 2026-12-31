@@ -55,6 +55,11 @@ pub struct GranularConfig {
     pub redo_steps: bool,
     /// Substeps between particle reorderings by grid block.
     pub sort_interval: u32,
+    /// Carries along what a place in `f32` rounds away of every step, so that a slow grain moves
+    /// at its speed everywhere. Without it a grain stands still that moves less than half the
+    /// spacing of `f32` numbers in a step: with steps of 50 us that is 0.6 mm/s at 1 m from the
+    /// origin and 20 mm/s at 30 m. A grain that wakes from resting ground starts without a remainder.
+    pub exact_places: bool,
 }
 
 impl GranularConfig {
@@ -76,6 +81,7 @@ impl GranularConfig {
             block_capacity: 1024,
             redo_steps: true,
             sort_interval: 16,
+            exact_places: false,
         }
     }
 

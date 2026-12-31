@@ -228,6 +228,18 @@ The hold of these nodes is also softer than it should be. A 12 cm pile of dry sa
 on a plate four cells thick, friction 0.5, swings with a period of 0.036 s; a column
 held at its foot takes four times its height over the speed of sound, 0.028 s.
 
+### Slow grains far from the origin
+
+The place of a grain is a single precision number, and what a step moves it is rounded to the
+spacing of these numbers. With steps of 48 microseconds a grain 0.5 to 1 m from the origin stands
+still below 0.6 mm/s along that axis, one 16 to 32 m away below 20 mm/s, and just above these
+speeds it moves in jumps of twice as much. Slow creep along a long strip is lost.
+
+`exact_places` carries along what was rounded away and adds it at the next step. It takes no more
+memory, and the sort and saved states keep it. A grain that wakes from resting ground starts
+without it: a resting tile stores places in 65535 parts of its size, which is coarser than what
+is lost. The setting is off by default, because worlds with it move differently in the last digits.
+
 ### Thin blades
 
 `Collider::with_thin(true)` lets a box of any thickness part the sand: a plate, a
