@@ -207,7 +207,8 @@ does too: with 0.78 the middle sinks at 1.7 mm/s after 1 s, 0.5 after 2 s and 0.
 
 Where the walls of the domain or a body cut off part of what a grain sees, that part is taken out, or crumbled soil
 would pack too densely in a layer about one cell thick on a tyre or a wall. A body counts as flat within a cell and
-a half, and thin colliders are not taken out.
+a half, so at an edge thinner than a cell, as on a plough share, too much is taken out and crumbled soil carries a
+little too early. Thin colliders are not taken out.
 
 Each face of the domain box is a frictional wall or, with
 `GranularConfig::with_mirror`, a mirror plane: zero normal velocity both ways
