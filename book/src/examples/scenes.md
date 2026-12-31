@@ -724,13 +724,12 @@ slides for about 0.4 s before it moves with the belt. Its slip is measured after
 ## Open bug: overlaps and late motion in collision_pour
 
 `collision_pour` passes at its own start, but the pour is an open bug. Over 40 other
-starts (`POUR_SEED` 2001 to 2040 in a probe build), 6 fail:
+starts (`POUR_SEED` 2001 to 2040 in a probe build), 4 fail:
 
-- 2 end with an overlap above 10 mm, the worst 11.9 mm;
-- 5 still have a body moving faster than 0.1 m/s in the last 2 s, the fastest 0.63 m/s;
-  one of them is also among the 2.
+- 1 ends with an overlap above 10 mm, 11.4 mm;
+- 3 still have a body moving faster than 0.1 m/s in the last 2 s, the fastest 1.11 m/s.
 
-The median of the per-start worst overlap is 2.3 mm. The overlaps are measured with the
+The median of the per-start worst overlap is 2.1 mm. The overlaps are measured with the
 exact separating-axis depth.
 
 For a pile that must come to rest without deep overlaps, use `RigidWorld`, as
