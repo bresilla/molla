@@ -520,6 +520,7 @@ fn a_grain_that_wakes_has_nothing_to_make_up_for() {
         volume_gain: 0.0,
         plastic: 0.0,
         material: 0,
+        variation: 0,
         tag: 0,
         id,
     };
@@ -530,6 +531,7 @@ fn a_grain_that_wakes_has_nothing_to_make_up_for() {
         position: [29.0, 0.4, 0.0],
         velocity: [0.0; 3],
         material: MaterialId(0),
+        variation: 0,
         tag: 0,
         id: 0,
     };
