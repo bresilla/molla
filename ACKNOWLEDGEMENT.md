@@ -1102,6 +1102,12 @@ vehicles_. Doctoral thesis, Durham University.** Table 9.2: coefficients of a ca
 full scale over the yaw angle of the wind (`DOCTON_1996`); its roll moments are read
 from figure 9.6.
 
+**Eric Wohllaib (2021). _Procedural Grass in 'Ghost of Tsushima'_. Game Developers
+Conference.** [Talk](https://gdcvault.com/play/1027214). Known from a description by
+[Cain Rademan](https://cainrademan.github.io/Unity-Grass/), not from the talk itself. The
+drawing of the grass in `wind_meadow` follows two of its ideas: one curved strip for each
+blade, and normals that lean outwards so that the flat strip looks slightly round.
+
 `molla-wind` draws the waves of its turbulence from Mann's tensor, with the eddy
 length and shear of IEC 61400-1. The random choice of waves and the single gusts
 are Molla's own. It is an independent Rust and WGSL implementation; no source
