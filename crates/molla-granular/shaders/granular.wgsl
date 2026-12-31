@@ -114,14 +114,8 @@ struct SdfHead {
 
 @group(3) @binding(0) var<storage, read_write> keys: array<u32>;
 @group(3) @binding(1) var<storage, read_write> ids: array<u32>;
-@group(3) @binding(2) var<storage, read_write> qx: array<vec4<f32>>;
-@group(3) @binding(3) var<storage, read_write> qv: array<vec4<f32>>;
-// the affine matrix copied whole, with the free word behind every column
+// the affine matrix with the free word behind every column
 @group(1) @binding(2) var<storage, read_write> pc_words: array<vec4<f32>>;
-@group(3) @binding(4) var<storage, read_write> qc: array<vec4<f32>>;
-@group(3) @binding(5) var<storage, read_write> qf: array<mat3x3<f32>>;
-@group(3) @binding(6) var<storage, read_write> qs: array<vec4<f32>>;
-@group(3) @binding(7) var<storage, read_write> qid: array<u32>;
 
 fn thread_index(gid: vec3<u32>, nwg: vec3<u32>) -> u32 {
     return gid.x + gid.y * nwg.x * WG;
@@ -1217,16 +1211,28 @@ fn sort_keys(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgro
     keys[p] = cell_key(p);
 }
 
+// One property of every grain is written elsewhere in the new order, as whole words so that every
+// bit arrives as it was.
+@group(1) @binding(0) var<storage, read> rows_from: array<vec4<u32>>;
+@group(1) @binding(1) var<storage, read_write> rows_to: array<vec4<u32>>;
+@group(1) @binding(0) var<storage, read> words_from: array<u32>;
+@group(1) @binding(1) var<storage, read_write> words_to: array<u32>;
+@group(1) @binding(2) var<storage, read> order: array<u32>;
+
+// rows of four words that the property has in each grain
+override ROWS: u32 = 1u;
+
 @compute @workgroup_size(WG)
-fn permute(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+fn reorder_rows(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
     let i = thread_index(gid, nwg);
     if i >= P.count { return; }
-    let s = ids[i];
-    qx[i] = px[s];
-    qv[i] = pv[s];
-    for (var c = 0u; c < 3u; c++) { qc[3u * i + c] = pc_words[3u * s + c]; }
-    qf[i] = pf[s];
-    qs[2u * i] = ps[2u * s];
-    qs[2u * i + 1u] = ps[2u * s + 1u];
-    qid[i] = pid[s];
+    let s = order[i];
+    for (var r = 0u; r < ROWS; r++) { rows_to[ROWS * i + r] = rows_from[ROWS * s + r]; }
+}
+
+@compute @workgroup_size(WG)
+fn reorder_words(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+    let i = thread_index(gid, nwg);
+    if i >= P.count { return; }
+    words_to[i] = words_from[order[i]];
 }

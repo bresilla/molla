@@ -168,13 +168,13 @@ impl GranularWorld {
             .map(|g| columns(stretch_of_stress(g.stress, &materials[g.material as usize])))
             .collect();
         let c = vec![<[f32; 12]>::zeroed(); n];
-        let set = &self.sets[self.current];
+        let set = &self.grains;
         let at = u64::from(self.count);
         let q = &self.queue;
         molla_core::gpu_write_buffer!(q, &set.x, at * 16, bytemuck::cast_slice(&x));
         molla_core::gpu_write_buffer!(q, &set.v, at * 16, bytemuck::cast_slice(&v));
-        molla_core::gpu_write_buffer!(q, &set.c, at * 48, bytemuck::cast_slice(&c));
-        molla_core::gpu_write_buffer!(q, &set.f, at * 48, bytemuck::cast_slice(&f));
+        molla_core::gpu_write_buffer!(q, set.c(), at * 48, bytemuck::cast_slice(&c));
+        molla_core::gpu_write_buffer!(q, set.f(), at * 48, bytemuck::cast_slice(&f));
         molla_core::gpu_write_buffer!(q, &set.s, at * 32, bytemuck::cast_slice(&s));
         molla_core::gpu_write_buffer!(q, &set.id, at * 4, bytemuck::cast_slice(&ids));
         self.count += n as u32;
@@ -289,7 +289,7 @@ impl GranularWorld {
         if n == 0 {
             return Ok(Vec::new());
         }
-        let set = &self.sets[self.current];
+        let set = &self.grains;
         let x = self.read_range(&set.x, at * 16, n * 16)?;
         let v = self.read_range(&set.v, at * 16, n * 16)?;
         let s = self.read_range(&set.s, at * 32, n * 32)?;
