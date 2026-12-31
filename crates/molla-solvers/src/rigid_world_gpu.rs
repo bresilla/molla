@@ -422,6 +422,18 @@ impl RigidWorld {
         }))
     }
 
+    /// Shape pairs whose contact search ended early since the contact stage compiled, summed
+    /// over the substeps. A blocking readback, `None` before contacts compile.
+    pub fn gpu_contact_searches(&self) -> Result<Option<molla_geometry::ContactSearchCounts>> {
+        let Some(gpu) = self.gpu.as_ref() else {
+            return Ok(None);
+        };
+        let Some(contacts) = gpu.compiled.as_ref().and_then(|c| c.contacts.as_ref()) else {
+            return Ok(None);
+        };
+        contacts.contact_searches(&gpu.engine).map(Some)
+    }
+
     /// Construct GPU tree dynamics and supported external constraints; unsupported features return errors.
     pub fn from_scene_gpu(scene: RigidScene, engine: Arc<Engine>) -> Result<Self> {
         Self::from_scene_gpu_with_contact_capacity(scene, engine, GpuContactCapacity::default())

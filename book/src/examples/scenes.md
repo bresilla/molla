@@ -166,7 +166,7 @@ Each scene adds its own invariants:
 | `tracked_obstacles` | RigidWorld + TrackForces + TrackedVehicle | roll within 0.3 deg of the side slope; ramp torque within 5 % of W sin(grade) r; pitch over the ditch <= 1 deg; reaches the top of the ramp |
 | `bale_loader` | RigidWorld + WheelForces + Vehicle | front axle load within 2 % of the moment balance with one and two bales up; bale slip in the clamp <= 15 mm; stack of three straight within 80 mm and at rest |
 | `suspension_course` | RigidWorld + WheelForces | ride frequency within 3 %, washboard body motion and strut travel within 6 % of a quarter-car model; struts stay within their stops; all wheels in the air >= 0.1 s at the jump |
-| `rover_climb` | RigidWorld | all six wheels climb a block taller than their diameter; body tilt with only the front wheels up within 0.5 deg of the linkage geometry; body at the mean tilt of its two rockers within 0.3 deg; pivots closed within 1 mm |
+| `rover_climb` | RigidWorld | all six wheels climb a block taller than their diameter; body tilt with only the front wheels up within 0.5 deg of the linkage geometry; body at the mean tilt of its two rockers within 0.3 deg and past the steepest of them by no more than that measured error; pivots closed within 1 mm |
 | `rover_course` | RigidWorld + suspension | every wheel moves at least 40 mm on the logs and is on a stop at most 2 % of the time; body leans at most 6 deg there, a wish for a calm frame; rover tips the see-saw within 50 mm of the hand value; at the last step up, pitch within 1.5 deg and front load within 3 % of the weight of the hand value; energy unaccounted for at most 5 % of the motors' work; linkages closed within 1 mm |
 | `rover_rocks` | RigidWorld + suspension | first 12 s of the same drive from close by: every wheel moves at least 40 mm; mean speed within 5 % of the plan's own mean, its start from rest included (changed after a red result: before, the check took 0.5 m/s for the plan); energy and linkages as above |
 | `six_turns` | RigidWorld + suspension | every vehicle ends within 60 mm and 3 deg of its plan; the turn on fixed wheels takes friction x load x way within 20 %, per angle within 10 %, and at least twice the energy of any other vehicle |
@@ -253,6 +253,20 @@ Compare within a row. More iterations do not bring the stiff sheet closer to the
 fully solved even at 60, where nodes are still up to 6600 m/s^2 out of balance, so its converged
 shape is not known. Too few iterations slow a stiff sheet's fall as well: a high thread stiffness
 needs many more of them than a soft thread with a stretch cap.
+
+## Repeating a run
+
+On the processor, a scene of rigid bodies repeats bit for bit with the same
+program on the same machine. Another processor or compiler may round
+differently. Sand on the GPU does not repeat bit for bit, because its grains
+are summed in an order that changes from run to run.
+
+When bodies or contacts are ordered differently, results differ by rounding
+first, and motion over edges magnifies that. One wheel rolling over a stone
+was run four times with its list of contacts reversed: the positions came
+apart by at most 0.022 mm within 2 s. Shifting its start by 1e-15 m moved
+them by up to 60 mm. This was measured on that one wheel, not on a whole
+vehicle. Compare such runs by their checked numbers, not by positions.
 
 ## Long scenes
 

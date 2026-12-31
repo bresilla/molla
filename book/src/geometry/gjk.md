@@ -114,27 +114,27 @@ on both shapes to 0.01 mm (`contacts_along_an_edge_lie_on_both_shapes`).
 
 ## Simplex update
 
-`do_simplex` routes by current simplex size:
+`reduce_simplex` replaces the simplex by the vertices that carry its point
+closest to the origin:
 
-* **2 vertices (line).** `do_simplex_line` (`gjk.rs:204-219`):
-  classify origin against the edge — if "behind" the newer vertex,
-  drop the older one; otherwise keep both and search perpendicular
-  via the triple product `(ab × ao) × ab`.
-* **3 vertices (triangle).** `do_simplex_triangle` (`gjk.rs:221-255`):
-  test the origin against each edge plane; either drop a vertex
-  and recurse, or pick the half-space above/below the triangle and
-  search the face normal.
-* **4 vertices (tetrahedron).** `do_simplex_tetra`
-  (`gjk.rs:257-293`): test against the three faces incident to the
-  newest vertex (ABC / ACD / ADB); drop the opposite vertex if any
-  is on the origin's side, otherwise the tetra contains the
-  origin → `ContainsOrigin`.
+* **2 vertices.** The origin is projected onto the segment and clamped to
+  its ends.
+* **3 vertices.** `closest_on_triangle` takes the region of the triangle
+  (corner, edge or inside) the origin projects to, by Ericson's tests. In a
+  thin triangle rounding can pick the wrong region. The answer is therefore
+  checked: no corner may lie nearer to the origin along the direction found.
+  If one does, the nearest of the three edges and the inside is taken.
+* **4 vertices.** Each face with the origin on its outer side is treated as
+  a triangle and the closest one is kept. With no such face, the tetrahedron
+  contains the origin.
 
-The simplex always keeps the newest support point at the back of
-the `Vec` and uses index conventions
-`[a]` / `[b, a]` / `[c, b, a]` / `[d, c, b, a]` (newest last) so
-the routines can address by position without tracking which vertex
-is which.
+Long shapes that touch along a line, such as a capsule lying along a roller,
+produce thin triangles all the time. Without the check, GJK stopped early
+there and reported too large a distance: a capsule 0.1 mm deep in a roller
+counted as separate in some poses. The test
+`the_distance_is_the_gap_along_the_line_between_the_closest_points` turns a
+wheel over a roller through small angles and compares the distance with the
+gap between the supports.
 
 ## Closest-point recovery
 
@@ -184,6 +184,43 @@ real simplex output buffer the kernel additionally writes the
 4-vertex Minkowski-difference simplex into
 `gjk_simplex[i]` (12 × `vec4<f32>` per pair: 4 vertices × 3 vec3
 each for `w`, `a`, `b`) for EPA to bootstrap from.
+
+The overlap search takes at most 32 rounds. In single precision it can come back
+to the same simplices when the shapes touch along a face or an edge. If the
+nearest simplex is then closer than the rounding of the positions, the pair counts
+as touching. Any other pair is undecided: it keeps the direction along which
+the shapes overlapped least, and the narrow phase refines that direction into a
+contact. `RigidWorld::gpu_contact_searches` counts them, together with the pairs that
+overlap but found no place for a contact, and those whose direction still moved
+when the 48 rounds of the refinement ran out.
+
+A wheel, roll or capsule on a log or on the edge of a step gets a contact that lies on
+both shapes to 0.01 mm, along the direction the processor finds to half a degree. Boxes on
+boxes or on a floor keep their contacts to 5 um in place and 0.04 um in depth; a recorded
+run with boxes on the card therefore does not repeat bit by bit across this change.
+Two tests measure this over 48 000 poses and 32 rolling bodies:
+`contacts_along_an_edge_lie_on_both_shapes_on_device` and
+`round_bodies_over_a_step_end_as_on_the_processor`. No example scene rolls a round body
+over an edge on the card, so these tests alone carry the proof.
+
+What the card does not get right:
+
+- **A cone on a step edge.** In 337 of 4000 poses the direction is more than half a degree
+  from the processor's. All but two of them are less than 4 um deeper, the worst is
+  0.15 mm deeper. Three contacts lie more than 0.1 mm off a shape, the worst 0.85 mm.
+- **The axis inside a box.** When the axis of a wheel, roll, capsule or cone lies inside a
+  box, as after a very hard blow, the card may push it out along a way that is not the
+  shortest, in up to 7 % of the tested poses and by up to 16 mm more.
+  `gpu_contact_searches()` counts searches that did not settle; it finds only part of
+  these cases.
+- **A blow at an edge.** When a round body strikes the edge of a box while it rests on the
+  floor, card and processor share the blow differently. Its speed can then differ by
+  about 25 mm/s for a while, and by 73 mm/s for a capsule exactly parallel to the edge; the
+  way differs by less than 0.2 %.
+
+On the processor, a wheel, roll or capsule parallel to the edge of a box to within a
+millionth of a radian often gets one contact point instead of two. It is then held at one
+end until the other touches.
 
 The kernel inlines support functions for Sphere / Box / Capsule /
 Cylinder / Cone / Ellipsoid. `ConvexHull` and `TriMesh` stay on

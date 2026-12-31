@@ -18,8 +18,8 @@ use crate::penalty_contact::{ContactForce, FrictionRegime};
 use molla_compute::Engine;
 use molla_core::{BodyId, Error, Result, ShapeId};
 use molla_geometry::{
-    LbvhBroadPhase, RESIDENT_MANIFOLD_POINTS, ResidentCollisionOptions, ResidentNarrowPhase,
-    ResidentShapeBounds,
+    ContactSearchCounts, LbvhBroadPhase, RESIDENT_MANIFOLD_POINTS, ResidentCollisionOptions,
+    ResidentNarrowPhase, ResidentShapeBounds,
 };
 use molla_math::{Real, Vec3};
 use molla_sim::State;
@@ -939,30 +939,12 @@ impl RuntimeContacts {
     }
 
     pub(super) fn friction_polish(&self, engine: &Engine) -> Result<FrictionPolishCounts> {
-        let device = engine
-            .device()
-            .ok_or_else(|| Error::Gpu("missing GPU device".into()))?;
-        let source = self.response.disks().polish_count_buffer();
-        let readback = molla_core::gpu_create_buffer!(
-            device,
-            &wgpu::BufferDescriptor {
-                label: Some("runtime friction polish counts"),
-                size: source.size(),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            }
-        );
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(source, 0, &readback, 0, source.size());
-        engine
-            .queue()
-            .ok_or_else(|| Error::Gpu("missing GPU queue".into()))?
-            .submit([encoder.finish()]);
-        super::map_read(device, &readback)?;
-        let counts: [u32; 4] =
-            bytemuck::pod_read_unaligned(&molla_core::gpu_readback!(readback.slice(..))[..16]);
-        readback.unmap();
-        Ok(FrictionPolishCounts::from(counts))
+        read_words(engine, self.response.disks().polish_count_buffer()).map(<[u32; 4]>::into)
+    }
+
+    /// Contact searches that ended early, summed over the substeps.
+    pub(super) fn contact_searches(&self, engine: &Engine) -> Result<ContactSearchCounts> {
+        read_words::<4>(engine, self.narrow.status_buffer()).map(Into::into)
     }
 
     pub(super) fn fault_diagnostics(&self, engine: &Engine) -> Result<String> {
@@ -1223,4 +1205,33 @@ impl RuntimeContacts {
         }
         Ok(result)
     }
+}
+
+/// The first `N` words of a device buffer, read back while the caller waits.
+fn read_words<const N: usize>(engine: &Engine, source: &wgpu::Buffer) -> Result<[u32; N]> {
+    let device = engine
+        .device()
+        .ok_or_else(|| Error::Gpu("missing GPU device".into()))?;
+    let bytes = 4 * N as u64;
+    let readback = molla_core::gpu_create_buffer!(
+        device,
+        &wgpu::BufferDescriptor {
+            label: Some("runtime contact counts"),
+            size: bytes,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        }
+    );
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(source, 0, &readback, 0, bytes);
+    engine
+        .queue()
+        .ok_or_else(|| Error::Gpu("missing GPU queue".into()))?
+        .submit([encoder.finish()]);
+    super::map_read(device, &readback)?;
+    let mut words = [0; N];
+    bytemuck::cast_slice_mut(&mut words)
+        .copy_from_slice(&molla_core::gpu_readback!(readback.slice(..)));
+    readback.unmap();
+    Ok(words)
 }

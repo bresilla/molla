@@ -306,6 +306,7 @@ fn capsule_capsule_manifold(i: u32) {
         cb.rotation = world_xf_of(b).rotation;
         cb.kind = KIND_CAPSULE;
         cb.data = vec3<f32>(db.x / scale, rb, 0.0);
+        witness_known = true;
         feature_contacts(segment_feature(a0, a1, n), segment_feature(b0, b1, -n), ca, cb, n, ra, rb, max_dist,
             closest.a + n * ra, witness_sep, false,
             select(a0, a1, dot(a1 - a0, n) > 0.0), select(b0, b1, dot(b1 - b0, n) < 0.0));
@@ -329,10 +330,11 @@ fn resident_epa(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (overlap_in[i] == 4u) { sphere_box_manifold(i); return; }
     if (overlap_in[i] == 5u) { sphere_sphere_manifold(i); return; }
     if (overlap_in[i] == 6u) { capsule_capsule_manifold(i); return; }
-    if (overlap_in[i] != 1u) { return; }
+    let undecided = overlap_in[i] == UNDECIDED;
+    if (overlap_in[i] != 1u && !undecided) { return; }
     support_inflation = pair_skin(i).y;
-    epa_pair(i);
-    epa_manifold(i);
+    if (!undecided) { epa_pair(i); }
+    epa_manifold(i, undecided);
 }
 
 // Manifolds of convex pairs from the EPA results already in `epa_out`,
@@ -349,37 +351,41 @@ fn resident_manifold(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (resident_count[0] > u.pair_count || i >= resident_count[0]) { return; }
     if (overlap_in[i] != 1u) { return; }
     support_inflation = pair_skin(i).y;
-    epa_manifold(i);
+    epa_manifold(i, false);
 }
 
-// Checks pair `i`'s EPA result and clips its manifold.
-fn epa_manifold(i: u32) {
+// The manifold of pair `i` along the normal of its EPA result. An `undecided` pair starts from
+// the direction of least overlap that the search had found, and one whose EPA did not converge
+// from the line between the centres; both without a known place.
+fn epa_manifold(i: u32, undecided: bool) {
     let base = i * EPA_OUT_STRIDE;
-    if (bitcast<u32>(epa_out[base + 12u]) == STATUS_FALLBACK) {
+    let state = select(bitcast<u32>(epa_out[base + 12u]), STATUS_UNCONVERGED, undecided);
+    if (state == STATUS_FALLBACK) {
         atomicOr(&resident_status[0], FAULT_EPA);
         return;
     }
-    for (var lane = 0u; lane < 12u; lane += 4u) {
-        let values = vec4<f32>(epa_out[base + lane], epa_out[base + lane + 1u],
-            epa_out[base + lane + 2u], epa_out[base + lane + 3u]);
-        if (!finite4(values)) {
-            write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_FALLBACK);
-            atomicOr(&resident_status[0], FAULT_NONFINITE);
-            return;
+    if (state != STATUS_OK && state != STATUS_UNCONVERGED) { return; }
+    let skin = pair_skin(i);
+    var normal = vec3<f32>(epa_out[base], epa_out[base + 1u], epa_out[base + 2u]);
+    var origin = vec3<f32>(epa_out[base + 4u], epa_out[base + 5u], epa_out[base + 6u]) - normal * skin.y;
+    witness_known = state == STATUS_OK;
+    if (witness_known) {
+        for (var lane = 0u; lane < 12u; lane += 4u) {
+            let values = vec4<f32>(epa_out[base + lane], epa_out[base + lane + 1u],
+                epa_out[base + lane + 2u], epa_out[base + lane + 3u]);
+            if (!finite4(values)) {
+                write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_FALLBACK);
+                atomicOr(&resident_status[0], FAULT_NONFINITE);
+                return;
+            }
         }
+    } else {
+        origin = world_xf_of(pair_a[i]).position.xyz;
+        let towards = unit_or_zero(world_xf_of(pair_b[i]).position.xyz - origin);
+        normal = select(towards, vec3<f32>(0.0, 1.0, 0.0), all(towards == vec3<f32>(0.0)));
+        if (undecided) { normal = gjk_simplex_in[i * SIMPLEX_STRIDE].xyz; }
+        normal = box_start(pair_a[i], pair_b[i], normal, origin);
     }
-    if (bitcast<u32>(epa_out[base + 12u]) == STATUS_OK) {
-        let skin = pair_skin(i);
-        let normal = vec3<f32>(epa_out[base], epa_out[base + 1u], epa_out[base + 2u]);
-        let point_a = vec3<f32>(epa_out[base + 4u], epa_out[base + 5u], epa_out[base + 6u]) - normal * skin.y;
-        write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_NONE);
-        convex_manifold(i, normal, point_a, skin);
-    }
-    if (bitcast<u32>(epa_out[base + 12u]) == STATUS_UNCONVERGED) {
-        let centre_a = world_xf_of(pair_a[i]).position.xyz;
-        let towards = unit_or_zero(world_xf_of(pair_b[i]).position.xyz - centre_a);
-        let start = select(towards, vec3<f32>(0.0, 1.0, 0.0), all(towards == vec3<f32>(0.0)));
-        write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_NONE);
-        convex_manifold(i, box_start(pair_a[i], pair_b[i], start, centre_a), centre_a, pair_skin(i));
-    }
+    write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_NONE);
+    convex_manifold(i, normal, origin, skin);
 }

@@ -347,6 +347,42 @@ impl<'a> Convex<'a> {
         }
     }
 
+    /// Radius of the round side of a cylinder core, that of a cone halfway up, 0 for other
+    /// cores.
+    fn side_radius(&self) -> Real {
+        match self.core {
+            Core::Shape(Placed {
+                geom: ShapeGeometry::Cylinder { radius, .. },
+                ..
+            }) => radius,
+            Core::Shape(Placed {
+                geom:
+                    ShapeGeometry::Cone {
+                        radius,
+                        half_height,
+                    },
+                ..
+            }) => 0.5 * radius * (0.5 * radius / half_height).hypot(1.0),
+            _ => 0.0,
+        }
+    }
+
+    /// Radius of the round side beside `p`, with the radius around the core.
+    fn radius_beside(&self, p: Vec3) -> Real {
+        let side = match self.core {
+            Core::Shape(Placed {
+                geom: ShapeGeometry::Cone { half_height, .. },
+                xf,
+                ..
+            }) => {
+                let height = (p - xf.position).dot(xf.rotation * Vec3::Y);
+                self.side_radius() * (1.0 - height / half_height).max(0.0)
+            }
+            _ => self.side_radius(),
+        };
+        self.radius + side
+    }
+
     /// Supporting feature of the core along unit `dir`: one point, a
     /// segment, or a polygon loop.
     fn feature(&self, dir: Vec3) -> Vec<Vec3> {
@@ -962,11 +998,12 @@ fn entry_along(shape: &Convex, p: Vec3, m: Vec3) -> Option<Real> {
 /// them when clipping finds nothing, or when it is deeper and the clipping
 /// is not exact: the features are segments or curved approximations, or
 /// the reference face separates the pair by less than the witness normal
-/// does, beyond [`FACE_TIE`] of the smaller shape.
+/// does, beyond [`FACE_TIE`] of the smaller shape. Beside the ends of a round
+/// side the witness takes only the depth by which it exceeds theirs together.
 fn feature_points(
     a: &Convex,
     b: &Convex,
-    witness: ContactPoint,
+    mut witness: ContactPoint,
     max_dist: Real,
     out: &mut Vec<ContactPoint>,
 ) {
@@ -976,8 +1013,30 @@ fn feature_points(
     let fb = b.feature(-n);
     let radii = (a.radius, b.radius);
     let mut exact = false;
+    let mut held = 0.0;
     match (fa.len(), fb.len()) {
-        (2, 2) => parallel_segments(&fa, &fb, n, radii, max_dist, out),
+        (2, 2) => {
+            let bend = a.side_radius() + b.side_radius();
+            if bend > 0.0 {
+                let lowest = round_side_ends((a, &fa), (b, &fb), n, bend, max_dist, out);
+                let deepest = witness.separation;
+                held = (out[start..].iter())
+                    .map(|c| (-c.separation).max(0.0))
+                    .sum::<Real>();
+                if held > 0.0 {
+                    let left = witness.separation + held;
+                    witness.separation = left.min(0.0);
+                    exact = left >= 0.0;
+                }
+                match lowest {
+                    Some(place) => witness.point_a = place.shared(n, witness.separation),
+                    None => witness.point_a += n * (0.5 * (deepest - witness.separation)),
+                }
+                witness.point_b = witness.point_a + n * witness.separation;
+            } else {
+                parallel_segments(&fa, &fb, n, radii, max_dist, out);
+            }
+        }
         (na, nb) if (na >= 3 && nb >= 2) || (nb >= 3 && na >= 2) => {
             let normal_a = polygon_normal(&fa, n);
             let normal_b = polygon_normal(&fb, -n);
@@ -1011,7 +1070,7 @@ fn feature_points(
         .iter()
         .map(|c| c.separation)
         .fold(Real::INFINITY, Real::min);
-    if out.len() == start || (!exact && witness.separation < deepest - tolerance) {
+    if out.len() == start || (!exact && (held > 0.0 || witness.separation < deepest - tolerance)) {
         out.push(witness);
     }
 }
@@ -1139,6 +1198,271 @@ fn polygon_normal(points: &[Vec3], toward: Vec3) -> Vec3 {
     } else {
         normal
     }
+}
+
+/// Way along `n` from `w` to where the ball of radius `r` about the origin ends, or the circle
+/// when both vectors lie in one plane. `None` where the line misses it.
+fn leave_round(w: Vec3, n: Vec3, r: Real) -> Option<(Real, Real)> {
+    leave_quadric(n.length_squared(), w.dot(n), w.length_squared() - r * r)
+}
+
+/// The place where `square * t^2 + 2 * along * t + over` rises through zero, and the way it
+/// was below zero before.
+fn leave_quadric(square: Real, along: Real, over: Real) -> Option<(Real, Real)> {
+    if !(square > 0.0) {
+        return None;
+    }
+    let root = (along * along - square * over).sqrt();
+    let way = if along > 0.0 {
+        -over / (along + root)
+    } else {
+        (root - along) / square
+    };
+    way.is_finite().then_some((way, 2.0 * root / square))
+}
+
+/// Surface of a round body met along a direction: the way to it, how far that place lies past
+/// a flat cap, along the axis, and how far the body reaches back from it.
+#[derive(Clone, Copy)]
+struct RoundExit {
+    way: Real,
+    past: Vec3,
+    room: Real,
+}
+
+/// The surface of a round body along unit `n` from `p`. The body is a cone, a cylinder with rounded edges, or the
+/// straight `line` grown by the shape's radius; without a radius it ends at `p`. `None`
+/// where the way misses it.
+fn round_exit(shape: &Convex, line: &[Vec3], p: Vec3, n: Vec3) -> Option<RoundExit> {
+    let flush = |way, room| RoundExit {
+        way,
+        past: Vec3::ZERO,
+        room,
+    };
+    let mut taper = 0.0;
+    let (centre, axis, half, rim) = match shape.core {
+        Core::Shape(Placed {
+            geom:
+                ShapeGeometry::Cone {
+                    radius,
+                    half_height,
+                },
+            xf,
+            ..
+        }) => {
+            taper = 0.5 * radius / half_height;
+            (xf.position, xf.rotation * Vec3::Y, half_height, 0.0)
+        }
+        Core::Shape(Placed {
+            geom:
+                ShapeGeometry::Cylinder {
+                    radius,
+                    half_height,
+                },
+            xf,
+            ..
+        }) => (xf.position, xf.rotation * Vec3::Y, half_height, radius),
+        _ if shape.radius > 0.0 => {
+            let (middle, along) = (0.5 * (line[0] + line[1]), line[1] - line[0]);
+            let length = along.length();
+            (middle, along / length, 0.5 * length, 0.0)
+        }
+        _ => return Some(flush(0.0, 0.0)),
+    };
+    let w = p - centre;
+    let (height, rise) = (w.dot(axis), n.dot(axis));
+    let (out, aside) = (w - axis * height, n - axis * rise);
+    if taper > 0.0 && (half - height).max(out.length()) <= 1e-9 * half {
+        return Some(flush(0.0, 0.0));
+    }
+    let (mut way, through) = if taper > 0.0 {
+        let (room, square) = (half - height, taper * taper);
+        leave_quadric(
+            aside.length_squared() - square * rise * rise,
+            out.dot(aside) + square * room * rise,
+            out.length_squared() - square * room * room,
+        )?
+    } else {
+        leave_round(out, aside, rim + shape.radius)?
+    };
+    let past = height + way * rise;
+    let over = (past.abs() - half).max(0.0);
+    let inner = past.clamp(-half, half);
+    let room = if shape.radius > 0.0 {
+        shape.radius
+    } else if rise == 0.0 {
+        through
+    } else {
+        through.min((inner + half.copysign(rise)) / rise)
+    };
+    if over == 0.0 {
+        return Some(flush(way, room));
+    }
+    let end = half.copysign(past);
+    if shape.radius > 0.0 {
+        for _ in 0..if rim > 0.0 { 4 } else { 1 } {
+            let there = w + n * way;
+            let out = (there - axis * there.dot(axis)).normalize_or_zero();
+            way = leave_round(w - axis * end - out * rim, n, shape.radius)?.0;
+        }
+        return Some(flush(way, room));
+    }
+    Some(RoundExit {
+        way,
+        past: axis * over.copysign(past),
+        room,
+    })
+}
+
+/// A place along two round sides: both surfaces there, the step back from a flat cap that it
+/// would pass, and how far each body reaches back from its surface along the normal.
+#[derive(Clone, Copy)]
+struct SideEnd {
+    point_a: Vec3,
+    point_b: Vec3,
+    back: Real,
+    rooms: [Real; 2],
+}
+
+impl SideEnd {
+    /// The point of the first shape for a contact here that carries only `separation`: both
+    /// surfaces draw back alike, neither farther than its body reaches.
+    fn shared(&self, n: Vec3, separation: Real) -> Vec3 {
+        let way = separation - (self.point_b - self.point_a).dot(n);
+        let [room_a, room_b] = self.rooms;
+        let least = way - room_b;
+        let half = 0.5 * way;
+        let drawn = 0.5 * (half.max(least).min(room_a) + half.min(room_a).max(least));
+        self.point_a - n * drawn
+    }
+}
+
+/// Where in `0..=length` the gap `rise * t + |aside + turn * t|^2 / 2r` between two round sides
+/// is least, for a radius `r` that grows from the first number of `round` at the rate of the
+/// second; the middle when it is the same everywhere.
+fn lowest_side(
+    rise: Real,
+    aside: Vec3,
+    turn: Vec3,
+    (round, growth): (Real, Real),
+    length: Real,
+) -> Real {
+    let bend = 2.0 * rise * growth + turn.length_squared();
+    let start = 2.0 * round * (rise * round + aside.dot(turn)) - growth * aside.length_squared();
+    if start == 0.0 {
+        return if bend > 0.0 || growth != 0.0 {
+            0.0
+        } else {
+            0.5 * length
+        };
+    }
+    if !(bend > 0.0) {
+        return if start > 0.0 { 0.0 } else { length };
+    }
+    let first = round * bend;
+    let root = (first * first - growth * bend * start).max(0.0).sqrt();
+    (-start / (first + root)).clamp(0.0, length)
+}
+
+/// Ends of the overlap of two segments lying on round sides, or one on a round side and
+/// one straight, each read on both surfaces along `n`. Its place between the segments
+/// shares the sideways way by the radii, and moves inwards from a flat cap that it would
+/// pass. Places on both segments are matched along their mean direction across `n`. `bend`
+/// is the sum of the side radii. Returns the place where the sides come nearest along `n`.
+fn round_side_ends(
+    (a, fa): (&Convex, &[Vec3]),
+    (b, fb): (&Convex, &[Vec3]),
+    n: Vec3,
+    bend: Real,
+    max_dist: Real,
+    out: &mut Vec<ContactPoint>,
+) -> Option<SideEnd> {
+    let (a0, b0) = (fa[0], fb[0]);
+    let (da, db) = (fa[1] - a0, fb[1] - b0);
+    let across = |v: Vec3| v - n * v.dot(n);
+    let [flat_a, flat_b] = [da, db].map(|v| across(v).normalize_or_zero());
+    let way = flat_a + flat_b * flat_a.dot(flat_b).signum();
+    let (step_a, step_b) = (da.dot(way), db.dot(way));
+    if !(step_a.abs() > 0.0 && step_b.abs() > 0.0) {
+        return None;
+    }
+    let (first, slope) = ((a0 - b0).dot(way) / step_b, step_a / step_b);
+    let (start, change) = (b0 + db * first - a0, db * slope - da);
+    let (start_aside, turn) = (across(start), across(change));
+    let (mut lo, mut hi) = (0.0, 1.0);
+    if slope != 0.0 {
+        let (t0, t1) = (-first / slope, (1.0 - first) / slope);
+        lo = t0.min(t1).max(lo);
+        hi = t0.max(t1).min(hi);
+    }
+    if !(hi - lo > 1e-9) {
+        return None;
+    }
+    let reach = a.radius + b.radius + bend;
+    let pace = da + turn * ((a.radius + a.side_radius()) / reach);
+    let read = |t: Real| {
+        let qa = a0 + da * t;
+        let offset = b0 + db * (first + slope * t).clamp(0.0, 1.0) - qa;
+        let (round_a, round_b) = (a.radius_beside(qa), b.radius_beside(qa + offset));
+        let round = round_a + round_b;
+        let share = if round > 0.0 { round_a / round } else { 0.5 };
+        let on_a = qa + across(offset) * share;
+        let on_b = qa + offset - across(offset) * (1.0 - share);
+        let exits = [round_exit(a, fa, on_a, n)?, round_exit(b, fb, on_b, -n)?];
+        let [back_a, back_b] = exits
+            .map(|exit| exit.past)
+            .map(|past| match past == Vec3::ZERO {
+                true => 0.0,
+                false => past.length_squared() / pace.dot(past),
+            });
+        let back = if back_a.abs() > back_b.abs() {
+            back_a
+        } else {
+            back_b
+        };
+        let [way_a, way_b] = exits.map(|exit| exit.way);
+        Some(SideEnd {
+            point_a: on_a + n * way_a,
+            point_b: on_b - n * way_b,
+            back,
+            rooms: exits.map(|exit| exit.room),
+        })
+    };
+    let settle = |mut t: Real| {
+        let mut place = read(t)?;
+        for _ in 0..4 {
+            if place.back == 0.0 {
+                break;
+            }
+            t = (t - place.back).clamp(lo, hi);
+            place = read(t)?;
+        }
+        Some(place)
+    };
+    for t in [lo, hi] {
+        let Some(SideEnd {
+            point_a, point_b, ..
+        }) = settle(t)
+        else {
+            continue;
+        };
+        let separation = (point_b - point_a).dot(n);
+        if separation <= max_dist {
+            out.push(ContactPoint {
+                point_a,
+                point_b: point_a + n * separation,
+                normal: n,
+                separation,
+            });
+        }
+    }
+    let round_at =
+        |t: Real| a.radius_beside(a0 + da * t) + b.radius_beside(b0 + db * (first + slope * t));
+    let round = round_at(lo);
+    let growth = (round_at(hi) - round) / (hi - lo);
+    let aside = start_aside + turn * lo;
+    let lowest = lowest_side(change.dot(n), aside, turn, (round, growth), hi - lo);
+    settle(lo + lowest)
 }
 
 /// Two points spanning the overlap of near-parallel segments, each kept
@@ -2788,6 +3112,207 @@ mod tests {
         assert!((out[0].midpoint().x - out[1].midpoint().x).abs() > 1.1);
     }
 
+    /// A wheel lying on a roller, turned out of parallel by up to where one of its ends lifts
+    /// off: two points at the wheel's ends, each as deep as the two circles there overlap,
+    /// in either order.
+    #[test]
+    fn a_wheel_on_a_roller_keeps_both_ends_through_tiny_turns() {
+        let (wheel, half_width, roller) = (0.35, 0.1, 0.6);
+        let depth = 1e-4;
+        let cylinder = |half_height, radius, at, turn: Quat| {
+            let geom = ShapeGeometry::Cylinder {
+                half_height,
+                radius,
+            };
+            let pose = Transform::new(at, turn * Quat::from_rotation_x(0.5 * PI));
+            convex(geom, pose)
+        };
+        let below = cylinder(2.0, roller, Vec3::ZERO, Quat::IDENTITY);
+        let middle = Vec3::new(0.0, wheel + roller - depth, 0.8);
+        for angle in [
+            0.0, 1e-15, 1e-12, 1e-10, 1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 5e-4, 9e-4,
+        ] {
+            for axis in [Vec3::X, Vec3::Y, Vec3::new(0.6, 0.8, 0.0)] {
+                let turn = Quat::from_axis_angle(axis, angle);
+                let above = cylinder(half_width, wheel, middle, turn);
+                let across = turn * Vec3::Z * half_width;
+                let gaps = [1.0, -1.0].map(|side| {
+                    let centre = middle + across * side;
+                    centre.x.hypot(centre.y) - wheel - roller
+                });
+                for (a, b) in [(&below, &above), (&above, &below)] {
+                    let mut points = Vec::new();
+                    convex_manifold(a, b, 0.0, &mut points);
+                    assert_eq!(points.len(), 2, "{angle:e} {axis}: {points:?}");
+                    for (side, gap) in [1.0, -1.0].into_iter().zip(gaps) {
+                        let nearest = (points.iter())
+                            .min_by(|p, q| {
+                                let off = |c: &ContactPoint| {
+                                    (c.point_a.z - middle.z - across.z * side).abs()
+                                };
+                                off(p).total_cmp(&off(q))
+                            })
+                            .unwrap();
+                        let off = (nearest.point_a.z - middle.z - across.z * side).abs();
+                        assert!(off < 1e-3, "{angle:e} {axis}: {points:?}");
+                        assert!(
+                            (nearest.separation - gap).abs() < 1e-6,
+                            "{angle:e} {axis}: {gap:e} {points:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Two poses of a wheel on a turning roller, 1/3840 s apart, with the axes parallel to
+    /// rounding: both ends of the wheel hold in both orders, at the same depth.
+    #[test]
+    fn a_wheel_on_a_turning_roller_keeps_both_ends_in_either_order() {
+        let wheel = ShapeGeometry::Cylinder {
+            half_height: 0.5 * 0.2,
+            radius: 0.3,
+        };
+        let roller = ShapeGeometry::Cylinder {
+            half_height: 2.0,
+            radius: 0.24,
+        };
+        let at = |x, y, z, turn| Transform::new(Vec3::new(x, y, z), Quat::from_array(turn));
+        let poses = [
+            (
+                at(
+                    -0.00043438605779450024,
+                    0.5604196850984817,
+                    0.8,
+                    [
+                        0.2636772351455066,
+                        -0.6561054150561639,
+                        -0.656105415056164,
+                        0.26367723514550667,
+                    ],
+                ),
+                at(
+                    -0.03930541785665637,
+                    0.021910822145999886,
+                    0.0,
+                    [
+                        0.1778667126334216,
+                        0.6843708296946764,
+                        0.6843708296946766,
+                        0.17786671263342163,
+                    ],
+                ),
+                9.005e-5,
+            ),
+            (
+                at(
+                    -0.00043440989003362684,
+                    0.5603926693475709,
+                    0.8,
+                    [
+                        0.2634897522500345,
+                        -0.656180730027342,
+                        -0.6561807300273421,
+                        0.2634897522500345,
+                    ],
+                ),
+                at(
+                    -0.03931975003659637,
+                    0.021885092119056315,
+                    0.0,
+                    [
+                        0.17764274328306048,
+                        0.6844289997938929,
+                        0.684428999793893,
+                        0.1776427432830605,
+                    ],
+                ),
+                9.0303466553e-5,
+            ),
+        ];
+        for (at_wheel, at_roller, depth) in poses {
+            let (a, b) = (convex(wheel, at_wheel), convex(roller, at_roller));
+            for (first, second) in [(&a, &b), (&b, &a)] {
+                let mut points = Vec::new();
+                convex_manifold(first, second, 0.0, &mut points);
+                assert_eq!(points.len(), 2, "{points:?}");
+                points.sort_by(|p, q| p.point_a.z.total_cmp(&q.point_a.z));
+                for (point, z) in points.iter().zip([0.7, 0.9]) {
+                    assert!((point.point_a.z - z).abs() < 1e-6, "{points:?}");
+                    assert!((point.separation + depth).abs() < 1e-8, "{points:?}");
+                }
+            }
+        }
+    }
+
+    /// A wheel and a capsule held 0.1 mm deep on a roller and turned out of
+    /// parallel about four axes in small steps: the sum of the depths and their
+    /// moment about the middle of the wheel change a little at each turn, never at once.
+    #[test]
+    fn contacts_on_a_roller_fade_without_a_jump_as_the_axes_turn_apart() {
+        let depth = 1e-4;
+        let lying = Quat::from_rotation_x(0.5 * PI);
+        let roller = ShapeGeometry::Cylinder {
+            half_height: 2.0,
+            radius: 0.6,
+        };
+        let below = convex(roller, Transform::new(Vec3::ZERO, lying));
+        let wheel = ShapeGeometry::Cylinder {
+            half_height: 0.1,
+            radius: 0.35,
+        };
+        let capsule = ShapeGeometry::Capsule {
+            half_height: 0.1,
+            radius: 0.35,
+        };
+        let ways = [
+            Vec3::X,
+            Vec3::Y,
+            Vec3::new(0.6, 0.8, 0.0),
+            Vec3::new(0.02, 1.0, 0.0),
+        ];
+        for (name, geom, pose) in [("wheel", wheel, lying), ("capsule", capsule, lying)] {
+            for axis in ways {
+                let load = |angle: Real| -> (Real, Vec3) {
+                    let turn = Quat::from_axis_angle(axis.normalize(), angle) * pose;
+                    let still = convex(geom, Transform::new(Vec3::ZERO, turn));
+                    let low = still.surface_support(-Vec3::Y).y;
+                    let middle = Vec3::new(0.0, 0.6 - depth - low, 0.8);
+                    let above = convex(geom, Transform::new(middle, turn));
+                    let mut points = Vec::new();
+                    convex_manifold(&below, &above, 0.0, &mut points);
+                    points.iter().fold((0.0, Vec3::ZERO), |(sum, moment), c| {
+                        let push = c.normal * (-c.separation);
+                        (
+                            sum - c.separation,
+                            moment + (c.midpoint() - middle).cross(push),
+                        )
+                    })
+                };
+                let mut before = load(1e-9);
+                assert!(
+                    (before.0 / depth - 2.0).abs() < 1e-3,
+                    "{name} {axis}: {before:?}"
+                );
+                let mut angle: Real = 1e-9;
+                let mut largest: (Real, Real) = (0.0, 0.0);
+                while angle < 0.7 {
+                    let now = load(angle);
+                    let step = (now.0 - before.0).abs() / depth;
+                    let turn = (now.1 - before.1).length() / (0.1 * depth);
+                    largest = (largest.0.max(step), largest.1.max(turn));
+                    assert!(
+                        step < 0.05 && turn < 0.05,
+                        "{name} {axis} at {angle:e}: {before:?} to {now:?}"
+                    );
+                    before = now;
+                    angle += (0.01 * angle).min(2e-3);
+                }
+                println!("FADE {name} {axis}: {largest:?}, last {before:?}");
+            }
+        }
+    }
+
     /// Unit directions spread evenly over the sphere, then around the z axis.
     fn scan_directions() -> Vec<Vec3> {
         let turn = PI * (3.0 - (5.0 as Real).sqrt());
@@ -2928,6 +3453,44 @@ mod tests {
                 (points[0].separation + depth - raised).abs() < 1e-5,
                 "{points:?}"
             );
+        }
+    }
+
+    /// A wheel with a round tread, tilted on a roller, touches where its round edge is lowest,
+    /// in either order.
+    #[test]
+    fn a_tilted_round_tread_touches_below_its_rim_in_either_order() {
+        let (rim, edge, roller, half) = (0.3, 0.12, 0.3, 1e-4);
+        let lying = Quat::from_rotation_x(0.5 * PI);
+        let drum = ShapeGeometry::Cylinder {
+            half_height: 0.17,
+            radius: roller,
+        };
+        let tread = ShapeGeometry::RoundCylinder {
+            half_height: half,
+            radius: rim,
+            border_radius: edge,
+        };
+        let below = convex(drum, Transform::from_rotation(lying));
+        for tilt in [0.0, 1e-3, 0.02, 0.077, 0.3_f64] {
+            for depth in [1e-5, 1e-3] {
+                let low = rim * tilt.cos() + edge + half * tilt.sin();
+                let at = Vec3::Y * (roller + low - depth);
+                let above = convex(
+                    tread,
+                    Transform::new(at, Quat::from_rotation_x(-tilt) * lying),
+                );
+                for (a, b) in [(&below, &above), (&above, &below)] {
+                    let mut points = Vec::new();
+                    convex_manifold(a, b, 0.0, &mut points);
+                    assert!(!points.is_empty());
+                    for c in &points {
+                        let off = (c.midpoint().z - rim * tilt.sin()).abs();
+                        assert!(off < 1.1 * half, "{tilt} {depth:e}: {points:?}");
+                        assert!((c.separation + depth).abs() < 1e-4, "{points:?}");
+                    }
+                }
+            }
         }
     }
 

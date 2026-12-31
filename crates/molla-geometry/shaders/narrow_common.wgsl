@@ -1,10 +1,17 @@
 
 @group(3) @binding(1) var<storage, read> resident_count: array<u32>;
+// The faults, then the numbers of pairs that the overlap search left undecided, that touch
+// but found no place for a contact, and whose direction had not settled in the last round.
 @group(3) @binding(2) var<storage, read_write> resident_status: array<atomic<u32>>;
 @group(3) @binding(3) var<storage, read> shape_filters: array<vec4<u32>>;
 @group(3) @binding(4) var<storage, read> collision_exclusions: array<vec2<u32>>;
 @group(0) @binding(5) var<storage, read> plane_position_residues: array<vec4<f32>>;
 
+// Overlap slot of a pair that the overlap search left undecided.
+const UNDECIDED: u32 = 7u;
+const COUNT_UNDECIDED: u32 = 1u;
+const COUNT_UNPLACED: u32 = 2u;
+const COUNT_UNSETTLED: u32 = 3u;
 const FAULT_CAPACITY: u32 = 1u;
 const FAULT_INDEX: u32 = 2u;
 const FAULT_GJK: u32 = 4u;
@@ -69,7 +76,7 @@ fn resident_pair_allowed(i: u32) -> bool {
     let pa = shape_filters[2u * a];
     let pb = shape_filters[2u * b];
     if ((pa.x & 1u) == 0u || (pb.x & 1u) == 0u) { return false; }
-    if (u._pad1 == 0u && ((pa.x | pb.x) & 2u) != 0u) { return false; }
+    if ((u._pad1 & 1u) == 0u && ((pa.x | pb.x) & 2u) != 0u) { return false; }
     let ba = shape_body[a];
     let bb = shape_body[b];
     if ((ba < 0 && bb < 0) || (ba >= 0 && ba == bb)) { return false; }
@@ -105,12 +112,20 @@ fn largest(v: vec3<f32>) -> f32 {
 // Separation beyond its margin up to which pair `i` counts as touching; zero
 // unless both shapes are boxes or planes.
 fn pair_touch(i: u32) -> f32 {
+    for (var side = 0u; side < 2u; side += 1u) {
+        let kind = shape_geom_kind[select(pair_a[i], pair_b[i], side == 1u)];
+        if (kind != KIND_PLANE && kind != KIND_BOX) { return 0.0; }
+    }
+    return pair_rounding(i);
+}
+
+// Rounding of a separation of pair `i` at the size and place of its shapes.
+fn pair_rounding(i: u32) -> f32 {
     var size = 0.0;
     var place = 0.0;
     for (var side = 0u; side < 2u; side += 1u) {
         let shape = select(pair_a[i], pair_b[i], side == 1u);
         let kind = shape_geom_kind[shape];
-        if (kind != KIND_PLANE && kind != KIND_BOX) { return 0.0; }
         if (kind != KIND_PLANE) { size = max(size, core_extent(kind, shape_geom_data[shape].xyz)); }
         place = max(place, largest(world_xf_of(shape).position.xyz));
     }

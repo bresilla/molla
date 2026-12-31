@@ -295,6 +295,210 @@ fn clip_against(incident: Feature, reference: Feature, reference_normal: vec3<f3
     }
 }
 
+// Radius of the round side of a framed cylinder core, that of a cone halfway up, 0 for other
+// cores.
+fn side_radius(c: Core) -> f32 {
+    if (c.kind == KIND_CONE) { return 0.5 * c.data.y * length(vec2<f32>(0.5 * c.data.y / c.data.x, 1.0)); }
+    return select(0.0, c.data.y, c.kind == KIND_CYLINDER);
+}
+
+// Radius of the round side of a framed core beside `p`.
+fn radius_beside(c: Core, p: vec3<f32>) -> f32 {
+    if (c.kind != KIND_CONE) { return side_radius(c); }
+    let height = dot(p - c.position, quat_rotate(c.rotation, vec3<f32>(0.0, 1.0, 0.0)));
+    return side_radius(c) * max(1.0 - height / c.data.x, 0.0);
+}
+
+// Surface of a round body met along a direction: the way to it, how far that place lies past a
+// flat cap, along the axis, and how far the body reaches back from it.
+struct RoundExit { way: f32, past: vec3<f32>, room: f32, hit: bool }
+// A place along two round sides: the surface of A, the gap to that of B, the step back from a
+// flat cap, and how far each body reaches back from its surface.
+struct SideEnd { point: vec3<f32>, separation: f32, back: f32, rooms: vec2<f32>, hit: bool }
+// Where the sides come nearest, and the sum of the depths of the ends, -1 without an overlap.
+struct SideLine { lowest: SideEnd, held: f32 }
+
+// Way along `n` from `w` to where a circle or sphere of radius `r` about the origin ends.
+fn leave_round(w: vec3<f32>, n: vec3<f32>, r: f32) -> vec3<f32> {
+    return leave_quadric(dot(n, n), dot(w, n), dot(w, w) - r * r);
+}
+
+// The place where `square * t^2 + 2 * along * t + over` rises through zero, 1 if there is
+// one, and the way it was below zero before.
+fn leave_quadric(square: f32, along: f32, over: f32) -> vec3<f32> {
+    let inside = along * along - square * over;
+    if (inside < 0.0 || square <= 0.0) { return vec3<f32>(0.0); }
+    let root = sqrt(inside);
+    if (along > 0.0) { return vec3<f32>(-over / (along + root), 1.0, 2.0 * root / square); }
+    return vec3<f32>((root - along) / square, 1.0, 2.0 * root / square);
+}
+
+// The surface of a framed round body along unit `n` from `p`. The body is a cone core, a cylinder core with its
+// edges rounded by `grow`, or the segment `f` grown by it; without a radius it ends at `p`.
+fn round_exit(c: Core, f: Feature, grow: f32, p: vec3<f32>, n: vec3<f32>) -> RoundExit {
+    let cone = c.kind == KIND_CONE;
+    var centre = c.position;
+    var axis = vec3<f32>(0.0, 1.0, 0.0);
+    var half_length = c.data.x;
+    let rim = select(0.0, c.data.y, c.kind == KIND_CYLINDER);
+    if (cone || rim > 0.0) {
+        axis = quat_rotate(c.rotation, axis);
+    } else if (grow > 0.0) {
+        let along = f.p[1] - f.p[0];
+        half_length = 0.5 * length(along);
+        centre = 0.5 * (f.p[0] + f.p[1]);
+        axis = along / (2.0 * half_length);
+    } else {
+        return RoundExit(0.0, vec3<f32>(0.0), 0.0, true);
+    }
+    let w = p - centre;
+    let height = dot(w, axis);
+    let rise = dot(n, axis);
+    let out = w - axis * height;
+    let aside = n - axis * rise;
+    var side = leave_round(out, aside, rim + grow);
+    if (cone) {
+        let taper = 0.5 * c.data.y / c.data.x;
+        let room = half_length - height;
+        if (max(room, length(out)) <= 1e-6 * half_length) { return RoundExit(0.0, vec3<f32>(0.0), 0.0, true); }
+        side = leave_quadric(dot(aside, aside) - taper * taper * rise * rise,
+            dot(out, aside) + taper * taper * room * rise, dot(out, out) - taper * taper * room * room);
+    }
+    if (side.y == 0.0) { return RoundExit(0.0, vec3<f32>(0.0), 0.0, false); }
+    let past = height + side.x * rise;
+    let over = abs(past) - half_length;
+    var room = side.z;
+    if (grow > 0.0) {
+        room = grow;
+    } else if (rise != 0.0) {
+        room = min(room, (clamp(past, -half_length, half_length) + select(-half_length, half_length, rise > 0.0)) / rise);
+    }
+    if (over <= 0.0) { return RoundExit(side.x, vec3<f32>(0.0), room, true); }
+    let end = select(-half_length, half_length, past > 0.0);
+    if (grow > 0.0) {
+        for (var k = 0u; k < 4u; k += 1u) {
+            let there = w + n * side.x;
+            side = leave_round(w - axis * end - unit_or_zero(there - axis * dot(there, axis)) * rim, n, grow);
+            if (side.y == 0.0 || rim == 0.0) { break; }
+        }
+        return RoundExit(side.x, vec3<f32>(0.0), room, side.y > 0.0);
+    }
+    return RoundExit(side.x, axis * select(-over, over, past > 0.0), room, true);
+}
+
+// The point of A for a contact at `end` that carries only `separation`: both surfaces draw back
+// alike, neither farther than its body reaches.
+fn shared_point(end: SideEnd, n: vec3<f32>, separation: f32) -> vec3<f32> {
+    let way = separation - end.separation;
+    let least = way - end.rooms.y;
+    let half_way = 0.5 * way;
+    let drawn = 0.5 * (min(max(half_way, least), end.rooms.x) + max(min(half_way, end.rooms.x), least));
+    return end.point - n * drawn;
+}
+
+// Change of a place moving by `pace` that takes it back by `past`.
+fn way_back(past: vec3<f32>, pace: vec3<f32>) -> f32 {
+    let square = dot(past, past);
+    let rate = dot(pace, past);
+    if (square == 0.0 || rate == 0.0) { return 0.0; }
+    return square / rate;
+}
+
+// Both surfaces along `n` at the place `qa` of the segment `fa`, with `offset` to the other
+// segment. The place between the segments shares the sideways way by the radii and moves by
+// `pace` along them.
+fn read_side(ca: Core, cb: Core, fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32,
+    qa: vec3<f32>, offset: vec3<f32>, pace: vec3<f32>) -> SideEnd {
+    let round_a = ra + radius_beside(ca, qa);
+    let round_b = rb + radius_beside(cb, qa + offset);
+    let aside = offset - n * dot(offset, n);
+    var share = 0.5;
+    if (round_a + round_b > 0.0) { share = round_a / (round_a + round_b); }
+    let on_a = qa + aside * share;
+    let on_b = qa + offset - aside * (1.0 - share);
+    let exit_a = round_exit(ca, fa, ra, on_a, n);
+    let exit_b = round_exit(cb, fb, rb, on_b, -n);
+    let back_a = way_back(exit_a.past, pace);
+    let back_b = way_back(exit_b.past, pace);
+    let separation = dot(on_b - on_a, n) - exit_b.way - exit_a.way;
+    return SideEnd(on_a + n * exit_a.way, separation, select(back_b, back_a, abs(back_a) > abs(back_b)),
+        vec2<f32>(exit_a.room, exit_b.room), exit_a.hit && exit_b.hit);
+}
+
+// Where in 0 to `len` the gap `rise * t + |aside + twist * t|^2 / 2r` between two round sides is
+// least, for a radius `r` that grows from `round_lo` at the rate `growth`; the middle when it
+// is the same everywhere.
+fn lowest_side(rise: f32, aside: vec3<f32>, twist: vec3<f32>, round_lo: f32, growth: f32, len: f32) -> f32 {
+    let bend = 2.0 * rise * growth + dot(twist, twist);
+    let start = 2.0 * round_lo * (rise * round_lo + dot(aside, twist)) - growth * dot(aside, aside);
+    if (start == 0.0) { return select(0.5 * len, 0.0, bend > 1e-20 || growth != 0.0); }
+    if (!(bend > 1e-20)) { return select(len, 0.0, start > 0.0); }
+    let first = round_lo * bend;
+    let root = sqrt(max(first * first - growth * bend * start, 0.0));
+    return clamp(-start / (first + root), 0.0, len);
+}
+
+// Ends of the overlap of two segments lying on round sides, or one on a round side and one
+// straight, each read on both surfaces along `n` and moved inwards from a flat cap that it
+// would pass. Places on both segments are matched along their mean direction across `n`.
+// `bend` is the sum of the side radii.
+fn round_side_ends(fa: Feature, fb: Feature, ca: Core, cb: Core, n: vec3<f32>, ra: f32, rb: f32, bend: f32,
+    max_dist: f32) -> SideLine {
+    var line: SideLine;
+    line.held = -1.0;
+    let a0 = fa.p[0];
+    let b0 = fb.p[0];
+    let da = fa.p[1] - a0;
+    let db = fb.p[1] - b0;
+    let flat_a = da - n * dot(da, n);
+    let flat_b = db - n * dot(db, n);
+    if (!(dot(flat_a, flat_a) > 0.0 && dot(flat_b, flat_b) > 0.0)) { return line; }
+    let unit_a = normalize(flat_a);
+    let unit_b = normalize(flat_b);
+    let way = unit_a + select(-unit_b, unit_b, dot(unit_a, unit_b) >= 0.0);
+    let first = dot(a0 - b0, way) / dot(db, way);
+    let slope = dot(da, way) / dot(db, way);
+    let start = b0 + db * first - a0;
+    let change = db * slope - da;
+    let start_aside = start - n * dot(start, n);
+    let twist = change - n * dot(change, n);
+    let reach = ra + rb + bend;
+    let pace = da + twist * ((ra + side_radius(ca)) / reach);
+    var lo = 0.0;
+    var hi = 1.0;
+    if (abs(slope) > 1e-20) {
+        let t0 = -first / slope;
+        let t1 = (1.0 - first) / slope;
+        lo = max(min(t0, t1), lo);
+        hi = min(max(t0, t1), hi);
+    }
+    if (!(hi - lo > 1e-6)) { return line; }
+    let round_lo = ra + rb + radius_beside(ca, a0 + da * lo) + radius_beside(cb, b0 + db * (first + slope * lo));
+    let round_hi = ra + rb + radius_beside(ca, a0 + da * hi) + radius_beside(cb, b0 + db * (first + slope * hi));
+    let growth = (round_hi - round_lo) / (hi - lo);
+    let lowest = lo + lowest_side(dot(change, n), start_aside + twist * lo, twist, round_lo, growth, hi - lo);
+    line.held = 0.0;
+    for (var k = 0u; k < 3u; k += 1u) {
+        var t = select(select(lo, hi, k == 1u), lowest, k == 2u);
+        var end: SideEnd;
+        for (var pass_index = 0u; pass_index < 3u; pass_index += 1u) {
+            let qa = a0 + da * t;
+            end = read_side(ca, cb, fa, fb, n, ra, rb, qa, b0 + db * clamp(first + slope * t, 0.0, 1.0) - qa, pace);
+            if (!end.hit || end.back == 0.0) { break; }
+            t = clamp(t - end.back, lo, hi);
+        }
+        if (k == 2u) {
+            line.lowest = end;
+        } else if (end.hit && end.separation <= max_dist) {
+            push_contact(end.point, n, end.separation);
+            line.held += max(-end.separation, 0.0);
+        }
+    }
+    return line;
+}
+
+// Ends of the overlap of two near-parallel segments, where they pass within reach of each
+// other.
 fn parallel_segments(fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32, max_dist: f32) {
     let a0 = fa.p[0];
     let b0 = fb.p[0];
@@ -334,11 +538,28 @@ fn parallel_segments(fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32, m
 // and the clipping is not exact: the features are segments or, with
 // `curved`, approximations of curved surfaces, or the reference face
 // separates the cores `ca` and `cb` by less than the witness normal does,
-// beyond FACE_TIE of the smaller shape. Coordinates are framed.
+// beyond FACE_TIE of the smaller shape. Beside the ends of a round side the
+// witness takes only the depth by which it exceeds theirs together.
+// Coordinates are framed.
 fn feature_contacts(fa: Feature, fb: Feature, ca: Core, cb: Core, n: vec3<f32>, ra: f32, rb: f32, max_dist: f32,
     witness_a: vec3<f32>, witness_sep: f32, curved: bool, deep_a: vec3<f32>, deep_b: vec3<f32>) {
     var exact = false;
-    if (fa.count == 2u && fb.count == 2u) {
+    let bend = side_radius(ca) + side_radius(cb);
+    if (fa.count == 2u && fb.count == 2u && bend > 0.0) {
+        let line = round_side_ends(fa, fb, ca, cb, n, ra, rb, bend, max_dist);
+        if (line.held >= 0.0) {
+            let left = witness_sep + line.held;
+            if (raw_count == 0u || (line.held > 0.0 && left < 0.0)
+                || (line.held == 0.0 && witness_sep < deepest_raw() - MANIFOLD_EPS)) {
+                if (line.lowest.hit) {
+                    push_contact(shared_point(line.lowest, n, left), n, left);
+                } else if (witness_known) {
+                    push_contact(witness_a - n * (0.5 * line.held), n, left);
+                }
+            }
+            return;
+        }
+    } else if (fa.count == 2u && fb.count == 2u) {
         parallel_segments(fa, fb, n, ra, rb, max_dist);
     } else if ((fa.count >= 3u && fb.count >= 2u) || (fb.count >= 3u && fa.count >= 2u)) {
         let normal_a = polygon_normal(fa, n);
@@ -359,7 +580,7 @@ fn feature_contacts(fa: Feature, fb: Feature, ca: Core, cb: Core, n: vec3<f32>, 
             && -core_depth(ca, cb, reference) - ra - rb >= witness_sep - tie;
     }
     if (raw_count == 0u || (!exact && witness_sep < deepest_raw() - MANIFOLD_EPS)) {
-        push_contact(witness_a, n, witness_sep);
+        if (witness_known && (settled || raw_count == 0u)) { push_contact(witness_a, n, witness_sep); }
     }
 }
 
@@ -534,11 +755,20 @@ fn segment_feature(p: vec3<f32>, q: vec3<f32>, dir: vec3<f32>) -> Feature {
 // Closest points of two framed cores by GJK, for refining the normal
 // of curved pairs as `refine` does in `manifold.rs`.
 const REFINE_ITERS: u32 = 48u;
+// Way the shifted cores are held apart.
 const REFINE_CLEARANCE: f32 = 1.0;
 const DISTANCE_ITERS: u32 = 32u;
 const DISTANCE_TOLERANCE: f32 = 2.4e-7;
 const DEPTH_NOISE: f32 = 1e-6;
-const REFINE_STEP: f32 = 2.4e-7;
+const REFINE_STEP: f32 = 4e-7;
+// Largest cosine between the direction and the axis of a cylinder read by its axis.
+const LINE_SLANT: f32 = 0.3;
+// Cosine up to which a direction counts as straight across an axis.
+const LINE_ACROSS: f32 = 1e-5;
+const POLISH_ITERS: u32 = 4u;
+const POLISH_STEP: f32 = 1e-6;
+// Distance to the border of a face within which a point of a box counts as on its edge.
+const EDGE_NEAR: f32 = 2e-6;
 
 struct Core { position: vec3<f32>, rotation: vec4<f32>, kind: u32, data: vec3<f32> }
 struct Closest { pa: vec3<f32>, pb: vec3<f32>, distance: f32, separated: bool }
@@ -586,7 +816,8 @@ fn keep_weighted() -> vec3<f32> {
 }
 
 // Barycentric weights of the point of triangle (i, j, k) closest to the
-// origin, written into `gd_l` with the other weights zeroed.
+// origin, written into `gd_l` with the other weights zeroed. A thin triangle
+// is read by [`nearest_weights`].
 fn triangle_weights(i: u32, j: u32, k: u32) {
     for (var m = 0u; m < 4u; m += 1u) { gd_l[m] = 0.0; }
     let a = gd_w[i];
@@ -594,6 +825,11 @@ fn triangle_weights(i: u32, j: u32, k: u32) {
     let c = gd_w[k];
     let ab = b - a;
     let ac = c - a;
+    if (length(cross(ab, ac)) <= THIN * max(dot(ab, ab), max(dot(ac, ac), dot(c - b, c - b)))) {
+        let w = nearest_weights(a, b, c, vec3<f32>(0.0));
+        gd_l[i] = w.x; gd_l[j] = w.y; gd_l[k] = w.z;
+        return;
+    }
     let d1 = dot(ab, -a);
     let d2 = dot(ac, -a);
     if (d1 <= 0.0 && d2 <= 0.0) { gd_l[i] = 1.0; return; }
@@ -698,31 +934,157 @@ fn closest_cores(a: Core, b: Core, shift: vec3<f32>, guess: vec3<f32>) -> Closes
     return out;
 }
 
-// Direction of least penetration near `normal`: shift B clear along the
-// current direction, take the direction of the closest points, repeat.
-// Returns the normal with the core witness on A in `refined_witness`.
-var<private> refined_witness: vec3<f32>;
+// Cosine between unit `n` and the axis of a framed core.
+fn axis_slant(c: Core, n: vec3<f32>) -> f32 {
+    return abs(dot(quat_rotate(c.rotation, vec3<f32>(0.0, 1.0, 0.0)), n));
+}
 
-fn refine_normal(a: Core, b: Core, start: vec3<f32>, witness: vec3<f32>) -> vec3<f32> {
+// A point as a core.
+fn point_core(p: vec3<f32>) -> Core {
+    return Core(p, vec4<f32>(0.0, 0.0, 0.0, 1.0), KIND_SPHERE, vec3<f32>(0.0));
+}
+
+// The part of box `c` that holds `p`: 1 with the face normal, 2 with the ends of the edge, 3 at
+// a corner, 0 inside.
+struct BoxPart { borders: u32, normal: vec3<f32>, low: vec3<f32>, high: vec3<f32> }
+fn box_part(c: Core, p: vec3<f32>) -> BoxPart {
+    let local = quat_rotate(quat_conj(c.rotation), p - c.position);
+    let border = abs(local) >= c.data - vec3<f32>(EDGE_NEAR);
+    let corner = select(c.data, sign(local) * c.data, border);
+    return BoxPart(u32(border.x) + u32(border.y) + u32(border.z),
+        quat_rotate(c.rotation, select(vec3<f32>(0.0), sign(local), border)),
+        c.position + quat_rotate(c.rotation, select(-corner, corner, border)),
+        c.position + quat_rotate(c.rotation, corner));
+}
+
+// Set by `settle_normal`: the core witness on A, whether it is a place that was found, and
+// whether the direction settled.
+var<private> refined_witness: vec3<f32>;
+var<private> witness_known: bool;
+var<private> settled: bool;
+
+// Steps of `settle_normal`, one closest-point search each.
+const STEP_AXIS: u32 = 0u;
+const STEP_SPOT: u32 = 1u;
+const STEP_REFINE: u32 = 2u;
+const STEP_LINE: u32 = 3u;
+const STEP_CIRCLE: u32 = 4u;
+
+// Direction of least penetration near `start` of a pair with a round side. A capsule against a
+// flat core reads it across the closest points of its axis, the second time from the point
+// found, and takes the face normal inside a face. Any other pair, and a capsule whose axis
+// meets the core, refines it: shift B clear along the direction, take that of the closest
+// points, repeat, each round carried on by the change since the last one when that overlaps no
+// more. A cylinder that touches with its side is then read from its axis, or, when that is met
+// at an end, from the circle it touches with, if the cores overlap no more along the result.
+fn settle_normal(a: Core, b: Core, start: vec3<f32>, curved: bool) -> vec3<f32> {
+    var stage = select(STEP_AXIS, STEP_REFINE, curved);
     var normal = start;
     var best = start;
     var best_depth = core_depth(a, b, start);
-    refined_witness = witness;
-    for (var iter = 0u; iter < REFINE_ITERS; iter += 1u) {
-        let shift = normal * (max(core_depth(a, b, normal), 0.0) + REFINE_CLEARANCE);
-        let c = closest_cores(a, b, shift, -normal);
-        if (!c.separated) { break; }
-        let next = (c.pb - c.pa) / c.distance;
-        if (!finite4(vec4<f32>(next, 0.0))) { break; }
-        let step = length(next - normal);
-        normal = next;
-        let depth = core_depth(a, b, normal);
-        best_depth = min(best_depth, depth);
-        if (depth <= best_depth + DEPTH_NOISE) {
-            best = normal;
-            refined_witness = c.pa;
+    var last_change = vec3<f32>(0.0);
+    var last_found = vec3<f32>(0.0);
+    var near: Closest;
+    var rounds = 0u;
+    var line_a = false;
+    var line_b = false;
+    settled = false;
+    for (var count = 0u; count < REFINE_ITERS + POLISH_ITERS + 3u; count += 1u) {
+        var ca = a;
+        var cb = b;
+        var shift = vec3<f32>(0.0);
+        var guess = -normal;
+        if (stage == STEP_REFINE) {
+            shift = normal * (max(core_depth(a, b, normal), 0.0) + REFINE_CLEARANCE);
+        } else if (stage == STEP_SPOT) {
+            if (a.kind == KIND_CAPSULE) { ca = point_core(near.pa); } else { cb = point_core(near.pb); }
+            guess = near.pa - near.pb;
+        } else if (stage == STEP_LINE) {
+            if (line_a) { ca.kind = KIND_CAPSULE; }
+            if (line_b) { cb.kind = KIND_CAPSULE; }
+        } else if (stage == STEP_CIRCLE) {
+            if (line_a) { ca = point_core(core_point(a, normal) - normal * a.data.y); }
+            if (line_b) { cb = point_core(core_point(b, -normal) + normal * b.data.y); }
         }
-        if (step < REFINE_STEP) { break; }
+        let c = closest_cores(ca, cb, shift, guess);
+        let found = unit_or_zero(c.pb - c.pa);
+        if (stage == STEP_AXIS) {
+            if (c.separated) { near = c; }
+            stage = select(STEP_REFINE, STEP_SPOT, c.separated);
+            continue;
+        }
+        if (stage == STEP_SPOT) {
+            if (c.separated && c.distance <= near.distance) { near = c; }
+            settled = true;
+            witness_known = true;
+            refined_witness = near.pa;
+            let across = unit_or_zero(near.pb - near.pa);
+            if (a.kind != KIND_BOX && b.kind != KIND_BOX) { return across; }
+            var part: BoxPart;
+            if (a.kind == KIND_BOX) { part = box_part(a, near.pa); } else { part = box_part(b, near.pb); }
+            if (part.borders == 1u) { return select(part.normal, -part.normal, dot(part.normal, across) < 0.0); }
+            if (part.borders != 2u) { return across; }
+            var rod = b;
+            if (a.kind == KIND_CAPSULE) { rod = a; }
+            let half_rod = quat_rotate(rod.rotation, vec3<f32>(0.0, rod.data.x, 0.0));
+            let q = capsule_closest(rod.position - half_rod, rod.position + half_rod, part.low, part.high);
+            let way = q.b - q.a;
+            if (length(way) > near.distance + DEPTH_NOISE) { return across; }
+            refined_witness = select(q.b, q.a, a.kind == KIND_CAPSULE);
+            return unit_or_zero(select(-way, way, a.kind == KIND_CAPSULE));
+        }
+        if (stage == STEP_REFINE) {
+            rounds += 1u;
+            let change = found - normal;
+            var done = !c.separated || rounds == REFINE_ITERS;
+            if (c.separated) {
+                let depth = core_depth(a, b, found);
+                let better = depth <= best_depth + DEPTH_NOISE;
+                best_depth = min(best_depth, depth);
+                if (better) {
+                    best = found;
+                    refined_witness = c.pa;
+                    witness_known = true;
+                }
+                if (length(change) < REFINE_STEP) {
+                    settled = true;
+                    done = true;
+                }
+                normal = found;
+                let turn = change - last_change;
+                if (rounds > 1u && better && dot(turn, turn) > 0.0) {
+                    let ahead = unit_or_zero(found - (found - last_found) * (dot(change, turn) / dot(turn, turn)));
+                    if (core_depth(a, b, ahead) <= depth + DEPTH_NOISE) { normal = ahead; }
+                }
+                last_change = change;
+                last_found = found;
+            }
+            if (!done) { continue; }
+            normal = best;
+            line_a = a.kind == KIND_CYLINDER && axis_slant(a, best) <= LINE_SLANT;
+            line_b = b.kind == KIND_CYLINDER && axis_slant(b, best) <= LINE_SLANT;
+            if (!(line_a || line_b)) { return best; }
+            rounds = 0u;
+            stage = STEP_LINE;
+            continue;
+        }
+        if (!c.separated) { return best; }
+        if (stage == STEP_LINE) {
+            if ((line_a && axis_slant(a, found) > LINE_ACROSS) || (line_b && axis_slant(b, found) > LINE_ACROSS)) {
+                stage = STEP_CIRCLE;
+                continue;
+            }
+        } else {
+            rounds += 1u;
+            let step = length(found - normal);
+            normal = found;
+            if (step >= POLISH_STEP && rounds < POLISH_ITERS) { continue; }
+        }
+        if (core_depth(a, b, found) > core_depth(a, b, best) + DEPTH_NOISE) { return best; }
+        refined_witness = c.pa + found * select(0.0, a.data.y, line_a);
+        witness_known = true;
+        settled = true;
+        return found;
     }
     return best;
 }
@@ -971,7 +1333,8 @@ fn separating_axis(sa: u32, sb: u32, ca: Core, cb: Core, ra: f32, rb: f32, n: ve
 
 // Manifold of an overlapping convex pair from its EPA contact: `start`
 // from A toward B and `point_a` on A. Curved pairs refine the normal
-// first; the separation is the support depth along the final normal.
+// first, and a capsule reads it from its axis; the separation is the support
+// depth along the final normal.
 fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, skin: vec2<f32>) {
     let sa = pair_a[i];
     let sb = pair_b[i];
@@ -991,8 +1354,10 @@ fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, skin: vec2<f32>
     var normal = face_pass(ca, cb, start);
     var witness = vec3<f32>(0.0);
     let curved = curved_kind(ka) || curved_kind(kb);
-    if (curved) {
-        normal = refine_normal(ca, cb, normal, -normal * ra);
+    settled = true;
+    if (curved || ka == KIND_CAPSULE || kb == KIND_CAPSULE) {
+        refined_witness = -normal * ra;
+        normal = settle_normal(ca, cb, normal, curved);
         witness = refined_witness + normal * ra;
     }
     bounded = false;
@@ -1009,12 +1374,16 @@ fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, skin: vec2<f32>
         let fa = framed_feature(sa, normal, point_a, scale);
         let fb = framed_feature(sb, -normal, point_a, scale);
         if (fa.count == 1u) {
+            witness_known = true;
             witness = fa.p[0] + normal * ra;
         } else if (fb.count == 1u) {
+            witness_known = true;
             witness = fb.p[0] - normal * (rb + separation);
         }
         feature_contacts(fa, fb, ca, cb, normal, ra, rb, skin.y / scale, witness, separation, curved,
             core_point(ca, normal), core_point(cb, -normal));
+        if (raw_count == 0u && !witness_known) { atomicAdd(&resident_status[COUNT_UNPLACED], 1u); }
+        if (!settled) { atomicAdd(&resident_status[COUNT_UNSETTLED], 1u); }
         if (bounded) { lift_contacts(bound_sep, skin.y / scale); }
         reduce_contacts();
     }
