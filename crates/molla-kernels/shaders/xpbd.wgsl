@@ -102,6 +102,9 @@ const B_SIDE_BIT:     u32 = 0x80000000u;
 // position pass, written by the thread of body a, or of b when a is
 // static or kinematic. Cleared by the host before the pass.
 @group(3) @binding(11) var<storage, read_write> contact_lambda: array<f32>;
+// Per contact, side a then side b: (centre, kind) and (axis, half) of the
+// shape core in the body frame; kind 0 fixed, 1 round, 2 axial.
+@group(3) @binding(12) var<storage, read> contact_core: array<vec4<f32>>;
 
 // ── Group 4 — Uniforms ───────────────────────────────────────────────
 @group(4) @binding(0) var<uniform> uniforms: Uniforms;
@@ -177,6 +180,33 @@ fn rotate_inertia_inv(q: vec4<f32>, i_inv_body: mat3x3<f32>) -> mat3x3<f32> {
 }
 fn com_world(t: Transform, com: vec3<f32>) -> vec3<f32> {
     return t.position.xyz + quat_rotate(t.rotation, com);
+}
+// v turned by the shortest rotation taking unit vector a onto unit vector b.
+fn rotate_arc(a: vec3<f32>, b: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    return quat_rotate(quat_normalize(vec4<f32>(cross(a, b), 1.0 + dot(a, b))), v);
+}
+// Anchor of contact c on side `side` (0 = a, 1 = b) with its body at q, for
+// the contact point p_w and normal n found with the body at qc: a point
+// fixed in the body, a round core point plus its distance along n, or an
+// axis point plus an offset carried by the turn of the axis.
+fn anchor_at(c: u32, side: u32, q: Transform, qc: Transform, p_w: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let head = contact_core[4u * c + 2u * side];
+    let tail = contact_core[4u * c + 2u * side + 1u];
+    let local = quat_rotate(quat_conj(qc.rotation), p_w - qc.position.xyz);
+    let kind = u32(head.w);
+    if (kind == 0u) {
+        return q.position.xyz + quat_rotate(q.rotation, local);
+    }
+    let axis = tail.xyz;
+    var t = dot(local - head.xyz, axis);
+    if (kind == 1u) { t = clamp(t, -tail.w, tail.w); }
+    let core = head.xyz + axis * t;
+    let k0 = qc.position.xyz + quat_rotate(qc.rotation, core);
+    let k = q.position.xyz + quat_rotate(q.rotation, core);
+    if (kind == 1u) {
+        return k + n * dot(p_w - k0, n);
+    }
+    return k + rotate_arc(quat_rotate(qc.rotation, axis), quat_rotate(q.rotation, axis), p_w - k0);
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -290,16 +320,12 @@ fn project_position(@builtin(global_invocation_id) gid: vec3<u32>) {
             i_inv_other = rotate_inertia_inv(q_other_rot, mat3_from_cols(body_inv_inertia[other]));
         }
 
-        // body-local contact points (frozen at narrow-phase).
-        let p_self_local = quat_rotate(quat_conj(q_self_in.rotation),
-                                       p_w - q_self_in.position.xyz);
-        let p_self_now  = pos_self + quat_rotate(rot_self, p_self_local);
-
+        let side_self = select(0u, 1u, is_b);
+        let p_self_now = anchor_at(c, side_self, q_self, q_self_in, p_w, n_ab);
         var p_other_now = p_w;
         if (!other_kin) {
-            let p_other_local = quat_rotate(quat_conj(q_other_in_rot),
-                                            p_w - q_other_in_pos);
-            p_other_now = q_other_pos + quat_rotate(q_other_rot, p_other_local);
+            p_other_now = anchor_at(c, 1u - side_self, body_q_out[other],
+                                    body_q_contact[other], p_w, n_ab);
         }
 
         let r_self  = p_self_now  - (pos_self + quat_rotate(rot_self, com_self));
@@ -448,15 +474,12 @@ fn project_velocity(@builtin(global_invocation_id) gid: vec3<u32>) {
             i_inv_other = rotate_inertia_inv(q_other_rot, mat3_from_cols(body_inv_inertia[other]));
         }
 
-        let p_self_local = quat_rotate(quat_conj(q_self_in.rotation),
-                                       p_w - q_self_in.position.xyz);
-        let p_self_now  = q_self_pred.position.xyz +
-                          quat_rotate(q_self_pred.rotation, p_self_local);
+        let side_self = select(0u, 1u, is_b);
+        let p_self_now = anchor_at(c, side_self, q_self_pred, q_self_in, p_w, n_ab);
         var p_other_now = p_w;
         if (!other_kin) {
-            let p_other_local = quat_rotate(quat_conj(q_other_in_rot),
-                                            p_w - q_other_in_pos);
-            p_other_now = q_other_pos + quat_rotate(q_other_rot, p_other_local);
+            p_other_now = anchor_at(c, 1u - side_self, body_q_out[other],
+                                    body_q_contact[other], p_w, n_ab);
         }
 
         let r_self  = p_self_now  - (q_self_pred.position.xyz +

@@ -26,7 +26,9 @@
 
 use crate::core::{Error, Result};
 use crate::math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};
-use crate::sim::{BodyFlags, Contacts, Control, EqualityType, JointType, Model, State};
+use crate::sim::{
+    BodyFlags, ContactCore, Contacts, Control, EqualityType, JointType, Model, State,
+};
 
 use super::Solver;
 
@@ -691,12 +693,8 @@ fn cpu_step(
     // `solve_body_contact_positions` + `apply_body_deltas`.
     let n_contacts = contacts.count as usize;
 
-    // Pre-compute body-local contact points (frozen at narrow-phase
-    // time). At each iteration we rotate these into world frame using
-    // the current pose so the penetration estimate stays faithful even
-    // after angular corrections accumulate. Shared between position
-    // and velocity projection. Computed against `q_anchor` so the
-    // anchors stay consistent across substeps.
+    // Body-local material contact points at narrow-phase time, against
+    // `q_anchor`: the static-friction anchors of new contacts.
     let (p_a_local, p_b_local) = if n_contacts > 0 {
         let a_idx = contacts.a_index.host()?;
         let b_idx = contacts.b_index.host()?;
@@ -721,6 +719,37 @@ fn cpu_step(
         (pa, pb)
     } else {
         (Vec::new(), Vec::new())
+    };
+
+    // Where each contact acts on its two bodies in the position and
+    // velocity passes.
+    let anchors: Vec<[Anchor; 2]> = if n_contacts > 0 {
+        let a_idx = contacts.a_index.host()?;
+        let b_idx = contacts.b_index.host()?;
+        let a_shape = contacts.a_shape.host()?;
+        let b_shape = contacts.b_shape.host()?;
+        let point = contacts.point.host()?;
+        let normal = contacts.normal.host()?;
+        let shape_xf = model.shape_transform.host()?;
+        let side = |body: u32, shape: u32, c: usize| {
+            let body = body as usize;
+            if is_static_or_kinematic(flags, body) || body >= q_anchor.len() {
+                return Anchor::World(point[c]);
+            }
+            let (core, xf) = model
+                .shape_geometry
+                .get(shape as usize)
+                .zip(shape_xf.get(shape as usize))
+                .map_or((ContactCore::Fixed, Transform::IDENTITY), |(g, xf)| {
+                    (g.contact_core(), *xf)
+                });
+            Anchor::new(core, xf, q_anchor[body], point[c], normal[c])
+        };
+        (0..n_contacts)
+            .map(|c| [side(a_idx[c], a_shape[c], c), side(b_idx[c], b_shape[c], c)])
+            .collect()
+    } else {
+        Vec::new()
     };
 
     // Contacts that reach penetration: those detected at or inside their
@@ -823,16 +852,8 @@ fn cpu_step(
                     inv_mass.get(b).copied().unwrap_or(0.0)
                 };
 
-                let p_a_now = if kin_a {
-                    point[c]
-                } else {
-                    q_pred[a].position + q_pred[a].rotation * p_a_local[c]
-                };
-                let p_b_now = if kin_b || b >= q_pred.len() {
-                    point[c]
-                } else {
-                    q_pred[b].position + q_pred[b].rotation * p_b_local[c]
-                };
+                let p_a_now = anchors[c][0].at(&q_pred, a, n_ab);
+                let p_b_now = anchors[c][1].at(&q_pred, b, n_ab);
 
                 let r_a = if kin_a {
                     Vec3::ZERO
@@ -1022,19 +1043,17 @@ fn cpu_step(
                 inv_mass.get(b).copied().unwrap_or(0.0)
             };
 
-            // Lever arms at the post-projection pose (q_pred), using
-            // the body-local contact points frozen at narrow-phase time.
+            // Lever arms at the post-projection pose (q_pred), to the
+            // contact anchors.
             let r_a = if kin_a {
                 Vec3::ZERO
             } else {
-                let p_a_now = q_pred[a].position + q_pred[a].rotation * p_a_local[c];
-                p_a_now - com_world(q_pred[a], body_com[a])
+                anchors[c][0].at(&q_pred, a, n_ab) - com_world(q_pred[a], body_com[a])
             };
             let r_b = if kin_b || b >= q_pred.len() {
                 Vec3::ZERO
             } else {
-                let p_b_now = q_pred[b].position + q_pred[b].rotation * p_b_local[c];
-                p_b_now - com_world(q_pred[b], body_com[b])
+                anchors[c][1].at(&q_pred, b, n_ab) - com_world(q_pred[b], body_com[b])
             };
 
             let i_inv_a = if kin_a {
@@ -1300,6 +1319,79 @@ fn is_static_or_kinematic(flags: &[u32], idx: usize) -> bool {
 #[inline]
 fn com_world(xf: Transform, com: Vec3) -> Vec3 {
     xf.position + xf.rotation * com
+}
+
+/// Where a contact acts on one body as the body moves between narrow
+/// phases.
+#[derive(Clone, Copy, Debug)]
+enum Anchor {
+    /// A world point, for static and kinematic bodies.
+    World(Vec3),
+    /// A point fixed in the body frame.
+    Fixed(Vec3),
+    /// A body-frame core point plus `offset` along the contact normal.
+    Round { core: Vec3, offset: Real },
+    /// A body-frame point on the shape axis `axis`, plus a world offset
+    /// carried by the turn of that axis away from `axis0`.
+    Axial {
+        core: Vec3,
+        axis: Vec3,
+        axis0: Vec3,
+        offset: Vec3,
+    },
+}
+
+impl Anchor {
+    /// The anchor of the contact at `point` with normal `normal` on a body
+    /// at `pose`, through a shape placed at `shape` in the body frame.
+    fn new(
+        core: ContactCore,
+        shape: Transform,
+        pose: Transform,
+        point: Vec3,
+        normal: Vec3,
+    ) -> Self {
+        let local = pose.rotation.conjugate() * (point - pose.position);
+        let axis = shape.rotation * Vec3::Y;
+        let along = (local - shape.position).dot(axis);
+        let world = |core: Vec3| pose.position + pose.rotation * core;
+        match core {
+            ContactCore::Fixed => Self::Fixed(local),
+            ContactCore::Round { half } => {
+                let core = shape.position + axis * along.clamp(-half, half);
+                let offset = (point - world(core)).dot(normal);
+                Self::Round { core, offset }
+            }
+            ContactCore::Axial => {
+                let core = shape.position + axis * along;
+                Self::Axial {
+                    core,
+                    axis,
+                    axis0: pose.rotation * axis,
+                    offset: point - world(core),
+                }
+            }
+        }
+    }
+
+    /// The anchor in the world with the bodies at `poses`.
+    fn at(&self, poses: &[Transform], body: usize, normal: Vec3) -> Vec3 {
+        let world = |core: Vec3| poses[body].position + poses[body].rotation * core;
+        match *self {
+            Self::World(point) => point,
+            Self::Fixed(local) => world(local),
+            Self::Round { core, offset } => world(core) + normal * offset,
+            Self::Axial {
+                core,
+                axis,
+                axis0,
+                offset,
+            } => {
+                let turn = Quat::from_rotation_arc(axis0, poses[body].rotation * axis);
+                world(core) + turn * offset
+            }
+        }
+    }
 }
 
 /// World-frame inverse inertia: R · I_body⁻¹ · Rᵀ.
