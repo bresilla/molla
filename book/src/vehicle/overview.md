@@ -30,7 +30,7 @@ back a little torque at standstill through friction between its teeth; molla lea
 | `suspension` | Wheel suspensions from bodies and joints: see [Suspension](./suspension.md) |
 | `track_forces` | `TrackDesc` / `TrackForces`: belt contacts (normal support from the machine load, damped while closing, and the friction ellipse) and sprocket servos solved together by backward Euler; the generic contact solve skips the contacts the law owns |
 | `tracked` | `TrackedVehicle`: skid steer through a steering drive and a differential |
-| `soil` | `SoilForces`: a soil contact model on a heightfield. Ball, cuboid and cylinder footprints press grid columns by Bekker pressure, shear them by Janosi-Hanamoto and leave plastic ruts; belt footprints react on their sprocket |
+| `soil` | `SoilForces`: a soil contact model on a heightfield. Ball, cuboid and cylinder footprints press grid columns by Bekker pressure, shear them by Janosi-Hanamoto and leave plastic ruts; belt footprints react on their sprocket. Shoulders, slipping slopes and deeper later passes: see [Soil that stays changed](./soil.md) |
 | `tire_gpu` | Batched steady-state brush and Magic Formula 6.1 evaluation on the GPU, in `f32` |
 
 Call `SoilForces::apply` and `TrackedVehicle::drive` (or `WheelForces`) from
@@ -55,7 +55,7 @@ state. This accessor performs no upload, submission or readback.
 ## Testing
 
 ```bash
-make test-vehicles       # molla-vehicle unit tests, vehicle, wheel_forces, track_forces, tracked, soil
+make test-vehicles       # molla-vehicle unit tests, vehicle, wheel_forces, track_forces, tracked, soil, molla-terrain
 make test-vehicles-gpu   # tire_gpu against the CPU models
 ```
 
