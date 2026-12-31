@@ -9,7 +9,11 @@ use molla_kernels::strands::{
 use molla_math::{Mat3, Quat, Vec3};
 use std::sync::Arc;
 
+mod explicit;
 mod rigid;
+
+pub(super) use explicit::decode;
+pub use explicit::{ExplicitState, GpuExplicitStrands};
 
 fn v4(v: Vec3) -> [f32; 4] {
     [v.x as f32, v.y as f32, v.z as f32, 0.0]
@@ -142,6 +146,9 @@ impl Packed {
         for bond in model.bonds() {
             if bond.fracture_energy.is_some() {
                 return Err(invalid("the GPU solver has no fracture energy"));
+            }
+            if bond.strength.is_some() {
+                return Err(invalid("the GPU solver has no strength by direction"));
             }
             let ids = bond.fibers.map(|id| model.indices[&id] as u32);
             let record = BondRecord {
@@ -1022,5 +1029,49 @@ impl GpuStrands {
         self.last_coupled = None;
         self.published_revision = None;
         Ok(snapshot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::strands::{Grain, StrandPoint, WeaveDesc};
+
+    #[test]
+    fn a_bond_with_a_strength_by_direction_is_refused() {
+        let point = |x| StrandPoint {
+            position: Vec3::X * x,
+            corner: Vec3::Y,
+            radius: 0.01,
+            joint: false,
+            carried: 0.0,
+            stiffness: 1.0,
+        };
+        let desc = WeaveDesc {
+            paths: vec![vec![point(0.0), point(0.3)]],
+            cell_length: 0.1,
+            grain: Grain {
+                density: 1000.0,
+                young: 9.5e9,
+                young_across: 0.8e9,
+                shear: 0.75e9,
+                tension: 86.2e6,
+                compression: 24.5e6,
+                rupture: 59.0e6,
+                splitting: 5.0e6,
+                shear_strength: 8.9e6,
+                scatter: 0.0,
+                damage_rate: 1e6,
+            },
+            pin_below: None,
+            seed: 1,
+        };
+        let model = desc.build().unwrap().model;
+        let error = Packed::new(&model, false).err().unwrap();
+        assert!(error.to_string().contains("strength"), "{error}");
+        let mut bonds = model.bonds().to_vec();
+        bonds.iter_mut().for_each(|b| b.strength = None);
+        let plain = StrandModel::new(model.fibers().to_vec(), bonds).unwrap();
+        assert!(Packed::new(&plain, false).is_ok());
     }
 }

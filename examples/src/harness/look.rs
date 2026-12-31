@@ -3,7 +3,7 @@
 use super::panel::{self, Panel};
 use super::tone;
 use crate::render::draw::{Camera, Surface, Triangle};
-use crate::render::studio::{self, Floor, Grain};
+use crate::render::studio::{self, Floor, Grain, LeafInstance};
 pub use crate::render::studio::{Fog, tile};
 use eframe::egui::{self, Align2, Color32, FontId};
 use molla_math::{Quat, Transform, Vec3};
@@ -158,6 +158,8 @@ pub struct Canvas {
     pub triangles: Vec<Triangle>,
     /// Round grains, drawn as instances.
     pub grains: Vec<Grain>,
+    /// Leaves, drawn as instances.
+    pub leaves: Vec<LeafInstance>,
     pub hud: Vec<String>,
     pub panels: Vec<Panel>,
     /// Share of the picture's width that the panels take, in place of one half.
@@ -297,6 +299,7 @@ impl Canvas {
             notes: self.notes.clone(),
             heroes: self.heroes.clone(),
             grains: self.grains.clone(),
+            leaves: self.leaves.clone(),
             grain_notes: self.grain_notes.clone(),
             grain_heroes: self.grain_heroes.clone(),
             reserved: self.reserved.clone(),
@@ -585,6 +588,7 @@ const TITLES: &[(&str, &str)] = &[
     ("bale_loader", "Stacking straw bales"),
     ("battery_to_wheels", "From battery to wheels"),
     ("wind_lifts", "Wind lifts a weight"),
+    ("big_tree_storm", "Big tree in a storm"),
     ("boat_waves", "Boat in waves"),
     ("brick_wall", "Wrecking ball and loose bricks"),
     ("brick_wall_gpu", "Brick wall on the GPU"),
@@ -699,7 +703,9 @@ const TITLES: &[(&str, &str)] = &[
     ("tractor_hydrogen", "Fuel cell tractor in the hills"),
     ("tractor_plough", "Tractor ploughs up a hill"),
     ("tractor_pto", "Tractor with a mower"),
+    ("tree_felling", "Felling a big tree"),
     ("truck_trailer", "Truck with a trailer"),
+    ("trunk_snap", "Trunk that splinters"),
     ("ultrasonic_barn", "Ultrasonic sensors in a barn"),
     ("vbd_cable", "Swinging cable"),
     ("vehicle_terrain", "Buggy on rolling ground"),
@@ -950,6 +956,7 @@ pub fn paint(
         camera,
         view,
         canvas.triangles,
+        canvas.leaves,
         canvas.grains,
         setup.sun,
         Some(floor),

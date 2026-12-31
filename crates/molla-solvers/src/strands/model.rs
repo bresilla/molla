@@ -1,4 +1,4 @@
-use super::{BondPatch, invalid};
+use super::{BondPatch, Strength, invalid};
 use molla_core::Result;
 use molla_geometry::convex_cut::{ConvexCell, RigidCellMotion};
 use molla_math::{Mat3, Quat, Real, Transform, Vec3, color_constraints, group_by_color};
@@ -184,6 +184,8 @@ pub struct Bond {
     pub rest_rotation: Quat,
     pub material: BondMaterial,
     pub patch: Option<BondPatch>,
+    /// Strength by direction for explicit stepping; the material limits apply when absent.
+    pub strength: Option<Strength>,
     /// Lost load-bearing fraction; one removes the connection entirely.
     pub damage: Real,
     /// Energy that tearing the whole connection takes (J). When set, the connection softens with its
@@ -214,6 +216,7 @@ impl Bond {
             material,
             damage: 0.0,
             patch: None,
+            strength: None,
             fracture_energy: None,
             rest_offset: a.rest.rotation.conjugate()
                 * (b.rest.transform_point(anchors[1]) - a.rest.transform_point(anchors[0])),
@@ -223,6 +226,12 @@ impl Bond {
 
     pub fn intact(&self) -> bool {
         self.damage < 1.0
+    }
+
+    pub fn with_strength(mut self, strength: Strength) -> Result<Self> {
+        strength.validate()?;
+        self.strength = Some(strength);
+        Ok(self)
     }
 
     /// Makes tearing the connection take `energy` in joules, whatever its length and the time step.

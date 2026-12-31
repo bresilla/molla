@@ -372,6 +372,11 @@ pub(super) fn step_inner(
     mut rigid: Option<&mut super::rigid::Coupled>,
 ) -> Result<StepReport> {
     config.validate()?;
+    if model.bonds.iter().any(|b| b.strength.is_some()) {
+        return Err(invalid(
+            "only explicit strands know a strength by direction",
+        ));
+    }
     let grab_index = config
         .grab
         .map(|g| {

@@ -3,6 +3,9 @@ use molla_core::Result;
 use molla_geometry::convex_cut::ConvexCell;
 use molla_math::{Quat, Real, Transform, Vec3};
 
+/// Straight bundle whose rigid cells have shifted joints. The cells beside a joint bridge it: with cells
+/// more than about two strand widths long the bundle is stiffer than its moduli say. For wood use
+/// [`super::WeaveDesc`], which corrects for it.
 #[derive(Clone, Copy, Debug)]
 pub struct BundleDesc {
     pub start: Vec3,
