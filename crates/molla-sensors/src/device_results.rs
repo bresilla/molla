@@ -35,7 +35,7 @@ impl SensorChannelSpec {
         self.capacity
     }
 
-    fn bytes(&self) -> Result<u64> {
+    pub(crate) fn bytes(&self) -> Result<u64> {
         if self.element_size == 0 || !self.element_size.is_multiple_of(4) {
             return Err(Error::Storage(
                 "sensor output: invalid element width".into(),
