@@ -353,17 +353,16 @@ impl RigidWorld {
         contacts.friction_polish(&gpu.engine).map(Some)
     }
 
-    /// Shape pairs whose overlap search ended undecided since the contact stage compiled,
-    /// summed over the substeps; each got its contact from a refined search. A blocking
-    /// readback, `None` before contacts compile.
-    pub fn gpu_undecided_pairs(&self) -> Result<Option<u32>> {
+    /// Shape pairs whose contact search ended early since the contact stage compiled, summed
+    /// over the substeps. A blocking readback, `None` before contacts compile.
+    pub fn gpu_contact_searches(&self) -> Result<Option<molla_geometry::ContactSearchCounts>> {
         let Some(gpu) = self.gpu.as_ref() else {
             return Ok(None);
         };
         let Some(contacts) = gpu.compiled.as_ref().and_then(|c| c.contacts.as_ref()) else {
             return Ok(None);
         };
-        contacts.undecided_pairs(&gpu.engine).map(Some)
+        contacts.contact_searches(&gpu.engine).map(Some)
     }
 
     /// Construct GPU tree dynamics and supported external constraints; unsupported features return errors.

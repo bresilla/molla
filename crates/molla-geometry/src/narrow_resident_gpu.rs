@@ -10,6 +10,28 @@ pub const NARROW_FAULT_EPA: u32 = 8;
 pub const NARROW_FAULT_NONFINITE: u32 = 16;
 pub const RESIDENT_MANIFOLD_POINTS: u32 = crate::manifold::MAX_MANIFOLD_POINTS as u32;
 
+/// Pairs whose contact search ended early, counted since the last reset.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ContactSearchCounts {
+    /// The overlap search ran out of rounds; the contact comes from the direction of least
+    /// overlap that it had found, refined.
+    pub undecided: u32,
+    /// The shapes overlap, and no place for a contact was found: the pair has none.
+    pub unplaced: u32,
+    /// The direction still moved in the last round; the contact stands with the best one.
+    pub unsettled: u32,
+}
+
+impl From<[u32; 4]> for ContactSearchCounts {
+    fn from([_, undecided, unplaced, unsettled]: [u32; 4]) -> Self {
+        Self {
+            undecided,
+            unplaced,
+            unsettled,
+        }
+    }
+}
+
 /// Rounds of the overlap search of a pair unless
 /// [`ResidentCollisionOptions::overlap_rounds`] sets another number.
 pub const RESIDENT_OVERLAP_ROUNDS: u32 = 32;
@@ -18,8 +40,8 @@ pub const RESIDENT_OVERLAP_ROUNDS: u32 = 32;
 pub struct ResidentCollisionOptions<'a> {
     pub include_sensor_overlaps: bool,
     /// Most rounds of the overlap search of a pair, below 2^31. A pair still undecided then
-    /// takes the direction of least overlap found so far, refined, and counts in the second
-    /// word of [`ResidentNarrowPhase::status_buffer`].
+    /// takes the direction of least overlap found so far, refined, and counts in
+    /// [`ContactSearchCounts::undecided`].
     pub overlap_rounds: Option<u32>,
     pub extra_shape_exclusions: &'a [(u32, u32)],
     /// Optional per-pose `vec4<f32>` body translation residues for analytic contact depths.
@@ -191,7 +213,7 @@ impl ResidentNarrowPhase {
             u64::from(capacity) * 64 * u64::from(RESIDENT_MANIFOLD_POINTS),
         );
         let manifold_counts = storage(device, "resident manifold counts", u64::from(capacity) * 4);
-        let status = storage(device, "resident narrow-phase status", 8);
+        let status = storage(device, "resident narrow-phase status", 16);
         let rounds = options.overlap_rounds.unwrap_or(RESIDENT_OVERLAP_ROUNDS);
         let uniform = molla_core::gpu_create_buffer!(
             device,
@@ -359,7 +381,7 @@ impl ResidentNarrowPhase {
     pub fn capacity(&self) -> u32 {
         self.capacity
     }
-    /// The fault bits, then the number of undecided pairs since the last reset.
+    /// The fault bits, then the three words of [`ContactSearchCounts`].
     pub fn status_buffer(&self) -> &wgpu::Buffer {
         &self.status
     }

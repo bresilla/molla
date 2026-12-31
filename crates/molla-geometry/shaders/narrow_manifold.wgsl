@@ -551,8 +551,11 @@ fn feature_contacts(fa: Feature, fb: Feature, ca: Core, cb: Core, n: vec3<f32>, 
             let left = witness_sep + line.held;
             if (raw_count == 0u || (line.held > 0.0 && left < 0.0)
                 || (line.held == 0.0 && witness_sep < deepest_raw() - MANIFOLD_EPS)) {
-                push_contact(select(witness_a - n * (0.5 * line.held), shared_point(line.lowest, n, left), line.lowest.hit),
-                    n, left);
+                if (line.lowest.hit) {
+                    push_contact(shared_point(line.lowest, n, left), n, left);
+                } else if (witness_known) {
+                    push_contact(witness_a - n * (0.5 * line.held), n, left);
+                }
             }
             return;
         }
@@ -577,7 +580,7 @@ fn feature_contacts(fa: Feature, fb: Feature, ca: Core, cb: Core, n: vec3<f32>, 
             && -core_depth(ca, cb, reference) - ra - rb >= witness_sep - tie;
     }
     if (raw_count == 0u || (!exact && witness_sep < deepest_raw() - MANIFOLD_EPS)) {
-        push_contact(witness_a, n, witness_sep);
+        if (witness_known && (settled || raw_count == 0u)) { push_contact(witness_a, n, witness_sep); }
     }
 }
 
@@ -752,11 +755,20 @@ fn segment_feature(p: vec3<f32>, q: vec3<f32>, dir: vec3<f32>) -> Feature {
 // Closest points of two framed cores by GJK, for refining the normal
 // of curved pairs as `refine` does in `manifold.rs`.
 const REFINE_ITERS: u32 = 48u;
+// Way the shifted cores are held apart.
 const REFINE_CLEARANCE: f32 = 1.0;
 const DISTANCE_ITERS: u32 = 32u;
 const DISTANCE_TOLERANCE: f32 = 2.4e-7;
 const DEPTH_NOISE: f32 = 1e-6;
-const REFINE_STEP: f32 = 2.4e-7;
+const REFINE_STEP: f32 = 4e-7;
+// Largest cosine between the direction and the axis of a cylinder read by its axis.
+const LINE_SLANT: f32 = 0.3;
+// Cosine up to which a direction counts as straight across an axis.
+const LINE_ACROSS: f32 = 1e-5;
+const POLISH_ITERS: u32 = 4u;
+const POLISH_STEP: f32 = 1e-6;
+// Distance to the border of a face within which a point of a box counts as on its edge.
+const EDGE_NEAR: f32 = 2e-6;
 
 struct Core { position: vec3<f32>, rotation: vec4<f32>, kind: u32, data: vec3<f32> }
 struct Closest { pa: vec3<f32>, pb: vec3<f32>, distance: f32, separated: bool }
@@ -804,7 +816,8 @@ fn keep_weighted() -> vec3<f32> {
 }
 
 // Barycentric weights of the point of triangle (i, j, k) closest to the
-// origin, written into `gd_l` with the other weights zeroed.
+// origin, written into `gd_l` with the other weights zeroed. A thin triangle
+// is read by [`nearest_weights`].
 fn triangle_weights(i: u32, j: u32, k: u32) {
     for (var m = 0u; m < 4u; m += 1u) { gd_l[m] = 0.0; }
     let a = gd_w[i];
@@ -812,6 +825,11 @@ fn triangle_weights(i: u32, j: u32, k: u32) {
     let c = gd_w[k];
     let ab = b - a;
     let ac = c - a;
+    if (length(cross(ab, ac)) <= THIN * max(dot(ab, ab), max(dot(ac, ac), dot(c - b, c - b)))) {
+        let w = nearest_weights(a, b, c, vec3<f32>(0.0));
+        gd_l[i] = w.x; gd_l[j] = w.y; gd_l[k] = w.z;
+        return;
+    }
     let d1 = dot(ab, -a);
     let d2 = dot(ac, -a);
     if (d1 <= 0.0 && d2 <= 0.0) { gd_l[i] = 1.0; return; }
@@ -916,31 +934,157 @@ fn closest_cores(a: Core, b: Core, shift: vec3<f32>, guess: vec3<f32>) -> Closes
     return out;
 }
 
-// Direction of least penetration near `normal`: shift B clear along the
-// current direction, take the direction of the closest points, repeat.
-// Returns the normal with the core witness on A in `refined_witness`.
-var<private> refined_witness: vec3<f32>;
+// Cosine between unit `n` and the axis of a framed core.
+fn axis_slant(c: Core, n: vec3<f32>) -> f32 {
+    return abs(dot(quat_rotate(c.rotation, vec3<f32>(0.0, 1.0, 0.0)), n));
+}
 
-fn refine_normal(a: Core, b: Core, start: vec3<f32>, witness: vec3<f32>) -> vec3<f32> {
+// A point as a core.
+fn point_core(p: vec3<f32>) -> Core {
+    return Core(p, vec4<f32>(0.0, 0.0, 0.0, 1.0), KIND_SPHERE, vec3<f32>(0.0));
+}
+
+// The part of box `c` that holds `p`: 1 with the face normal, 2 with the ends of the edge, 3 at
+// a corner, 0 inside.
+struct BoxPart { borders: u32, normal: vec3<f32>, low: vec3<f32>, high: vec3<f32> }
+fn box_part(c: Core, p: vec3<f32>) -> BoxPart {
+    let local = quat_rotate(quat_conj(c.rotation), p - c.position);
+    let border = abs(local) >= c.data - vec3<f32>(EDGE_NEAR);
+    let corner = select(c.data, sign(local) * c.data, border);
+    return BoxPart(u32(border.x) + u32(border.y) + u32(border.z),
+        quat_rotate(c.rotation, select(vec3<f32>(0.0), sign(local), border)),
+        c.position + quat_rotate(c.rotation, select(-corner, corner, border)),
+        c.position + quat_rotate(c.rotation, corner));
+}
+
+// Set by `settle_normal`: the core witness on A, whether it is a place that was found, and
+// whether the direction settled.
+var<private> refined_witness: vec3<f32>;
+var<private> witness_known: bool;
+var<private> settled: bool;
+
+// Steps of `settle_normal`, one closest-point search each.
+const STEP_AXIS: u32 = 0u;
+const STEP_SPOT: u32 = 1u;
+const STEP_REFINE: u32 = 2u;
+const STEP_LINE: u32 = 3u;
+const STEP_CIRCLE: u32 = 4u;
+
+// Direction of least penetration near `start` of a pair with a round side. A capsule against a
+// flat core reads it across the closest points of its axis, the second time from the point
+// found, and takes the face normal inside a face. Any other pair, and a capsule whose axis
+// meets the core, refines it: shift B clear along the direction, take that of the closest
+// points, repeat, each round carried on by the change since the last one when that overlaps no
+// more. A cylinder that touches with its side is then read from its axis, or, when that is met
+// at an end, from the circle it touches with, if the cores overlap no more along the result.
+fn settle_normal(a: Core, b: Core, start: vec3<f32>, curved: bool) -> vec3<f32> {
+    var stage = select(STEP_AXIS, STEP_REFINE, curved);
     var normal = start;
     var best = start;
     var best_depth = core_depth(a, b, start);
-    refined_witness = witness;
-    for (var iter = 0u; iter < REFINE_ITERS; iter += 1u) {
-        let shift = normal * (max(core_depth(a, b, normal), 0.0) + REFINE_CLEARANCE);
-        let c = closest_cores(a, b, shift, -normal);
-        if (!c.separated) { break; }
-        let next = (c.pb - c.pa) / c.distance;
-        if (!finite4(vec4<f32>(next, 0.0))) { break; }
-        let step = length(next - normal);
-        normal = next;
-        let depth = core_depth(a, b, normal);
-        best_depth = min(best_depth, depth);
-        if (depth <= best_depth + DEPTH_NOISE) {
-            best = normal;
-            refined_witness = c.pa;
+    var last_change = vec3<f32>(0.0);
+    var last_found = vec3<f32>(0.0);
+    var near: Closest;
+    var rounds = 0u;
+    var line_a = false;
+    var line_b = false;
+    settled = false;
+    for (var count = 0u; count < REFINE_ITERS + POLISH_ITERS + 3u; count += 1u) {
+        var ca = a;
+        var cb = b;
+        var shift = vec3<f32>(0.0);
+        var guess = -normal;
+        if (stage == STEP_REFINE) {
+            shift = normal * (max(core_depth(a, b, normal), 0.0) + REFINE_CLEARANCE);
+        } else if (stage == STEP_SPOT) {
+            if (a.kind == KIND_CAPSULE) { ca = point_core(near.pa); } else { cb = point_core(near.pb); }
+            guess = near.pa - near.pb;
+        } else if (stage == STEP_LINE) {
+            if (line_a) { ca.kind = KIND_CAPSULE; }
+            if (line_b) { cb.kind = KIND_CAPSULE; }
+        } else if (stage == STEP_CIRCLE) {
+            if (line_a) { ca = point_core(core_point(a, normal) - normal * a.data.y); }
+            if (line_b) { cb = point_core(core_point(b, -normal) + normal * b.data.y); }
         }
-        if (step < REFINE_STEP) { break; }
+        let c = closest_cores(ca, cb, shift, guess);
+        let found = unit_or_zero(c.pb - c.pa);
+        if (stage == STEP_AXIS) {
+            if (c.separated) { near = c; }
+            stage = select(STEP_REFINE, STEP_SPOT, c.separated);
+            continue;
+        }
+        if (stage == STEP_SPOT) {
+            if (c.separated && c.distance <= near.distance) { near = c; }
+            settled = true;
+            witness_known = true;
+            refined_witness = near.pa;
+            let across = unit_or_zero(near.pb - near.pa);
+            if (a.kind != KIND_BOX && b.kind != KIND_BOX) { return across; }
+            var part: BoxPart;
+            if (a.kind == KIND_BOX) { part = box_part(a, near.pa); } else { part = box_part(b, near.pb); }
+            if (part.borders == 1u) { return select(part.normal, -part.normal, dot(part.normal, across) < 0.0); }
+            if (part.borders != 2u) { return across; }
+            var rod = b;
+            if (a.kind == KIND_CAPSULE) { rod = a; }
+            let half_rod = quat_rotate(rod.rotation, vec3<f32>(0.0, rod.data.x, 0.0));
+            let q = capsule_closest(rod.position - half_rod, rod.position + half_rod, part.low, part.high);
+            let way = q.b - q.a;
+            if (length(way) > near.distance + DEPTH_NOISE) { return across; }
+            refined_witness = select(q.b, q.a, a.kind == KIND_CAPSULE);
+            return unit_or_zero(select(-way, way, a.kind == KIND_CAPSULE));
+        }
+        if (stage == STEP_REFINE) {
+            rounds += 1u;
+            let change = found - normal;
+            var done = !c.separated || rounds == REFINE_ITERS;
+            if (c.separated) {
+                let depth = core_depth(a, b, found);
+                let better = depth <= best_depth + DEPTH_NOISE;
+                best_depth = min(best_depth, depth);
+                if (better) {
+                    best = found;
+                    refined_witness = c.pa;
+                    witness_known = true;
+                }
+                if (length(change) < REFINE_STEP) {
+                    settled = true;
+                    done = true;
+                }
+                normal = found;
+                let turn = change - last_change;
+                if (rounds > 1u && better && dot(turn, turn) > 0.0) {
+                    let ahead = unit_or_zero(found - (found - last_found) * (dot(change, turn) / dot(turn, turn)));
+                    if (core_depth(a, b, ahead) <= depth + DEPTH_NOISE) { normal = ahead; }
+                }
+                last_change = change;
+                last_found = found;
+            }
+            if (!done) { continue; }
+            normal = best;
+            line_a = a.kind == KIND_CYLINDER && axis_slant(a, best) <= LINE_SLANT;
+            line_b = b.kind == KIND_CYLINDER && axis_slant(b, best) <= LINE_SLANT;
+            if (!(line_a || line_b)) { return best; }
+            rounds = 0u;
+            stage = STEP_LINE;
+            continue;
+        }
+        if (!c.separated) { return best; }
+        if (stage == STEP_LINE) {
+            if ((line_a && axis_slant(a, found) > LINE_ACROSS) || (line_b && axis_slant(b, found) > LINE_ACROSS)) {
+                stage = STEP_CIRCLE;
+                continue;
+            }
+        } else {
+            rounds += 1u;
+            let step = length(found - normal);
+            normal = found;
+            if (step >= POLISH_STEP && rounds < POLISH_ITERS) { continue; }
+        }
+        if (core_depth(a, b, found) > core_depth(a, b, best) + DEPTH_NOISE) { return best; }
+        refined_witness = c.pa + found * select(0.0, a.data.y, line_a);
+        witness_known = true;
+        settled = true;
+        return found;
     }
     return best;
 }
@@ -1189,7 +1333,8 @@ fn separating_axis(sa: u32, sb: u32, ca: Core, cb: Core, ra: f32, rb: f32, n: ve
 
 // Manifold of an overlapping convex pair from its EPA contact: `start`
 // from A toward B and `point_a` on A. Curved pairs refine the normal
-// first; the separation is the support depth along the final normal.
+// first, and a capsule reads it from its axis; the separation is the support
+// depth along the final normal.
 fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, skin: vec2<f32>) {
     let sa = pair_a[i];
     let sb = pair_b[i];
@@ -1209,8 +1354,10 @@ fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, skin: vec2<f32>
     var normal = face_pass(ca, cb, start);
     var witness = vec3<f32>(0.0);
     let curved = curved_kind(ka) || curved_kind(kb);
-    if (curved) {
-        normal = refine_normal(ca, cb, normal, -normal * ra);
+    settled = true;
+    if (curved || ka == KIND_CAPSULE || kb == KIND_CAPSULE) {
+        refined_witness = -normal * ra;
+        normal = settle_normal(ca, cb, normal, curved);
         witness = refined_witness + normal * ra;
     }
     bounded = false;
@@ -1227,12 +1374,16 @@ fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, skin: vec2<f32>
         let fa = framed_feature(sa, normal, point_a, scale);
         let fb = framed_feature(sb, -normal, point_a, scale);
         if (fa.count == 1u) {
+            witness_known = true;
             witness = fa.p[0] + normal * ra;
         } else if (fb.count == 1u) {
+            witness_known = true;
             witness = fb.p[0] - normal * (rb + separation);
         }
         feature_contacts(fa, fb, ca, cb, normal, ra, rb, skin.y / scale, witness, separation, curved,
             core_point(ca, normal), core_point(cb, -normal));
+        if (raw_count == 0u && !witness_known) { atomicAdd(&resident_status[COUNT_UNPLACED], 1u); }
+        if (!settled) { atomicAdd(&resident_status[COUNT_UNSETTLED], 1u); }
         if (bounded) { lift_contacts(bound_sep, skin.y / scale); }
         reduce_contacts();
     }

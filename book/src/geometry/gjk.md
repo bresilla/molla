@@ -190,7 +190,9 @@ to the same simplices when the shapes touch along a face or an edge. If the
 nearest simplex is then closer than the rounding of the positions, the pair counts
 as touching. Any other pair is undecided: it keeps the direction along which
 the shapes overlapped least, and the narrow phase refines that direction into a
-contact. `RigidWorld::gpu_undecided_pairs` returns how many there were.
+contact. `RigidWorld::gpu_contact_searches` counts them, together with the pairs that
+overlap but found no place for a contact, and those whose direction still moved
+when the 48 rounds of the refinement ran out.
 
 The kernel inlines support functions for Sphere / Box / Capsule /
 Cylinder / Cone / Ellipsoid. `ConvexHull` and `TriMesh` stay on

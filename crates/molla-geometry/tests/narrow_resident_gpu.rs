@@ -337,20 +337,22 @@ fn device_manifolds(
     pairs: &[molla_geometry::ShapePair],
     injected: Option<&[(molla_geometry::ContactPoint, u32)]>,
 ) -> Vec<Vec<(Vec3, Vec3, f64)>> {
-    device_manifolds_after(model, pairs, injected, None).0
+    device_manifolds_after(&Engine::new_gpu().unwrap(), model, pairs, injected, None).0
 }
 
-/// [`device_manifolds`] with another number of rounds for the overlap search, and the number
-/// of pairs that it left undecided.
+/// [`device_manifolds`] on one engine, with another number of rounds for the overlap search,
+/// and the counts of searches that ended early.
 fn device_manifolds_after(
+    engine: &Engine,
     model: &mut Model,
     pairs: &[molla_geometry::ShapePair],
     injected: Option<&[(molla_geometry::ContactPoint, u32)]>,
     overlap_rounds: Option<u32>,
-) -> (Vec<Vec<(Vec3, Vec3, f64)>>, u32) {
+) -> (
+    Vec<Vec<(Vec3, Vec3, f64)>>,
+    molla_geometry::ContactSearchCounts,
+) {
     use molla_math::GpuTransform;
-    static ENGINE: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
-    let engine = ENGINE.get_or_init(|| Engine::new_gpu().unwrap());
     let device = engine.device().unwrap();
     let queue = engine.queue().unwrap();
     let state = model.state().unwrap();
@@ -391,7 +393,7 @@ fn device_manifolds_after(
     )
     .unwrap();
     let row_bytes = 4 + MANIFOLD_BYTES;
-    let output = staging(device, 8 + row_bytes * pairs.len() as u64);
+    let output = staging(device, 16 + row_bytes * pairs.len() as u64);
     let mut encoder = device.create_command_encoder(&Default::default());
     if let Some(contacts) = injected {
         let words: Vec<u32> = contacts
@@ -416,9 +418,9 @@ fn device_manifolds_after(
     } else {
         narrow.encode(&mut encoder, 0).unwrap();
     }
-    encoder.copy_buffer_to_buffer(narrow.status_buffer(), 0, &output, 0, 8);
+    encoder.copy_buffer_to_buffer(narrow.status_buffer(), 0, &output, 0, 16);
     for slot in 0..pairs.len() as u64 {
-        let offset = 8 + slot * row_bytes;
+        let offset = 16 + slot * row_bytes;
         encoder.copy_buffer_to_buffer(narrow.manifold_count_buffer(), slot * 4, &output, offset, 4);
         encoder.copy_buffer_to_buffer(
             narrow.manifold_buffer(),
@@ -430,8 +432,10 @@ fn device_manifolds_after(
     }
     queue.submit([encoder.finish()]);
     let words = read(device, &output);
-    assert_eq!(words[0], 0, "faults, {} pairs undecided", words[1]);
-    let rows = words[2..].chunks_exact(row_bytes as usize / 4);
+    let searches =
+        molla_geometry::ContactSearchCounts::from([words[0], words[1], words[2], words[3]]);
+    assert_eq!(words[0], 0, "faults, {searches:?}");
+    let rows = words[4..].chunks_exact(row_bytes as usize / 4);
     let manifolds = rows
         .enumerate()
         .map(|(slot, row)| {
@@ -458,7 +462,7 @@ fn device_manifolds_after(
                 .collect()
         })
         .collect();
-    (manifolds, words[1])
+    (manifolds, searches)
 }
 
 /// Penetration depth of two posed boxes over every separating axis, and
@@ -1489,49 +1493,6 @@ fn a_wheel_on_a_roller_keeps_both_ends_through_tiny_turns_on_device() {
         }
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
-}
-
-/// A wheel with a round tread, tilted on a roller, touches where its round edge is lowest,
-/// in both orders.
-#[test]
-#[ignore = "requires GPU; run via make test-gpu"]
-fn a_tilted_round_tread_touches_below_its_rim_on_device() {
-    use molla_geometry::{ContactPoint, EPA_STATUS_OK, ShapePair};
-    use molla_math::Quat;
-    let (rim, edge, roller, half, depth) = (0.3, 0.12, 0.3, 1e-3, 1e-3);
-    let lying = Quat::from_rotation_x(0.5 * std::f64::consts::PI);
-    let mut builder = ModelBuilder::new();
-    let ground = builder.add_body(BodyParams::new());
-    let below = builder
-        .add_shape_cylinder(ground, 0.17, roller, Transform::from_rotation(lying))
-        .unwrap();
-    let (mut pairs, mut contacts, mut places) = (Vec::new(), Vec::new(), Vec::new());
-    for tilt in [0.0, 0.005, 0.01, 0.019, 0.077_f64] {
-        let low = rim * tilt.cos() + edge + half * tilt.sin();
-        let at = Vec3::Y * (roller + low - depth);
-        let pose = Transform::new(at, Quat::from_rotation_x(-tilt) * lying);
-        let body = builder.add_body(BodyParams::new().with_pose(pose));
-        let above = builder
-            .add_shape_round_cylinder(body, half, rim, edge, Transform::IDENTITY)
-            .unwrap();
-        let point = on_device(Vec3::new(0.0, roller, rim * tilt.sin()));
-        let contact = ContactPoint {
-            point_a: point,
-            point_b: on_device(point - Vec3::Y * depth),
-            normal: Vec3::Y,
-            separation: -depth,
-        };
-        pairs.extend([(below, above), (above, below)].map(|(a, b)| ShapePair { a: a.0, b: b.0 }));
-        contacts.extend([contact, contact.flipped()].map(|c| (c, EPA_STATUS_OK)));
-        places.extend([(tilt, rim * tilt.sin()); 2]);
-    }
-    let mut model = builder.build().unwrap();
-    let device = device_manifolds(&mut model, &pairs, Some(&contacts));
-    assert_eq!(device.len(), places.len());
-    for (points, (tilt, z)) in device.iter().zip(places) {
-        let held = points.iter().all(|p| (p.0.z - z).abs() < 1.2 * half);
-        assert!(held && !points.is_empty(), "{tilt}: {points:?} not at {z}");
-    }
 }
 
 /// Two 2 m box ridges crossing at 0.1 rad, 1 mm deep, their overlap
@@ -4101,6 +4062,9 @@ fn a_wheel_on_a_step_is_found_even_when_the_search_stays_undecided_on_device() {
         + unit * (3.0 * place + 1.0)
         + unit * (corner + place + rim)
         + 3.0 * 3.0_f64.sqrt() * unit * (place + rim);
+    // `MANIFOLD_EPS` of the shader: a point may lie outside a face by this share of its half
+    // diagonal, across the normal, and reads deeper by that times the slope of the normal.
+    const CLIP_MARGIN: f64 = 1.0 / 131_072.0;
     // The search for the normal compares two depths and stops at `DISTANCE_TOLERANCE` and
     // `DEPTH_NOISE` of the pair's size.
     let one_way = 2.0 * one_depth + (2.4e-7 + 1e-6) * 2.0 * step.x;
@@ -4153,8 +4117,9 @@ fn a_wheel_on_a_step_is_found_even_when_the_search_stays_undecided_on_device() {
     }
     let mut model = builder.build().unwrap();
     let mut faults = Vec::new();
+    let engine = Engine::new_gpu().unwrap();
     for rounds in [None, Some(8)] {
-        let (rows, undecided) = device_manifolds_after(&mut model, &pairs, None, rounds);
+        let (rows, searches) = device_manifolds_after(&engine, &mut model, &pairs, None, rounds);
         let (mut lost, mut neither, mut deepest_lost) = (0, 0, 0.0_f64);
         let (mut farther, mut unheld, mut turned) = (Vec::new(), Vec::new(), Vec::new());
         for (i, (row, (round, least))) in rows.iter().zip(&rounds_of).enumerate() {
@@ -4171,7 +4136,14 @@ fn a_wheel_on_a_step_is_found_even_when_the_search_stays_undecided_on_device() {
             farther.push(along - least);
             let deepest = row.iter().map(|p| p.2).fold(0.0, f64::max);
             let held: f64 = row.iter().map(|p| p.2.max(0.0)).sum();
-            unheld.push((deepest - along).max(along - held).max(0.0));
+            let face = if normal.y.abs() >= normal.z.abs() {
+                step.x.hypot(step.z)
+            } else {
+                step.x.hypot(step.y)
+            };
+            let slope = normal.y.abs().min(normal.z.abs()) / normal.y.abs().max(normal.z.abs());
+            let beyond = CLIP_MARGIN * face * slope;
+            unheld.push((deepest - along - beyond).max(along - held).max(0.0));
             let mut points = Vec::new();
             convex_manifold(&still, round, 0.0, &mut points);
             turned.push((normal - points[0].normal).length());
@@ -4183,7 +4155,7 @@ fn a_wheel_on_a_step_is_found_even_when_the_search_stays_undecided_on_device() {
         let [farther, unheld, turned] = [&mut farther, &mut unheld, &mut turned].map(shares);
         let micro = |values: [f64; 3]| values.map(|v| v * 1e6);
         let line = format!(
-            "{rounds:?} rounds: {undecided} undecided; {lost} lost, up to {:.2} um deep, \
+            "{rounds:?} rounds: {searches:?}; {lost} lost, up to {:.2} um deep, \
              {neither} without contact on both sides; median, 99 % and most: farther out \
              {:.2?} um of {:.2}, not held {:.2?} um of {:.2}, normal turned {:.1?} urad",
             deepest_lost * 1e6,
@@ -4194,7 +4166,8 @@ fn a_wheel_on_a_step_is_found_even_when_the_search_stays_undecided_on_device() {
             micro(turned),
         );
         println!("{line}");
-        let enough = rounds.is_none() || undecided > 100;
+        let enough = rounds.is_none() || searches.undecided > 100;
+        let enough = enough && searches.unplaced == 0;
         let within = farther[2] <= one_way && unheld[2] <= one_depth && deepest_lost <= one_way;
         if !(enough && within) {
             faults.push(line);

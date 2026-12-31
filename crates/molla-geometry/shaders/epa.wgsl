@@ -363,6 +363,49 @@ fn nearest_face() -> i32 {
     return best;
 }
 
+// Weights of the ends of the segment from `s` to `e` for its point nearest `p`.
+fn segment_weights(s: vec3<f32>, e: vec3<f32>, p: vec3<f32>) -> vec2<f32> {
+    let way = e - s;
+    let square = dot(way, way);
+    if (!(square > 0.0)) { return vec2<f32>(1.0, 0.0); }
+    let t = clamp(dot(p - s, way) / square, 0.0, 1.0);
+    return vec2<f32>(1.0 - t, t);
+}
+
+// Height over length below which a triangle counts as thin.
+const THIN: f32 = 1e-2;
+// How far a weight may lie below zero and still count as rounded.
+const WEIGHT_ROUNDING: f32 = 1e-3;
+
+// Weights, none negative, of the point of triangle (a, b, c) nearest `p`: from its plane, or
+// from its edges when the foot of `p` lies outside or the triangle is thin and an edge
+// passes nearer.
+fn nearest_weights(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
+    let foot = barycentric(a, b, c, p);
+    let inside = all(foot >= vec3<f32>(0.0));
+    let ab = b - a;
+    let ac = c - a;
+    let long = max(dot(ab, ab), max(dot(ac, ac), dot(c - b, c - b)));
+    if (inside && length(cross(ab, ac)) > THIN * long) { return foot; }
+    let on_ab = segment_weights(a, b, p);
+    let on_ac = segment_weights(a, c, p);
+    let on_bc = segment_weights(b, c, p);
+    var choices = array<vec3<f32>, 4>(vec3<f32>(on_ab, 0.0), vec3<f32>(on_ac.x, 0.0, on_ac.y),
+        vec3<f32>(0.0, on_bc), foot);
+    var best = choices[0];
+    var least = 3.4028234e38;
+    for (var k = 0u; k < 4u; k += 1u) {
+        if (k == 3u && !inside) { break; }
+        let w = choices[k];
+        let off = a * w.x + b * w.y + c * w.z - p;
+        if (dot(off, off) < least) {
+            best = w;
+            least = dot(off, off);
+        }
+    }
+    return best;
+}
+
 // Compute barycentric (u, v, w) of `p` projected onto triangle (a,b,c).
 fn barycentric(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
     let v0 = b - a;
@@ -541,7 +584,10 @@ fn epa_pair(i: u32) {
     let fi = u32(converged_face);
     let n = f_normal[fi];
     let d = f_dist[fi];
-    let bc = barycentric(v_w[f_i0[fi]], v_w[f_i1[fi]], v_w[f_i2[fi]], n * d);
+    var bc = barycentric(v_w[f_i0[fi]], v_w[f_i1[fi]], v_w[f_i2[fi]], n * d);
+    if (!all(bc >= vec3<f32>(-WEIGHT_ROUNDING))) {
+        bc = nearest_weights(v_w[f_i0[fi]], v_w[f_i1[fi]], v_w[f_i2[fi]], n * d);
+    }
     let pa = v_a[f_i0[fi]] * bc.x + v_a[f_i1[fi]] * bc.y + v_a[f_i2[fi]] * bc.z;
     let pb = v_b[f_i0[fi]] * bc.x + v_b[f_i1[fi]] * bc.y + v_b[f_i2[fi]] * bc.z;
     write_contact(i, n, max(d, 0.0), pa, pb, STATUS_OK);

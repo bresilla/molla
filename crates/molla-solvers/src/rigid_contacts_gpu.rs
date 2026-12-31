@@ -18,8 +18,8 @@ use crate::penalty_contact::{ContactForce, FrictionRegime};
 use molla_compute::Engine;
 use molla_core::{BodyId, Error, Result, ShapeId};
 use molla_geometry::{
-    LbvhBroadPhase, RESIDENT_MANIFOLD_POINTS, ResidentCollisionOptions, ResidentNarrowPhase,
-    ResidentShapeBounds,
+    ContactSearchCounts, LbvhBroadPhase, RESIDENT_MANIFOLD_POINTS, ResidentCollisionOptions,
+    ResidentNarrowPhase, ResidentShapeBounds,
 };
 use molla_math::{Real, Vec3};
 use molla_sim::State;
@@ -942,9 +942,9 @@ impl RuntimeContacts {
         read_words(engine, self.response.disks().polish_count_buffer()).map(<[u32; 4]>::into)
     }
 
-    /// Pairs whose overlap search ended undecided, summed over the substeps.
-    pub(super) fn undecided_pairs(&self, engine: &Engine) -> Result<u32> {
-        read_words::<2>(engine, self.narrow.status_buffer()).map(|words| words[1])
+    /// Contact searches that ended early, summed over the substeps.
+    pub(super) fn contact_searches(&self, engine: &Engine) -> Result<ContactSearchCounts> {
+        read_words::<4>(engine, self.narrow.status_buffer()).map(Into::into)
     }
 
     pub(super) fn fault_diagnostics(&self, engine: &Engine) -> Result<String> {

@@ -46,7 +46,7 @@ fn resident_gjk(@builtin(global_invocation_id) gid: vec3<u32>) {
             return;
         }
         overlap[i] = UNDECIDED;
-        atomicAdd(&resident_status[1], 1u);
+        atomicAdd(&resident_status[COUNT_UNDECIDED], 1u);
     }
     if (overlap[i] == 1u) {
         for (var k = 0u; k < 12u; k += 1u) {

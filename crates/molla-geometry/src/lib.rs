@@ -116,8 +116,8 @@ pub use mpr_gpu::{
 pub use narrow_phase::{ContactManifold, MAX_MANIFOLD_POINTS, pair_contact, pair_margin_gap};
 #[cfg(feature = "gpu")]
 pub use narrow_resident_gpu::{
-    NARROW_FAULT_CAPACITY, NARROW_FAULT_EPA, NARROW_FAULT_GJK, NARROW_FAULT_INDEX,
-    NARROW_FAULT_NONFINITE, RESIDENT_MANIFOLD_POINTS, RESIDENT_OVERLAP_ROUNDS,
+    ContactSearchCounts, NARROW_FAULT_CAPACITY, NARROW_FAULT_EPA, NARROW_FAULT_GJK,
+    NARROW_FAULT_INDEX, NARROW_FAULT_NONFINITE, RESIDENT_MANIFOLD_POINTS, RESIDENT_OVERLAP_ROUNDS,
     ResidentCollisionOptions, ResidentNarrowPhase,
 };
 pub use pipeline::{CollisionPipeline, STATIC_BODY, collide};

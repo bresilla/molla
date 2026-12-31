@@ -1,6 +1,7 @@
 
 @group(3) @binding(1) var<storage, read> resident_count: array<u32>;
-// The faults, then the number of pairs that the overlap search left undecided.
+// The faults, then the numbers of pairs that the overlap search left undecided, that touch
+// but found no place for a contact, and whose direction had not settled in the last round.
 @group(3) @binding(2) var<storage, read_write> resident_status: array<atomic<u32>>;
 @group(3) @binding(3) var<storage, read> shape_filters: array<vec4<u32>>;
 @group(3) @binding(4) var<storage, read> collision_exclusions: array<vec2<u32>>;
@@ -8,6 +9,9 @@
 
 // Overlap slot of a pair that the overlap search left undecided.
 const UNDECIDED: u32 = 7u;
+const COUNT_UNDECIDED: u32 = 1u;
+const COUNT_UNPLACED: u32 = 2u;
+const COUNT_UNSETTLED: u32 = 3u;
 const FAULT_CAPACITY: u32 = 1u;
 const FAULT_INDEX: u32 = 2u;
 const FAULT_GJK: u32 = 4u;
