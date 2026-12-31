@@ -41,8 +41,6 @@ const THROTTLE: f64 = 0.8;
 /// Half the distance between the two lanes, and the ends of their straights (m).
 const TURN: f64 = 3.5;
 const STRAIGHT: [f64; 2] = [0.0, 22.0];
-/// Way along the loop after which the tractor stops.
-const COURSE: f64 = 2.0 * (22.0 + PI * TURN) + 18.0;
 /// Place of the cut through the ruts of the first lane.
 const POST: f64 = 9.0;
 /// Way of the tractor's middle past the post at which a cut is taken.
@@ -281,7 +279,7 @@ fn shot(t: f64) -> [f64; 5] {
 
 impl Passes {
     fn input(&self) -> TrackedInput {
-        if self.time < DRIVE || self.way > COURSE {
+        if self.time < DRIVE {
             return TrackedInput::default();
         }
         const AHEAD: f64 = 2.2;

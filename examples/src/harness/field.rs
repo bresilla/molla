@@ -164,8 +164,8 @@ impl FieldSkin {
             let close = (middle[0] - near.x).hypot(middle[1] - near.z) < CLOSE;
             // Half a column, a column, or two columns wide.
             let parts = match (touched[n], close) {
-                (true, true) => 4,
-                (true, false) => 2,
+                (true, _) => 4,
+                (false, true) => 2,
                 _ => 1,
             };
             if old[n] || skin.parts != parts {
@@ -252,7 +252,14 @@ fn facets(field: &Field, tile: [usize; 2], step: f64, soil: Soil) -> Vec<Facet> 
                 (k + 1) * row + i,
             ];
             let colour = mean(q.map(|p| points[p].2));
-            for [a, b, c] in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+            // Split along the flatter diagonal: a rut that runs across the grid gets no teeth.
+            let drop = |a: usize, b: usize| (points[q[a]].0.y - points[q[b]].0.y).abs();
+            let halves = if drop(0, 2) <= drop(1, 3) {
+                [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]
+            } else {
+                [[q[0], q[1], q[3]], [q[1], q[2], q[3]]]
+            };
+            for [a, b, c] in halves {
                 let corners = [a, b, c].map(|p| points[p]);
                 out.push((corners.map(|p| p.0), corners.map(|p| p.1), colour));
             }
