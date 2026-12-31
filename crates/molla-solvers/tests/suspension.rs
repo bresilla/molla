@@ -11,8 +11,8 @@ use molla_sim::{BodyParams, JointType, MassProperties};
 use molla_solvers::devices::SpringSpec;
 use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::suspension::{
-    Arm, BumpRubber, Coil, Corner, Creep, DoubleWishbone, Linkage, Rack, RackSpec, Steer, WheelBody,
-    WheelRates,
+    Arm, BumpRubber, Coil, Corner, Creep, DoubleWishbone, Linkage, Rack, RackSpec, Steer,
+    WheelBody, WheelRates,
 };
 
 const STEP: Real = 1.0 / 960.0;

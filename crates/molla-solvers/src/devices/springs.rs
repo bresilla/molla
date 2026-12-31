@@ -230,6 +230,11 @@ impl Spring {
     }
 }
 
+/// The numbers that describe a rubber, all zero for none.
+fn numbers(rubber: &Option<BumpRubber>) -> [Real; 4] {
+    rubber.map_or([0.0; 4], |b| [b.height, b.soft, b.limit, b.full])
+}
+
 /// One end of a spring in a substep.
 #[derive(Clone, Copy, Default)]
 struct End {
@@ -341,24 +346,34 @@ impl Springs {
     }
 
     pub(crate) fn save(&self, pack: &mut Pack) {
-        for Spring { reading: r, .. } in self.springs.values() {
+        for Spring {
+            rubber, reading: r, ..
+        } in self.springs.values()
+        {
+            pack.reals(&numbers(rubber));
             pack.reals(&[r.length, r.speed, r.spring_force, r.damper_force]);
             pack.reals(&[r.stop_force, r.damper_loss, r.stop_loss]);
-            pack.reals(&[r.limited, r.full_damping_substep]);
+            pack.reals(&[r.limited, r.full_damping_substep, r.rubber_force]);
         }
     }
 
     pub(crate) fn restore(&mut self, unpack: &mut Unpack<'_>) -> Result<()> {
         for spring in self.springs.values_mut() {
+            if unpack.reals()? != numbers(&spring.rubber) {
+                return Err(Error::Build(
+                    "saved state: a spring has another bump rubber".into(),
+                ));
+            }
             let [length, speed, spring_force, damper_force] = unpack.reals()?;
             let [stop_force, damper_loss, stop_loss] = unpack.reals()?;
-            let [limited, full_damping_substep] = unpack.reals()?;
+            let [limited, full_damping_substep, rubber_force] = unpack.reals()?;
             spring.reading = SpringReading {
                 length,
                 speed,
                 spring_force,
                 damper_force,
                 stop_force,
+                rubber_force,
                 damper_loss,
                 stop_loss,
                 limited,

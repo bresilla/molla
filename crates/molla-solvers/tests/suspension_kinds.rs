@@ -5,8 +5,8 @@ use molla_sim::BodyParams;
 use molla_sim::runtime::{BodyDesc, BodyHandle, BodyKind};
 use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::suspension::{
-    AntiRollBar, Arm, Coil, Corner, DoubleWishbone, LeafAxle, Linkage, SolidAxle, Steer, Strut,
-    TrailingArm, WheelBody, WheelRates,
+    AntiRollBar, Arm, BumpRubber, Coil, Corner, DoubleWishbone, LeafAxle, Linkage, SolidAxle,
+    Steer, Strut, TrailingArm, WheelBody, WheelRates,
 };
 
 const STEP: Real = 1.0 / 240.0;
@@ -458,4 +458,49 @@ fn leaf_springs_keep_their_law_at_other_loads() {
         assert!((rate / wanted - 1.0).abs() < 0.01);
         assert!((found[0] - expected[0]).abs() < 5e-4);
     }
+}
+
+/// A swinging axle on leaf springs with bump rubbers goes on bit for bit from a saved state.
+#[test]
+fn a_saved_leaf_axle_goes_on_bit_for_bit() {
+    let rubber = BumpRubber::through(0.06, [[0.3, 500.0], [0.7, 6000.0]]).unwrap();
+    let spec = leaf();
+    let build = || {
+        let (mut world, chassis) = bench();
+        let axle = spec.insert(&mut world, chassis).unwrap();
+        for (corner, load) in axle.corners.iter().zip([9000.0, 2000.0]) {
+            corner.set_rubber(&mut world, Some(rubber)).unwrap();
+            let push = SpatialVector::new(Vec3::Y * load, Vec3::ZERO);
+            world.scene.add_body_wrench(corner.wheel, push).unwrap();
+        }
+        (world, axle)
+    };
+    let (mut whole, axle) = build();
+    let bits = |world: &RigidWorld| {
+        let [q, qd] = [
+            world.scene.state().joint_q.host(),
+            world.scene.state().joint_qd.host(),
+        ];
+        let values = q.unwrap().iter().chain(qd.unwrap());
+        values.map(|v| v.to_bits()).collect::<Vec<_>>()
+    };
+    let force = |world: &RigidWorld| axle.corners[0].reading(world).unwrap().rubber_force;
+    let mut largest: Real = 0.0;
+    for _ in 0..6 {
+        for _ in 0..20 {
+            whole.step(STEP).unwrap();
+            largest = largest.max(force(&whole));
+        }
+        let (mut again, _) = build();
+        again.restore(&whole.save().unwrap()).unwrap();
+        assert_eq!(bits(&again), bits(&whole));
+        for _ in 0..20 {
+            whole.step(STEP).unwrap();
+            again.step(STEP).unwrap();
+            largest = largest.max(force(&whole));
+        }
+        assert_eq!(bits(&again), bits(&whole));
+        assert_eq!(force(&again), force(&whole));
+    }
+    assert!(largest > 500.0, "{largest}");
 }

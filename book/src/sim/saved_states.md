@@ -40,8 +40,13 @@ air of a grid and the forces gathered for its next step. All of them go on bit f
 (`molla-electric/tests/saved.rs`, `molla-solvers/tests/saved_air.rs`). They refuse a state with
 another number of cells, but do not notice another kind of cell, motor or air.
 
-Not supported yet, and refused with an error: worlds on the GPU, wheels, tracks, devices and joints
-with a break limit.
+Springs with their dampers, stops and bump rubbers keep their last forces and lost energy. With them
+the suspensions and leaf spring axles are covered, which are built from joints, motors and springs. A
+bump rubber belongs to the description: a state is refused when a spring of the new world has another
+rubber, or none.
+
+Not supported yet, and refused with an error: worlds on the GPU, wheels, tracks, devices other
+than springs, and joints with a break limit.
 
 ## How exact it is
 
