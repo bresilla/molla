@@ -21,7 +21,7 @@ const STRESS_STAB_K: f32 = 16.0;
 
 struct Uniforms {
     particle_count: u32,
-    grid_res: u32,
+    grid_x: u32,
     grid_total: u32,
     max_per_cell: u32,
 
@@ -61,6 +61,10 @@ struct Uniforms {
     body_first: u32,
     sample_groups: u32,
     coupled: u32,
+
+    grid_y: u32,
+    grid_z: u32,
+    grid_pad: vec2<u32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -76,20 +80,24 @@ struct Uniforms {
 @group(2) @binding(0) var<storage, read_write> g_count: array<atomic<u32>>;
 @group(2) @binding(1) var<storage, read_write> g_cell:  array<u32>;
 
+fn grid_size() -> vec3<i32> {
+    return vec3<i32>(vec3<u32>(u.grid_x, u.grid_y, u.grid_z));
+}
+
 fn cell_coord(pos: vec3<f32>) -> vec3<i32> {
-    let n = i32(u.grid_res);
+    let n = grid_size();
     let c = vec3<i32>(floor((pos - u.grid_origin) / u.cell_size));
-    return clamp(c, vec3<i32>(0, 0, 0), vec3<i32>(n - 1, n - 1, n - 1));
+    return clamp(c, vec3<i32>(0, 0, 0), n - vec3<i32>(1, 1, 1));
 }
 
 fn cell_index(c: vec3<i32>) -> i32 {
-    let n = i32(u.grid_res);
-    return c.x + n * (c.y + n * c.z);
+    let n = grid_size();
+    return c.x + n.x * (c.y + n.y * c.z);
 }
 
 fn in_grid(c: vec3<i32>) -> bool {
-    let n = i32(u.grid_res);
-    return c.x >= 0 && c.y >= 0 && c.z >= 0 && c.x < n && c.y < n && c.z < n;
+    let n = grid_size();
+    return c.x >= 0 && c.y >= 0 && c.z >= 0 && c.x < n.x && c.y < n.y && c.z < n.z;
 }
 
 // Cubic spline (Monaghan), 3-D normalisation, support q < 2.

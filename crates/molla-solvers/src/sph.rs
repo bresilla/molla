@@ -61,7 +61,7 @@ const SUBMIT_SUBSTEPS: u32 = 64;
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 struct Uniforms {
     particle_count: u32,
-    grid_res: u32,
+    grid_x: u32,
     grid_total: u32,
     max_per_cell: u32,
 
@@ -101,6 +101,10 @@ struct Uniforms {
     body_first: u32,
     sample_groups: u32,
     coupled: u32,
+
+    grid_y: u32,
+    grid_z: u32,
+    grid_pad: [u32; 2],
 }
 
 /// Rigid body state on the GPU; matches `Body` in `sph.wgsl`.
@@ -293,7 +297,7 @@ struct Groups {
 /// Owns the particle and grid GPU buffers and the WCSPH compute pipelines.
 pub struct SphSimulation {
     cfg: SphConfig,
-    grid_res: u32,
+    grid_res: [u32; 3],
     grid_origin: [f32; 3],
     cell_size: f32,
 
@@ -460,22 +464,10 @@ impl SphSimulation {
         let pipe_forces = mk("compute_forces");
         let pipe_integrate = mk("integrate");
 
-        // Grid over the domain plus a margin for boundary samples just outside it.
         let cell_size = cfg.cell_size();
-        let margin = 4.0 * cfg.h;
-        let grid_origin = [
-            cfg.domain_min[0] - margin,
-            cfg.domain_min[1] - margin,
-            cfg.domain_min[2] - margin,
-        ];
-        let extent = [
-            cfg.domain_max[0] - cfg.domain_min[0] + 2.0 * margin,
-            cfg.domain_max[1] - cfg.domain_min[1] + 2.0 * margin,
-            cfg.domain_max[2] - cfg.domain_min[2] + 2.0 * margin,
-        ];
-        let max_ext = extent[0].max(extent[1]).max(extent[2]).max(cell_size);
-        let grid_res = ((max_ext / cell_size).ceil() as u32 + 1).max(1);
-        let grid_total = (grid_res as u64).pow(3);
+        let (grid_origin, grid_res) = grid(&cfg);
+        let grid_total: u64 = grid_res.iter().map(|&n| u64::from(n)).product();
+        let cell_bytes = grid_bytes(grid_res, cfg.max_per_cell, &device.limits())?;
         let n = cfg.max_particles.max(1) as u64;
 
         let mk_buf = |label: &str, size: u64, usage: wgpu::BufferUsages| -> wgpu::Buffer {
@@ -501,11 +493,7 @@ impl SphSimulation {
         let p_stress = mk_buf("sph.p_stress", n * 24, storage);
         let p_force = mk_buf("sph.p_force", n * 16, storage);
         let g_count = mk_buf("sph.g_count", grid_total * 4, storage);
-        let g_cell = mk_buf(
-            "sph.g_cell",
-            grid_total * (cfg.max_per_cell as u64) * 4,
-            storage,
-        );
+        let g_cell = mk_buf("sph.g_cell", cell_bytes, storage);
 
         let d_factor = mk_buf("sph.d_factor", n * 4, storage);
         let d_rho_adv = mk_buf("sph.d_rho_adv", n * 4, storage);
@@ -1624,7 +1612,7 @@ impl SphSimulation {
     /// following their bodies' velocity changes when `coupled`; returns the
     /// workgroup counts.
     fn write_uniforms(&self, queue: &wgpu::Queue, dt: f32, coupled: bool) -> Groups {
-        let grid_total = (self.grid_res as u64).pow(3) as u32;
+        let grid_total = self.grid_res.iter().product::<u32>();
         let body_first = self
             .body_starts
             .first()
@@ -1648,7 +1636,7 @@ impl SphSimulation {
         };
         let uniforms = Uniforms {
             particle_count: self.particle_count,
-            grid_res: self.grid_res,
+            grid_x: self.grid_res[0],
             grid_total,
             max_per_cell: self.cfg.max_per_cell,
             grid_origin: self.grid_origin,
@@ -1679,6 +1667,9 @@ impl SphSimulation {
             body_first,
             sample_groups: groups.samples,
             coupled: u32::from(coupled),
+            grid_y: self.grid_res[1],
+            grid_z: self.grid_res[2],
+            grid_pad: [0; 2],
         };
         molla_core::gpu_write_buffer!(queue, &self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
         groups
@@ -1940,6 +1931,43 @@ fn body_reach(body: &SphRigidBody) -> f64 {
     body.world_samples()
         .map(|(p, _)| (p - body.com).length())
         .fold(0.0, f64::max)
+}
+
+/// Bytes of the grid's list of particles per cell, refused if a device with `limits` cannot bind
+/// them in one piece.
+fn grid_bytes(cells: [u32; 3], per_cell: u32, limits: &wgpu::Limits) -> Result<u64> {
+    let bytes = cells
+        .iter()
+        .chain([&per_cell])
+        .fold(4_u64, |all, &n| all.saturating_mul(u64::from(n)));
+    let most = limits
+        .max_storage_buffer_binding_size
+        .min(limits.max_buffer_size);
+    if bytes > most {
+        let [x, y, z] = cells;
+        let mib = |bytes: u64| bytes.div_ceil(1 << 20);
+        return Err(Error::Solver(format!(
+            "SPH grid of {x} x {y} x {z} cells needs {} MiB, this device binds {} MiB at most: \
+             take a smaller domain or a larger spacing",
+            mib(bytes),
+            most >> 20
+        )));
+    }
+    Ok(bytes)
+}
+
+/// Origin of the grid and its cells per axis: the domain, with a margin for boundary samples just
+/// outside it.
+fn grid(cfg: &SphConfig) -> ([f32; 3], [u32; 3]) {
+    let margin = 4.0 * cfg.h;
+    let cells = |axis: usize| {
+        let extent = cfg.domain_max[axis] - cfg.domain_min[axis] + 2.0 * margin;
+        (extent / cfg.cell_size()).ceil().max(1.0) as u32 + 1
+    };
+    (
+        cfg.domain_min.map(|x| x - margin),
+        std::array::from_fn(cells),
+    )
 }
 
 /// The free body's response: inverse mass, and inverse inertia in world axes.
@@ -2214,6 +2242,138 @@ fn buffer_entry(binding: u32, buf: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
 mod tests {
     use super::*;
     use crate::math::Quat;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn the_grid_is_as_long_wide_and_high_as_the_domain() {
+        let cfg = SphConfig {
+            domain_min: [0.0; 3],
+            domain_max: [2.4, 0.5, 0.2],
+            ..SphConfig::water().with_spacing(0.0125)
+        };
+        let (origin, cells) = grid(&cfg);
+        for axis in 0..3 {
+            let end = origin[axis] + cells[axis] as f32 * cfg.cell_size();
+            let over = end - cfg.domain_max[axis] - 4.0 * cfg.h;
+            assert!(origin[axis] == -4.0 * cfg.h && (0.0..=2.1 * cfg.cell_size()).contains(&over));
+        }
+    }
+
+    /// Neighbours of every point within the reach of the kernel, found as `sph.wgsl` finds them
+    /// in a grid of `cells`.
+    fn neighbours(
+        points: &[[f32; 3]],
+        cfg: &SphConfig,
+        origin: [f32; 3],
+        cells: [i32; 3],
+    ) -> Vec<BTreeSet<usize>> {
+        let cell = |p: &[f32; 3]| -> [i32; 3] {
+            std::array::from_fn(|k| {
+                let c = ((p[k] - origin[k]) / cfg.cell_size()).floor() as i32;
+                c.clamp(0, cells[k] - 1)
+            })
+        };
+        let index = |[x, y, z]: [i32; 3]| (x + cells[0] * (y + cells[1] * z)) as usize;
+        let mut held = vec![Vec::new(); cells.iter().product::<i32>() as usize];
+        for (i, p) in points.iter().enumerate() {
+            held[index(cell(p))].push(i);
+        }
+        let near = |p: &[f32; 3]| {
+            let mut near = BTreeSet::new();
+            let at = cell(p);
+            for step in 0..27 {
+                let c = [
+                    at[0] + step % 3 - 1,
+                    at[1] + step / 3 % 3 - 1,
+                    at[2] + step / 9 - 1,
+                ];
+                if (0..3).all(|k| (0..cells[k]).contains(&c[k])) {
+                    near.extend(
+                        held[index(c)]
+                            .iter()
+                            .filter(|&&j| within(cfg, p, &points[j])),
+                    );
+                }
+            }
+            near
+        };
+        points.iter().map(near).collect()
+    }
+
+    fn within(cfg: &SphConfig, a: &[f32; 3], b: &[f32; 3]) -> bool {
+        (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt() < 2.0 * cfg.h
+    }
+
+    /// Points on the corners of every other cell, on the edges of the domain, half the margin
+    /// outside it, and scattered in it.
+    fn points(cfg: &SphConfig, origin: [f32; 3], cells: [i32; 3]) -> Vec<[f32; 3]> {
+        let mut points = Vec::new();
+        for x in (0..cells[0]).step_by(2) {
+            for y in (0..cells[1]).step_by(2) {
+                for z in (0..cells[2]).step_by(2) {
+                    let corner = [x, y, z].map(|c| c as f32 * cfg.cell_size());
+                    points.push(std::array::from_fn(|k| origin[k] + corner[k]));
+                }
+            }
+        }
+        let (low, high) = (cfg.domain_min, cfg.domain_max);
+        for corner in 0..8 {
+            for out in [0.0, 2.0 * cfg.h] {
+                points.push(std::array::from_fn(|k| {
+                    if corner >> k & 1 == 0 {
+                        low[k] - out
+                    } else {
+                        high[k] + out
+                    }
+                }));
+            }
+        }
+        let mut seed = 7_u32;
+        for _ in 0..3000 {
+            points.push(std::array::from_fn(|k| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                low[k] + (high[k] - low[k]) * (seed >> 8) as f32 / (1 << 24) as f32
+            }));
+        }
+        points
+    }
+
+    /// A grid with a size of its own on each axis finds the neighbours that a cube as long as the
+    /// longest side finds, and that a look at every pair finds.
+    #[test]
+    fn every_axis_with_its_own_size_keeps_the_neighbours() {
+        for domain_max in [[0.3, 0.3, 0.3], [0.9, 0.13, 0.06], [0.07, 0.11, 0.8]] {
+            let cfg = SphConfig {
+                domain_min: [0.0; 3],
+                domain_max,
+                ..SphConfig::water().with_spacing(0.0125)
+            };
+            let (origin, cells) = grid(&cfg);
+            let cells = cells.map(|n| n as i32);
+            let cube = [cells.into_iter().max().unwrap(); 3];
+            let points = points(&cfg, origin, cells);
+            let own = neighbours(&points, &cfg, origin, cells);
+            assert_eq!(own, neighbours(&points, &cfg, origin, cube));
+            for (p, near) in points.iter().zip(&own).step_by(7) {
+                let all = (0..points.len()).filter(|&j| within(&cfg, p, &points[j]));
+                assert_eq!(*near, all.collect::<BTreeSet<_>>());
+            }
+        }
+    }
+
+    #[test]
+    fn a_grid_that_the_device_cannot_bind_is_refused_by_its_size() {
+        let limits = wgpu::Limits::default();
+        assert_eq!(grid_bytes([101, 31, 17], 64, &limits).unwrap(), 13_626_112);
+        let error = grid_bytes([102, 102, 102], 64, &limits).unwrap_err();
+        let error = error.to_string();
+        assert!(
+            error.contains("102 x 102 x 102 cells needs 260 MiB"),
+            "{error}"
+        );
+        assert!(error.contains("128 MiB at most"), "{error}");
+        assert!(grid_bytes([u32::MAX; 3], u32::MAX, &limits).is_err());
+    }
 
     #[test]
     fn the_shader_validates_and_lays_out_bodies_and_uniforms_as_the_host() {
@@ -2253,8 +2413,15 @@ mod tests {
         ] {
             assert_eq!(body[name], offset, "Body.{name}");
         }
-        let (_, span) = layout("Uniforms");
+        let (uniforms, span) = layout("Uniforms");
         assert_eq!(span, std::mem::size_of::<Uniforms>());
+        for (name, offset) in [
+            ("grid_x", std::mem::offset_of!(Uniforms, grid_x)),
+            ("grid_y", std::mem::offset_of!(Uniforms, grid_y)),
+            ("grid_z", std::mem::offset_of!(Uniforms, grid_z)),
+        ] {
+            assert_eq!(uniforms[name], offset, "Uniforms.{name}");
+        }
     }
 
     fn body() -> SphRigidBody {
