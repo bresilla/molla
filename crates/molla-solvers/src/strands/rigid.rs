@@ -605,18 +605,18 @@ impl Coupled {
         &mut self,
         model: &StrandModel,
         dt: Real,
-        factor: &[Real],
+        (skyline, factor): (&dense_solve::Skyline, &[Real]),
         diagonal: &[Real],
         rhs: &mut [Real],
         mut pieces: Option<&mut super::contact::Contacts>,
     ) -> Result<()> {
         let n = diagonal.len();
         let own = 3 * self.contacts.len();
-        let free = dense_solve::forward_sub(factor, rhs, n)?;
+        let free = skyline.forward(factor, rhs);
         // Of the points between fibers only those count that the step would close.
         let mut closing = Vec::new();
         if let Some(pieces) = &mut pieces {
-            let mut delta = dense_solve::back_sub(factor, &free, n)?;
+            let mut delta = skyline.back(factor, &free);
             for (value, scale) in delta.iter_mut().zip(diagonal) {
                 *value /= scale;
             }
@@ -648,7 +648,7 @@ impl Coupled {
                     side[i + 3] = row.angular[0][k] / diagonal[i + 3];
                 }
             }
-            answers.push(dense_solve::forward_sub(factor, &side, n)?);
+            answers.push(skyline.forward(factor, &side));
             sides.push(side);
             rows.push(row);
         }
@@ -664,7 +664,7 @@ impl Coupled {
                     side[i + 3] = point.row.angular[of][k] / diagonal[i + 3];
                 }
             }
-            answers.push(dense_solve::forward_sub(factor, &side, n)?);
+            answers.push(skyline.forward(factor, &side));
             sides.push(side);
             rows.push(point.row);
         }

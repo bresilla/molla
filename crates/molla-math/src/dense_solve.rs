@@ -131,6 +131,99 @@ pub fn dense_chol_solve(a: &mut [Real], b: &[Real], n: usize) -> Result<Vec<Real
     back_sub(a, &y, n)
 }
 
+/// Where the rows of a symmetric matrix start. Cholesky never fills in left of that, so skipping it changes
+/// no bit of the answers and saves most of the work for long, thin systems such as a chain of bodies.
+pub struct Skyline {
+    /// First entry of each row that is not zero, and the last row that reaches each column.
+    first: Vec<usize>,
+    last: Vec<usize>,
+}
+
+impl Skyline {
+    pub fn of(a: &[Real], n: usize) -> Result<Self> {
+        if a.len() != n * n {
+            return Err(Error::Build(format!(
+                "Skyline: a.len()={} but n²={}",
+                a.len(),
+                n * n
+            )));
+        }
+        let start = |i: usize| a[i * n..i * n + i].iter().position(|&v| v != 0.0);
+        let first: Vec<usize> = (0..n).map(|i| start(i).unwrap_or(i)).collect();
+        let mut last: Vec<usize> = (0..n).collect();
+        for (i, &from) in first.iter().enumerate() {
+            for reach in &mut last[from..i] {
+                *reach = i;
+            }
+        }
+        Ok(Self { first, last })
+    }
+
+    /// [`dense_chol`] of the matrix that this was made of.
+    pub fn factor(&self, a: &mut [Real]) -> Result<()> {
+        let n = self.first.len();
+        for i in 0..n {
+            let (above, rest) = a.split_at_mut(i * n);
+            let row = &mut rest[..n];
+            for j in self.first[i]..i {
+                let from = self.first[i].max(self.first[j]);
+                let pivot = &above[j * n..(j + 1) * n];
+                let mut s = row[j];
+                if from < j {
+                    for (l_ik, l_jk) in row[from..j].iter().zip(&pivot[from..j]) {
+                        s -= l_ik * l_jk;
+                    }
+                }
+                row[j] = s / pivot[j];
+            }
+            let mut diag = row[i];
+            for l in &row[self.first[i]..i] {
+                diag -= l * l;
+            }
+            if diag <= 0.0 {
+                return Err(Error::Build(format!(
+                    "Skyline: matrix not SPD (pivot {diag} ≤ 0 at row {i})"
+                )));
+            }
+            row[i] = diag.sqrt();
+        }
+        Ok(())
+    }
+
+    /// [`forward_sub`] with a factor of [`Self::factor`].
+    pub fn forward(&self, l: &[Real], b: &[Real]) -> Vec<Real> {
+        let n = self.first.len();
+        let mut y = b.to_vec();
+        let start = b.iter().position(|&v| v != 0.0).unwrap_or(n);
+        for i in start..n {
+            let from = self.first[i].max(start).min(i);
+            let row = &l[i * n..(i + 1) * n];
+            let mut s = y[i];
+            for (l, y) in row[from..i].iter().zip(&y[from..i]) {
+                s -= l * y;
+            }
+            y[i] = s / row[i];
+        }
+        y
+    }
+
+    /// [`back_sub`] with a factor of [`Self::factor`].
+    pub fn back(&self, l: &[Real], y: &[Real]) -> Vec<Real> {
+        let n = self.first.len();
+        let mut x = y.to_vec();
+        for i in (0..n).rev() {
+            let mut s = x[i];
+            for k in i + 1..=self.last[i] {
+                if self.first[k] <= i {
+                    s -= l[k * n + i] * x[k];
+                }
+            }
+            x[i] = s / l[i * n + i];
+        }
+        x
+    }
+}
+
 /// Cyclic-Jacobi symmetric eigendecomposition for an `n × n` symmetric
 /// matrix. Returns `(λ, V)` such that `A = V · diag(λ) · Vᵀ` with `V`
 /// orthogonal. Reads only the upper triangle of `a` (the lower is
@@ -295,6 +388,41 @@ mod tests {
             }
         }
         y
+    }
+
+    /// The skyline gives the very bits of the dense factor and answers, with gaps in the rows too.
+    #[test]
+    fn skyline_is_dense_to_the_bit() {
+        let n = 40;
+        let mut a = vec![0.0; n * n];
+        for i in 0..n {
+            a[i * n + i] = 9.0 + (i as Real).sin();
+            for j in 0..i {
+                let far = i - j;
+                if far < 4 || (far == 11 && i % 3 == 0) {
+                    let v = ((i * 7 + j * 3) as Real).cos();
+                    a[i * n + j] = v;
+                    a[j * n + i] = v;
+                }
+            }
+        }
+        let mut full = a.clone();
+        dense_chol(&mut full, n).unwrap();
+        let sky = Skyline::of(&a, n).unwrap();
+        let mut thin = a.clone();
+        sky.factor(&mut thin).unwrap();
+        assert!(full.iter().zip(&thin).all(|(a, b)| a == b));
+        for start in [0, 17, 39] {
+            let mut b = vec![0.0; n];
+            for (i, b) in b.iter_mut().enumerate().skip(start) {
+                *b = (i as Real * 1.3).sin();
+            }
+            let y = sky.forward(&thin, &b);
+            assert_eq!(y, forward_sub(&full, &b, n).unwrap());
+            assert_eq!(sky.back(&thin, &y), back_sub(&full, &y, n).unwrap());
+        }
+        a[0] = -1.0;
+        assert!(Skyline::of(&a, n).unwrap().factor(&mut a).is_err());
     }
 
     #[test]
