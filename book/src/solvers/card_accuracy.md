@@ -60,6 +60,13 @@ nothing while the card works out the tyre forces itself. A larger number is not 
 a loaded wheel unstable.
 **The variable changes the result**, so name it when you compare runs.
 
+## Does a run repeat?
+
+Two of our card scenes do, bit for bit: 64 driving cars and a hanging chain of 32 links. Each ran five
+times from the same start for 60 frames at 1/60 s, in one program on one card, and every drawn point was
+the same. We have not tested this between programs, cards or driver versions, nor for large piles of
+bodies in contact.
+
 ## Getting finer results
 
 - **Use the processor.** `RigidWorld::from_scene` works in 64-bit numbers with far tighter stops.
