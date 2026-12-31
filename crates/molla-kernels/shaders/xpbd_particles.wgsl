@@ -55,6 +55,7 @@ const MAX_STRETCH_DISABLED: f32 = 1.0;
 @group(0) @binding(3) var<storage, read>      particle_radius:  array<f32>;
 @group(0) @binding(4) var<storage, read>      particle_world:   array<i32>;
 @group(0) @binding(5) var<storage, read>      gravity:          array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read>      particle_f:       array<vec4<f32>>;
 
 // ── Group 1: read-only spring topology + colouring ──────────────────
 @group(1) @binding(0) var<storage, read>      spring_a:                array<u32>;
@@ -102,7 +103,7 @@ const KIND_SKIP:     u32 = 0xffu;
 const STATIC_BODY:   i32 = -1;
 
 // ─────────────────────────────────────────────────────────────────
-// Predict: gravity + linear damping + integrate position by dt.
+// Predict: gravity + applied force + linear damping + integrate position by dt.
 // ─────────────────────────────────────────────────────────────────
 @compute @workgroup_size(64)
 fn predict(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -118,7 +119,7 @@ fn predict(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let world = max(particle_world[i], 0);
     let g = gravity[u32(world)].xyz;
-    var v = particle_qd_in[i].xyz + g * u.dt;
+    var v = particle_qd_in[i].xyz + (g + particle_f[i].xyz * inv_m) * u.dt;
     if (u.linear_damping > 0.0) {
         v = v * max(0.0, 1.0 - u.linear_damping * u.dt);
     }

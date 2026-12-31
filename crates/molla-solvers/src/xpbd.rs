@@ -276,6 +276,9 @@ impl Solver for XpbdSolver {
         // are passed to every substep so the per-contact body-frame
         // anchor `p_a_local` stays consistent across substeps.
         let q_at_contact = state_in.body_q.host()?.to_vec();
+        // External forces of the outer input, applied in every substep.
+        let body_f = state_in.body_f.host()?.to_vec();
+        let particle_f = state_in.particle_f.host()?.to_vec();
         let mut scratch = state_in.clone_host()?;
         self.step_inner(
             model,
@@ -289,6 +292,8 @@ impl Solver for XpbdSolver {
         let mut output_in_scratch = false;
         for _ in 1..n_sub {
             if output_in_scratch {
+                scratch.body_f.host_mut()?.copy_from_slice(&body_f);
+                scratch.particle_f.host_mut()?.copy_from_slice(&particle_f);
                 self.step_inner(
                     model,
                     &scratch,
@@ -299,6 +304,11 @@ impl Solver for XpbdSolver {
                     AnchorPose::Host(&q_at_contact),
                 )?;
             } else {
+                state_out.body_f.host_mut()?.copy_from_slice(&body_f);
+                state_out
+                    .particle_f
+                    .host_mut()?
+                    .copy_from_slice(&particle_f);
                 self.step_inner(
                     model,
                     state_out,
@@ -353,22 +363,28 @@ impl XpbdSolver {
         let mut scratch = self.gpu_scratch.take().expect("scratch just ensured");
 
         // Seed the intermediate states' external forces from the outer
-        // input (the CPU path's scratch is a clone of `state_in`, so
-        // it carries `body_f`; mirror that).
-        copy_device_buffers(
-            &device,
-            &queue,
-            &[
-                (
-                    state_in.body_f.device_buffer(),
-                    scratch.body_f.device_buffer(),
-                ),
-                (
-                    state_in.body_f.device_buffer(),
-                    state_out.body_f.device_buffer(),
-                ),
-            ],
-        )?;
+        // input, as the CPU path does before each substep.
+        let mut seeds = vec![
+            (
+                state_in.body_f.device_buffer(),
+                scratch.body_f.device_buffer(),
+            ),
+            (
+                state_in.body_f.device_buffer(),
+                state_out.body_f.device_buffer(),
+            ),
+        ];
+        if model.particle_count > 0 {
+            seeds.push((
+                state_in.particle_f.device_buffer(),
+                scratch.particle_f.device_buffer(),
+            ));
+            seeds.push((
+                state_in.particle_f.device_buffer(),
+                state_out.particle_f.device_buffer(),
+            ));
+        }
+        copy_device_buffers(&device, &queue, &seeds)?;
 
         let run = |solver: &mut Self, state_out: &mut State, scratch: &mut State| {
             solver.step_inner(
@@ -1255,6 +1271,7 @@ fn cpu_step(
             model,
             &p_in,
             &v_in,
+            state_in.particle_f.host()?,
             state_out.body_q.host()?,
             &mut p_out,
             &mut v_out,
@@ -1474,7 +1491,7 @@ pub(crate) fn equality_projection_pass(
 // by tests as the reference oracle for the WGSL port.
 
 /// Run one full XPBD particle step on host:
-/// 1. Predict: `p_new = p + dt·v + dt²·g`, with linear damping.
+/// 1. Predict: `p_new = p + dt·v + dt²·(g + f/m)`, with linear damping.
 /// 2. Project distance constraints (springs) using XPBD compliance.
 /// 3. Project particle vs static plane Y=0 (snap up to `radius`).
 /// 4. Recover velocity: `v_post = (p_new - p) / dt`.
@@ -1488,6 +1505,7 @@ pub(crate) fn step_particles(
     model: &Model,
     particle_q_in: &[Vec3],
     particle_qd_in: &[Vec3],
+    particle_f: &[Vec3],
     body_q: &[Transform],
     particle_q_out: &mut [Vec3],
     particle_qd_out: &mut [Vec3],
@@ -1519,7 +1537,8 @@ pub(crate) fn step_particles(
         }
         let world = world_idx[i].max(0) as usize;
         let g = gravity.get(world).copied().unwrap_or(Vec3::ZERO);
-        let mut v1 = v[i] + g * dt;
+        let force = particle_f.get(i).copied().unwrap_or(Vec3::ZERO);
+        let mut v1 = v[i] + (g + force * inv_mass[i]) * dt;
         if lin_damp > 0.0 {
             v1 *= (1.0 - lin_damp * dt).max(0.0);
         }
