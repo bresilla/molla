@@ -101,10 +101,10 @@ impl XpbdParticlesKernel {
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/xpbd_particles.wgsl").into()),
         });
 
-        // State group: 6 read-only inputs.
+        // State group: 7 read-only inputs.
         let layout_state = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::xpbd_particles state"),
-            entries: &storage_entries(6, true),
+            entries: &storage_entries(7, true),
         });
         // Springs group: 8 read-only inputs.
         let layout_springs = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -328,6 +328,7 @@ impl XpbdParticlesKernel {
                 buffer_entry(3, model.particle_radius.device_buffer())?,
                 buffer_entry(4, model.particle_world.device_buffer())?,
                 buffer_entry(5, model.gravity.device_buffer())?,
+                buffer_entry(6, state_in.particle_f.device_buffer())?,
             ],
         });
         // Springs bind group — falls back to dummy buffers when the

@@ -26,7 +26,9 @@
 
 use crate::core::{Error, Result};
 use crate::math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};
-use crate::sim::{BodyFlags, Contacts, Control, EqualityType, JointType, Model, State};
+use crate::sim::{
+    BodyFlags, ContactCore, Contacts, Control, EqualityType, JointType, Model, State,
+};
 
 use super::Solver;
 
@@ -276,6 +278,9 @@ impl Solver for XpbdSolver {
         // are passed to every substep so the per-contact body-frame
         // anchor `p_a_local` stays consistent across substeps.
         let q_at_contact = state_in.body_q.host()?.to_vec();
+        // External forces of the outer input, applied in every substep.
+        let body_f = state_in.body_f.host()?.to_vec();
+        let particle_f = state_in.particle_f.host()?.to_vec();
         let mut scratch = state_in.clone_host()?;
         self.step_inner(
             model,
@@ -289,6 +294,8 @@ impl Solver for XpbdSolver {
         let mut output_in_scratch = false;
         for _ in 1..n_sub {
             if output_in_scratch {
+                scratch.body_f.host_mut()?.copy_from_slice(&body_f);
+                scratch.particle_f.host_mut()?.copy_from_slice(&particle_f);
                 self.step_inner(
                     model,
                     &scratch,
@@ -299,6 +306,11 @@ impl Solver for XpbdSolver {
                     AnchorPose::Host(&q_at_contact),
                 )?;
             } else {
+                state_out.body_f.host_mut()?.copy_from_slice(&body_f);
+                state_out
+                    .particle_f
+                    .host_mut()?
+                    .copy_from_slice(&particle_f);
                 self.step_inner(
                     model,
                     state_out,
@@ -353,22 +365,28 @@ impl XpbdSolver {
         let mut scratch = self.gpu_scratch.take().expect("scratch just ensured");
 
         // Seed the intermediate states' external forces from the outer
-        // input (the CPU path's scratch is a clone of `state_in`, so
-        // it carries `body_f`; mirror that).
-        copy_device_buffers(
-            &device,
-            &queue,
-            &[
-                (
-                    state_in.body_f.device_buffer(),
-                    scratch.body_f.device_buffer(),
-                ),
-                (
-                    state_in.body_f.device_buffer(),
-                    state_out.body_f.device_buffer(),
-                ),
-            ],
-        )?;
+        // input, as the CPU path does before each substep.
+        let mut seeds = vec![
+            (
+                state_in.body_f.device_buffer(),
+                scratch.body_f.device_buffer(),
+            ),
+            (
+                state_in.body_f.device_buffer(),
+                state_out.body_f.device_buffer(),
+            ),
+        ];
+        if model.particle_count > 0 {
+            seeds.push((
+                state_in.particle_f.device_buffer(),
+                scratch.particle_f.device_buffer(),
+            ));
+            seeds.push((
+                state_in.particle_f.device_buffer(),
+                state_out.particle_f.device_buffer(),
+            ));
+        }
+        copy_device_buffers(&device, &queue, &seeds)?;
 
         let run = |solver: &mut Self, state_out: &mut State, scratch: &mut State| {
             solver.step_inner(
@@ -675,12 +693,8 @@ fn cpu_step(
     // `solve_body_contact_positions` + `apply_body_deltas`.
     let n_contacts = contacts.count as usize;
 
-    // Pre-compute body-local contact points (frozen at narrow-phase
-    // time). At each iteration we rotate these into world frame using
-    // the current pose so the penetration estimate stays faithful even
-    // after angular corrections accumulate. Shared between position
-    // and velocity projection. Computed against `q_anchor` so the
-    // anchors stay consistent across substeps.
+    // Body-local material contact points at narrow-phase time, against
+    // `q_anchor`: the static-friction anchors of new contacts.
     let (p_a_local, p_b_local) = if n_contacts > 0 {
         let a_idx = contacts.a_index.host()?;
         let b_idx = contacts.b_index.host()?;
@@ -707,6 +721,37 @@ fn cpu_step(
         (Vec::new(), Vec::new())
     };
 
+    // Where each contact acts on its two bodies in the position and
+    // velocity passes.
+    let anchors: Vec<[Anchor; 2]> = if n_contacts > 0 {
+        let a_idx = contacts.a_index.host()?;
+        let b_idx = contacts.b_index.host()?;
+        let a_shape = contacts.a_shape.host()?;
+        let b_shape = contacts.b_shape.host()?;
+        let point = contacts.point.host()?;
+        let normal = contacts.normal.host()?;
+        let shape_xf = model.shape_transform.host()?;
+        let side = |body: u32, shape: u32, c: usize| {
+            let body = body as usize;
+            if is_static_or_kinematic(flags, body) || body >= q_anchor.len() {
+                return Anchor::World(point[c]);
+            }
+            let (core, xf) = model
+                .shape_geometry
+                .get(shape as usize)
+                .zip(shape_xf.get(shape as usize))
+                .map_or((ContactCore::Fixed, Transform::IDENTITY), |(g, xf)| {
+                    (g.contact_core(), *xf)
+                });
+            Anchor::new(core, xf, q_anchor[body], point[c], normal[c])
+        };
+        (0..n_contacts)
+            .map(|c| [side(a_idx[c], a_shape[c], c), side(b_idx[c], b_shape[c], c)])
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     // Contacts that reach penetration: those detected at or inside their
     // margin, and gap or speculative ones the projection closes.
     let mut touched: Vec<bool> = if n_contacts > 0 {
@@ -717,6 +762,8 @@ fn cpu_step(
     } else {
         Vec::new()
     };
+    // Sum of the normal multipliers each contact took in the position pass.
+    let mut normal_lambda: Vec<Real> = vec![0.0; n_contacts];
 
     if n_contacts > 0 {
         let a_idx = contacts.a_index.host()?;
@@ -807,16 +854,8 @@ fn cpu_step(
                     inv_mass.get(b).copied().unwrap_or(0.0)
                 };
 
-                let p_a_now = if kin_a {
-                    point[c]
-                } else {
-                    q_pred[a].position + q_pred[a].rotation * p_a_local[c]
-                };
-                let p_b_now = if kin_b || b >= q_pred.len() {
-                    point[c]
-                } else {
-                    q_pred[b].position + q_pred[b].rotation * p_b_local[c]
-                };
+                let p_a_now = anchors[c][0].at(&q_pred, a, n_ab);
+                let p_b_now = anchors[c][1].at(&q_pred, b, n_ab);
 
                 let r_a = if kin_a {
                     Vec3::ZERO
@@ -855,6 +894,7 @@ fn cpu_step(
                     touched[c] = true;
                     let lambda = current / denom;
                     normal_load[c] = normal_load[c].max(lambda);
+                    normal_lambda[c] += lambda;
                     pushed = true;
                     if !kin_a {
                         lin_delta[a] -= n_ab * lambda;
@@ -942,6 +982,9 @@ fn cpu_step(
         .collect();
     let mut w_post: Vec<Vec3> = (0..n)
         .map(|i| {
+            if q_pred[i].rotation == q_in[i].rotation {
+                return Vec3::ZERO;
+            }
             let dq = q_pred[i].rotation * q_in[i].rotation.conjugate();
             quat_to_omega(dq) / dt
         })
@@ -1003,19 +1046,17 @@ fn cpu_step(
                 inv_mass.get(b).copied().unwrap_or(0.0)
             };
 
-            // Lever arms at the post-projection pose (q_pred), using
-            // the body-local contact points frozen at narrow-phase time.
+            // Lever arms at the post-projection pose (q_pred), to the
+            // contact anchors.
             let r_a = if kin_a {
                 Vec3::ZERO
             } else {
-                let p_a_now = q_pred[a].position + q_pred[a].rotation * p_a_local[c];
-                p_a_now - com_world(q_pred[a], body_com[a])
+                anchors[c][0].at(&q_pred, a, n_ab) - com_world(q_pred[a], body_com[a])
             };
             let r_b = if kin_b || b >= q_pred.len() {
                 Vec3::ZERO
             } else {
-                let p_b_now = q_pred[b].position + q_pred[b].rotation * p_b_local[c];
-                p_b_now - com_world(q_pred[b], body_com[b])
+                anchors[c][1].at(&q_pred, b, n_ab) - com_world(q_pred[b], body_com[b])
             };
 
             let i_inv_a = if kin_a {
@@ -1049,11 +1090,13 @@ fn cpu_step(
                 Vec3::ZERO
             };
             let v_n_pre = (v_b_pre - v_a_pre).dot(n_ab);
-            if v_n_pre >= 0.0 {
+            // Restitution for approaching contacts; friction, on the last
+            // sweep, for every contact the position pass pushed.
+            let approaching = v_n_pre < 0.0;
+            let loaded = friction_sweep && normal_lambda[c] > 0.0;
+            if !approaching && !loaded {
                 continue;
             }
-            let e = restitution_arr[c];
-            let v_n_target = -e * v_n_pre;
 
             // Current post-projection contact-point rel velocity.
             let v_a = if a < v_post.len() {
@@ -1076,38 +1119,29 @@ fn cpu_step(
             };
             let v_rel = v_b - v_a;
             let v_n = v_rel.dot(n_ab);
-            let dv_n = v_n_target - v_n;
-            let lambda_n = dv_n / denom;
-            let support_impulse = {
-                let mut j = 0.0;
-                if !kin_a && inv_m_a > 0.0 {
-                    let world = world_idx[a].max(0) as usize;
-                    let mass = 1.0 / inv_m_a;
-                    j += mass * gravity[world].dot(n_ab).max(0.0) * dt;
+            if approaching {
+                let lambda_n = (-restitution_arr[c] * v_n_pre - v_n) / denom;
+                if !kin_a {
+                    v_lin_delta[a] -= n_ab * lambda_n;
+                    v_ang_delta[a] -= ra_x_n * lambda_n;
                 }
-                if !kin_b && b < world_idx.len() && inv_m_b > 0.0 {
-                    let world = world_idx[b].max(0) as usize;
-                    let mass = 1.0 / inv_m_b;
-                    j += mass * (-gravity[world].dot(n_ab)).max(0.0) * dt;
+                if !kin_b && b < v_lin_delta.len() {
+                    v_lin_delta[b] += n_ab * lambda_n;
+                    v_ang_delta[b] += rb_x_n * lambda_n;
                 }
-                j
-            };
-            let normal_impulse_cap = lambda_n.abs().max(support_impulse);
-
+            }
             if !kin_a {
-                v_lin_delta[a] -= n_ab * lambda_n;
-                v_ang_delta[a] -= ra_x_n * lambda_n;
                 v_weight[a] += 1.0;
             }
             if !kin_b && b < v_lin_delta.len() {
-                v_lin_delta[b] += n_ab * lambda_n;
-                v_ang_delta[b] += rb_x_n * lambda_n;
                 v_weight[b] += 1.0;
             }
+            // Normal impulse of the substep, h·f_n with f_n = λ_n / h².
+            let normal_impulse_cap = normal_lambda[c] / dt;
 
             // Coulomb tangential — same Jacobi accumulation.
             let mu = friction_arr[c];
-            if mu > 0.0 && friction_sweep {
+            if mu > 0.0 && loaded {
                 let v_t = v_rel - n_ab * v_n;
                 let v_t_len = v_t.length();
                 if v_t_len > 1e-9 {
@@ -1134,13 +1168,11 @@ fn cpu_step(
                 }
             }
 
-            // Rolling friction: damp angular velocity component
-            // perpendicular to the contact normal. Cap is
-            // `μ_rolling · |λ_n|`. Treats both bodies' angular
-            // velocities at the contact (relative angular velocity
-            // = ω_b - ω_a). Newton/PhysX use the same impulse cap.
+            // Rolling friction: damp the relative angular velocity
+            // ω_b - ω_a perpendicular to the contact normal, capped at
+            // `μ_rolling` times the normal impulse.
             let mu_roll = rolling_arr[c];
-            if mu_roll > 0.0 && friction_sweep {
+            if mu_roll > 0.0 && loaded {
                 let w_a = if kin_a { Vec3::ZERO } else { w_post[a] };
                 let w_b = if kin_b || b >= w_post.len() {
                     Vec3::ZERO
@@ -1171,7 +1203,7 @@ fn cpu_step(
             // Torsional friction: damp angular velocity component
             // ALONG the normal (spinning).
             let mu_tors = torsional_arr[c];
-            if mu_tors > 0.0 && friction_sweep {
+            if mu_tors > 0.0 && loaded {
                 let w_a = if kin_a { Vec3::ZERO } else { w_post[a] };
                 let w_b = if kin_b || b >= w_post.len() {
                     Vec3::ZERO
@@ -1255,6 +1287,7 @@ fn cpu_step(
             model,
             &p_in,
             &v_in,
+            state_in.particle_f.host()?,
             state_out.body_q.host()?,
             &mut p_out,
             &mut v_out,
@@ -1282,21 +1315,99 @@ fn com_world(xf: Transform, com: Vec3) -> Vec3 {
     xf.position + xf.rotation * com
 }
 
+/// Where a contact acts on one body as the body moves between narrow
+/// phases.
+#[derive(Clone, Copy, Debug)]
+enum Anchor {
+    /// A world point, for static and kinematic bodies.
+    World(Vec3),
+    /// A point fixed in the body frame.
+    Fixed(Vec3),
+    /// A body-frame core point plus `offset` along the contact normal.
+    Round { core: Vec3, offset: Real },
+    /// A body-frame point on the shape axis `axis`, plus a world offset
+    /// carried by the turn of that axis away from `axis0`.
+    Axial {
+        core: Vec3,
+        axis: Vec3,
+        axis0: Vec3,
+        offset: Vec3,
+    },
+}
+
+impl Anchor {
+    /// The anchor of the contact at `point` with normal `normal` on a body
+    /// at `pose`, through a shape placed at `shape` in the body frame.
+    fn new(
+        core: ContactCore,
+        shape: Transform,
+        pose: Transform,
+        point: Vec3,
+        normal: Vec3,
+    ) -> Self {
+        let local = pose.rotation.conjugate() * (point - pose.position);
+        let axis = shape.rotation * Vec3::Y;
+        let along = (local - shape.position).dot(axis);
+        let world = |core: Vec3| pose.position + pose.rotation * core;
+        match core {
+            ContactCore::Fixed => Self::Fixed(local),
+            ContactCore::Round { half } => {
+                let core = shape.position + axis * along.clamp(-half, half);
+                let offset = (point - world(core)).dot(normal);
+                Self::Round { core, offset }
+            }
+            ContactCore::Axial => {
+                let core = shape.position + axis * along;
+                Self::Axial {
+                    core,
+                    axis,
+                    axis0: pose.rotation * axis,
+                    offset: point - world(core),
+                }
+            }
+        }
+    }
+
+    /// The anchor in the world with the bodies at `poses`.
+    fn at(&self, poses: &[Transform], body: usize, normal: Vec3) -> Vec3 {
+        let world = |core: Vec3| poses[body].position + poses[body].rotation * core;
+        match *self {
+            Self::World(point) => point,
+            Self::Fixed(local) => world(local),
+            Self::Round { core, offset } => world(core) + normal * offset,
+            Self::Axial {
+                core,
+                axis,
+                axis0,
+                offset,
+            } => {
+                let turn = Quat::from_rotation_arc(axis0, poses[body].rotation * axis);
+                world(core) + turn * offset
+            }
+        }
+    }
+}
+
 /// World-frame inverse inertia: R · I_body⁻¹ · Rᵀ.
 fn world_inv_inertia(rotation: Quat, body_inv_inertia: Mat3) -> Mat3 {
     let r = Mat3::from_quat(rotation);
     r * body_inv_inertia * r.transpose()
 }
 
-/// `q_new = exp(0.5 · dt · ω) ⊗ q_old`, using the small-angle form.
+/// `q_new = exp(0.5 · dt · ω) ⊗ q_old`: the rotation by `|ω|·dt` about `ω`.
 fn integrate_rotation(q: Quat, omega: Vec3, dt: Real) -> Quat {
-    let dq = Quat::from_xyzw(
-        omega.x * 0.5 * dt,
-        omega.y * 0.5 * dt,
-        omega.z * 0.5 * dt,
-        0.0,
-    );
-    (dq * q + q).normalize()
+    let w = omega.length();
+    if w == 0.0 {
+        return q;
+    }
+    let half = 0.5 * w * dt;
+    let k = if half < 1e-4 {
+        0.5 * dt * (1.0 - half * half / 6.0)
+    } else {
+        half.sin() / w
+    };
+    let dq = Quat::from_xyzw(omega.x * k, omega.y * k, omega.z * k, half.cos());
+    (dq * q).normalize()
 }
 
 /// Apply a small rotation `Δθ` (rotation vector) to a unit quaternion.
@@ -1305,11 +1416,18 @@ fn apply_rotation_delta(q: Quat, dtheta: Vec3) -> Quat {
     (dq * q + q).normalize()
 }
 
-/// Recover `ω` from a unit-quaternion delta. Caller divides by `dt`.
+/// Recover `ω` from a unit-quaternion delta: its rotation vector, taken
+/// the short way around. Caller divides by `dt`.
 fn quat_to_omega(dq: Quat) -> Vec3 {
-    // Make sure we take the short way around.
-    let sign = if dq.w < 0.0 { -1.0 } else { 1.0 };
-    Vec3::new(dq.x * 2.0 * sign, dq.y * 2.0 * sign, dq.z * 2.0 * sign)
+    let dq = if dq.w < 0.0 { -dq } else { dq };
+    let v = Vec3::new(dq.x, dq.y, dq.z);
+    let s = v.length();
+    let k = if s < 1e-4 {
+        2.0 / dq.w * (1.0 - s * s / (3.0 * dq.w * dq.w))
+    } else {
+        2.0 * s.atan2(dq.w) / s
+    };
+    v * k
 }
 
 /// Run `iterations` Jacobi-style passes of the CONNECT / WELD
@@ -1474,7 +1592,7 @@ pub(crate) fn equality_projection_pass(
 // by tests as the reference oracle for the WGSL port.
 
 /// Run one full XPBD particle step on host:
-/// 1. Predict: `p_new = p + dt·v + dt²·g`, with linear damping.
+/// 1. Predict: `p_new = p + dt·v + dt²·(g + f/m)`, with linear damping.
 /// 2. Project distance constraints (springs) using XPBD compliance.
 /// 3. Project particle vs static plane Y=0 (snap up to `radius`).
 /// 4. Recover velocity: `v_post = (p_new - p) / dt`.
@@ -1488,6 +1606,7 @@ pub(crate) fn step_particles(
     model: &Model,
     particle_q_in: &[Vec3],
     particle_qd_in: &[Vec3],
+    particle_f: &[Vec3],
     body_q: &[Transform],
     particle_q_out: &mut [Vec3],
     particle_qd_out: &mut [Vec3],
@@ -1519,7 +1638,8 @@ pub(crate) fn step_particles(
         }
         let world = world_idx[i].max(0) as usize;
         let g = gravity.get(world).copied().unwrap_or(Vec3::ZERO);
-        let mut v1 = v[i] + g * dt;
+        let force = particle_f.get(i).copied().unwrap_or(Vec3::ZERO);
+        let mut v1 = v[i] + (g + force * inv_mass[i]) * dt;
         if lin_damp > 0.0 {
             v1 *= (1.0 - lin_damp * dt).max(0.0);
         }

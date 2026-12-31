@@ -107,7 +107,7 @@ Each scene adds its own invariants:
 | `cartpole` | RigidWorld | horizontal momentum <= 0.1 % of (m_c + m_p) sqrt(g L); cart travel >= 0.2 m; energy drift <= 0.5 % of m g L |
 | `four_bar` | RigidWorld | ball loop-closure gap <= 1 mm; crank turns within 5 % of the command; rocker swing within 1 deg of the law-of-cosines value; a revolute loop closure steps without error |
 | `box_pyramid` | RigidWorld | 55 boxes in rows 10..1, started on their static sag: top box and largest box drift <= a tenth of the modelled bottom-row squeeze N W / (4 rows k); least and most bottom-row squeeze within that tenth of it |
-| `collision_pour` | XpbdSolver | deepest terrain overlap <= 10 mm; deepest body overlap <= 10 mm, measured as the exact separating-axis depth for polytope pairs; no centre below the terrain; top speed of the bodies over the terrain during the last 2 s <= 0.1 m/s. Pieces can roll over the edge and fall freely; the panel shows how many have. Open: a known energy gain on turning curved contacts (start 205, +16.4 J/kg on one cylinder) stays below the scene-wide energy check, because the rest of the pile has lost more by then. The default start is red, with a top speed over the last 2 s of 0.2046 m/s against the 0.1 m/s limit, from a sphere that XPBD keeps spinning, and the XPBD spin fixes must turn this same start green |
+| `collision_pour` | XpbdSolver | deepest terrain overlap <= 10 mm; deepest body overlap <= 10 mm, measured as the exact separating-axis depth for polytope pairs; no centre below the terrain; top speed of the bodies over the terrain during the last 2 s <= 0.1 m/s. Pieces can roll over the edge and fall freely; the panel shows how many have. Open: a known energy gain on turning curved contacts (start 205, +16.4 J/kg on one cylinder) stays below the scene-wide energy check, because the rest of the pile has lost more by then. The default start passes; other starts can still fail, see below |
 | `brick_wall` | RigidWorld | wall drift before impact <= 1 mm; >= 10 bricks move > 10 cm; the ball keeps <= 70 % of its speed 0.25 s after impact |
 | `chain_stairs` | RigidWorld | ball-joint separation <= 1 mm; no link > 10 mm into a step; chain at rest at the end |
 | `domino_run` | RigidWorld | all 56 dominoes fall; wave speed within 10 % of van Leeuwen's 1.273 sqrt(g h) for d/h = 0.179, s/h = 0.5, mu = 0.2; speed even within 5 % over the run; [landing checks](#how-a-landing-corner-is-checked) |
@@ -703,21 +703,24 @@ missed the tray. Here every second shell lies with its hollow side down. We foun
 **A shell needs time.** On the steep belt friction leaves a shell little more than 1 m/s2 uphill, so it
 slides for about 0.4 s before it moves with the belt. Its slip is measured after that.
 
-## Open bug: deep overlaps in collision_pour
+## Open bug: overlaps and late motion in collision_pour
 
-`collision_pour` keeps its overlaps under 10 mm at its own seed, but the pour is an open
-bug. Across 20 seeds (`POUR_SEED` in a probe build), 6 still end with an overlap above
-10 mm: the worst is 19.5 mm, and the median of the per-seed worst is 6.5 mm. The overlaps
-are measured with the exact separating-axis depth.
+`collision_pour` passes at its own start, but the pour is an open bug. Over 40 other
+starts (`POUR_SEED` 2001 to 2040 in a probe build), 6 fail:
 
-Two narrow-phase faults behind such overlaps are fixed:
+- 2 end with an overlap above 10 mm, the worst 11.9 mm;
+- 5 still have a body moving faster than 0.1 m/s in the last 2 s, the fastest 0.63 m/s;
+  one of them is also among the 2.
 
-- the incident face could miss a hull's deepest vertex;
-- a capsule could lose its witness past an inner triangle edge.
+The median of the per-start worst overlap is 2.3 mm. The overlaps are measured with the
+exact separating-axis depth.
 
-Neither fix changed the count. The deepest events come from fast-spinning hulls,
-about 45 rad/s, or 0.19 rad per substep. A vertex that turns into the other shape
-during a substep has no contact point until the next collide.
+For a pile that must come to rest without deep overlaps, use `RigidWorld`, as
+`convex_pile` does: its solids stop with no overlap above 1 mm. The pour itself has not been
+run with `RigidWorld`.
+
+A vertex that turns into the other shape during a substep has no contact point until the
+next collide.
 
 ## Limits of the gear scenes
 

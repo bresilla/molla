@@ -130,6 +130,39 @@ pub enum ShapeGeometry {
     },
 }
 
+/// How a contact point on a shape follows the body while the contact set
+/// is held over several solver substeps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ContactCore {
+    /// The point is fixed in the body.
+    Fixed,
+    /// The point is the nearest point of the shape-local Y segment
+    /// `[-half, half]` plus the surface offset along the contact normal;
+    /// only that core point turns with the body (sphere, capsule).
+    Round {
+        /// Half-length of the core segment (m); 0 for a sphere.
+        half: Real,
+    },
+    /// The point is a point of the shape-local Y axis plus a world offset
+    /// that follows the axis' swing but not the spin about it (cylinder,
+    /// rounded cylinder, cone).
+    Axial,
+}
+
+impl ShapeGeometry {
+    /// How contact points on this shape follow the body.
+    pub fn contact_core(&self) -> ContactCore {
+        match *self {
+            Self::Sphere { .. } => ContactCore::Round { half: 0.0 },
+            Self::Capsule { half_height, .. } => ContactCore::Round { half: half_height },
+            Self::Cylinder { .. } | Self::RoundCylinder { .. } | Self::Cone { .. } => {
+                ContactCore::Axial
+            }
+            _ => ContactCore::Fixed,
+        }
+    }
+}
+
 /// Parameters for [`ModelBuilder::add_body`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct BodyParams {

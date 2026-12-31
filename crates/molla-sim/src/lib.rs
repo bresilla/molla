@@ -34,7 +34,7 @@ mod soft_material;
 mod tet_viscosity;
 
 pub use articulation::{eval_body_velocities, eval_fk, eval_fk_joints};
-pub use builder::{BodyParams, ClothGrid, ModelBuilder, ShapeGeometry, TetMeshId};
+pub use builder::{BodyParams, ClothGrid, ContactCore, ModelBuilder, ShapeGeometry, TetMeshId};
 mod elastic_element;
 mod elastic_element_set;
 mod elastic_neighborhood;

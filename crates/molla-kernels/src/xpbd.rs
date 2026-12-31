@@ -17,7 +17,8 @@
 //! contacts via per-body CSR) avoids the WGSL `atomic<f32>` gap.
 
 use molla_core::{Error, Result};
-use molla_sim::{Contacts, Control, Model, State};
+use molla_math::{Transform, Vec3};
+use molla_sim::{ContactCore, Contacts, Control, Model, State};
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -66,6 +67,12 @@ pub struct XpbdKernel {
     body_q_contact: wgpu::Buffer,
     /// 1-element dummy for empty `Control::body_external_f`.
     external_f_dummy: wgpu::Buffer,
+    /// Per contact, the sum of its position-pass normal multipliers
+    /// (WGSL binding 11), cleared every dispatch; grown on demand.
+    contact_lambda: wgpu::Buffer,
+    /// Per contact and side, the shape core its anchor is built from
+    /// (WGSL binding 12, see [`pack_cores`]); grown on demand.
+    contact_core: wgpu::Buffer,
 
     body_count: u32,
 }
@@ -91,7 +98,7 @@ impl XpbdKernel {
         });
         let layout_contacts = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::xpbd contacts"),
-            entries: &storage_entries(11, true),
+            entries: &xpbd_contact_entries(),
         });
         let layout_uniforms = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::xpbd uniforms"),
@@ -227,6 +234,9 @@ impl XpbdKernel {
             }
         );
 
+        let contact_lambda = lambda_buffer(device, 1);
+        let contact_core = core_buffer(device, 1);
+
         Self {
             pipeline_predict,
             pipeline_project_pos,
@@ -246,6 +256,8 @@ impl XpbdKernel {
             body_w_post,
             body_q_contact,
             external_f_dummy,
+            contact_lambda,
+            contact_core,
             body_count,
         }
     }
@@ -441,6 +453,16 @@ impl XpbdKernel {
         // `bench_xpbd_pile_gpu` for the canonical pre-collide pattern.
         // Without that pre-collide, `device_buffer()?` on an empty
         // CSR returns "binding 6: no device mirror".
+        let contact_count = contacts.count as usize;
+        if self.contact_lambda.size() < 4 * contact_count as u64 {
+            self.contact_lambda = lambda_buffer(device, contact_count);
+        }
+        let cores = pack_cores(model, contacts)?;
+        let core_bytes = (cores.len() * 16) as u64;
+        if self.contact_core.size() < core_bytes {
+            self.contact_core = core_buffer(device, cores.len() / 4);
+        }
+        molla_core::gpu_write_buffer!(queue, &self.contact_core, 0, bytemuck::cast_slice(&cores));
         let bg_contacts = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("molla::xpbd contacts bg"),
             layout: &self.layout_contacts,
@@ -456,6 +478,8 @@ impl XpbdKernel {
                 buffer_entry(8, contacts.point.device_buffer())?,
                 buffer_entry(9, contacts.rolling_friction.device_buffer())?,
                 buffer_entry(10, contacts.torsional_friction.device_buffer())?,
+                buffer_entry(11, Some(&self.contact_lambda))?,
+                buffer_entry(12, Some(&self.contact_core))?,
             ],
         });
 
@@ -524,6 +548,8 @@ impl XpbdKernel {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("molla::xpbd encoder"),
         });
+
+        encoder.clear_buffer(&self.contact_lambda, 0, None);
 
         // 1. Predict — uses bg_state_a (state_out_q is the initial ping).
         {
@@ -629,6 +655,67 @@ impl XpbdKernel {
     }
 }
 
+/// Storage buffer for the position-pass multipliers of `contacts` contacts.
+fn lambda_buffer(device: &wgpu::Device, contacts: usize) -> wgpu::Buffer {
+    molla_core::gpu_create_buffer!(
+        device,
+        &wgpu::BufferDescriptor {
+            label: Some("molla::xpbd contact_lambda"),
+            size: 4 * contacts.max(1) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }
+    )
+}
+
+/// Per contact, for side a then side b, the shape core its anchor is built
+/// from, in the body frame: `(centre, kind)` and `(axis, half)`, with kind
+/// 0 for a point fixed in the body, 1 for a round core of half-length
+/// `half` along `axis`, 2 for a point that follows `axis` but not spins
+/// about it.
+fn pack_cores(model: &Model, contacts: &Contacts) -> Result<Vec<[f32; 4]>> {
+    let n = contacts.count as usize;
+    let a_shape = contacts.a_shape.host()?;
+    let b_shape = contacts.b_shape.host()?;
+    let shape_xf = model.shape_transform.host()?;
+    let mut out = Vec::with_capacity(4 * n.max(1));
+    for c in 0..n {
+        for shape in [a_shape[c] as usize, b_shape[c] as usize] {
+            let (core, xf) = model
+                .shape_geometry
+                .get(shape)
+                .zip(shape_xf.get(shape))
+                .map_or((ContactCore::Fixed, Transform::IDENTITY), |(g, xf)| {
+                    (g.contact_core(), *xf)
+                });
+            let axis = xf.rotation * Vec3::Y;
+            let (kind, half) = match core {
+                ContactCore::Fixed => (0.0, 0.0),
+                ContactCore::Round { half } => (1.0, half as f32),
+                ContactCore::Axial => (2.0, 0.0),
+            };
+            let centre = xf.position.as_vec3();
+            out.push([centre.x, centre.y, centre.z, kind]);
+            out.push([axis.x as f32, axis.y as f32, axis.z as f32, half]);
+        }
+    }
+    out.resize(out.len().max(4), [0.0; 4]);
+    Ok(out)
+}
+
+/// Storage buffer for the shape cores of `contacts` contacts.
+fn core_buffer(device: &wgpu::Device, contacts: usize) -> wgpu::Buffer {
+    molla_core::gpu_create_buffer!(
+        device,
+        &wgpu::BufferDescriptor {
+            label: Some("molla::xpbd contact_core"),
+            size: 64 * contacts.max(1) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }
+    )
+}
+
 fn buffer_entry<'a>(
     binding: u32,
     buf: Option<&'a wgpu::Buffer>,
@@ -661,6 +748,18 @@ fn storage_entries(count: u32, read_only: bool) -> Vec<wgpu::BindGroupLayoutEntr
             count: None,
         })
         .collect()
+}
+
+/// Contacts bind group: all read-only but binding 11, the position-pass
+/// multipliers.
+fn xpbd_contact_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+    let mut entries = storage_entries(13, true);
+    entries[11].ty = wgpu::BindingType::Buffer {
+        ty: wgpu::BufferBindingType::Storage { read_only: false },
+        has_dynamic_offset: false,
+        min_binding_size: None,
+    };
+    entries
 }
 
 /// State bind group has 11 bindings — first 3 read-only, rest read-write.

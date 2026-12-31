@@ -98,6 +98,13 @@ const B_SIDE_BIT:     u32 = 0x80000000u;
 @group(3) @binding(8) var<storage, read> contact_point:    array<vec4<f32>>;
 @group(3) @binding(9) var<storage, read> contact_rolling_friction:   array<f32>;
 @group(3) @binding(10) var<storage, read> contact_torsional_friction: array<f32>;
+// Sum of the normal multipliers each contact took in this substep's
+// position pass, written by the thread of body a, or of b when a is
+// static or kinematic. Cleared by the host before the pass.
+@group(3) @binding(11) var<storage, read_write> contact_lambda: array<f32>;
+// Per contact, side a then side b: (centre, kind) and (axis, half) of the
+// shape core in the body frame; kind 0 fixed, 1 round, 2 axial.
+@group(3) @binding(12) var<storage, read> contact_core: array<vec4<f32>>;
 
 // ── Group 4 — Uniforms ───────────────────────────────────────────────
 @group(4) @binding(0) var<uniform> uniforms: Uniforms;
@@ -125,17 +132,40 @@ fn quat_normalize(q: vec4<f32>) -> vec4<f32> {
     if (n < 1e-12) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     return q / n;
 }
+// Rotation by |omega|·dt about omega; series below a quarter radian of half angle.
 fn integrate_rotation(q: vec4<f32>, omega: vec3<f32>, dt: f32) -> vec4<f32> {
-    let dq = vec4<f32>(omega * 0.5 * dt, 0.0);
-    return quat_normalize(quat_mul(dq, q) + q);
+    let w = length(omega);
+    if (w == 0.0) { return q; }
+    let half = 0.5 * w * dt;
+    let x2 = half * half;
+    var k = 0.0;
+    var c = 0.0;
+    if (half < 0.25) {
+        k = 0.5 * dt * (1.0 - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0 * (1.0 - x2 / 72.0))));
+        c = 1.0 - x2 / 2.0 * (1.0 - x2 / 12.0 * (1.0 - x2 / 30.0 * (1.0 - x2 / 56.0)));
+    } else {
+        k = sin(half) / w;
+        c = cos(half);
+    }
+    return quat_normalize(quat_mul(vec4<f32>(omega * k, c), q));
 }
 fn apply_rotation_delta(q: vec4<f32>, dtheta: vec3<f32>) -> vec4<f32> {
     let dq = vec4<f32>(dtheta * 0.5, 0.0);
     return quat_normalize(quat_mul(dq, q) + q);
 }
+// Rotation vector of dq the short way around; series below tan(half) = 0.25.
 fn quat_to_omega(dq: vec4<f32>) -> vec3<f32> {
-    let s = select(1.0, -1.0, dq.w < 0.0);
-    return vec3<f32>(dq.x, dq.y, dq.z) * (2.0 * s);
+    let d = select(dq, -dq, dq.w < 0.0);
+    let s = length(d.xyz);
+    if (s == 0.0) { return vec3<f32>(0.0); }
+    var k = 0.0;
+    if (s < 0.25 * d.w) {
+        let x2 = s * s / (d.w * d.w);
+        k = 2.0 / d.w * (1.0 - x2 / 3.0 + x2 * x2 / 5.0 - x2 * x2 * x2 / 7.0 + x2 * x2 * x2 * x2 / 9.0);
+    } else {
+        k = 2.0 * atan2(s, d.w) / s;
+    }
+    return d.xyz * k;
 }
 fn mat3_from_cols(m: Mat3Cols) -> mat3x3<f32> {
     return mat3x3<f32>(m.col0.xyz, m.col1.xyz, m.col2.xyz);
@@ -150,6 +180,33 @@ fn rotate_inertia_inv(q: vec4<f32>, i_inv_body: mat3x3<f32>) -> mat3x3<f32> {
 }
 fn com_world(t: Transform, com: vec3<f32>) -> vec3<f32> {
     return t.position.xyz + quat_rotate(t.rotation, com);
+}
+// v turned by the shortest rotation taking unit vector a onto unit vector b.
+fn rotate_arc(a: vec3<f32>, b: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    return quat_rotate(quat_normalize(vec4<f32>(cross(a, b), 1.0 + dot(a, b))), v);
+}
+// Anchor of contact c on side `side` (0 = a, 1 = b) with its body at q, for
+// the contact point p_w and normal n found with the body at qc: a point
+// fixed in the body, a round core point plus its distance along n, or an
+// axis point plus an offset carried by the turn of the axis.
+fn anchor_at(c: u32, side: u32, q: Transform, qc: Transform, p_w: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let head = contact_core[4u * c + 2u * side];
+    let tail = contact_core[4u * c + 2u * side + 1u];
+    let local = quat_rotate(quat_conj(qc.rotation), p_w - qc.position.xyz);
+    let kind = u32(head.w);
+    if (kind == 0u) {
+        return q.position.xyz + quat_rotate(q.rotation, local);
+    }
+    let axis = tail.xyz;
+    var t = dot(local - head.xyz, axis);
+    if (kind == 1u) { t = clamp(t, -tail.w, tail.w); }
+    let core = head.xyz + axis * t;
+    let k0 = qc.position.xyz + quat_rotate(qc.rotation, core);
+    let k = q.position.xyz + quat_rotate(q.rotation, core);
+    if (kind == 1u) {
+        return k + n * dot(p_w - k0, n);
+    }
+    return k + rotate_arc(quat_rotate(qc.rotation, axis), quat_rotate(q.rotation, axis), p_w - k0);
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -263,16 +320,12 @@ fn project_position(@builtin(global_invocation_id) gid: vec3<u32>) {
             i_inv_other = rotate_inertia_inv(q_other_rot, mat3_from_cols(body_inv_inertia[other]));
         }
 
-        // body-local contact points (frozen at narrow-phase).
-        let p_self_local = quat_rotate(quat_conj(q_self_in.rotation),
-                                       p_w - q_self_in.position.xyz);
-        let p_self_now  = pos_self + quat_rotate(rot_self, p_self_local);
-
+        let side_self = select(0u, 1u, is_b);
+        let p_self_now = anchor_at(c, side_self, q_self, q_self_in, p_w, n_ab);
         var p_other_now = p_w;
         if (!other_kin) {
-            let p_other_local = quat_rotate(quat_conj(q_other_in_rot),
-                                            p_w - q_other_in_pos);
-            p_other_now = q_other_pos + quat_rotate(q_other_rot, p_other_local);
+            p_other_now = anchor_at(c, 1u - side_self, body_q_out[other],
+                                    body_q_contact[other], p_w, n_ab);
         }
 
         let r_self  = p_self_now  - (pos_self + quat_rotate(rot_self, com_self));
@@ -312,6 +365,9 @@ fn project_position(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (current <= 0.0) { continue; }
 
         let lambda = current / denom;
+        if (!is_b || other_kin) {
+            contact_lambda[c] = contact_lambda[c] + lambda;
+        }
 
         let lin_imp = select(-n_ab, n_ab, is_b) * lambda;
         let ang_imp = select(-ra_x_n, rb_x_n, is_b) * lambda;
@@ -347,8 +403,13 @@ fn recover_velocity(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let dp = body_q_out[tid].position.xyz - body_q_in[tid].position.xyz;
     body_v_post[tid] = vec4<f32>(dp / uniforms.dt, 0.0);
-    let dq = quat_mul(body_q_out[tid].rotation, quat_conj(body_q_in[tid].rotation));
-    body_w_post[tid] = vec4<f32>(quat_to_omega(dq) / uniforms.dt, 0.0);
+    let q1 = body_q_out[tid].rotation;
+    let q0 = body_q_in[tid].rotation;
+    var w = vec3<f32>(0.0);
+    if (any(q1 != q0)) {
+        w = quat_to_omega(quat_mul(q1, quat_conj(q0))) / uniforms.dt;
+    }
+    body_w_post[tid] = vec4<f32>(w, 0.0);
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -413,15 +474,12 @@ fn project_velocity(@builtin(global_invocation_id) gid: vec3<u32>) {
             i_inv_other = rotate_inertia_inv(q_other_rot, mat3_from_cols(body_inv_inertia[other]));
         }
 
-        let p_self_local = quat_rotate(quat_conj(q_self_in.rotation),
-                                       p_w - q_self_in.position.xyz);
-        let p_self_now  = q_self_pred.position.xyz +
-                          quat_rotate(q_self_pred.rotation, p_self_local);
+        let side_self = select(0u, 1u, is_b);
+        let p_self_now = anchor_at(c, side_self, q_self_pred, q_self_in, p_w, n_ab);
         var p_other_now = p_w;
         if (!other_kin) {
-            let p_other_local = quat_rotate(quat_conj(q_other_in_rot),
-                                            p_w - q_other_in_pos);
-            p_other_now = q_other_pos + quat_rotate(q_other_rot, p_other_local);
+            p_other_now = anchor_at(c, 1u - side_self, body_q_out[other],
+                                    body_q_contact[other], p_w, n_ab);
         }
 
         let r_self  = p_self_now  - (q_self_pred.position.xyz +
@@ -453,7 +511,14 @@ fn project_velocity(@builtin(global_invocation_id) gid: vec3<u32>) {
         var v_b_pre = v_other_pre;
         if (is_b) { v_a_pre = v_other_pre; v_b_pre = v_self_pre; }
         let v_n_pre = dot(v_b_pre - v_a_pre, n_ab);
-        if (v_n_pre >= 0.0) { continue; }
+        // Restitution for approaching contacts; friction, on the last
+        // sweep, for every contact the position pass pushed.
+        let approaching = v_n_pre < 0.0;
+        let lambda_pos = contact_lambda[c];
+        // A contact found ahead of time acts only once the bodies touch.
+        if (contact_depth[c] < 0.0 && lambda_pos <= 0.0) { continue; }
+        let loaded = uniforms.friction_pass > 0.5 && lambda_pos > 0.0;
+        if (!approaching && !loaded) { continue; }
 
         let v_self_now = v_self + cross(w_self, r_self);
         var v_a = v_self_now;
@@ -470,37 +535,16 @@ fn project_velocity(@builtin(global_invocation_id) gid: vec3<u32>) {
                   + dot(rb_x_n, i_inv_b * rb_x_n);
         if (denom <= 0.0) { continue; }
 
-        let lambda_n = (v_n_target - v_n) / denom;
-        let lin_imp_self = select(-n_ab, n_ab, is_b) * lambda_n;
-        let ang_imp_self = select(-ra_x_n, rb_x_n, is_b) * lambda_n;
-        lin_acc = lin_acc + lin_imp_self;
-        ang_acc = ang_acc + ang_imp_self;
-        weight  = weight + 1.0;
-
-        // Support-impulse floor (mirrors CPU xpbd.rs): a body resting
-        // on this contact receives ≈ m·|g·n|·dt of normal impulse per
-        // step even when the velocity solve needs no correction
-        // (λ_n → 0 in steady contact). Without the floor the Coulomb
-        // caps μ·|λ_n| collapse and ALL friction modes (tangential,
-        // rolling, torsional) vanish for resting bodies. Hoisted to
-        // contact scope so the rolling/torsional caps share it.
-        var support_impulse = 0.0;
-        {
-            let a_idx = select(tid, other, is_b);
-            let b_idx = select(other, tid, is_b);
-            if (inv_m_a > 0.0 && a_idx != STATIC_BODY) {
-                let ga = gravity[u32(max(body_world[a_idx], 0))].xyz;
-                support_impulse = support_impulse
-                    + (1.0 / inv_m_a) * max(dot(ga, n_ab), 0.0) * uniforms.dt;
-            }
-            if (inv_m_b > 0.0 && b_idx != STATIC_BODY) {
-                let gb = gravity[u32(max(body_world[b_idx], 0))].xyz;
-                support_impulse = support_impulse
-                    + (1.0 / inv_m_b) * max(-dot(gb, n_ab), 0.0) * uniforms.dt;
-            }
+        if (approaching) {
+            let lambda_n = (v_n_target - v_n) / denom;
+            lin_acc = lin_acc + select(-n_ab, n_ab, is_b) * lambda_n;
+            ang_acc = ang_acc + select(-ra_x_n, rb_x_n, is_b) * lambda_n;
         }
+        weight = weight + 1.0;
+        // Normal impulse of the substep, h·f_n with f_n = λ_n / h².
+        let normal_impulse = lambda_pos / uniforms.dt;
 
-        if (mu > 0.0 && uniforms.friction_pass > 0.5) {
+        if (mu > 0.0 && loaded) {
             let v_t = v_rel - n_ab * v_n;
             let v_t_len = length(v_t);
             if (v_t_len > 1e-9) {
@@ -511,12 +555,9 @@ fn project_velocity(@builtin(global_invocation_id) gid: vec3<u32>) {
                             + dot(ra_x_t, i_inv_a * ra_x_t)
                             + dot(rb_x_t, i_inv_b * rb_x_t);
                 if (denom_t > 0.0) {
-                    // Coulomb cone caps the friction *impulse* λ_t at
-                    // μ·max(|λ_n|, support). λ_t = dv_t/denom_t, so
-                    // dv_t must be capped at cap·denom_t (matches CPU
-                    // xpbd.rs) — capping dv_t at the impulse alone is
-                    // wrong by denom_t.
-                    let cap = mu * max(abs(lambda_n), support_impulse);
+                    // Coulomb cone: the friction impulse λ_t = dv_t/denom_t
+                    // is capped at μ times the normal impulse.
+                    let cap = mu * normal_impulse;
                     let dv_t = min(v_t_len, max(cap, 0.0) * denom_t);
                     let lambda_t = dv_t / denom_t;
                     // self impulses: if self is a, +t_hat ; if self is b, -t_hat.
@@ -529,10 +570,11 @@ fn project_velocity(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
 
         // ── Rolling friction: damp angular velocity perpendicular ──
-        // to the contact normal. Cap = μ_rolling · |λ_n|. Per-body
-        // Jacobi: each thread accumulates only its own ang_acc.
+        // to the contact normal, capped at μ_rolling times the normal
+        // impulse. Per-body Jacobi: each thread accumulates only its own
+        // ang_acc.
         let mu_roll = contact_rolling_friction[c];
-        if (mu_roll > 0.0 && uniforms.friction_pass > 0.5) {
+        if (mu_roll > 0.0 && loaded) {
             // w_a / w_b in global terms (kinematic = 0 for missing body).
             var w_a_g = w_self;
             var w_b_g = vec3<f32>(0.0);
@@ -550,10 +592,7 @@ fn project_velocity(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let dir = w_perp / w_perp_len;
                 let denom_r = dot(dir, i_inv_a * dir) + dot(dir, i_inv_b * dir);
                 if (denom_r > 0.0) {
-                    // Support-impulse floor (same rationale as the
-                    // tangential cap above; the CPU caps ALL friction
-                    // modes at μ·max(|λ_n|, m·g·dt)).
-                    let cap_r = mu_roll * max(abs(lambda_n), support_impulse);
+                    let cap_r = mu_roll * normal_impulse;
                     // Cap the rolling-friction impulse
                     // (= dw capped at cap_r·denom_r), matching CPU.
                     let dw = min(w_perp_len, max(cap_r, 0.0) * denom_r);
@@ -567,9 +606,10 @@ fn project_velocity(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
 
         // ── Torsional friction: damp angular velocity component ──
-        // ALONG the normal. Cap = μ_torsional · |λ_n|.
+        // ALONG the normal, capped at μ_torsional times the normal
+        // impulse.
         let mu_tors = contact_torsional_friction[c];
-        if (mu_tors > 0.0 && uniforms.friction_pass > 0.5) {
+        if (mu_tors > 0.0 && loaded) {
             var w_a_g = w_self;
             var w_b_g = vec3<f32>(0.0);
             if (!other_kin) {
@@ -585,9 +625,8 @@ fn project_velocity(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let dir = n_ab * sign(w_n);
                 let denom_t = dot(dir, i_inv_a * dir) + dot(dir, i_inv_b * dir);
                 if (denom_t > 0.0) {
-                    let cap_t = mu_tors * max(abs(lambda_n), support_impulse);
-                    // Cap the torsional-friction impulse (support
-                    // floor matches CPU), matching CPU semantics.
+                    let cap_t = mu_tors * normal_impulse;
+                    // Cap the torsional-friction impulse.
                     let dw = min(w_n_abs, max(cap_t, 0.0) * denom_t);
                     let lambda_t = dw / denom_t;
                     let ang_t_self = select(dir, -dir, is_b) * lambda_t;

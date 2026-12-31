@@ -16,7 +16,7 @@ Notation:
 | Solver                  | CPU | GPU | Parity test                       | Notes                                          |
 |-------------------------|-----|-----|-----------------------------------|------------------------------------------------|
 | `SemiImplicitSolver`    | yes | yes | `cpu_gpu_parity.rs`               | Stage 1–2; the baseline                        |
-| `XpbdSolver` (rigid)    | yes | yes | `xpbd_gpu_parity.rs`              | Stage 4–5                                      |
+| `XpbdSolver` (rigid)    | yes | yes | `xpbd_gpu_parity.rs`, `xpbd_forces_gpu.rs`, `xpbd_spin_gpu.rs`, `xpbd_load_gpu.rs`, `xpbd_gap_gpu.rs` | Stage 4–5                                      |
 | `XpbdSolver` (particle) | yes | yes | `xpbd_particles_gpu.rs`           | Stage 12                                       |
 | `XpbdSolver` (equality) | yes | yes | `xpbd_equality_gpu.rs`            | CONNECT / weld / distance                      |
 | `FeatherstoneSolver` (joint equality) | yes | no | `equality_joint_mimic.rs` | CPU only                          |
