@@ -1735,6 +1735,7 @@ dependencies = [
  "molla-sensors",
  "molla-sim",
  "molla-solvers",
+ "molla-terrain",
  "molla-vehicle",
  "molla-wind",
  "pollster",

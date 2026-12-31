@@ -116,7 +116,7 @@ fn carrying(soil: &BekkerSoil, length: f64, load: f64, theta: f64, ends: &[f64])
 /// Bekker sinkage of a belt carrying `load` with its centre of pressure under
 /// the belt centre: standing on both end arcs, and the front and rear sinkage
 /// when running on fresh soil with only the front arc loaded.
-fn reference(soil: &BekkerSoil, length: f64, load: f64) -> [f64; 3] {
+pub(super) fn reference(soil: &BekkerSoil, length: f64, load: f64) -> [f64; 3] {
     let standing = carrying(soil, length, load, 0.0, &[1.0, -1.0]);
     let (mut lo, mut hi) = (0.0, 0.1);
     for _ in 0..60 {
