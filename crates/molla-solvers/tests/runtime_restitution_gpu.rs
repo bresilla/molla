@@ -371,3 +371,37 @@ fn impact_reactions_break_a_joint_and_continue_without_repeating_the_episode() {
         );
     }
 }
+
+/// Faster than the onset speed the restitution sets the rebound; slower the contact's spring and
+/// damper do, whatever the restitution, on both worlds.
+#[test]
+#[ignore = "requires GPU; run via make test-primitives-restitution-gpu"]
+fn restitution_starts_at_the_same_speed_on_both_worlds() {
+    let engine = Arc::new(Engine::new_gpu().unwrap());
+    let rebound = |speed: f64, restitution: f64| {
+        let (mut scene, body) = scene(restitution, -Vec3::Y * speed);
+        scene
+            .set_body_pose(body, Transform::from_translation(Vec3::Y * 0.5))
+            .unwrap();
+        let mut cpu = RigidWorld::from_scene(scene.fork().unwrap()).unwrap();
+        let mut gpu = gpu(scene, &engine);
+        for _ in 0..12 {
+            cpu.step(0.004).unwrap();
+            gpu.step(0.004).unwrap();
+        }
+        let [host, device] =
+            [&cpu, &gpu].map(|world| world.scene.body_velocity(body).unwrap().linear.y);
+        println!("onset: {speed} m/s, e={restitution}: rebound cpu {host:.6} gpu {device:.6}");
+        assert!(
+            (host - device).abs() < 1e-3 * speed,
+            "speed={speed}, e={restitution}: cpu {host}, gpu {device}"
+        );
+        device
+    };
+    for restitution in [0., 0.5] {
+        let fast = rebound(0.21, restitution);
+        assert!((fast - 0.21 * restitution).abs() < 1e-3, "rebound {fast}");
+    }
+    let slow = [0., 0.5].map(|restitution| rebound(0.19, restitution));
+    assert!((slow[0] - slow[1]).abs() < 1e-6, "rebounds {slow:?}");
+}
