@@ -49,7 +49,7 @@ pub struct DriveState {
     /// Torque of the magnets and currents before the losses at the end of the last step, N m.
     pub torque: Real,
     pub tally: DriveTally,
-    limits: Limits,
+    pub(crate) limits: Limits,
 }
 
 impl DriveState {

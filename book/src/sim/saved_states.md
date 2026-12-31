@@ -31,6 +31,12 @@ cuts the same joints and sets the same kinds in the new world before it takes th
 targets, accelerations of driven bodies and loads from outside belong to the scene and have to be set
 again. The joint reactions of the last step are there again after the first new step.
 
+Batteries, drives, shared lines and machines of `molla-electric` have the same pair: `state.save()`
+and `restore` of the battery or drive that the state came from. `AirState` and `AirForces` keep the
+air of a grid and the forces gathered for its next step. All of them go on bit for bit
+(`molla-electric/tests/saved.rs`, `molla-solvers/tests/saved_air.rs`). They refuse a state with
+another number of cells, but do not notice another kind of cell, motor or air.
+
 Not supported yet, and refused with an error: worlds on the GPU, wheels, tracks, devices and joints
 with a break limit.
 
