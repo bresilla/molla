@@ -25,7 +25,7 @@ const BUNCH: usize = 3;
 /// Damping of a leafy shoot as a share of the critical one.
 const DAMPING: f64 = 0.12;
 /// Longest step of a shoot (s).
-const STEP: f64 = 1.0 / 240.0;
+const STEP: f64 = 1.0 / 960.0;
 
 /// Drag coefficient of leaves that fold together in the wind: 0.22 at 20 m/s.
 pub fn streamlined(speed: f64) -> f64 {
@@ -81,6 +81,29 @@ fn eddy(p: Vec3, time: f64) -> Vec3 {
         0.14 * wave(1.7, 3.1, 2.7) + 0.09 * wave(0.6, 6.1, 0.2),
         0.16 * wave(1.9, 2.2, 5.1) + 0.10 * wave(0.8, 4.7, 3.3),
     )
+}
+
+/// Pose and velocity of a cell at the share `u` of the time `span` between two states. The path has
+/// the known speeds at both ends, so that nothing on the cell is jerked where two spans meet.
+fn between(from: &RigidCellMotion, to: &RigidCellMotion, span: f64, u: f64) -> RigidCellMotion {
+    let (a, b) = (u * u * (3.0 - 2.0 * u), 6.0 * u * (1.0 - u) / span);
+    let (c, d) = (u * (1.0 - u) * (1.0 - u) * span, u * u * (u - 1.0) * span);
+    let (e, f) = ((1.0 - u) * (1.0 - 3.0 * u), u * (3.0 * u - 2.0));
+    let path = |way: Vec3, v: Vec3, w: Vec3| (way * a + v * c + w * d, way * b + v * e + w * f);
+    let way = to.pose.position - from.pose.position;
+    let (gone, linear_velocity) = path(way, from.linear_velocity, to.linear_velocity);
+    let turn = to.pose.rotation * from.pose.rotation.conjugate();
+    let turn = if turn.w < 0.0 { -turn } else { turn };
+    let turn = turn.to_scaled_axis();
+    let (turned, angular_velocity) = path(turn, from.angular_velocity, to.angular_velocity);
+    RigidCellMotion {
+        pose: Transform::new(
+            from.pose.position + gone,
+            (Quat::from_scaled_axis(turned) * from.pose.rotation).normalize(),
+        ),
+        linear_velocity,
+        angular_velocity,
+    }
 }
 
 impl Twig {
@@ -178,12 +201,8 @@ impl Twig {
         let dt = span / rounds as f64;
         for k in 1..=rounds {
             let u = k as f64 / rounds as f64;
-            let cell = Transform::new(
-                from.pose.position.lerp(to.pose.position, u),
-                from.pose.rotation.slerp(to.pose.rotation, u),
-            );
-            let spin = from.angular_velocity.lerp(to.angular_velocity, u);
-            let drift = from.linear_velocity.lerp(to.linear_velocity, u);
+            let now = between(from, to, span, u);
+            let (cell, spin, drift) = (now.pose, now.angular_velocity, now.linear_velocity);
             let speed = |p: Vec3| drift + spin.cross(p - cell.position);
             let now = time + dt * k as f64;
             let half = Vec3::Z * (0.5 * self.size);
@@ -725,6 +744,54 @@ mod tests {
                 );
                 assert!((found[0] - 1.0).abs() < 0.1);
                 assert!((found[1] - by_hand).abs() < 0.05 + 0.1 * by_hand);
+            }
+        }
+    }
+    /// Greatest pull on the leaves of a shoot whose cell swings along `way` or turns about it with
+    /// `rate` Hz, seen every `span` seconds.
+    fn felt(rate: f64, way: Vec3, turns: bool, span: f64) -> Vec<f64> {
+        let (mut twig, rest) = twig(0);
+        let turn = TAU * rate;
+        let size = if turns { 300.0 } else { 100.0 } / (turn * turn);
+        let at = |t: f64| {
+            let grown = (t / 0.5).min(1.0);
+            let (go, pace) = (grown * (turn * t).sin(), grown * turn * (turn * t).cos());
+            let mut cell = rest;
+            if turns {
+                cell.pose.rotation = Quat::from_scaled_axis(way * (size * go));
+                cell.angular_velocity = way * (size * pace);
+            } else {
+                cell.pose.position += way * (size * go);
+                cell.linear_velocity = way * (size * pace);
+            }
+            cell
+        };
+        twig.blades.iter_mut().for_each(|b| b.hold.strength = 1e9);
+        let mut most = vec![0.0_f64; twig.blades.len()];
+        for k in 0..(1.5 / span).round() as usize {
+            let time = span * k as f64;
+            twig.blades.iter_mut().for_each(|b| b.body.peak_force = 0.0);
+            twig.step([&at(time), &at(time + span)], span, time)
+                .unwrap();
+            if time > 0.8 {
+                for (m, b) in most.iter_mut().zip(&twig.blades) {
+                    *m = m.max(b.body.peak_force);
+                }
+            }
+        }
+        most
+    }
+
+    #[test]
+    fn leaves_feel_the_shaking_of_the_wood_whatever_the_time_between_two_states() {
+        for rate in [5.0, 20.0, 40.0, 80.0] {
+            for (way, turns) in [(Vec3::X, false), (Vec3::Y, false), (Vec3::Z, true)] {
+                let fine = felt(rate, way, turns, 0.00025);
+                let seen = felt(rate, way, turns, 0.008);
+                let all = seen.iter().zip(&fine).map(|(a, b)| a / b);
+                let mean = all.sum::<f64>() / fine.len() as f64;
+                eprintln!("{rate} Hz, turns {turns} {way}: {mean:.2} of the true pull");
+                assert!((mean - 1.0).abs() < 0.2);
             }
         }
     }
