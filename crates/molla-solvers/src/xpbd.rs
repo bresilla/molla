@@ -762,6 +762,8 @@ fn cpu_step(
     } else {
         Vec::new()
     };
+    // Sum of the normal multipliers each contact took in the position pass.
+    let mut normal_lambda: Vec<Real> = vec![0.0; n_contacts];
 
     if n_contacts > 0 {
         let a_idx = contacts.a_index.host()?;
@@ -892,6 +894,7 @@ fn cpu_step(
                     touched[c] = true;
                     let lambda = current / denom;
                     normal_load[c] = normal_load[c].max(lambda);
+                    normal_lambda[c] += lambda;
                     pushed = true;
                     if !kin_a {
                         lin_delta[a] -= n_ab * lambda;
@@ -1087,11 +1090,13 @@ fn cpu_step(
                 Vec3::ZERO
             };
             let v_n_pre = (v_b_pre - v_a_pre).dot(n_ab);
-            if v_n_pre >= 0.0 {
+            // Restitution for approaching contacts; friction, on the last
+            // sweep, for every contact the position pass pushed.
+            let approaching = v_n_pre < 0.0;
+            let loaded = friction_sweep && normal_lambda[c] > 0.0;
+            if !approaching && !loaded {
                 continue;
             }
-            let e = restitution_arr[c];
-            let v_n_target = -e * v_n_pre;
 
             // Current post-projection contact-point rel velocity.
             let v_a = if a < v_post.len() {
@@ -1114,38 +1119,29 @@ fn cpu_step(
             };
             let v_rel = v_b - v_a;
             let v_n = v_rel.dot(n_ab);
-            let dv_n = v_n_target - v_n;
-            let lambda_n = dv_n / denom;
-            let support_impulse = {
-                let mut j = 0.0;
-                if !kin_a && inv_m_a > 0.0 {
-                    let world = world_idx[a].max(0) as usize;
-                    let mass = 1.0 / inv_m_a;
-                    j += mass * gravity[world].dot(n_ab).max(0.0) * dt;
+            if approaching {
+                let lambda_n = (-restitution_arr[c] * v_n_pre - v_n) / denom;
+                if !kin_a {
+                    v_lin_delta[a] -= n_ab * lambda_n;
+                    v_ang_delta[a] -= ra_x_n * lambda_n;
                 }
-                if !kin_b && b < world_idx.len() && inv_m_b > 0.0 {
-                    let world = world_idx[b].max(0) as usize;
-                    let mass = 1.0 / inv_m_b;
-                    j += mass * (-gravity[world].dot(n_ab)).max(0.0) * dt;
+                if !kin_b && b < v_lin_delta.len() {
+                    v_lin_delta[b] += n_ab * lambda_n;
+                    v_ang_delta[b] += rb_x_n * lambda_n;
                 }
-                j
-            };
-            let normal_impulse_cap = lambda_n.abs().max(support_impulse);
-
+            }
             if !kin_a {
-                v_lin_delta[a] -= n_ab * lambda_n;
-                v_ang_delta[a] -= ra_x_n * lambda_n;
                 v_weight[a] += 1.0;
             }
             if !kin_b && b < v_lin_delta.len() {
-                v_lin_delta[b] += n_ab * lambda_n;
-                v_ang_delta[b] += rb_x_n * lambda_n;
                 v_weight[b] += 1.0;
             }
+            // Normal impulse of the substep, h·f_n with f_n = λ_n / h².
+            let normal_impulse_cap = normal_lambda[c] / dt;
 
             // Coulomb tangential — same Jacobi accumulation.
             let mu = friction_arr[c];
-            if mu > 0.0 && friction_sweep {
+            if mu > 0.0 && loaded {
                 let v_t = v_rel - n_ab * v_n;
                 let v_t_len = v_t.length();
                 if v_t_len > 1e-9 {
@@ -1172,13 +1168,11 @@ fn cpu_step(
                 }
             }
 
-            // Rolling friction: damp angular velocity component
-            // perpendicular to the contact normal. Cap is
-            // `μ_rolling · |λ_n|`. Treats both bodies' angular
-            // velocities at the contact (relative angular velocity
-            // = ω_b - ω_a). Newton/PhysX use the same impulse cap.
+            // Rolling friction: damp the relative angular velocity
+            // ω_b - ω_a perpendicular to the contact normal, capped at
+            // `μ_rolling` times the normal impulse.
             let mu_roll = rolling_arr[c];
-            if mu_roll > 0.0 && friction_sweep {
+            if mu_roll > 0.0 && loaded {
                 let w_a = if kin_a { Vec3::ZERO } else { w_post[a] };
                 let w_b = if kin_b || b >= w_post.len() {
                     Vec3::ZERO
@@ -1209,7 +1203,7 @@ fn cpu_step(
             // Torsional friction: damp angular velocity component
             // ALONG the normal (spinning).
             let mu_tors = torsional_arr[c];
-            if mu_tors > 0.0 && friction_sweep {
+            if mu_tors > 0.0 && loaded {
                 let w_a = if kin_a { Vec3::ZERO } else { w_post[a] };
                 let w_b = if kin_b || b >= w_post.len() {
                     Vec3::ZERO

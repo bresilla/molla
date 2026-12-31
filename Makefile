@@ -749,6 +749,7 @@ test-primitives-rigid-engine-gpu:
 	@$(MAKE) test-gpu P=molla-solvers T=xpbd_gpu_parity A='--nocapture --test-threads=1'
 	@$(MAKE) test-gpu P=molla-solvers T=xpbd_equality_gpu A='--nocapture --test-threads=1'
 	@$(MAKE) test-gpu P=molla-solvers T=xpbd_gap_gpu A='--nocapture --test-threads=1'
+	@$(MAKE) test-gpu P=molla-solvers T=xpbd_load_gpu A='--nocapture --test-threads=1'
 	@$(MAKE) test-gpu P=molla-solvers T=xpbd_spin_gpu A='--nocapture --test-threads=1'
 	@$(MAKE) test-gpu P=molla-solvers T=xpbd_forces_gpu A='--nocapture --test-threads=1'
 	@$(MAKE) test-gpu P=molla-solvers T=featherstone_feedback_gpu A='--nocapture --test-threads=1'
@@ -1389,7 +1390,7 @@ h: help
 
 # --- B1 collision ---
 COLLISION_GEOMETRY_TESTS := pair_matrix collider_kinds cpu_scene_queries runtime_shapes mesh_utils mesh_utils_hardened collision_mesh_cache prepared_bounds contact_materials contact_reduction mpr
-COLLISION_SOLVER_TESTS := collision_contacts heightfield_and_sdf xpbd_trimesh xpbd_boxes cone_and_hull ellipsoid_collision runtime_capsule_manifold xpbd_forces xpbd_spin
+COLLISION_SOLVER_TESTS := collision_contacts heightfield_and_sdf xpbd_trimesh xpbd_boxes cone_and_hull ellipsoid_collision runtime_capsule_manifold xpbd_forces xpbd_spin xpbd_load
 COLLISION_GPU_TESTS := mpr_gpu sdf_bake_gpu hydroelastic_gpu
 PRIMITIVE_CPU_LANES += test-collision-cpu
 PRIMITIVE_GPU_LANES += test-collision-gpu
