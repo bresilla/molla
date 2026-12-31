@@ -726,3 +726,66 @@ fn gpu_compliant_loop_numeric_edits_keep_device_resources_retained() {
         "GPU compliant loop standing resources={baseline:?}; state transfer diagnostics={diagnostics:?}"
     );
 }
+
+/// Two bodies held by fixed joints, with a compliant hinge between them that is out of place.
+fn held_loop() -> (RigidScene, [BodyHandle; 2]) {
+    let mut scene = RigidScene::new().unwrap();
+    let bodies = [0.0, 1.0].map(|x| {
+        let pose = Transform::from_translation(Vec3::X * x);
+        let child = body(&mut scene, pose, 2.0, Vec3::ZERO);
+        scene
+            .insert_joint(JointDesc {
+                parent: None,
+                child,
+                kind: JointType::Fixed,
+                axis: Vec3::X,
+                frame_parent: pose,
+                frame_child: Transform::IDENTITY,
+            })
+            .unwrap();
+        child
+    });
+    scene
+        .insert_loop_joint(
+            JointDesc {
+                parent: Some(bodies[0]),
+                child: bodies[1],
+                kind: JointType::Revolute,
+                axis: Vec3::Z,
+                frame_parent: Transform::from_translation(Vec3::X * 0.9),
+                frame_child: Transform::IDENTITY,
+            },
+            JointSoftness {
+                natural_frequency: 4.0,
+                damping_ratio: 0.6,
+            },
+        )
+        .unwrap();
+    assert_eq!(scene.model().joint_dof_total, 0);
+    (scene, bodies)
+}
+
+fn certify_held(mut world: RigidWorld, bodies: [BodyHandle; 2]) {
+    for _ in 0..5 {
+        world.step(1.0 / 120.0).unwrap();
+    }
+    for (x, id) in [0.0, 1.0].into_iter().zip(bodies) {
+        let position = world.scene.body_pose(id).unwrap().position;
+        assert!((position - Vec3::X * x).length() < 1e-6, "{position}");
+    }
+}
+
+#[test]
+fn cpu_compliant_loop_between_held_bodies_moves_nothing() {
+    let (scene, bodies) = held_loop();
+    certify_held(RigidWorld::from_scene(scene).unwrap(), bodies);
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn gpu_compliant_loop_between_held_bodies_moves_nothing() {
+    let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
+    let (scene, bodies) = held_loop();
+    certify_held(RigidWorld::from_scene_gpu(scene, engine).unwrap(), bodies);
+}

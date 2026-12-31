@@ -471,6 +471,18 @@ impl<T: BufferElement> Buffer<T> {
             .ok_or_else(|| Error::Storage("buffer has no device mirror".into()))
     }
 
+    /// Current device mirror, or `empty` for a buffer without elements, which never has one.
+    /// A buffer with elements and stale device data is an error, as in
+    /// [`Self::device_buffer_current`].
+    #[cfg(feature = "gpu")]
+    pub fn device_buffer_or<'a>(&'a self, empty: &'a wgpu::Buffer) -> Result<&'a wgpu::Buffer> {
+        if self.host.is_empty() {
+            Ok(empty)
+        } else {
+            self.device_buffer_current()
+        }
+    }
+
     /// Borrow a current mirror allocated on the specified logical device.
     /// Requires the same canonical `Arc<Device>` used at allocation.
     #[cfg(feature = "gpu")]
