@@ -55,6 +55,9 @@ car braking from 20 m/s, with the tyre forces from the processor:
 With `MOLLA_GPU_WHEEL_CHUNK=1` the distances match those of a world on the processor to a
 millimetre. A standing start and a bend showed no noticeable difference between the two settings.
 
+It costs time: a frame took about 30 % longer in our measurement, for one car (29.6 instead of 22.3 ms)
+and for 64 (47.6 instead of 37.1 ms), middle of three rounds on a busy machine.
+
 `MOLLA_GPU_WHEEL_CHUNK` sets this number of substeps by hand and is read once per program. It does
 nothing while the card works out the tyre forces itself. A larger number is not checked and can make
 a loaded wheel unstable.
