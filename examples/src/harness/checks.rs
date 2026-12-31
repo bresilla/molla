@@ -33,7 +33,7 @@ pub fn solves(rows: &RowTotals) -> (Vec<Check>, String) {
             "",
         ));
     }
-    let note = if rows.solves == 0 {
+    let work = if rows.solves == 0 {
         format!("no constraint rows in {} steps", rows.steps)
     } else {
         format!(
@@ -50,6 +50,10 @@ pub fn solves(rows: &RowTotals) -> (Vec<Check>, String) {
             }
         )
     };
+    let note = format!(
+        "{work}, {} position corrections of impacts left out",
+        rows.stalled_moves
+    );
     (checks, note)
 }
 
@@ -302,7 +306,7 @@ mod tests {
             rows_unconverged: 1,
             newton_unconverged: 0,
             impacts_unconverged: 0,
-            stalled_moves: 0,
+            stalled_moves: 3,
             solves,
             exact,
             residual,
@@ -320,9 +324,12 @@ mod tests {
         assert!(checks.len() == 1 && !checks[0].pass());
         assert!(note.contains("no exact rows"), "{note}");
         assert!(note.contains("1 of 9 steps unconverged"), "{note}");
+        assert!(note.contains("3 position corrections"), "{note}");
         let (checks, note) = solves(&rows(0, 0, 0.0, 0.0));
         assert!(
-            checks.is_empty() && note.contains("no constraint rows"),
+            checks.is_empty()
+                && note.contains("no constraint rows")
+                && note.contains("3 position corrections"),
             "{note}"
         );
     }
