@@ -2,7 +2,8 @@
 //! every grid column under a registered collider carries Bekker-Wong pressure
 //! with an elastic unloading branch and Janosi-Hanamoto shear mobilised by the
 //! horizontal slip of the body surface and held while the body rests, and keeps
-//! its plastic sinkage as a rut.
+//! its plastic sinkage as a rut in a [`Field`], which takes memory only where
+//! something has pressed on it.
 //!
 //! Call [`SoilForces::apply`] from the force callback of
 //! [`crate::rigid_world::RigidWorld::step_with_forces`]; the colliders it
@@ -13,6 +14,7 @@ use std::collections::BTreeMap;
 use molla_core::{Error, Result};
 use molla_math::{Real, SpatialVector, Transform, Vec3};
 use molla_sim::runtime::{BodyHandle, ColliderGeometry, ColliderHandle, RigidScene};
+use molla_terrain::{Column, Field, Ground, Layer, Surface};
 use molla_vehicle::soil::{BekkerSoil, SoilColumn};
 
 /// Belt of a track: the collider surface moves rearwards at the sprocket
@@ -56,23 +58,28 @@ pub struct SoilSample {
 #[derive(Clone, Debug)]
 pub struct SoilForces {
     pub soil: BekkerSoil,
-    origin: [Real; 2],
-    spacing: Real,
-    nx: usize,
-    nz: usize,
-    rest: Vec<Real>,
-    columns: Vec<SoilColumn>,
+    field: Field,
     footprints: Vec<SoilFootprint>,
     samples: BTreeMap<ColliderHandle, SoilSample>,
-    loaded: Vec<usize>,
+    /// Columns under load after the last substep, by number. A column without load is no more
+    /// than its rut, which the field keeps.
+    under: Vec<(Column, SoilColumn)>,
 }
 
 /// Smallest vertical component of the body normal a column presses on; a
 /// column spreads its pressure over its area divided by that component.
 const STEEPEST: Real = 0.25;
 
+/// Soil of a field that is given by its surface alone. The forces do not depend on it.
+const PLAIN: Layer = Layer {
+    thickness: 1.0,
+    density: 1600.0,
+    loose_density: 1450.0,
+    kind: 0,
+};
+
 struct Hit {
-    column: usize,
+    column: Column,
     point: Vec3,
     /// Outward body normal at the hit.
     normal: Vec3,
@@ -89,27 +96,34 @@ impl SoilForces {
         [nx, nz]: [usize; 2],
         rest: Vec<Real>,
     ) -> Result<Self> {
-        let valid = soil.is_valid()
-            && spacing > 0.0
-            && spacing.is_finite()
-            && nx > 0
-            && nz > 0
-            && rest.len() == nx * nz
-            && rest.iter().chain(&origin).all(|v| v.is_finite());
-        if !valid {
-            return Err(Error::Build("invalid soil grid".into()));
+        Self::over(soil, origin, spacing, [nx, nz], Surface::Every(rest))
+    }
+
+    fn over(
+        soil: BekkerSoil,
+        origin: [Real; 2],
+        spacing: Real,
+        size: [usize; 2],
+        surface: Surface,
+    ) -> Result<Self> {
+        let layers = vec![PLAIN];
+        Self::on(
+            soil,
+            Field::new(origin, spacing, size, Ground { surface, layers })?,
+        )
+    }
+
+    /// Soil on a field with a ground of its own.
+    pub fn on(soil: BekkerSoil, field: Field) -> Result<Self> {
+        if !soil.is_valid() {
+            return Err(Error::Build("invalid soil".into()));
         }
         Ok(Self {
             soil,
-            origin,
-            spacing,
-            nx,
-            nz,
-            columns: vec![SoilColumn::default(); rest.len()],
-            rest,
+            field,
             footprints: Vec::new(),
             samples: BTreeMap::new(),
-            loaded: Vec::new(),
+            under: Vec::new(),
         })
     }
 
@@ -121,7 +135,7 @@ impl SoilForces {
         size: [usize; 2],
         level: Real,
     ) -> Result<Self> {
-        Self::new(soil, origin, spacing, size, vec![level; size[0] * size[1]])
+        Self::over(soil, origin, spacing, size, Surface::Flat(level))
     }
 
     pub fn insert(&mut self, scene: &RigidScene, footprint: SoilFootprint) -> Result<()> {
@@ -165,31 +179,51 @@ impl SoilForces {
         self.samples.get(&collider).copied()
     }
 
+    /// Field that holds the soil.
+    pub fn field(&self) -> &Field {
+        &self.field
+    }
+
+    /// Field that holds the soil, to be worked on between substeps. Columns under load should
+    /// be left alone.
+    pub fn field_mut(&mut self) -> &mut Field {
+        &mut self.field
+    }
+
     pub fn size(&self) -> [usize; 2] {
-        [self.nx, self.nz]
+        self.field.size()
     }
 
     pub fn spacing(&self) -> Real {
-        self.spacing
+        self.field.spacing()
+    }
+
+    fn column(&self, i: usize, k: usize) -> Column {
+        Column((k * self.field.size()[0] + i) as u32)
+    }
+
+    fn loaded(&self, column: Column) -> Option<&SoilColumn> {
+        let at = self.under.binary_search_by_key(&column, |u| u.0).ok()?;
+        Some(&self.under[at].1)
     }
 
     /// World x and z of column `(i, k)`.
     pub fn column_position(&self, i: usize, k: usize) -> [Real; 2] {
-        [
-            self.origin[0] + i as Real * self.spacing,
-            self.origin[1] + k as Real * self.spacing,
-        ]
+        self.field.position(self.column(i, k))
     }
 
     /// Current soil surface height of column `(i, k)`.
     pub fn surface(&self, i: usize, k: usize) -> Real {
-        let c = &self.columns[k * self.nx + i];
-        self.rest[k * self.nx + i] - c.sinkage.max(c.plastic)
+        let column = self.column(i, k);
+        match self.loaded(column) {
+            Some(c) => self.field.footing(column).level - c.sinkage.max(c.plastic),
+            None => self.field.surface(column),
+        }
     }
 
     /// Plastic sinkage left in column `(i, k)`.
     pub fn rut(&self, i: usize, k: usize) -> Real {
-        self.columns[k * self.nx + i].plastic
+        self.field.footing(self.column(i, k)).plastic
     }
 
     /// Adds the soil wrench of every footprint over a substep of length `dt`;
@@ -229,7 +263,7 @@ impl SoilForces {
                 None => None,
             });
         }
-        let mut owners: Vec<(usize, Real, usize)> = touched
+        let mut owners: Vec<(Column, Real, usize)> = touched
             .iter()
             .enumerate()
             .filter_map(|(f, t)| t.as_ref().map(|(_, hits)| (f, hits)))
@@ -237,13 +271,15 @@ impl SoilForces {
             .collect();
         owners.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
         owners.dedup_by_key(|o| o.0);
-        let owner = |column: usize| {
+        let columns: Vec<Column> = owners.iter().map(|o| o.0).collect();
+        self.field.touch(&columns)?;
+        let owner = |column: Column| {
             owners
                 .binary_search_by_key(&column, |o| o.0)
                 .map(|i| owners[i].2)
                 .ok()
         };
-        let mut loaded = Vec::new();
+        let mut under = Vec::with_capacity(owners.len());
         for (f, footprint) in self.footprints.clone().into_iter().enumerate() {
             let Some((body, hits)) = touched[f].take() else {
                 continue;
@@ -261,20 +297,23 @@ impl SoilForces {
                 }
                 None => None,
             };
-            let area = self.spacing * self.spacing;
+            let area = self.spacing() * self.spacing();
             let mut sample = SoilSample {
                 width,
                 ..Default::default()
             };
             for hit in hits.iter().filter(|h| owner(h.column) == Some(f)) {
-                let column = &mut self.columns[hit.column];
+                let mut column = self.state(hit.column);
+                let rut = column.plastic;
                 let rate = if column.pressure > 0.0 {
                     (hit.sinkage - column.sinkage) / dt
                 } else {
                     0.0
                 };
                 let pressure = column.load(&self.soil, hit.sinkage, rate, width);
-                loaded.push(hit.column);
+                if column.plastic != rut {
+                    self.field.press(hit.column, column.plastic)?;
+                }
                 let up = -hit.normal;
                 let patch = area / up.y.max(STEEPEST);
                 let arm = hit.point - centre;
@@ -287,6 +326,7 @@ impl SoilForces {
                 column.slip(&self.soil, (slip - up * slip.dot(up)) * dt);
                 let strength = self.soil.shear_strength(pressure) * patch;
                 let shear = -column.shear * strength;
+                under.push((hit.column, column));
                 let force = up * (pressure * patch) + shear;
                 wrenches[body].linear += force;
                 wrenches[body].angular += arm.cross(force);
@@ -307,15 +347,21 @@ impl SoilForces {
             }
             self.samples.insert(footprint.collider, sample);
         }
-        loaded.sort_unstable();
-        loaded.dedup();
-        for &column in &self.loaded {
-            if loaded.binary_search(&column).is_err() {
-                self.columns[column].release();
-            }
-        }
-        self.loaded = loaded;
+        under.sort_unstable_by_key(|u| u.0);
+        self.under = under;
         Ok(())
+    }
+
+    /// State of a column: as it was left under load, or at rest at the bottom of its rut.
+    fn state(&self, column: Column) -> SoilColumn {
+        self.loaded(column).copied().unwrap_or_else(|| {
+            let plastic = self.field.footing(column).plastic;
+            SoilColumn {
+                plastic,
+                sinkage: plastic,
+                ..Default::default()
+            }
+        })
     }
 
     /// Columns whose soil surface lies above the lower surface of a collider at `pose`.
@@ -330,25 +376,26 @@ impl SoilForces {
             _ => return Vec::new(),
         };
         let c = pose.position;
+        let (origin, spacing, [nx, nz]) = (self.field.origin(), self.spacing(), self.size());
         let cell = |v: Real, o: Real, n: usize| {
-            let lo = ((v - reach - o) / self.spacing).ceil().max(0.0) as usize;
-            let hi = (((v + reach - o) / self.spacing).floor().max(-1.0) + 1.0) as usize;
+            let lo = ((v - reach - o) / spacing).ceil().max(0.0) as usize;
+            let hi = (((v + reach - o) / spacing).floor().max(-1.0) + 1.0) as usize;
             lo.min(n)..hi.min(n)
         };
         let below = c.y - reach - 1.0;
         let mut hits = Vec::new();
-        for k in cell(c.z, self.origin[1], self.nz) {
-            for i in cell(c.x, self.origin[0], self.nx) {
-                let column = k * self.nx + i;
-                let [x, z] = self.column_position(i, k);
-                let origin = Vec3::new(x, below, z);
-                let Some((t, normal)) = entry(geometry, pose, origin) else {
+        for k in cell(c.z, origin[1], nz) {
+            for i in cell(c.x, origin[0], nx) {
+                let column = self.column(i, k);
+                let [x, z] = self.field.position(column);
+                let from = Vec3::new(x, below, z);
+                let Some((t, normal)) = entry(geometry, pose, from) else {
                     continue;
                 };
                 let bottom = below + t;
-                let state = &self.columns[column];
-                let sinkage = self.rest[column] - bottom;
-                if sinkage > state.plastic {
+                let footing = self.field.footing(column);
+                let sinkage = footing.level - bottom;
+                if sinkage > footing.plastic {
                     hits.push(Hit {
                         column,
                         point: Vec3::new(x, bottom, z),
@@ -363,24 +410,25 @@ impl SoilForces {
 
     /// Bekker width `2 A / P` of the columns in `hits`.
     fn patch_width(&self, hits: &[Hit]) -> Real {
-        let mut inside: Vec<usize> = hits.iter().map(|h| h.column).collect();
+        let mut inside: Vec<usize> = hits.iter().map(|h| h.column.0 as usize).collect();
+        let [nx, nz] = self.size();
         inside.sort_unstable();
         let has = |c: Option<usize>| c.is_some_and(|c| inside.binary_search(&c).is_ok());
         let mut edges = 0usize;
         for &c in &inside {
-            let (i, k) = (c % self.nx, c / self.nx);
+            let (i, k) = (c % nx, c / nx);
             let neighbours = [
-                (i + 1 < self.nx).then_some(c + 1),
+                (i + 1 < nx).then_some(c + 1),
                 (i > 0).then(|| c - 1),
-                (k + 1 < self.nz).then_some(c + self.nx),
-                (k > 0).then(|| c - self.nx),
+                (k + 1 < nz).then_some(c + nx),
+                (k > 0).then(|| c - nx),
             ];
             edges += neighbours.iter().filter(|&&n| !has(n)).count();
         }
         if edges == 0 {
-            return self.spacing;
+            return self.spacing();
         }
-        2.0 * inside.len() as Real * self.spacing / edges as Real
+        2.0 * inside.len() as Real * self.spacing() / edges as Real
     }
 }
 
