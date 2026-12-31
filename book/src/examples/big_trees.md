@@ -30,7 +30,8 @@ storm tree have 140 to 280 strands at the first fork; bundles of 7 come only nea
 ## Strength
 
 Rigid cells also slide past each other when a log is only stretched. That sliding shears no wood, and
-it does not count as load on the bonds between strands. The tests break logs in five ways:
+it does not count as load on the bonds between strands. The tests break logs in five ways, with joints that
+are not crushed:
 
 * Bending, all joints equally strong: 61.8 and 69.4 MPa with cells of 5 and 8.5 cm. A section
   calculation from the tension and compression strength gives 64.8 MPa. That number was worked out
@@ -45,6 +46,61 @@ it does not count as load on the bonds between strands. The tests break logs in 
 The last point is a limit of the model. The handbook measures 86 MPa on real, uneven wood, so our
 scattered wood is a third too weak in plain pulling, while it comes out right in bending. The three
 scenes break by bending.
+
+## Joints that are crushed
+
+Green wood that is bent does not snap at once. Its pressed side is crushed first, and the zero line moves
+toward the pulled side. The joints of the big trees do the same (`ExplicitConfig::yielding`): the end of a
+strand is divided into 18 equal points, each point gives way at the crushing strength and keeps its lasting
+strain, and the joint tears where its rim is stretched most. This turns part of the work into crushing and
+leaves less for the splinters to swing with.
+
+| value | number | where from |
+|---|---|---|
+| bending strength of a rod of 20 mm | 62.9 MPa | measured, green European beech (Forests 2024) |
+| stiffness along the grain | 9.3 GPa | measured, same source |
+| crushing strength | 24.5 MPa | handbook, green American beech |
+| thinner strands are stronger, exponent 0.11 | | second-hand (Bohannan, 1966) |
+| the same exponent for crushing | | assumed |
+| stiffness of branches thinner than 20 mm | 8 GPa | chosen |
+| scatter from joint to joint | 16 % | one factor for all strengths of a joint |
+
+The size in that law is the thickness of the strand and not of the branch.
+
+By hand, bending a rod until it breaks then takes 28 to 35 kJ/m³ for rods of 20 and 7 mm. Tests on green
+beech give 82 to 85 kJ/m³. The model takes up less than half of that, and this gap is open: real wood goes
+on carrying load while it tears. Strands that split off therefore probably swing more than they should.
+A twig near the tip is one strand. It holds or it breaks; it cannot break halfway and hang on.
+
+## How exact a break is
+
+The tests bend and break a bundle of 19 strands and add up where the work has gone: motion, springs,
+tearing, crushing, damping and contact.
+
+* Bent by hand until a third of the strands have torn, 0.7 % of the work is left unexplained. With noise in
+  every step, as large as that of single precision, it is 2.2 %. An account on the graphics card cannot be
+  expected to close much better than that.
+* A second bundle thrown across the first at 15 m/s breaks it. Here 17 % of the energy passes through
+  contacts between pieces that never were joined. 0.5 % is left unexplained, and those contacts take energy
+  out and add none.
+* The graphics card takes every single step as the processor does. In 247 torn bonds without such contacts,
+  and in 46 with them, none tore on one side only.
+
+At the tearing speed of the trees (`damage_rate` 2000/s) the same 71 bonds of this bundle tear in every
+run, with and without noise. If joints tear almost at once (10⁶/s), up to 72 bonds are different ones from
+run to run. That is a good reason to choose the tearing speed with care. The whole tree was not tested so.
+
+How far the wood splinters does not depend on chance here, but it can depend on the time step:
+
+| bundle of 19 strands | full step | half step | quarter step |
+|---|---|---|---|
+| bent by hand, torn bonds | 44 | 44 | |
+| pulled with 9000 N, torn bonds | 71 | 70 | |
+| struck by another bundle, torn bonds | 54 | 64 | 77 |
+
+A pull gives nearly the same break. In a hard blow the number goes on growing, so the model has no reliable
+number there. The likely reason is that the stiffness of a contact follows from the step and not from the
+wood. The landing of a tree is a blow too, so nothing is claimed about its splinters.
 
 ## Sway
 
@@ -66,8 +122,16 @@ estimate a breeze of 3 m/s would add 3 to 4 %.
 Every shoot bends and every solved leaf turns on its own spring. Three leaves are drawn for each solved
 one. They follow the wood but do not push back on it. The wind acts on the wood through the drag of the
 whole crown as measured on real trees (Vollsinger and others, 2005). That drag contains the branches, so
-only the stem below the lowest leaf gets a wind force of its own. The wind that takes a leaf off,
-40 to 110 m/s, is chosen and not measured.
+only the stem below the lowest leaf gets a wind force of its own.
+
+The force that takes a leaf off is an estimate. It was first set from the wind, 40 to 110 m/s, and comes to
+about 0.95 N for each solved leaf. The living joint between stalk and twig is 5 to 36 mm² in four other
+species (Louf and others, 2018), and even soft apple flesh holds 0.1 MPa. That gives about 0.7 N and so the
+same order. No measured value for beech was found.
+
+Leaves also come off when their twig shakes. They get the motion of the wood every 8 ms and follow a smooth
+path between two states in steps of 1/960 s. On average the pull on them is then within 15 % of the one
+with very fine steps, for shaking of 5 to 80 Hz.
 
 Leaves ride on `step_cpu_hinged`: the stem keeps its length and only bends and twists, so a leaf stays
 on its twig however hard the wind pulls.
@@ -83,10 +147,14 @@ Real branches do not have that problem. Every year the wood of the branch forms 
 and a collar of trunk wood wraps over it (Shigo, 1985). The wood of our trees now swells by half at each
 fork, and a branch takes a longer way to turn. In six limbs of 24 strands at rest under their weight the
 hardest used bond at a fork is at 0.49 of its strength, against 0.95 before. The aim, set beforehand, was at
-most 0.5. The strength of the wood is the same as before. In real forks interlocked grain makes the wood
+most 0.5. In twelve limbs of the tree of the film it was not met everywhere: the greatest values lie between
+0.30 and 0.74. The strength of the wood is the same as before. In real forks interlocked grain makes the wood
 itself stronger too; that is left out.
 
 ## The storm
+
+The numbers of this section are those of an earlier tree with wood that is not crushed. By beam theory the
+tree of the scene now weighs 6.1 t, sways at 0.33 Hz and loses its first limb of more than 30 kg at 49 m/s.
 
 The storm tree is 24.6 m tall on a stem of 56 cm, with a crown 19 to 20 m across. Dominant beeches in four
 Croatian forests are 36 to 44 m tall on stems of 45 to 55 cm (Gavranović and others, 2018), so ours is
@@ -112,6 +180,8 @@ A film of the storm computes for a long time. With `TREE_SAVE=folder` the scene 
 half second of its own time, and `TREE_RESUME=folder/12.0.tree` with `record --at 12` goes on from there.
 
 ## The trunk that splinters
+
+This too was worked out for the earlier wood without crushing.
 
 A rope at 4.30 m bends a trunk of 620 strands. The first strands tear 1.19 m above the ground at a pull of
 172 kN. By hand: the pull is almost level and its lever arm is 4.30 − 1.19 = 3.11 m, which gives a bending

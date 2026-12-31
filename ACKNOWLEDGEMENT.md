@@ -1194,6 +1194,14 @@ drawing of the dust and the lander are Molla's own.
 - Northern Tornadoes Project, *Enhanced Fujita Scale, Damage Indicators and
   Degrees of Damage (Canadian Implementation)*, revision 3d, 2026: gusts at which
   limbs of trees break.
+- Nop and others, *Forests* 15(1), 150, 2024: bending strength, stiffness and work of green
+  European beech. DOI: <https://doi.org/10.3390/f15010150>
+- B. Bohannan, 1966, cited second-hand: strength of wood in bending falls with size.
+- Louf, Nelson, Kang, Song, Zehnbauer and Jung, *How wind drives the correlation between leaf
+  shape and mechanical properties*, Scientific Reports 8, 16314, 2018: section of the joint
+  between stalk and twig. DOI: <https://doi.org/10.1038/s41598-018-34588-0>
+- S. G. Gwanpua and others, *Slow softening of Kanzi apples is associated with preservation of
+  pectin integrity in middle lamella*, manuscript, KU Leuven: strength of apple flesh in tension.
 - E. Virot, A. Ponomarenko, É. Dehandschoewercker, D. Quéré and C. Clanet,
   *Critical wind speed at which trees break*, Physical Review E 93, 023001,
   2016: breakage near 42 m/s, whatever the size of the tree.
