@@ -129,17 +129,40 @@ fn quat_normalize(q: vec4<f32>) -> vec4<f32> {
     if (n < 1e-12) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     return q / n;
 }
+// Rotation by |omega|·dt about omega; series below a quarter radian of half angle.
 fn integrate_rotation(q: vec4<f32>, omega: vec3<f32>, dt: f32) -> vec4<f32> {
-    let dq = vec4<f32>(omega * 0.5 * dt, 0.0);
-    return quat_normalize(quat_mul(dq, q) + q);
+    let w = length(omega);
+    if (w == 0.0) { return q; }
+    let half = 0.5 * w * dt;
+    let x2 = half * half;
+    var k = 0.0;
+    var c = 0.0;
+    if (half < 0.25) {
+        k = 0.5 * dt * (1.0 - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0 * (1.0 - x2 / 72.0))));
+        c = 1.0 - x2 / 2.0 * (1.0 - x2 / 12.0 * (1.0 - x2 / 30.0 * (1.0 - x2 / 56.0)));
+    } else {
+        k = sin(half) / w;
+        c = cos(half);
+    }
+    return quat_normalize(quat_mul(vec4<f32>(omega * k, c), q));
 }
 fn apply_rotation_delta(q: vec4<f32>, dtheta: vec3<f32>) -> vec4<f32> {
     let dq = vec4<f32>(dtheta * 0.5, 0.0);
     return quat_normalize(quat_mul(dq, q) + q);
 }
+// Rotation vector of dq the short way around; series below tan(half) = 0.25.
 fn quat_to_omega(dq: vec4<f32>) -> vec3<f32> {
-    let s = select(1.0, -1.0, dq.w < 0.0);
-    return vec3<f32>(dq.x, dq.y, dq.z) * (2.0 * s);
+    let d = select(dq, -dq, dq.w < 0.0);
+    let s = length(d.xyz);
+    if (s == 0.0) { return vec3<f32>(0.0); }
+    var k = 0.0;
+    if (s < 0.25 * d.w) {
+        let x2 = s * s / (d.w * d.w);
+        k = 2.0 / d.w * (1.0 - x2 / 3.0 + x2 * x2 / 5.0 - x2 * x2 * x2 / 7.0 + x2 * x2 * x2 * x2 / 9.0);
+    } else {
+        k = 2.0 * atan2(s, d.w) / s;
+    }
+    return d.xyz * k;
 }
 fn mat3_from_cols(m: Mat3Cols) -> mat3x3<f32> {
     return mat3x3<f32>(m.col0.xyz, m.col1.xyz, m.col2.xyz);
@@ -354,8 +377,13 @@ fn recover_velocity(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let dp = body_q_out[tid].position.xyz - body_q_in[tid].position.xyz;
     body_v_post[tid] = vec4<f32>(dp / uniforms.dt, 0.0);
-    let dq = quat_mul(body_q_out[tid].rotation, quat_conj(body_q_in[tid].rotation));
-    body_w_post[tid] = vec4<f32>(quat_to_omega(dq) / uniforms.dt, 0.0);
+    let q1 = body_q_out[tid].rotation;
+    let q0 = body_q_in[tid].rotation;
+    var w = vec3<f32>(0.0);
+    if (any(q1 != q0)) {
+        w = quat_to_omega(quat_mul(q1, quat_conj(q0))) / uniforms.dt;
+    }
+    body_w_post[tid] = vec4<f32>(w, 0.0);
 }
 
 // ─────────────────────────────────────────────────────────────────────

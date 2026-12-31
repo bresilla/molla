@@ -958,6 +958,9 @@ fn cpu_step(
         .collect();
     let mut w_post: Vec<Vec3> = (0..n)
         .map(|i| {
+            if q_pred[i].rotation == q_in[i].rotation {
+                return Vec3::ZERO;
+            }
             let dq = q_pred[i].rotation * q_in[i].rotation.conjugate();
             quat_to_omega(dq) / dt
         })
@@ -1305,15 +1308,20 @@ fn world_inv_inertia(rotation: Quat, body_inv_inertia: Mat3) -> Mat3 {
     r * body_inv_inertia * r.transpose()
 }
 
-/// `q_new = exp(0.5 · dt · ω) ⊗ q_old`, using the small-angle form.
+/// `q_new = exp(0.5 · dt · ω) ⊗ q_old`: the rotation by `|ω|·dt` about `ω`.
 fn integrate_rotation(q: Quat, omega: Vec3, dt: Real) -> Quat {
-    let dq = Quat::from_xyzw(
-        omega.x * 0.5 * dt,
-        omega.y * 0.5 * dt,
-        omega.z * 0.5 * dt,
-        0.0,
-    );
-    (dq * q + q).normalize()
+    let w = omega.length();
+    if w == 0.0 {
+        return q;
+    }
+    let half = 0.5 * w * dt;
+    let k = if half < 1e-4 {
+        0.5 * dt * (1.0 - half * half / 6.0)
+    } else {
+        half.sin() / w
+    };
+    let dq = Quat::from_xyzw(omega.x * k, omega.y * k, omega.z * k, half.cos());
+    (dq * q).normalize()
 }
 
 /// Apply a small rotation `Δθ` (rotation vector) to a unit quaternion.
@@ -1322,11 +1330,18 @@ fn apply_rotation_delta(q: Quat, dtheta: Vec3) -> Quat {
     (dq * q + q).normalize()
 }
 
-/// Recover `ω` from a unit-quaternion delta. Caller divides by `dt`.
+/// Recover `ω` from a unit-quaternion delta: its rotation vector, taken
+/// the short way around. Caller divides by `dt`.
 fn quat_to_omega(dq: Quat) -> Vec3 {
-    // Make sure we take the short way around.
-    let sign = if dq.w < 0.0 { -1.0 } else { 1.0 };
-    Vec3::new(dq.x * 2.0 * sign, dq.y * 2.0 * sign, dq.z * 2.0 * sign)
+    let dq = if dq.w < 0.0 { -dq } else { dq };
+    let v = Vec3::new(dq.x, dq.y, dq.z);
+    let s = v.length();
+    let k = if s < 1e-4 {
+        2.0 / dq.w * (1.0 - s * s / (3.0 * dq.w * dq.w))
+    } else {
+        2.0 * s.atan2(dq.w) / s
+    };
+    v * k
 }
 
 /// Run `iterations` Jacobi-style passes of the CONNECT / WELD
