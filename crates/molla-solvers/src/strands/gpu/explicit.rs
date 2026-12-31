@@ -469,8 +469,12 @@ impl GpuExplicitStrands {
     }
 }
 
-/// Put a saved state into the arrays of the CPU solver.
-pub(in crate::strands) fn decode(saved: &[u8], cells: &mut [CellState], links: &mut [LinkState]) {
+/// Put a saved state into the arrays of the CPU solver. Returns how many cells touch each cell.
+pub(in crate::strands) fn decode(
+    saved: &[u8],
+    cells: &mut [CellState],
+    links: &mut [LinkState],
+) -> Vec<usize> {
     let (states, rest) = saved.split_at(size_of::<StateRecord>() * cells.len());
     let states: Vec<StateRecord> = bytemuck::pod_collect_to_vec(states);
     let rest: Vec<LinkStateRecord> =
@@ -498,4 +502,5 @@ pub(in crate::strands) fn decode(saved: &[u8], cells: &mut [CellState], links: &
             *crushed = l.crushed[k / 4][k % 4].into();
         }
     }
+    states.iter().map(|s| s.omega[3] as usize).collect()
 }

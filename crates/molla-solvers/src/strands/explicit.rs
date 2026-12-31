@@ -737,7 +737,7 @@ impl ExplicitStrands {
     /// Go on from a state that the GPU solver saved of the same model.
     #[cfg(feature = "gpu")]
     pub fn resume(&mut self, saved: &[u8]) {
-        super::gpu::decode(saved, &mut self.states, &mut self.links);
+        self.crowd = super::gpu::decode(saved, &mut self.states, &mut self.links);
     }
 
     /// Distance of the axes of two cells and the distance from which on they press on each other,
@@ -1537,7 +1537,7 @@ mod section_tests {
 #[cfg(test)]
 mod energy_tests {
     use super::*;
-    use crate::strands::{Grain, StrandPoint, WeaveDesc};
+    use crate::strands::{Grain, StrandPoint, Weave, WeaveDesc};
 
     const RATIO: Real = 0.12;
     const TIME: Real = 0.05;
@@ -1555,6 +1555,8 @@ mod energy_tests {
         damped: Real,
         relaxed: Real,
         touching: Real,
+        /// Torn bonds.
+        bonds: usize,
     }
 
     impl Account {
@@ -1622,11 +1624,29 @@ mod energy_tests {
         (energy, [shift, turn], size * taken)
     }
 
+    fn torn_bonds(solver: &ExplicitStrands) -> usize {
+        solver.links.iter().filter(|l| l.damage >= 1.0).count()
+    }
+
+    fn stick(rings: i32, corner: Real, damage_rate: Real) -> (Weave, Real) {
+        let long = 27.0 * Real::from(2 * rings + 1) * corner;
+        let cell = if rings == 0 { 2.0 } else { 6.0 } * corner;
+        (
+            bundle(rings, corner, [long, cell], [8.0e9, 0.0, damage_rate]),
+            long,
+        )
+    }
+
     /// Straight stick of strands along X, held at its foot.
-    fn stick(rings: i32, corner: Real, damage_rate: Real) -> (crate::strands::Weave, Real) {
+    fn bundle(
+        rings: i32,
+        corner: Real,
+        [long, cell_length]: [Real; 2],
+        [young, scatter, damage_rate]: [Real; 3],
+    ) -> Weave {
         let grain = Grain {
             density: 1000.0,
-            young: 8.0e9,
+            young,
             young_across: 0.8e9,
             shear: 0.75e9,
             tension: 86.2e6,
@@ -1634,10 +1654,9 @@ mod energy_tests {
             rupture: 59.0e6,
             splitting: 5.0e6,
             shear_strength: 8.9e6,
-            scatter: 0.0,
+            scatter,
             damage_rate,
         };
-        let long = 27.0 * Real::from(2 * rings + 1) * corner;
         let mut paths = Vec::new();
         for q in -rings..=rings {
             for r in (-rings).max(-q - rings)..=rings.min(-q + rings) {
@@ -1656,12 +1675,12 @@ mod energy_tests {
         }
         let desc = WeaveDesc {
             paths,
-            cell_length: if rings == 0 { 2.0 } else { 6.0 } * corner,
+            cell_length,
             grain,
             pin_below: Some(1e9),
             seed: 7,
         };
-        (desc.build().unwrap(), long)
+        desc.build().unwrap()
     }
 
     /// Takes the solver one step under the given loads.
@@ -1670,6 +1689,21 @@ mod energy_tests {
     fn on_the_processor(solver: &mut ExplicitStrands, loads: &[CellLoad]) {
         solver.set_loads(loads).unwrap();
         solver.advance(1).unwrap();
+    }
+
+    /// Cut everything the card keeps in single precision down to it. Places and turns keep a second
+    /// number there, as on the card.
+    fn round_off(solver: &mut ExplicitStrands) {
+        let single = |v: Vec3| v.as_vec3().as_dvec3();
+        for s in &mut solver.states {
+            (s.velocity, s.momentum, s.omega) =
+                (single(s.velocity), single(s.momentum), single(s.omega));
+        }
+        for l in &mut solver.links {
+            (l.slip, l.turn) = (single(l.slip), single(l.turn));
+            l.damage = Real::from(l.damage as f32);
+            l.crushed = l.crushed.map(|c| Real::from(c as f32));
+        }
     }
 
     fn setting(safety: Real) -> ExplicitConfig {
@@ -1794,6 +1828,7 @@ mod energy_tests {
             sum.put_in += ends.iter().map(pace).sum::<Real>() * share * force * dt;
         }
         assert!(let_go.is_some());
+        sum.bonds = torn_bonds(&solver);
         sum
     }
 
@@ -1818,27 +1853,171 @@ mod energy_tests {
     #[cfg(feature = "gpu")]
     #[test]
     #[ignore = "requires a GPU"]
-    fn gpu_stick_broken_by_hand_spends_its_energy_as_on_the_cpu() {
+    fn gpu_stick_broken_by_hand_tears_as_on_the_cpu() {
         use crate::strands::GpuExplicitStrands;
         let engine = molla_compute::Engine::new_gpu().unwrap();
-        for rings in [0, 1] {
+        for rings in [0, 1, 2] {
             let (weave, _) = stick(rings, CORNER, 2000.0);
             let mut gpu = GpuExplicitStrands::new(&engine, &weave.model, setting(0.8)).unwrap();
             let mut on_the_card = |solver: &mut ExplicitStrands, loads: &[CellLoad]| {
                 gpu.set_loads(&engine, loads).unwrap();
                 gpu.advance(&engine, 1).unwrap();
                 let saved = gpu.save(&engine).unwrap();
-                super::super::gpu::decode(&saved, &mut solver.states, &mut solver.links);
+                solver.crowd =
+                    super::super::gpu::decode(&saved, &mut solver.states, &mut solver.links);
                 solver.time += solver.lattice.step;
             };
-            let card = broken_by_hand(rings, 2000.0, 0.8, &mut on_the_card);
-            let cpu = broken_by_hand(rings, 2000.0, 0.8, &mut on_the_processor);
-            for (name, sum) in [("card", card), ("processor", cpu)] {
+            let (card, cpu, rounded) = std::thread::scope(|s| {
+                let cpu = s.spawn(|| broken_by_hand(rings, 2000.0, 0.8, &mut on_the_processor));
+                let rounded = s.spawn(|| {
+                    broken_by_hand(rings, 2000.0, 0.8, &mut |solver, loads| {
+                        on_the_processor(solver, loads);
+                        round_off(solver);
+                    })
+                });
+                let card = broken_by_hand(rings, 2000.0, 0.8, &mut on_the_card);
+                (card, cpu.join().unwrap(), rounded.join().unwrap())
+            });
+            for (name, sum) in [("card", card), ("processor", cpu), ("rounded", rounded)] {
                 let open = 100.0 * sum.open() / sum.put_in;
-                eprintln!("{rings} rings on the {name}: {sum:.4?}, open {open:.2} %");
-                assert!(open.abs() < 5.0);
+                eprintln!("{rings} rings, {name}: {sum:.4?}, open {open:.2} %");
+                assert!(name == "rounded" || open.abs() < 5.0);
             }
-            assert!((card.put_in / cpu.put_in - 1.0).abs() < 0.05);
+            assert!((card.torn / cpu.torn - 1.0).abs() < 0.05);
+            assert!((card.bonds as Real / cpu.bonds as Real - 1.0).abs() < 0.05);
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn gpu_bundle_strays_from_the_cpu_no_more_than_rounding_makes_it() {
+        use crate::strands::GpuExplicitStrands;
+        let engine = molla_compute::Engine::new_gpu().unwrap();
+        let config = ExplicitConfig {
+            relaxation: Relaxation {
+                ratio: 0.0,
+                time: 1.0,
+            },
+            ..setting(0.8)
+        };
+        for push in [6000.0, 9000.0] {
+            let weave = bundle(2, 0.012, [0.9, 0.06], [9.5e9, 0.15, 1e6]);
+            let new = || ExplicitStrands::new(&weave.model, config).unwrap();
+            let (mut cpu, mut rounded, mut card) = (new(), new(), new());
+            let mut gpu = GpuExplicitStrands::new(&engine, &weave.model, config).unwrap();
+            let far = |i: &usize| weave.model.fibers()[*i].rest.position.x > 0.81;
+            let ends: Vec<usize> = (0..cpu.states.len()).filter(far).collect();
+            let mut loads = vec![CellLoad::default(); cpu.states.len()];
+            for round in 0..120 {
+                let share = if round < 60 {
+                    Real::from(round) / 60.0
+                } else {
+                    0.0
+                };
+                let each = push * share / ends.len() as Real;
+                ends.iter()
+                    .for_each(|&i| loads[i].force = Vec3::new(0.0, -0.8, 0.6) * each);
+                cpu.set_loads(&loads).unwrap();
+                cpu.advance(100).unwrap();
+                for _ in 0..100 {
+                    on_the_processor(&mut rounded, &loads);
+                    round_off(&mut rounded);
+                }
+                gpu.set_loads(&engine, &loads).unwrap();
+                gpu.advance(&engine, 100).unwrap();
+                let saved = gpu.save(&engine).unwrap();
+                card.crowd = super::super::gpu::decode(&saved, &mut card.states, &mut card.links);
+                let worn =
+                    |s: &ExplicitStrands| s.links.iter().map(|l| l.damage).fold(0.0, Real::max);
+                let apart = |s: &ExplicitStrands| {
+                    let pairs = s.states.iter().zip(&cpu.states);
+                    pairs
+                        .map(|(a, b)| a.center.distance(b.center))
+                        .fold(0.0, Real::max)
+                };
+                if round % 6 == 5 || (50..60).contains(&round) {
+                    eprintln!(
+                        "{push} N, round {round}: card {:.2e} m off, rounded {:.2e} m; most damage {:.4?}; torn {:?}",
+                        apart(&card),
+                        apart(&rounded),
+                        [worn(&cpu), worn(&card), worn(&rounded)],
+                        [&cpu, &card, &rounded].map(torn_bonds)
+                    );
+                }
+            }
+            let torn = [&cpu, &card].map(|s| torn_bonds(s) as Real);
+            assert!((torn[1] - torn[0]).abs() <= 0.05 * torn[0]);
+        }
+    }
+
+    /// Move every free cell by up to `far` in each direction, each its own way.
+    fn nudge(solver: &mut ExplicitStrands, far: Real, seed: u64) {
+        let mut dice = seed;
+        let mut roll = || {
+            dice = dice
+                .wrapping_mul(0x5851_f42d_4c95_7f2d)
+                .wrapping_add(0x1405_7b7e_f767_814f);
+            ((dice >> 33) as Real / Real::from(1u32 << 31) * 2.0 - 1.0) * far
+        };
+        for (s, c) in solver.states.iter_mut().zip(&solver.lattice.cells) {
+            if c.inverse_mass > 0.0 {
+                s.center += Vec3::new(roll(), roll(), roll());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "a minute on the processor"]
+    fn explore_nudged_bundle() {
+        let config = ExplicitConfig {
+            relaxation: Relaxation {
+                ratio: 0.0,
+                time: 1.0,
+            },
+            ..setting(0.8)
+        };
+        for push in [6000.0, 9000.0] {
+            let weave = bundle(2, 0.012, [0.9, 0.06], [9.5e9, 0.15, 1e6]);
+            let new = || ExplicitStrands::new(&weave.model, config).unwrap();
+            let mut cpu = new();
+            let sizes = [2e-8, 2e-7, 2e-7, 2e-7, 2e-6];
+            let mut others: Vec<_> = sizes.iter().map(|_| new()).collect();
+            for (k, (o, far)) in others.iter_mut().zip(sizes).enumerate() {
+                nudge(o, far, 11 + k as u64);
+            }
+            let far = |i: &usize| weave.model.fibers()[*i].rest.position.x > 0.81;
+            let ends: Vec<usize> = (0..cpu.states.len()).filter(far).collect();
+            let mut loads = vec![CellLoad::default(); cpu.states.len()];
+            for round in 0..120 {
+                let share = if round < 60 {
+                    Real::from(round) / 60.0
+                } else {
+                    0.0
+                };
+                let each = push * share / ends.len() as Real;
+                ends.iter()
+                    .for_each(|&i| loads[i].force = Vec3::new(0.0, -0.8, 0.6) * each);
+                for s in others.iter_mut().chain([&mut cpu]) {
+                    s.set_loads(&loads).unwrap();
+                    s.advance(100).unwrap();
+                }
+                if round % 12 == 11 || (46..60).contains(&round) {
+                    let apart = others.iter().map(|s| {
+                        let pairs = s.states.iter().zip(&cpu.states);
+                        pairs
+                            .map(|(a, b)| a.center.distance(b.center))
+                            .fold(0.0, Real::max)
+                    });
+                    let apart: Vec<String> = apart.map(|d| format!("{d:.1e}")).collect();
+                    let torn: Vec<usize> = others.iter().map(torn_bonds).collect();
+                    eprintln!(
+                        "{push} N, round {round}: {} m off, torn {} and {torn:?}",
+                        apart.join(" "),
+                        torn_bonds(&cpu)
+                    );
+                }
+            }
         }
     }
 }

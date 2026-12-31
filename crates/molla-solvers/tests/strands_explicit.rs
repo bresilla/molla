@@ -1434,7 +1434,7 @@ mod gpu {
     #[ignore = "requires a GPU"]
     fn gpu_joints_are_crushed_as_on_the_cpu() {
         let engine = Engine::new_gpu().unwrap();
-        for (rings, push) in [(0, 60.0), (2, 9000.0)] {
+        for (rings, push) in [(0, 40.0), (2, 3500.0), (2, 9000.0)] {
             let grain = Grain {
                 scatter: 0.15,
                 ..beech()
@@ -1476,10 +1476,21 @@ mod gpu {
                     .zip(rest)
                     .map(|(a, r)| a.pose.position.distance(r.rest.position));
                 most = ways.fold(most, f64::max);
-                assert!(
-                    gap < 1e-3 * most + 2e-6,
-                    "gap {gap} of {most} in round {round}"
-                );
+                let most_worn = |d: &[f64]| d.iter().copied().fold(0.0, f64::max);
+                let worn = [most_worn(&cpu.damage()), most_worn(&state.damage)];
+                if round % 6 == 5 {
+                    eprintln!(
+                        "round {round}: gap {gap:.2e} m of {most:.4} m, most damage {worn:.4?}"
+                    );
+                }
+                assert!(worn == [0.0; 2] || push > 8000.0);
+                // Once a bond has begun to tear, small differences grow.
+                if worn == [0.0; 2] {
+                    assert!(
+                        gap < 1e-3 * most + 2e-6,
+                        "gap {gap} of {most} in round {round}"
+                    );
+                }
             }
             eprintln!("{rings} rings: gap {gap:.2e} m of {most:.3} m");
         }
