@@ -17,7 +17,7 @@ fn point(at: vec2<i32>) -> vec3<f32> {
     let q = clamped(at);
     let depth = 5.0/(100.0-99.95*textureLoad(depths,q,0));
     let uv = (vec2<f32>(q)+0.5)/vec2<f32>(textureDimensions(depths));
-    return vec3<f32>((uv.x*2.0-1.0)/camera.projection.x,(1.0-uv.y*2.0)/2.5,1.0)*depth;
+    return vec3<f32>((uv.x*2.0-1.0)/camera.projection.x,(1.0-uv.y*2.0)/camera.projection.z,1.0)*depth;
 }
 fn dither(pixel: vec2<f32>) -> f32 {
     return fract(52.9829189*fract(dot(pixel,vec2<f32>(0.06711056,0.00583715))));
@@ -39,7 +39,7 @@ const STEPS: i32 = 5;
     if dot(n,view) < 0.0 { n = -n; }
     let height = f32(textureDimensions(depths).y);
     let radius = 0.11*camera.distance;
-    let reach = clamp(radius*1.25*height/p.z,6.0,0.16*height);
+    let reach = clamp(radius*0.5*camera.projection.z*height/p.z,6.0,0.16*height);
     let turn = dither(position.xy); let shift = dither(position.yx+vec2<f32>(37.0,17.0));
     var visibility = 0.0;
     for (var s = 0; s < SLICES; s++) {

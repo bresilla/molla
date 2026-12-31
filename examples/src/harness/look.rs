@@ -182,6 +182,10 @@ pub struct Canvas {
     pub locked: bool,
     /// Camera for this frame in place of the scene view.
     pub camera: Option<Camera>,
+    /// How many times larger a lens shows everything than the usual one does. Steam, spray and
+    /// smoke are drawn as if there were none. `drone_orchard`, `starship` and `space_docking`
+    /// have drawing code of their own and take no notice of it.
+    pub zoom: Option<f64>,
     /// Width of a tile group (m), the same in every frame, in place of the one chosen from
     /// the camera distance: [`tile`] has the usual sizes.
     pub tile: Option<f64>,
@@ -306,6 +310,7 @@ impl Canvas {
             camera: self.camera,
             tile: self.tile,
             relief: self.relief,
+            zoom: self.zoom,
             fog: self.fog,
             notes: self.notes.clone(),
             heroes: self.heroes.clone(),
@@ -721,6 +726,7 @@ const TITLES: &[(&str, &str)] = &[
     ("tractor_hst", "Tractor driven by oil"),
     ("tractor_hydrogen", "Fuel cell tractor in the hills"),
     ("tractor_plough", "Tractor ploughs up a hill"),
+    ("tractor_tree", "Tractor pulls a tree over"),
     ("tractor_pto", "Tractor with a mower"),
     ("tree_felling", "Felling a big tree"),
     ("truck_trailer", "Truck with a trailer"),
@@ -1000,6 +1006,7 @@ pub fn paint(
     studio::paint_grains(
         &painter,
         camera,
+        canvas.zoom.unwrap_or(1.0),
         view,
         canvas.triangles,
         canvas.leaves,

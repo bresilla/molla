@@ -15,6 +15,7 @@ use molla_solvers::attachments::{
 };
 use std::collections::HashSet;
 use std::f64::consts::TAU;
+use std::path::Path;
 
 const AIR: f64 = 1.2;
 /// Mean blade length of the leaves and distance of the solved ones along a shoot (m).
@@ -462,6 +463,61 @@ impl Foliage {
         }
     }
 
+    /// Everything that [`Self::draw`] needs, in single precision.
+    pub fn picture(&self, numbers: &mut Vec<f32>) {
+        let mut put = |v: Vec3| numbers.extend(v.to_array().map(|x| x as f32));
+        for twig in &self.twigs {
+            twig.ends.into_iter().for_each(&mut put);
+            for body in twig.blades.iter().map(|b| &b.body) {
+                // A direction of length two marks a loose leaf.
+                let length = if body.attached { 1.0 } else { 2.0 };
+                put(body.position);
+                if let Some(leaf) = body.leaf {
+                    put(leaf.frame.direction * length);
+                    put(leaf.frame.normal);
+                }
+            }
+        }
+    }
+
+    pub fn show(&mut self, take: &mut dyn FnMut() -> Vec3) {
+        for twig in &mut self.twigs {
+            twig.ends = [take(), take()];
+            for body in twig.blades.iter_mut().map(|b| &mut b.body) {
+                body.position = take();
+                if let Some(leaf) = &mut body.leaf {
+                    let direction = take();
+                    body.attached = direction.length() < 1.5;
+                    leaf.frame.direction = direction.normalize();
+                    leaf.frame.normal = take();
+                }
+            }
+        }
+    }
+
+    /// Write several sets of leaves of one tree beside its saved state, one file each.
+    pub fn store_all(sets: &[Self], state: &Path) -> Result<()> {
+        for (i, leaves) in sets.iter().enumerate() {
+            let mut own = Saved::default();
+            leaves.save(&mut own);
+            own.store(&state.with_extension(format!("leaves{i}")))?;
+        }
+        Ok(())
+    }
+
+    /// Read back what [`Self::store_all`] wrote. Without the files all leaves must still be on.
+    pub fn load_all(sets: &mut [Self], state: &Path) -> Result<()> {
+        for (i, leaves) in sets.iter_mut().enumerate() {
+            let own = state.with_extension(format!("leaves{i}"));
+            if own.exists() {
+                leaves.restore(&mut Saved::load(&own)?);
+            } else if leaves.loose() > 1e-3 {
+                return Err("these leaves were not saved with the state".into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn restore(&mut self, saved: &mut Saved) {
         self.gap = saved.take();
         for twig in &mut self.twigs {
@@ -582,6 +638,62 @@ mod tests {
             blades.map(|b| b.body.position).collect()
         };
         assert_eq!(places(&plain), places(&others[0]));
+    }
+
+    #[test]
+    fn sets_of_leaves_stay_different_when_saved_and_loaded() {
+        let cell = [held(0, 40.0).1];
+        let fresh = || {
+            [1.0, 1.5, 10.0].map(|times| {
+                let twigs = (0..160).step_by(8).map(|first| held(first, 40.0).0);
+                let (twigs, gap) = (twigs.collect(), 0.0);
+                let mut leaves = Foliage { twigs, gap };
+                leaves.hold_firmer(times);
+                leaves
+            })
+        };
+        let blow = |sets: &mut [Foliage], from: usize, to: usize| {
+            for k in from..to {
+                let time = 0.008 * k as f64;
+                let wind = Vec3::X * (80.0 * (time / 3.0).min(1.0));
+                for leaves in &mut *sets {
+                    leaves.step([&cell, &cell], 0.008, time, &|_| wind).unwrap();
+                }
+            }
+        };
+        let all = |sets: &[Foliage]| -> Vec<(f64, Vec<f32>)> {
+            let look = |f: &Foliage| {
+                let mut numbers = Vec::new();
+                f.picture(&mut numbers);
+                (f.loose(), numbers)
+            };
+            sets.iter().map(look).collect()
+        };
+        let mut sets = fresh();
+        blow(&mut sets, 0, 300);
+        let state = std::env::temp_dir().join(format!("molla-leaves-{}.tree", std::process::id()));
+        Foliage::store_all(&sets, &state).unwrap();
+        let mut loaded = fresh();
+        let [first, _, _] = &sets;
+        loaded.iter_mut().for_each(|l| l.move_to(first));
+        let taken_over = all(&loaded);
+        Foliage::load_all(&mut loaded, &state).unwrap();
+        (0..3).for_each(|i| {
+            std::fs::remove_file(state.with_extension(format!("leaves{i}"))).unwrap();
+        });
+        let shares = |sets: &[Foliage]| sets.iter().map(Foliage::loose).collect::<Vec<_>>();
+        eprintln!(
+            "loose: saved {:.4?}, loaded {:.4?}",
+            shares(&sets),
+            shares(&loaded)
+        );
+        assert!(sets[0].loose() > sets[1].loose() + 0.05 && sets[1].loose() > sets[2].loose());
+        assert_eq!(all(&sets), all(&loaded));
+        assert_ne!(all(&sets), taken_over);
+        assert!(Foliage::load_all(&mut loaded, &state).is_err());
+        blow(&mut sets, 300, 400);
+        blow(&mut loaded, 300, 400);
+        assert_eq!(all(&sets), all(&loaded));
     }
 
     #[test]

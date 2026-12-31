@@ -78,6 +78,11 @@ impl Saved {
         self.numbers[self.next - 1]
     }
 
+    /// Whether there is anything left to take.
+    pub fn more(&self) -> bool {
+        self.next < self.numbers.len()
+    }
+
     pub fn put_maybe(&mut self, x: Option<f64>) {
         self.put(x.unwrap_or(f64::NAN));
     }
