@@ -476,6 +476,11 @@ fn a_saved_state_goes_on_after_a_pause_broken_off() {
     cfg.cell_size = 0.02;
     cfg.max_particles = 1 << 17;
     let make = || GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    // The active blocks belong to the last step, which a new world has not taken.
+    let room = |w: &GranularWorld| GridUsage {
+        peak_blocks: 0,
+        ..w.grid_usage()
+    };
     let mut world = make();
     let (low, high) = ([-0.2, 0.0, -0.2], [0.2, 0.3, 0.2]);
     world
@@ -494,7 +499,7 @@ fn a_saved_state_goes_on_after_a_pause_broken_off() {
         world.restore(&saved).unwrap();
         assert!(read(&world) == grains, "round {round}");
         assert_eq!(world.position_buffer().size(), 16 << 17);
-        assert_eq!(world.grid_usage(), fresh.grid_usage(), "round {round}");
+        assert_eq!(room(&world), room(&fresh), "round {round}");
         world.step(0.01).unwrap();
         let places = world.read_positions().unwrap();
         assert_eq!(places.len(), grains[5].len());
