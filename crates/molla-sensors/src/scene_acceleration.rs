@@ -1,6 +1,9 @@
 //! Fixed-topology instance bounds with GPU-only pose updates and bottom-up refitting.
 
-use crate::{SceneStamp, SensorScene, dispatch::BindingsCache, readback::DeviceBuffer};
+use crate::{
+    SceneStamp, SensorScene, dispatch::BindingsCache, host_arrays::storage_buffer,
+    readback::DeviceBuffer,
+};
 use molla_compute::Engine;
 use molla_core::{Error, Result};
 use molla_kernels::{SceneBoundsBindings, SceneBoundsKernel, SceneRebuildKernel};
@@ -8,7 +11,6 @@ use molla_math::{GpuTransform, Transform, Vec3};
 use molla_sim::{ShapeGeometry, State};
 use molla_storage::BufferUsage;
 use std::sync::Arc;
-use wgpu::util::DeviceExt;
 
 #[derive(Debug, Clone, Copy)]
 pub struct SceneAccelerationConfig {
@@ -207,26 +209,9 @@ impl SceneAcceleration {
             });
         }
         let (nodes, levels) = topology(&centers, &shapes);
-        let make = |data: &[u8]| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("molla::scene hierarchy immutable input"),
-                contents: data,
-                usage: wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_SRC
-                    | wgpu::BufferUsages::COPY_DST,
-            })
-        };
-        let dummy = Instance {
-            lo: [0.0; 4],
-            hi: [0.0; 4],
-            pose: Transform::IDENTITY.into(),
-            ids: [0; 4],
-        };
-        let instance_buffer = make(if instances.is_empty() {
-            bytemuck::bytes_of(&dummy)
-        } else {
-            bytemuck::cast_slice(&instances)
-        });
+        let label = "molla::scene hierarchy immutable input";
+        let usage = wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
+        let instance_buffer = storage_buffer(&device, label, &instances, usage);
         // GPU records store escape links in the fourth word.
         let mut trace_nodes: Vec<_> = nodes
             .iter()
@@ -240,11 +225,7 @@ impl SceneAcceleration {
             },
             |i, escape| trace_nodes[i as usize][3] = escape,
         );
-        let topology_buffer = make(if trace_nodes.is_empty() {
-            &[0; 16]
-        } else {
-            bytemuck::cast_slice(&trace_nodes)
-        });
+        let topology_buffer = storage_buffer(&device, label, &trace_nodes, usage);
         drop(trace_nodes);
         let n = nodes.len().max(1);
         Ok(Self {

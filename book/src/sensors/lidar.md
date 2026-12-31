@@ -85,6 +85,9 @@ which is `value` times the luminance of an optional texture of its own
 (`with_texture(ShapeTexture)`). A reflectivity texture can paint retro-reflective lane
 markings that the camera does not show.
 
+A scan of a plain `Model` reads its shape colours on the device. Colours that were changed
+and not uploaded are an error, not white.
+
 `LidarScan::with_dropout(LidarDropout)` loses returns before echo selection and range
 noise:
 

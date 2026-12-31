@@ -159,16 +159,8 @@ impl MotionPass {
             self.body_bytes = body_bytes;
             self.primed = false;
         }
-        let bodies = if body_bytes == 0 {
-            &self.placeholder
-        } else {
-            state.body_q.device_buffer_current()?
-        };
-        let shape_body = if params.shape_count == 0 {
-            &self.placeholder
-        } else {
-            model.shape_body.device_buffer_current()?
-        };
+        let bodies = state.body_q.device_buffer_or(&self.placeholder)?;
+        let shape_body = model.shape_body.device_buffer_or(&self.placeholder)?;
         if poses.size() != self.previous_poses.size() {
             return Err(Error::Solver("camera motion: pose count changed".into()));
         }

@@ -1438,9 +1438,12 @@ impl TiledCamera {
             None => (
                 u32::try_from(model.shape_count)
                     .map_err(|_| Error::Solver("camera: too many shapes".into()))?,
-                model.shape_color.device_buffer_current()?,
+                model
+                    .shape_color
+                    .device_buffer_or(self.empty_color.device_buffer_current()?)?,
             ),
         };
+        let colors = colors.clone();
         if model.body_count != 0 {
             state.body_q.device_buffer_current()?;
         }
@@ -1470,7 +1473,7 @@ impl TiledCamera {
             if shape_count == 0 {
                 self.empty_color.device_buffer_current()?
             } else {
-                colors
+                &colors
             },
             match &self.shadow {
                 Some(shadow) => shadow.mask.device_buffer_current()?,
