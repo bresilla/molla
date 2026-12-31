@@ -17,7 +17,7 @@ use molla_sim::{BodyParams, JointTargetMode, JointType, MassProperties};
 use crate::devices::{SpringId, SpringSpec};
 use crate::rigid_world::RigidWorld;
 
-pub use crate::devices::Coil;
+pub use crate::devices::{BumpRubber, Coil};
 
 mod bar;
 mod corner;
@@ -31,7 +31,7 @@ mod trailing;
 mod wishbone;
 
 pub use bar::{AntiRollBar, BarHandle, BarReading};
-pub use corner::{Corner, CornerPoints, CornerReading};
+pub use corner::{Corner, CornerPoints, CornerReading, RubberPoints};
 pub use creep::Creep;
 pub use geometry::{Linkage, Stance};
 pub use leaf::{LeafAxle, LeafHandle, LeafPoints};
