@@ -29,14 +29,18 @@ The first two steps after a body is released depend on the estimate the solver s
 
 ## Restarted rounds
 
-A round that runs out of iterations off its prediction starts again from the first pressure, with half the response for each body it missed. A round whose load on a body is not finite is not asked about either, and that body goes to half its free response.
+A round can run out of iterations off its prediction for two reasons:
+- Its density error rises. The response is too large for the solve, which then runs away: at twice the response of a light crate the error fell to 6e-4 and stood at 1.9 after 100 iterations. The round starts again from the first pressure, with half the response for each body it missed.
+- Its density error still falls. The solve only needed more iterations: a crate slowing down under water came to 5.06e-4 after 100 iterations, against a tolerance of 5e-4. The round learns from the answer like any other, and the next one goes on from its pressure.
+
+An error more than twice the least of its solve counts as rising. The first case stood at 3300 times its least, the second at its least. In 32 runs of that crate 96 solves hit the cap, all of them at their least error. A round whose load on a body is not finite is not asked about either, and that body goes to half its free response.
 
 An earlier version also stopped rounds that moved a body more than a kernel radius per step. It was removed: on a crate struck to 5.8 to 12 m/s under water it fired four times, the crate ended no better, and the step took 126 to 296 ms instead of 96 to 131 ms.
 
 `CouplingStats` counts:
 - rounds, restarts and rounds not asked about;
 - fallbacks, asks and reads;
-- resumes, the steps that hit the iteration cap unsettled, and the largest leftover over the tolerance.
+- resumes, the density solves that hit the iteration cap, the steps that ended there unsettled, and the largest leftover over the tolerance.
 
 ## Known limits
 

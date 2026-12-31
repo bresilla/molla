@@ -158,6 +158,9 @@ const CTRL_WORDS: usize = 20;
 const CTRL_DONE: usize = 10;
 const CTRL_DENSITY: usize = 11;
 const CTRL_DIVERGENCE: usize = 14;
+const CTRL_LEAST: usize = 17;
+/// A density error this many times the least of its solve is rising.
+const RISING: f32 = 2.0;
 /// Byte offsets of the indirect arguments over the body samples and the bodies.
 const ARGS_SAMPLES: u64 = 12;
 const ARGS_BODIES: u64 = 24;
@@ -227,8 +230,8 @@ pub struct CouplingStats {
     pub steps: u64,
     /// GPU-side rounds of the density solve.
     pub rounds: u64,
-    /// Rounds that ran out of density iterations off the prediction and
-    /// started again on half the response.
+    /// Rounds that ran out of density iterations off the prediction, their
+    /// density error rising, and started again on half the response.
     pub restarts: u64,
     /// Restarted rounds not asked about, a body's load not finite.
     pub refused: u64,
@@ -249,6 +252,8 @@ pub struct CouplingStats {
     /// Steps whose density solve reached [`DfsphSettings::max_iterations`]
     /// with those twists still off by more than the tolerance.
     pub unsettled: u64,
+    /// Density solves that reached [`DfsphSettings::max_iterations`].
+    pub capped: u64,
     /// Furthest a step's last twists were off those ones, over the tolerance.
     pub most_off: f64,
 }
@@ -984,7 +989,7 @@ impl SphSimulation {
             pass.set_bind_group(3, &sim.bg_dfsph, &[]);
             sim.encode_pressure(pass, g);
         });
-        let (bodies, done, _) = self.read_bodies(device, queue)?;
+        let (bodies, done, ..) = self.read_bodies(device, queue)?;
         let exact = Exact {
             held: &held,
             base: &base,
@@ -1029,6 +1034,7 @@ impl SphSimulation {
                     stats.resumes += resumes;
                     stats.most_resumes = stats.most_resumes.max(resumes);
                     stats.unsettled += u64::from(off > tolerance);
+                    stats.capped += u64::from(capped);
                     stats.most_off = stats.most_off.max(off / tolerance);
                     return Ok((pressure, twists));
                 }
@@ -1058,7 +1064,7 @@ impl SphSimulation {
             });
             judged = twists;
             sweeps += 1;
-            let (bodies, converged, count) = self.read_bodies(device, queue)?;
+            let (bodies, converged, count, _) = self.read_bodies(device, queue)?;
             pressure = loads(&bodies);
             (done, iterations) = (converged, count);
         }
@@ -1115,7 +1121,7 @@ impl SphSimulation {
         let mut encoded = chunk;
         let (mut counted, mut resumes) = (0, 0);
         loop {
-            let (bodies, done, iterations) = self.read_bodies(device, queue)?;
+            let (bodies, done, iterations, rising) = self.read_bodies(device, queue)?;
             if !done {
                 if encoded >= s.max_iterations {
                     return Err(Error::Solver(
@@ -1141,7 +1147,9 @@ impl SphSimulation {
                 .map(|j| !(j.linear.length() + j.angular.length()).is_finite())
                 .collect();
             let tame = !wild.contains(&true);
-            let stalled = iterations >= s.max_iterations || !tame;
+            let capped = iterations >= s.max_iterations;
+            self.coupling_stats.capped += u64::from(capped);
+            let stalled = capped && rising || !tame;
             if !stalled {
                 self.chunk = next_chunk(iterations, s);
             }
@@ -1169,7 +1177,8 @@ impl SphSimulation {
                 let lag = (0..total.len())
                     .map(|k| twist_miss(twists[k] - judged_twist(&bodies[k]), reach[k]))
                     .fold(0.0, f64::max);
-                if lag > tolerance && iterations < s.max_iterations {
+                let last = capped && (rising || round >= s.coupling_rounds);
+                if lag > tolerance && !capped {
                     resumes += 1;
                     self.coupling_stats.resumes += 1;
                     self.submit(device, queue, |sim, pass| {
@@ -1181,13 +1190,15 @@ impl SphSimulation {
                     encoded = iterations + chunk;
                     continue;
                 }
-                let stats = &mut self.coupling_stats;
-                stats.most_resumes = stats.most_resumes.max(resumes);
-                stats.unsettled += u64::from(lag > tolerance);
-                stats.most_off = stats.most_off.max(lag / tolerance);
-                self.submit_final(step);
-                self.learn(&response);
-                return Ok((total, twists));
+                if lag <= tolerance || last {
+                    let stats = &mut self.coupling_stats;
+                    stats.most_resumes = stats.most_resumes.max(resumes);
+                    stats.unsettled += u64::from(lag > tolerance);
+                    stats.most_off = stats.most_off.max(lag / tolerance);
+                    self.submit_final(step);
+                    self.learn(&response);
+                    return Ok((total, twists));
+                }
             }
 
             // What the round teaches the response: half of it for each body
@@ -1473,12 +1484,13 @@ impl SphSimulation {
     }
 
     /// Every body as the GPU holds it, whether the running density solve
-    /// has stopped, and its iterations so far.
+    /// has stopped, its iterations so far, and whether its error is
+    /// [`rising`].
     fn read_bodies(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Result<(Vec<GpuBody>, bool, u32)> {
+    ) -> Result<(Vec<GpuBody>, bool, u32, bool)> {
         self.coupling_stats.reads += 1;
         let bytes = (self.bodies.len() * std::mem::size_of::<GpuBody>()) as u64;
         let words = (CTRL_WORDS * 4) as u64;
@@ -1494,11 +1506,13 @@ impl SphSimulation {
         )?;
         let words = bytemuck::cast_slice::<u8, u32>(&ctrl);
         let (done, iterations) = (words[CTRL_DONE] != 0, words[CTRL_DENSITY]);
+        let error = |at: usize| f32::from_bits(words[at]);
+        let rising = rising(error(CTRL_LEAST), error(CTRL_DENSITY + 1));
         let gpu: Vec<GpuBody> = bytemuck::cast_slice(&body).to_vec();
         drop((ctrl, body));
         self.stage_ctrl.unmap();
         self.stage_body.unmap();
-        Ok((gpu, done, iterations))
+        Ok((gpu, done, iterations, rising))
     }
 
     /// Zero the per-sample force sums.
@@ -1899,6 +1913,12 @@ fn judged_twist(b: &GpuBody) -> SpatialVector {
     SpatialVector::new(vec3(b.vel) + vec3(b.dv), vec3(b.omega) + vec3(b.dw))
 }
 
+/// Whether a density solve that has come down to the error `least` moves away
+/// from its solution at `last`.
+fn rising(least: f32, last: f32) -> bool {
+    !(last <= RISING * least)
+}
+
 /// Size of a twist change as the fastest sample speed it gives within `reach`.
 fn twist_miss(miss: SpatialVector, reach: f64) -> f64 {
     miss.linear.length() + miss.angular.length() * reach
@@ -2243,6 +2263,17 @@ mod tests {
     use super::*;
     use crate::math::Quat;
     use std::collections::BTreeSet;
+
+    /// An error still coming down, or level with small swings, is no reason
+    /// to doubt the response; one well above its least, or not finite, is.
+    #[test]
+    fn a_density_error_rises_only_well_above_its_least() {
+        assert!(!rising(1e-3, 1e-3));
+        assert!(!rising(1e-3, 1.5e-3));
+        assert!(rising(1e-3, 3e-3));
+        assert!(rising(1e-3, f32::INFINITY));
+        assert!(rising(1e-3, f32::NAN));
+    }
 
     #[test]
     fn the_grid_is_as_long_wide_and_high_as_the_domain() {
