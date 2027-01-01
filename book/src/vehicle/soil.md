@@ -75,9 +75,19 @@ pass and then jumps, which the rule does not show. The depth of the first pass i
 measured one, and the limits of the test were set after the numbers were known. So this is a
 comparison and no prediction.
 
-## Example
+## Examples
 
 `field_two_passes` drives a tracked tractor of 9 t over tilled soil and then into its own ruts
 again. The panel shows the calculated cut through both ruts. The roughness of the loose soil and
 of the edges of the shoulders is only drawn: it is noise that belongs to the place, and neither
 the columns nor the panel contain it.
+
+`tractor_old_rut` drives a tractor of about 5 t with a sprung front axle over settled soil. One
+front wheel drops into an old rut, then ridges lift the two in turn. Both axles run in one track, so
+the rear wheel rolls in the rut of the front one. The soil's stiffness is assumed: 37.5 kPa press
+it 40 mm deep.
+
+Its test compares the front rut with a rigid wheel worked out by hand from the pressure law and its
+damping. With nothing pushed aside the rut is 90 mm deep, by hand 84 mm. With 0.6 pushed aside it
+is 68 mm: the wheel rolls over soil that it has shoved ahead, which carries part of its load. No
+measurement stands behind that difference.

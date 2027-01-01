@@ -36,6 +36,7 @@ pub mod sand;
 pub mod sheet;
 pub mod sprung_buggy;
 pub mod soft;
+pub mod sprung_tractor;
 pub mod steering;
 pub mod tone;
 #[allow(dead_code)]

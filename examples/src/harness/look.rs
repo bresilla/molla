@@ -604,6 +604,7 @@ const TITLES: &[(&str, &str)] = &[
     ("bale_loader", "Stacking straw bales"),
     ("battery_to_wheels", "From battery to wheels"),
     ("field_two_passes", "Twice over the same field"),
+    ("tractor_old_rut", "One wheel in an old rut"),
     ("wind_lifts", "Wind lifts a weight"),
     ("big_tree_storm", "Big tree in a storm"),
     ("boat_waves", "Boat in waves"),
