@@ -322,15 +322,13 @@ impl Sand {
         draw_grains(self.world.config(), &self.grains, canvas, view);
     }
 
-    /// Draw the grains and `others` that do not move as one bed.
-    pub fn draw_with(&self, others: Vec<Particle>, canvas: &mut Canvas, view: GrainView) {
+    /// Draw `grains`, this sand's own or others with them, as one bed.
+    pub fn draw_as(&self, grains: &[Particle], canvas: &mut Canvas, view: GrainView) {
         let view = GrainView {
             apart: &self.scatter.apart,
             ..view
         };
-        let mut all = others;
-        all.extend_from_slice(&self.grains);
-        draw_grains(self.world.config(), &all, canvas, view);
+        draw_grains(self.world.config(), grains, canvas, view);
     }
 }
 

@@ -266,3 +266,51 @@ fn a_blade_feels_no_seam() {
     assert!((b / a - 1.0).abs() < 0.03 && worst < 0.1);
     assert!(off < 0.25);
 }
+
+#[test]
+#[ignore = "draft"]
+fn draft_pass() {
+    let var = |n: &str, d: f32| std::env::var(n).map_or(d, |v| v.parse().unwrap());
+    let p = plough(|c| {
+        c.margin = var("MARGIN", 10.0) * CELL;
+        c.seed = var("SEED", 1.0) as u32;
+        c.rest_time = var("REST", 0.25);
+        c.reserve = var("RESERVE", 2.0) * CELL;
+    });
+    let mut out = format!("{:?}\n{:?}\n", p.draught, p.changes);
+    let h: Vec<f64> = (0..240).map(|c| p.field.surface(Column(c))).collect();
+    out += &format!("{h:?}\n");
+    std::fs::write(std::env::var("OUT").unwrap(), out).unwrap();
+}
+
+/// A plate stands still against the side of freshly woken ground, 8 cm high.
+#[test]
+#[ignore = "draft"]
+fn draft_stand() {
+    let f = field([24, 4]);
+    let layer = f.density(Column(0));
+    let heights = (0..96).map(|c| if c % 24 < 8 { -0.08 } else { 0.0 });
+    let ground = Ground {
+        surface: Surface::Every(heights.collect()),
+        layers: vec![Layer { thickness: 0.6, density: layer, loose_density: 1450.0, kind: 0 }],
+    };
+    let f = Field::new([0.5 * WIDE; 2], WIDE, [24, 4], ground).unwrap();
+    let (mut w, mut sim) = worked(f, |c| {
+        c.walls = [true; 2];
+        c.margin = 10.0;
+    });
+    let shape = ColliderShape::Box { half_extents: [0.1, 0.15, 0.2] };
+    let plate = Collider::new(shape, [0.3, 0.0701, 0.1]);
+    w.wake(&mut sim, &[tool(0.6, 0.1)]).unwrap();
+    sim.colliders = vec![plate];
+    for look in 0..100 {
+        let mut push = 0.0;
+        for _ in 0..LOOK {
+            sim.substep(DT, 0.0);
+            push -= sim.impulses[0].x;
+        }
+        if look < 10 || look % 10 == 9 {
+            println!("{:.2} s: {:.2} N", (look + 1) as f32 * 0.01, push / (LOOK as f32 * DT));
+        }
+    }
+}

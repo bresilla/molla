@@ -264,27 +264,33 @@ impl Worked {
             .collect()
     }
 
-    /// Slope of the surface over a column, evened out over two columns to each side.
-    fn slope(&self, c: Column) -> [f32; 2] {
-        let [i, k] = self.field.steps(c);
-        let [nx, nz] = self.field.size();
-        let along = |at: usize, n: usize, axis: usize| {
-            let (a, b) = (at.saturating_sub(2), (at + 2).min(n - 1));
-            let to = |v: usize| {
-                let c = if axis == 0 {
-                    self.field.column(v, k)
-                } else {
-                    self.field.column(i, v)
-                };
-                c.map_or(0.0, |c| self.field.surface(c))
-            };
-            if b > a {
-                (to(b) - to(a)) / ((b - a) as f64 * self.field.spacing())
-            } else {
-                0.0
+    /// Slope of the surface over a column, over up to `reach` columns to each side. Woken columns
+    /// end at the floor and do not count.
+    fn slope(&self, c: Column, reach: usize) -> [f32; 2] {
+        let steps = self.field.steps(c).map(|n| n as i64);
+        std::array::from_fn(|axis| {
+            let mut ends = [(0, self.field.surface(c)); 2];
+            for (end, sign) in ends.iter_mut().zip([-1, 1]) {
+                for n in 1..=reach as i64 {
+                    let mut at = steps;
+                    at[axis] += sign * n;
+                    let [Ok(i), Ok(k)] = at.map(usize::try_from) else {
+                        break;
+                    };
+                    let Some(next) = self.field.column(i, k) else {
+                        break;
+                    };
+                    let [x, z] = self.field.position(next);
+                    if self.is_awake(x, z) {
+                        break;
+                    }
+                    *end = (sign * n, self.field.surface(next));
+                }
             }
-        };
-        [along(i, nx, 0) as f32, along(k, nz, 1) as f32]
+            let [a, b] = ends;
+            let way = (b.0 - a.0).max(1) as f64 * self.field.spacing();
+            ((b.1 - a.1) / way) as f32
+        })
     }
 
     /// Grains of a column as it is now. Their places depend on the seed, the column and their
@@ -311,10 +317,12 @@ impl Worked {
         let heavy = g as f64 * UNIT_MASS * f64::from(cfg.gravity) / (wide * wide);
         let load = (heavy * all as f64) as f32;
         let shape = if load > 0.0 {
-            weight_stress(load, self.slope(c), material) * (1.0 / load)
+            weight_stress(load, self.slope(c, 2), material) * (1.0 / load)
         } else {
             Mat3::ZERO
         };
+        // The surface tilts within the column, so that a flank has no steps.
+        let tilt = self.slope(c, 1).map(|s| s.clamp(-1.0, 1.0));
         let (mut layer, mut before, mut depth) = (0, 0.0, 0.0);
         let mut grains = Vec::with_capacity(all as usize);
         for r in 0..all {
@@ -334,10 +342,11 @@ impl Worked {
                 (cell % fine) as f32 + 0.5 + 0.98 * unit(h),
                 (cell / fine) as f32 + 0.5 + 0.98 * unit(h >> 8),
             ];
+            let rise = [0, 1].map(|a| tilt[a] * (off[a] - 0.5 * fine as f32) * cfg.spacing);
             grains.push(Grain {
                 position: Vec3::new(
                     corner[0] as f32 + off[0] * cfg.spacing,
-                    (top - down) as f32,
+                    (top - down) as f32 + rise[0] + rise[1],
                     corner[1] as f32 + off[1] * cfg.spacing,
                 ),
                 stress: shape * (heavy * (r as f64 + 0.5)) as f32,

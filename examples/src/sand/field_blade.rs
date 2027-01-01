@@ -10,12 +10,12 @@ use molla_terrain::{Column, Field, Ground, Layer, Surface};
 pub const SPEC: Spec = Spec {
     name: "field_blade",
     about: "A blade goes through a field of soil columns. Only the soil around it is made of grains.",
-    look_for: "the square tops are soil columns at rest. Ahead of the blade blocks of columns turn into red grains, behind it the settled grains turn back into columns that keep the furrow and its banks. In the second half everything is drawn as sand, and the border between the two cannot be seen.",
+    look_for: "the square tops are soil columns at rest. Ahead of the blade blocks of columns turn into red grains, behind it the settled grains turn back into columns that keep the furrow and its banks. Halfway the blade stops and the same moment is drawn as plain soil, so that one can look for the border.",
     view: View::Orbit {
-        start: camera([1.5, TOP, 0.0], 3.1, 2.25, 0.62),
-        rate: 0.02,
+        start: camera([1.55, TOP, 0.05], 2.5, 2.3, 0.6),
+        rate: 0.0,
     },
-    seconds: 7.0,
+    seconds: 9.0,
     limits: Limits {
         budget: 900.0,
         ..Limits::DEFAULT
@@ -39,16 +39,31 @@ const START: f64 = 0.62;
 const SPEED: f64 = 0.4;
 /// Time over which the blade goes down (s).
 const DOWN: f64 = 0.5;
-/// Time at which everything begins to be drawn as sand, and how long that takes to cross the
-/// field (s).
-const SAND: [f64; 2] = [4.0, 1.5];
-const SOIL: Color32 = Color32::from_rgb(214, 166, 112);
+/// Film time (s) at which the blade stops, and at which it goes on. In between everything turns
+/// from columns and red grains to soil, over the whole field from one end to the other.
+const PAUSE: [f64; 2] = [3.5, 5.5];
+const SWEEP: [f64; 2] = [3.7, 5.2];
+const COLUMN: Color32 = Color32::from_rgb(214, 166, 112);
+/// Shades of the soil's grains.
+const SOIL: [Color32; 4] = [
+    Color32::from_rgb(150, 98, 66),
+    Color32::from_rgb(134, 86, 58),
+    Color32::from_rgb(166, 112, 76),
+    Color32::from_rgb(118, 76, 54),
+];
 const LIVE: Color32 = Color32::from_rgb(226, 74, 58);
+
+/// Shade of a grain by two numbers of its own.
+fn shade(a: u32, b: u32) -> u32 {
+    (4.0 * chance(i64::from(a), i64::from(b))) as u32 % 4
+}
 
 struct FieldBlade {
     sand: Sand,
     worked: Worked,
+    /// Time of the blade and of the film (s).
     time: f64,
+    film: f64,
     total: u64,
     /// Most units that columns and grains together were off at any step.
     off: u64,
@@ -128,6 +143,7 @@ fn build() -> Result<Box<dyn Scene>> {
         total: worked.total(),
         worked,
         time: 0.0,
+        film: 0.0,
         off: 0,
         most: 0,
         draught: 0.0,
@@ -153,7 +169,7 @@ impl FieldBlade {
 
     /// Place along the field up to which everything is drawn as sand.
     fn front(&self) -> f64 {
-        length(0) * (self.time - SAND[0]) / SAND[1]
+        length(0) * (self.film - SWEEP[0]) / (SWEEP[1] - SWEEP[0])
     }
 
     fn is_awake(&self, c: Column) -> bool {
@@ -173,7 +189,7 @@ impl FieldBlade {
             let [i, k] = field.steps(c);
             let y = field.surface(c);
             let shade = 0.05 + 0.13 * chance(i as i64 + 31, k as i64);
-            let colour = palette::mix(SOIL, palette::GRAPHITE, shade);
+            let colour = palette::mix(COLUMN, palette::GRAPHITE, shade);
             let p = |dx: f64, dz: f64, y: f64| Vec3::new(x + dx * half, y, z + dz * half);
             let inside = p(0.0, 0.0, y - 0.1);
             let top = [(-0.96, -0.96), (0.96, -0.96), (0.96, 0.96), (-0.96, 0.96)];
@@ -208,15 +224,17 @@ impl FieldBlade {
         (0..(COLUMNS[0] * COLUMNS[1]) as u32)
             .map(Column)
             .filter(|c| field.position(*c)[0] < to && !self.is_awake(*c))
-            .flat_map(|c| self.worked.resting_grains(c, 3.0 * CELL, &material))
-            .enumerate()
-            .map(|(n, g)| Particle {
-                position: g.position.to_array(),
-                velocity: [0.0; 3],
-                material: MaterialId(0),
-                tag: 1,
-                id: u32::MAX - n as u32,
-                variation: 0,
+            .flat_map(|c| {
+                let grains = self.worked.resting_grains(c, 3.0 * CELL, &material);
+                let numbered = grains.into_iter().enumerate();
+                numbered.map(move |(n, g)| Particle {
+                    position: g.position.to_array(),
+                    velocity: [0.0; 3],
+                    material: MaterialId(0),
+                    tag: shade(c.0, n as u32),
+                    id: u32::MAX - 4096 * c.0 - n as u32,
+                    variation: 0,
+                })
             })
             .collect()
     }
@@ -237,6 +255,11 @@ impl FieldBlade {
 
 impl Scene for FieldBlade {
     fn step(&mut self, dt: f64) -> Result<()> {
+        let film = self.film;
+        self.film += dt;
+        if film > PAUSE[0] && film < PAUSE[1] {
+            return Ok(());
+        }
         let tools = self.tools()?;
         self.worked.wake(&mut self.sand.world, &tools)?;
         self.book();
@@ -294,14 +317,21 @@ impl Scene for FieldBlade {
         }
         let front = self.front();
         self.draw_columns(canvas, front);
-        let blend = ((self.time - SAND[0]) / SAND[1]).clamp(0.0, 1.0);
-        let colors = [palette::mix(LIVE, SOIL, blend), SOIL];
         let view = GrainView {
-            colors: &colors,
+            colors: &[SOIL[0], SOIL[1], SOIL[2], SOIL[3], LIVE],
             hidden: &[[0, 0], [0, 1], [1, 0], [2, 0], [2, 1]],
             ..Default::default()
         };
-        self.sand.draw_with(self.resting(front), canvas, view);
+        let mut all = self.resting(front);
+        all.extend(self.sand.grains.iter().map(|g| Particle {
+            tag: if f64::from(g.position[0]) < front {
+                shade(g.id, 0)
+            } else {
+                4
+            },
+            ..*g
+        }));
+        self.sand.draw_as(&all, canvas, view);
         let all = COLUMNS[0] * COLUMNS[1];
         let awake = self.worked.awake().count() * 16;
         canvas.text(format!(
