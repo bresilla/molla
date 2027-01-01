@@ -293,14 +293,17 @@ impl GranularWorld {
             return Ok(Vec::new());
         }
         let set = &self.grains;
-        let x = self.read_range(&set.x, at * 16, n * 16)?;
-        let v = self.read_range(&set.v, at * 16, n * 16)?;
-        let s = self.read_range(&set.s, at * 32, n * 32)?;
-        let id = self.read_range(&set.id, at * 4, n * 4)?;
-        let x: &[[f32; 4]] = bytemuck::cast_slice(&x);
-        let v: &[[f32; 4]] = bytemuck::cast_slice(&v);
-        let s: &[[f32; 8]] = bytemuck::cast_slice(&s);
-        let id: &[u32] = bytemuck::cast_slice(&id);
+        let all = self.read_ranges(&[
+            (&set.x, at * 16, n * 16),
+            (&set.v, at * 16, n * 16),
+            (&set.s, at * 32, n * 32),
+            (&set.id, at * 4, n * 4),
+        ])?;
+        let [x, v, s, id] = [0, 1, 2, 3].map(|i| &all[i]);
+        let x: &[[f32; 4]] = bytemuck::cast_slice(x);
+        let v: &[[f32; 4]] = bytemuck::cast_slice(v);
+        let s: &[[f32; 8]] = bytemuck::cast_slice(s);
+        let id: &[u32] = bytemuck::cast_slice(id);
         Ok((0..n as usize)
             .map(|i| {
                 let t = s[i];

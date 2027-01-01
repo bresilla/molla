@@ -32,6 +32,10 @@ const PLOUGH: Vec3 = Vec3::new(-2.35, 0.62, 0.0);
 const HITCH: Vec3 = Vec3::new(-0.85, 0.60, 0.0);
 /// Tips of the shares from the centre of the plough.
 const SHARES: [Vec3; 2] = [Vec3::new(0.80, -0.62, 0.0), Vec3::new(-0.20, -0.62, -0.35)];
+/// Thickness of a board in the calculation, m: more than is drawn, so that few grains go through.
+fn thick() -> f64 {
+    set("LIVE_PLATE", 0.24)
+}
 /// Width of a share, height of its board, how far it runs back for each metre across, thickness of
 /// the board and length of the plate along the uncut soil, m. Four cells thick, so that few grains
 /// go through.
@@ -76,7 +80,7 @@ fn parts(p: Vec3) -> (f64, f64) {
 /// Distance to a share whose tip is the origin: the board and the plate behind it.
 fn share(p: Vec3) -> f64 {
     let (face, slab) = parts(p);
-    let board = slab.max(face).max(-face - PLATE);
+    let board = slab.max(face).max(-face - thick());
     let plate = slab
         .max(face + 0.5 * PLATE)
         .max(-p.x - LONG)
@@ -105,11 +109,11 @@ impl Through {
             let at = plough.inverse_transform_point(Vec3::from_array(g.position.map(f64::from)));
             for (tip, ahead) in SHARES.iter().zip(&mut self.ahead) {
                 let (face, slab) = parts(at - *tip);
-                if slab > 0.0 || face.abs() > 0.35 {
+                if slab > 0.0 || face.abs() > 0.45 {
                     ahead.remove(&g.id);
                 } else if face > 0.0 {
                     self.met += usize::from(ahead.insert(g.id, true).is_none());
-                } else if face < -PLATE && ahead.insert(g.id, false) == Some(true) {
+                } else if face < -thick() && ahead.insert(g.id, false) == Some(true) {
                     self.count += 1;
                 }
             }
@@ -147,7 +151,7 @@ fn build() -> Result<Box<dyn Scene>> {
             GranularLink::new(body, ColliderShape::Grid { sdf })
                 .with_local(Transform::from_translation(*tip))
                 .with_friction(0.4)
-                .with_tight(set("LIVE_TIGHT", 1.0) > 0.0)
+                .with_tight(set("LIVE_TIGHT", 0.0) > 0.0)
         };
         let around = |tip: &Vec3| {
             let low = Vec3::new(-LONG, 0.0, 0.0);

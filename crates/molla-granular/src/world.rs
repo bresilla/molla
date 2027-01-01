@@ -1529,13 +1529,14 @@ impl GranularWorld {
     fn read_bodies(&mut self, total: f32) -> Result<()> {
         let first = self.colliders.len();
         let count = first + self.bodies.len();
-        let poses = self.read_buffer(
-            &self.collider_buf,
-            (count * std::mem::size_of::<GpuCollider>()) as u64,
-        )?;
-        let poses: &[GpuCollider] = bytemuck::cast_slice(&poses);
-        let raw = self.read_buffer(&self.wrench, (count * 32) as u64)?;
-        let raw: &[[f32; 8]] = bytemuck::cast_slice(&raw);
+        let size = std::mem::size_of::<GpuCollider>();
+        let both = self.read_ranges(&[
+            (&self.collider_buf, 0, (count * size) as u64),
+            (&self.wrench, 0, (count * 32) as u64),
+        ])?;
+        let (poses, raw) = (&both[0], &both[1]);
+        let poses: &[GpuCollider] = bytemuck::cast_slice(poses);
+        let raw: &[[f32; 8]] = bytemuck::cast_slice(raw);
         for (i, (body, load)) in self.bodies.iter_mut().zip(&mut self.body_loads).enumerate() {
             let g = &poses[first + i];
             let c = &mut body.collider;
@@ -1713,14 +1714,21 @@ impl GranularWorld {
     }
 
     fn read_range(&self, buffer: &wgpu::Buffer, from: u64, bytes: u64) -> Result<Vec<u8>> {
-        if bytes == 0 {
-            return Ok(Vec::new());
+        let mut all = self.read_ranges(&[(buffer, from, bytes)])?;
+        Ok(all.pop().unwrap_or_default())
+    }
+
+    /// Bytes from several buffers, each given with its start and length, after one wait for the card.
+    fn read_ranges(&self, ranges: &[(&wgpu::Buffer, u64, u64)]) -> Result<Vec<Vec<u8>>> {
+        let size = ranges.iter().map(|r| r.2).sum();
+        if size == 0 {
+            return Ok(vec![Vec::new(); ranges.len()]);
         }
         let staging = molla_core::gpu_create_buffer!(
             self.device,
             &wgpu::BufferDescriptor {
                 label: Some("granular readback"),
-                size: bytes,
+                size,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             }
@@ -1730,7 +1738,11 @@ impl GranularWorld {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("granular readback"),
             });
-        encoder.copy_buffer_to_buffer(buffer, from, &staging, 0, bytes);
+        let mut at = 0;
+        for &(buffer, from, bytes) in ranges.iter().filter(|r| r.2 > 0) {
+            encoder.copy_buffer_to_buffer(buffer, from, &staging, at, bytes);
+            at += bytes;
+        }
         self.queue.submit(Some(encoder.finish()));
         let slice = staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1743,7 +1755,15 @@ impl GranularWorld {
             .map_err(|e| Error::Gpu(format!("granular readback: {e:?}")))?;
         let data = molla_core::gpu_readback!(slice).to_vec();
         staging.unmap();
-        Ok(data)
+        let mut left = data.as_slice();
+        Ok(ranges
+            .iter()
+            .map(|r| {
+                let (now, later) = left.split_at(r.2 as usize);
+                left = later;
+                now.to_vec()
+            })
+            .collect())
     }
 
     /// Blocking readback of every particle that moves; the frozen grains at the
