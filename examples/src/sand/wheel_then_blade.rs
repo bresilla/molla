@@ -15,7 +15,7 @@ pub const SPEC: Spec = Spec {
     about: "A loaded wheel presses a rut into a field and a blade behind it ploughs the same soil.",
     look_for: "the wheel rolls on soil columns, whose tops sink and darken under it. One metre behind it the blade cuts half of the rut: there the same columns turn into red grains, and back into columns once the soil rests. The panel shows one cut across the lane before, after the wheel and after the blade.",
     view: View::Orbit {
-        start: camera([START + 0.5 * AHEAD, TOP, 0.0], 3.6, 2.2, 0.7),
+        start: camera([START + 0.5 * AHEAD, TOP, 0.0], 3.7, 3.95, 0.62),
         rate: 0.0,
     },
     seconds: 7.0,
@@ -322,7 +322,7 @@ impl Scene for WheelThenBlade {
         for n in 0..5 {
             let turn = Quat::from_rotation_z(f64::from(n) * std::f64::consts::TAU / 5.0);
             let spoke = wheel.rotation * turn * Vec3::X * (0.56 * RADIUS);
-            let side = axle * 1.06;
+            let side = axle * -1.06;
             canvas.cylinder(
                 hub + side,
                 hub + spoke + side,
@@ -331,8 +331,8 @@ impl Scene for WheelThenBlade {
             );
         }
         // One beam carries both.
-        let high = TOP + 0.95;
-        let far = -HALF - 0.1;
+        let high = TOP + 0.8;
+        let far = HALF + 0.1;
         let beam = |a: Vec3, b: Vec3, canvas: &mut Canvas| {
             let half = Vec3::splat(0.03).max(0.5 * (b - a).abs() + Vec3::splat(0.03));
             canvas.cuboid(
