@@ -103,17 +103,14 @@ struct Block {
     /// Places the grains woke at, by their number from `first` on.
     places: Vec<Vec3>,
     first: u32,
-    /// Frozen grains under the floor.
-    footing: Vec<Grain>,
     quiet: f32,
     gone: u32,
 }
 
-/// Grains a column gives: those above the floor and the frozen ones below.
+/// Grains that a column gives, and their units.
 struct Sample {
     units: u32,
     grains: Vec<Grain>,
-    footing: Vec<Grain>,
 }
 
 /// Mean stress and number of the grains in one cell of a column's height.
@@ -121,9 +118,6 @@ type Pressures = BTreeMap<(Column, i32), (Mat3, u32)>;
 
 /// Grains by column, as places from its middle.
 type Stacks = BTreeMap<Column, Vec<[f64; 3]>>;
-
-/// Cells of frozen ground kept under the grains: the reach of a grid node.
-const REACH: f32 = 1.5;
 
 pub struct Worked {
     field: Field,
@@ -314,10 +308,6 @@ impl Worked {
         let g = u64::from(self.grain_units);
         let most = self.field.units(c) / g;
         let count = ((above + g / 2) / g).min(most);
-        let deep = cfg.floor - f64::from(REACH * cfg.cell);
-        self.field.above(c, deep, &mut layers);
-        let all: u64 = layers.iter().map(|l| u64::from(l.units)).sum();
-        let all = (all / g).max(count);
 
         let fine = (wide / f64::from(cfg.spacing)).round() as u64;
         let round = fine * fine;
@@ -326,7 +316,7 @@ impl Worked {
         let corner = [x - 0.5 * wide, z - 0.5 * wide];
         let top = self.field.surface(c);
         let heavy = g as f64 * UNIT_MASS * f64::from(cfg.gravity) / (wide * wide);
-        let load = (heavy * all as f64) as f32;
+        let load = (heavy * count as f64) as f32;
         let shape = if load > 0.0 {
             weight_stress(load, self.slope(c, 2), material) * (1.0 / load)
         } else {
@@ -335,8 +325,8 @@ impl Worked {
         // The surface tilts within the column, so that a flank has no steps.
         let tilt = self.slope(c, 1).map(|s| s.clamp(-1.0, 1.0));
         let (mut layer, mut before, mut depth) = (0, 0.0, 0.0);
-        let mut grains = Vec::with_capacity(all as usize);
-        for r in 0..all {
+        let mut grains = Vec::with_capacity(count as usize);
+        for r in 0..count {
             let middle = (r as f64 + 0.5) * g as f64;
             while layer + 1 < layers.len() && middle > before + f64::from(layers[layer].units) {
                 before += f64::from(layers[layer].units);
@@ -369,11 +359,9 @@ impl Worked {
                 id: 0,
             });
         }
-        let footing = grains.split_off(count as usize);
         Sample {
             units: (count * g) as u32,
             grains,
-            footing,
         }
     }
 
@@ -528,7 +516,7 @@ impl Worked {
         let mut blocks = Vec::new();
         for (key, columns) in made {
             let first = self.next_id;
-            let (start, mut footing, mut digs) = (all.len(), Vec::new(), Vec::new());
+            let (start, mut digs) = (all.len(), Vec::new());
             for (c, mut made) in columns {
                 for g in &mut made.grains {
                     g.id = self.next_id;
@@ -536,14 +524,12 @@ impl Worked {
                 }
                 digs.push((c, made.units));
                 all.append(&mut made.grains);
-                footing.append(&mut made.footing);
             }
             let places = all[start..].iter().map(|g: &Grain| g.position).collect();
             let block = Block {
                 dug: Vec::new(),
                 places,
                 first,
-                footing,
                 quiet: 0.0,
                 gone: 0,
             };
@@ -768,7 +754,7 @@ impl Worked {
         mean(0) + 0.5 * (mean(0) - mean(round))
     }
 
-    /// Hands the solver the columns at rest and the frozen grains under the others.
+    /// Hands the solver the columns at rest and the floor under the others.
     fn set_border(&self, host: &mut impl GrainHost) -> Result<()> {
         if self.awake.is_empty() && host.moving() == 0 {
             return host.set_border(HeldGround::new([0.0; 2], self.config.cell, [0, 0]), &[]);
@@ -796,15 +782,7 @@ impl Worked {
                 *top = self.field.surface(c) as f32;
             }
         }
-        let mut edge: Vec<Grain> = Vec::new();
-        for block in self.awake.values() {
-            edge.extend(&block.footing);
-        }
-        edge.retain(|g| {
-            let p = [g.position.x, g.position.z];
-            (0..2).all(|a| p[a] >= low[a] && p[a] <= high[a])
-        });
-        host.set_border(solid, &edge)
+        host.set_border(solid, &[])
     }
 }
 
