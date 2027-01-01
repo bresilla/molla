@@ -80,12 +80,18 @@ the processor solver, against the same strip as grains everywhere:
 
 | Blade | Mean push | 20 ms mean at a change, worst | Ground, root mean square | Grains |
 |---|---|---|---|---|
-| 8 cm deep, 0.6 m/s | -0.25 % | 2.6 % | 1.6 mm | 59 % |
-| 5 cm deep, 1.0 m/s | -0.14 % | 3.8 % | 2.6 mm | 53 % |
+| 8 cm deep, 0.6 m/s | -0.30 % | 5.2 % | 1.6 mm | 60 % |
+| 5 cm deep, 1.0 m/s | +0.19 % | 2.0 % | 1.6 mm | 57 % |
 
 The limits, 3 %, 10 % and 3.1 mm, were set before. The pressure at which a block wakes was chosen
 from three values on the first case; the second case was not used for that. Other random places of
 the grains alone move the ground by 2.9 mm. None of this is a comparison with measured soil.
+
+The blade is five cells thick, because grains go through thinner ones: 650 to 780 a second through one
+of 2.4 cells. At its lower edge the grid rounds off one cell, and some soil still passes there. The
+push itself depends on the cells: with 1.25 instead of 2.5 cm a blade 6 cm thick took 508 instead of
+600 N, and one that parts the soil exactly 608 instead of 854 N. So the table says how well columns
+stand in for grains, and not how hard a blade is to pull.
 
 Lost at rest: the places of single grains and the sideways stress left by earlier pressing. Ground
 pressed by a plate and left as grains pushes back 10 % harder the second time; after resting as
