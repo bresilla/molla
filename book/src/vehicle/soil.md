@@ -75,7 +75,7 @@ the processor solver, against the same strip as grains everywhere:
 
 | Blade | Mean push | 20 ms mean at a change, worst | Ground, root mean square | Grains |
 |---|---|---|---|---|
-| 8 cm deep, 0.6 m/s | -0.25 % | 2.5 % | 1.6 mm | 59 % |
+| 8 cm deep, 0.6 m/s | -0.25 % | 2.6 % | 1.6 mm | 59 % |
 | 5 cm deep, 1.0 m/s | -0.14 % | 3.8 % | 2.6 mm | 53 % |
 
 The limits, 3 %, 10 % and 3.1 mm, were set before. The pressure at which a block wakes was chosen
