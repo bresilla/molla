@@ -1,0 +1,108 @@
+//! Columns that turn into grains on the card and back.
+
+#![cfg(feature = "gpu")]
+
+use molla_granular::ground::{Disturber, GrainHost, Worked, WorkedConfig};
+use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, GranularWorld};
+use molla_terrain::{Column, Field, Ground, Layer, Surface};
+
+const WIDE: f64 = 0.05;
+const CELL: f32 = 0.025;
+const SPACING: f32 = 0.0125;
+const FRAME: f32 = 1.0 / 60.0;
+
+fn bed() -> (Worked, GranularWorld) {
+    let layer = Layer {
+        thickness: 0.6,
+        density: 1600.0,
+        loose_density: 1450.0,
+        kind: 0,
+    };
+    let ground = Ground {
+        surface: Surface::Flat(0.0),
+        layers: vec![layer],
+    };
+    let field = Field::new([0.5 * WIDE; 2], WIDE, [32, 20], ground).unwrap();
+    let sand = GranularMaterial::dry_sand();
+    let mut config = WorkedConfig::new(CELL, SPACING, -0.2);
+    config.block = 4;
+    config.walls = [true; 2];
+    let mut solver =
+        GranularConfig::new([0.0, -0.3, 0.0], [1.6, 0.4, 1.0]).with_grain_spacing(SPACING);
+    solver.cell_size = CELL;
+    solver.max_particles = 1 << 19;
+    let engine = molla_granular::engine().expect("this test needs a GPU adapter");
+    (
+        Worked::new(field, config, &sand).unwrap(),
+        GranularWorld::new(&engine, solver, sand).unwrap(),
+    )
+}
+
+fn surfaces(w: &Worked) -> Vec<f64> {
+    (0..640).map(|c| w.field().surface(Column(c))).collect()
+}
+
+fn tool(blade: &Collider) -> Disturber {
+    let (min, max) = blade.bounds(&[]).unwrap();
+    Disturber {
+        min: min.to_array(),
+        max: max.to_array(),
+        velocity: blade.linear_velocity,
+        load: 0.0,
+        load_rate: 0.0,
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn ground_that_nothing_moves_rests_as_it_was() {
+    let (mut w, mut world) = bed();
+    let (before, total) = (surfaces(&w), w.total());
+    let shape = ColliderShape::Box {
+        half_extents: [0.05; 3],
+    };
+    let near = [tool(&Collider::new(shape, [0.8, 0.05, 0.5]))];
+    for frame in 0..60 {
+        let tools = if frame < 30 { &near[..] } else { &[] };
+        w.wake(&mut world, tools).unwrap();
+        world.step(FRAME).unwrap();
+        w.rest(&mut world, tools, FRAME).unwrap();
+        assert_eq!(w.total(), total);
+    }
+    let counts = w.counts();
+    assert!(counts.woken > 0 && w.awake().count() == 0, "{counts:?}");
+    assert_eq!(counts.untouched, counts.woken, "{counts:?}");
+    assert!(surfaces(&w) == before);
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn a_blade_leaves_a_furrow_in_the_columns() {
+    let (mut w, mut world) = bed();
+    let total = w.total();
+    let shape = ColliderShape::Box {
+        half_extents: [0.03, 0.1, 0.1],
+    };
+    for frame in 0..150 {
+        let x = 0.4 + 0.4 * FRAME * frame as f32;
+        let blade = Collider::new(shape, [x.min(1.1), 0.04, 0.5])
+            .with_velocity([if x < 1.1 { 0.4 } else { 0.0 }, 0.0, 0.0], [0.0; 3]);
+        w.wake(&mut world, &[tool(&blade)]).unwrap();
+        assert_eq!(w.total(), total);
+        world.set_colliders(&[blade]).unwrap();
+        world.step(FRAME).unwrap();
+        w.rest(&mut world, &[tool(&blade)], FRAME).unwrap();
+        assert_eq!(w.total(), total);
+        if frame == 75 {
+            let grains = world.stresses().unwrap();
+            assert_eq!(grains.len(), world.moving());
+            assert!(grains.iter().any(|g| g.stress.x_axis.x < -1000.0));
+        }
+    }
+    let counts = w.counts();
+    assert!(counts.packed > 0, "{counts:?}");
+    let behind = w.field().nearest(0.55, 0.5).unwrap();
+    assert!(!w.is_awake(0.55, 0.5));
+    let depth = -w.field().surface(behind);
+    assert!(depth > 0.02, "{depth} m, {counts:?}");
+}
