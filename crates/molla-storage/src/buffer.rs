@@ -425,27 +425,13 @@ impl<T: BufferElement> Buffer<T> {
         encoder.copy_buffer_to_buffer(buf, 0, &staging, 0, byte_size);
         queue.submit(std::iter::once(encoder.finish()));
 
-        // Map and wait.
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = tx.send(result);
-        });
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("device poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("download recv: {e}")))?
-            .map_err(|e| Error::Gpu(format!("buffer map: {e:?}")))?;
-
-        let mapped = molla_core::gpu_readback!(slice);
-        let gpu_slice: &[T::Gpu] = bytemuck::cast_slice(&mapped);
-        for (host, gpu) in self.host.iter_mut().zip(gpu_slice.iter()) {
-            *host = T::from_gpu(gpu);
-        }
+        molla_compute::with_mapped(device, &staging, .., |bytes| {
+            let values: &[T::Gpu] = bytemuck::cast_slice(bytes);
+            for (host, gpu) in self.host.iter_mut().zip(values) {
+                *host = T::from_gpu(gpu);
+            }
+        })?;
         self.revision.advance();
-        drop(mapped);
-        staging.unmap();
 
         self.state = SyncState::InSync;
         Ok(())
