@@ -12,7 +12,7 @@ use molla_terrain::{Column, Field, Ground, Layer, Slope, Surface};
 use molla_vehicle::soil::BekkerSoil;
 
 const WIDE: Real = 0.05;
-const SIZE: [usize; 2] = [64, 16];
+const SIZE: [usize; 2] = [84, 12];
 const CELL: f32 = 0.025;
 const SPACING: f32 = 0.0125;
 /// Time step of the grains, and how many of them a step of the wheel has (s).
@@ -161,13 +161,13 @@ fn wheel_and_blade_share_one_field() {
     let shape = ColliderShape::Box {
         half_extents: BLADE,
     };
-    let mut blade = Collider::new(shape, [START, 0.17, 0.4]);
+    let mut blade = Collider::new(shape, [START, 0.17, 0.3]);
     let dt = LOOK as f32 * DT;
     let all: Vec<Column> = (0..(SIZE[0] * SIZE[1]) as u32).map(Column).collect();
     // Heights of the columns as the blade got them and as the wheel alone left them.
     let (mut met, mut left, mut ruts) = (0.0, 0.0, 0);
     let mut push = [0.0; 2];
-    for look in 0..260 {
+    for look in 0..440 {
         wheel.step(f64::from(dt)).unwrap();
         alone.step(f64::from(dt)).unwrap();
         assert_eq!(worked.total(wheel.soil.field()), total, "wheel, {look}");
@@ -191,7 +191,7 @@ fn wheel_and_blade_share_one_field() {
         sim.colliders = vec![blade];
         for k in 0..LOOK {
             sim.substep(DT, k as f32 * DT);
-            push[usize::from(look >= 130)] -= f64::from(sim.impulses[0].x);
+            push[usize::from(look >= 220)] -= f64::from(sim.impulses[0].x);
         }
         for a in 0..3 {
             blade.position[a] += blade.linear_velocity[a] * dt;
@@ -204,7 +204,7 @@ fn wheel_and_blade_share_one_field() {
     let counts = worked.counts();
     println!("{counts:?}, blade at {:?}", blade.position);
     println!("{ruts} rut columns: {met:.5} m with the blade, {left:.5} m without");
-    println!("push {:?} N", push.map(|p| p / 130.0 / f64::from(dt)));
+    println!("push {:?} N", push.map(|p| p / 220.0 / f64::from(dt)));
     worked
         .rest_all(wheel.soil.field_mut(), &mut sim, true)
         .unwrap();
@@ -221,7 +221,7 @@ fn a_wheel_on_grains_is_an_error() {
     let shape = ColliderShape::Box {
         half_extents: BLADE,
     };
-    let near = tool(&Collider::new(shape, [0.8, 0.1, 0.4]));
+    let near = tool(&Collider::new(shape, [0.8, 0.1, 0.3]));
     worked
         .wake(wheel.soil.field_mut(), &mut sim, &near)
         .unwrap();

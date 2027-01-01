@@ -456,6 +456,9 @@ fn crumbled_soil_keeps_its_height() {
         sim.materials[0] = firm();
         let near = [tool(0.6, if alone { 0.1 } else { 0.3 })];
         w.wake(&mut f, &mut sim, &near).unwrap();
+        w.rest_all(&mut f, &mut sim, true).unwrap();
+        w.wake(&mut f, &mut sim, &near).unwrap();
+        assert!(sim.particles.iter().all(|p| p.plastic == 0.0));
         for p in &mut sim.particles {
             p.plastic = 1.0;
         }
