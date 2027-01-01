@@ -90,7 +90,7 @@ pub use thrusters::{ThrusterId, ThrusterModulation, ThrusterReading, ThrusterSpe
 pub use vehicle_air::{
     DOCTON_1996, VehicleAirId, VehicleAirReading, VehicleAirSpec, VehicleAirs, YawRow,
 };
-pub use wing_law::{StripLoad, WingLaw, plate_added_mass};
+pub use wing_law::{StripLoad, StripMotion, WingFlow, WingLaw, plate_added_mass};
 
 use std::collections::BTreeMap;
 

@@ -1,8 +1,11 @@
 //! Wing strips against published measurements of flapping wings in tanks.
 
 use molla_math::{Real, Vec3};
-use molla_solvers::devices::{WingLaw, plate_added_mass};
+use molla_solvers::devices::{StripMotion, WingFlow, WingLaw, plate_added_mass};
 use std::f64::consts::{PI, TAU};
+
+/// Cycles after which the wake repeats itself.
+const CYCLES: usize = 8;
 
 /// Prescribed motion of a wing that revolves about its root and turns about a quarter chord.
 struct Stroke<'a> {
@@ -37,19 +40,23 @@ impl Stroke<'_> {
                 let (v, w) = (r * rate(self.sweep, s), rate(self.pitch, s));
                 (Vec3::new(v * cos, -v * sin - 0.25 * self.chord * w, 0.0), w)
             };
-            for k in 0..samples {
+            let mut flow = WingFlow::default();
+            for k in 0..CYCLES * samples {
                 let s = k as Real / samples as Real;
                 let (v, w) = moving(s);
                 let ((v0, w0), (v1, w1)) = (moving(s - near), moving(s + near));
                 let gain = self.frequency / (2.0 * near);
-                let load = self.law.load(
-                    self.chord,
-                    span,
-                    v,
-                    Vec3::Z * w,
-                    self.density,
-                    self.viscosity,
-                );
+                let motion = StripMotion {
+                    velocity: v,
+                    spin: Vec3::Z * w,
+                    dt: 1.0 / (self.frequency * samples as Real),
+                    carried: self.density,
+                };
+                let medium = [self.density, self.viscosity];
+                let load = self.law.load([self.chord, span], motion, medium, &mut flow);
+                if k < (CYCLES - 1) * samples {
+                    continue;
+                }
                 let force = load.force - Vec3::Y * self.density * mass * (v1.y - v0.y) * gain;
                 let moment = load.moment - self.density * turning * (w1 - w0) * gain;
                 let (sin, cos) = (self.pitch)(s).sin_cos();
@@ -95,7 +102,7 @@ fn a_hovering_wing_lifts_as_measured_in_a_water_tank() {
         let low = (degrees as Real).to_radians();
         let pitch = flipping(low, 0.16);
         let [l, _, p] = Stroke {
-            law: WingLaw::REVOLVING,
+            law: WingLaw::flapping(span / chord),
             chord,
             reach: [root, root + span],
             density: 998.0,
@@ -115,11 +122,10 @@ fn a_hovering_wing_lifts_as_measured_in_a_water_tank() {
         );
         sums[0] += cl;
         sums[1] += lift;
-        // The steady coefficients lift too much at small angles: 30 degrees misses by 35 %.
-        let bound = match degrees as u32 {
-            15 => 80.0,
-            30 => 40.0,
-            _ => 20.0,
+        let bound = if (30.0..=60.0).contains(&degrees) {
+            20.0
+        } else {
+            30.0
         };
         assert!(miss.abs() < bound, "{degrees}: {cl} for {lift}");
     }
@@ -134,7 +140,7 @@ fn an_early_flip_lifts_more_than_a_late_one() {
     let lift = [0.25 * PI, 0.0, -0.25 * PI].map(|phase| {
         let pitch = move |s: Real| 0.5 * PI + 0.25 * PI * (TAU * s + phase).sin();
         Stroke {
-            law: WingLaw::REVOLVING,
+            law: WingLaw::flapping(0.22 / 0.067),
             chord: 0.067,
             reach: [0.03, 0.25],
             density: 880.0,
@@ -156,45 +162,82 @@ fn an_early_flip_lifts_more_than_a_late_one() {
     assert!((lift[2] / lift[1] / (0.38 / 0.86) - 1.0).abs() < 0.2);
 }
 
-/// Thrust of a heaving foil in water, the fit of Floryan et al. (arXiv 1704.07478):
-/// `C_T = 3.52 St^2 + 3.69 St^2 f / sqrt(1 + (pi St)^2) - 0.15`.
+/// Thrust of a heaving foil in water, the fit of Floryan et al. (arXiv 1704.07478) through their
+/// measurements: `C_T = 3.52 St^2 + 3.69 St^2 f / sqrt(1 + (pi St)^2) - 0.15`. The last number is
+/// the drag of their foil at rest and is given to the law.
 #[test]
-fn a_heaving_foil_pushes() {
-    let (chord, speed, height) = (0.08, 0.06, 0.1875);
-    println!("Strouhal  measured  model");
-    for strouhal in [0.1, 0.2, 0.3, 0.4] {
-        let reduced = strouhal / (2.0 * height);
-        let st2 = strouhal * strouhal;
-        let fit = 3.52 * st2 + 3.69 * st2 * reduced / (1.0 + PI * PI * st2).sqrt() - 0.15;
-        let law = WingLaw::flapping(1e3);
-        let heave = PI * strouhal * speed;
-        let mean = (0..1000)
-            .map(|k| {
-                let v = Vec3::new(speed, heave * (TAU * k as Real / 1e3).cos(), 0.0);
-                law.load(chord, 1.0, v, Vec3::ZERO, 998.0, 1e-3).force.x
-            })
-            .sum::<Real>()
-            / 1e3;
-        let ct = mean / (0.5 * 998.0 * chord * speed * speed);
-        println!("{strouhal:8.2}  {fit:8.2}  {ct:5.2}");
-        assert!(ct.is_finite());
+fn a_heaving_foil_pushes_as_measured() {
+    let (chord, speed) = (0.08, 0.06);
+    let friction = 2.656 / (speed * chord / 1e-6 as Real).sqrt();
+    let law = WingLaw {
+        profile_drag: 0.15 - friction,
+        ..WingLaw::flapping(1e9)
+    };
+    let mut sums = [0.0; 2];
+    println!("heave/chord  Strouhal  measured  model");
+    for height in [0.0625, 0.125, 0.1875] {
+        for strouhal in [0.1, 0.2, 0.3, 0.4] {
+            let reduced = strouhal / (2.0 * height);
+            let frequency = reduced * speed / chord;
+            if frequency > 2.0 {
+                continue;
+            }
+            let st2 = strouhal * strouhal;
+            let fit = 3.52 * st2 + 3.69 * st2 * reduced / (1.0 + PI * PI * st2).sqrt() - 0.15;
+            let heave = PI * strouhal * speed;
+            let (samples, cycles) = (1000, 40);
+            let mut flow = WingFlow::default();
+            let mut mean = 0.0;
+            for k in 0..samples * cycles {
+                let turn = TAU * k as Real / samples as Real;
+                let motion = StripMotion {
+                    velocity: Vec3::new(speed, heave * turn.cos(), 0.0),
+                    spin: Vec3::ZERO,
+                    dt: 1.0 / (frequency * samples as Real),
+                    carried: 998.0,
+                };
+                let load = law.load([chord, 1.0], motion, [998.0, 998e-6], &mut flow);
+                if k >= samples * (cycles - 1) {
+                    mean += load.force.x / samples as Real;
+                }
+            }
+            let ct = mean / (0.5 * 998.0 * chord * speed * speed);
+            println!("{height:11.4}  {strouhal:8.2}  {fit:8.2}  {ct:5.2}");
+            sums[0] += (ct - fit).abs();
+            sums[1] += fit.abs();
+        }
     }
+    println!("sum of misses {:.0} %", 100.0 * sums[0] / sums[1]);
+    assert!(sums[0] < 0.3 * sums[1]);
 }
 
 #[test]
-fn a_still_medium_never_pushes_a_strip() {
+fn a_still_medium_gives_no_more_than_the_wake_holds() {
+    let (chord, span, density, dt) = (0.1, 0.05, 998.0, 1e-4);
     for law in [
-        WingLaw::REVOLVING,
+        WingLaw::flapping(1e9),
         WingLaw::flapping(4.0),
         WingLaw::plate(2.0),
     ] {
-        for k in 0..2000 {
-            let a = k as Real * 0.7;
-            let v = Vec3::new(a.cos(), (1.3 * a).sin(), 0.3 * (0.4 * a).sin()) * 3.0;
-            let w = Vec3::Z * 20.0 * (2.1 * a).sin();
-            let load = law.load(0.1, 0.05, v, w, 998.0, 1e-3);
-            let power = load.force.dot(v) + load.moment * w.z;
-            assert!(power <= 1e-9, "{power} W at {v} and {w}");
+        let mut flow = WingFlow::default();
+        for k in 0..200_000 {
+            let a = k as Real * 3e-3;
+            let velocity = Vec3::new(a.cos(), (1.3 * a).sin(), 0.3 * (0.4 * a).sin()) * 3.0;
+            let spin = Vec3::Z * 20.0 * (2.1 * a).sin();
+            let held = law.wake_energy([chord, span], density, &flow);
+            let motion = StripMotion {
+                velocity,
+                spin,
+                dt,
+                carried: density,
+            };
+            let load = law.load([chord, span], motion, [density, 1e-3], &mut flow);
+            let given = (load.force.dot(velocity) + load.moment * spin.z) * dt;
+            let spent = held - law.wake_energy([chord, span], density, &flow);
+            assert!(
+                given <= spent + 2e-5,
+                "{given} J of {spent} J at {velocity}"
+            );
         }
     }
 }

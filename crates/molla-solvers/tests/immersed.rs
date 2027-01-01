@@ -82,7 +82,7 @@ fn kinetic(world: &RigidWorld, body: BodyHandle, mass: Real, size: Vec3) -> Real
     0.5 * mass * twist.linear.length_squared() + 0.5 * (inertia * w).dot(w)
 }
 
-/// Kinetic energy of the added mass of a plate.
+/// Kinetic energy of the added mass of a plate and energy of its wake.
 fn added(world: &RigidWorld, body: BodyHandle, strips: &[StripId]) -> Real {
     let twist = world.scene.body_velocity(body).unwrap();
     let pose = world.scene.body_pose(body).unwrap();
@@ -97,7 +97,7 @@ fn added(world: &RigidWorld, body: BodyHandle, strips: &[StripId]) -> Real {
             let arm = place.position - pose.position;
             let v = (to * (twist.linear + twist.angular.cross(arm))).y;
             let w = (to * twist.angular).z;
-            0.5 * density * (mass * v * v + turning * w * w)
+            0.5 * density * (mass * v * v + turning * w * w) + reading.wake
         })
         .sum()
 }
@@ -163,6 +163,8 @@ fn a_plate_falls_through_the_surface_without_gaining_energy() {
         (25.0, 1.0 / 60.0),
     ] {
         let mut world = water(GRAVITY);
+        // The water turns the plate at up to 160 rad/s, which needs substeps of 1/960 s.
+        world.solver.substeps = (960.0 * step as Real).round().max(8.0) as usize;
         let tilt = Quat::from_rotation_z((degrees as Real).to_radians());
         let id = body(&mut world, mass, size, Transform::new(Vec3::Y * 0.5, tilt));
         let strips = plate(&mut world, id, chord, span);
@@ -191,7 +193,7 @@ fn a_plate_falls_through_the_surface_without_gaining_energy() {
             rise_body = rise_body.max(own - low_body);
         }
         println!(
-            "tilt {degrees:4} step {step:.4}: ends at {:.2} m, rise with added mass {:.3} %, of the body alone {:.3} %",
+            "tilt {degrees:4} step {step:.4}: ends at {:.2} m, rise with water and wake {:.3} %, of the body alone {:.3} %",
             height(&world),
             100.0 * rise / start,
             100.0 * rise_body / start

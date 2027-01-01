@@ -5,6 +5,9 @@
 //! every substep. The added mass and a bound on the damping go into the mass matrix, so a wing
 //! lighter than the water it moves stays stable. While a part sinks in, its growing added mass
 //! takes momentum from the body; while it comes out, the water keeps its energy.
+//!
+//! Water turns a light plate broadside at a rate of about 5.6 times its speed over its chord.
+//! Substeps longer than about a fortieth of the time in which it travels one chord gain energy.
 
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -15,7 +18,7 @@ use molla_sim::runtime::{BodyHandle, BodyKind, RigidScene};
 use molla_sim::{FluidMedium, MediumInertia, ShapeFluid, State};
 
 use super::aero::Aero;
-use super::wing_law::{WingLaw, plate_added_mass};
+use super::wing_law::{StripMotion, WingFlow, WingLaw, plate_added_mass};
 use crate::passive::ellipsoid_fluid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -60,6 +63,8 @@ pub struct ImmersedReading {
     pub wet: Real,
     /// Angle of attack of a strip (rad).
     pub angle: Real,
+    /// Energy that a strip has in its wake at the end of the step (J).
+    pub wake: Real,
 }
 
 #[derive(Clone, Copy)]
@@ -70,6 +75,9 @@ struct Part<S> {
     /// Growth of the added inertia in the frame of the part. The first substep takes its
     /// momentum from the body, as the mass matrix holds the grown inertia from there on.
     growth: SpatialMatrix6,
+    /// Wake and separation of a strip, and the density they were last in.
+    flow: WingFlow,
+    density: Option<Real>,
 }
 
 impl<S> Part<S> {
@@ -79,6 +87,8 @@ impl<S> Part<S> {
             reading: ImmersedReading::default(),
             wet: None,
             growth: SpatialMatrix6::ZERO,
+            flow: WingFlow::default(),
+            density: None,
         }
     }
 }
@@ -257,14 +267,14 @@ impl Immersed {
             let plate = SpatialMatrix6::diagonal(Vec3::Y * mass, Vec3::Z * turning);
             let to = m.place.rotation.conjugate();
             let air = aero.wind_at(spec.body, m.place.position) * (1.0 - wet);
-            let load = spec.law.load(
-                spec.chord,
-                spec.span,
-                to * (m.velocity - air),
-                to * m.spin,
-                density,
-                viscosity,
-            );
+            let moving = StripMotion {
+                velocity: to * (m.velocity - air),
+                spin: to * m.spin,
+                dt: 0.0,
+                carried: density,
+            };
+            let size = [spec.chord, spec.span];
+            let load = (spec.law).load(size, moving, [density, viscosity], &mut part.flow);
             let [along, normal, swirl] = load.damping;
             let bound =
                 SpatialMatrix6::diagonal(Vec3::new(along, normal, 0.0), Vec3::Z * swirl).congruent(
@@ -339,14 +349,20 @@ impl Immersed {
             let to = m.place.rotation.conjugate();
             let air = aero.wind_at(spec.body, m.place.position) * (1.0 - wet);
             let twist = SpatialVector::new(to * (m.velocity - air), to * m.spin);
-            let load = spec.law.load(
-                spec.chord,
-                spec.span,
-                twist.linear,
-                twist.angular,
-                density,
-                viscosity,
-            );
+            // The entry load slows the strip only after this substep, so its wake waits.
+            let sinking = part.growth != SpatialMatrix6::ZERO;
+            let moving = StripMotion {
+                velocity: twist.linear,
+                spin: twist.angular,
+                dt: if sinking { 0.0 } else { sub_dt },
+                carried: aero.medium(held)[0],
+            };
+            let size = [spec.chord, spec.span];
+            // The wake a strip drags into the water keeps its push, not its speed.
+            let before = part.density.replace(density).unwrap_or(density);
+            part.flow.thicken(density / before.max(1e-9));
+            let load = (spec.law).load(size, moving, [density, viscosity], &mut part.flow);
+            part.reading.wake = spec.law.wake_energy(size, density, &part.flow);
             let growth = std::mem::replace(&mut part.growth, SpatialMatrix6::ZERO);
             let entry = growth.mul_sv(twist).scale(1.0 / sub_dt);
             let moment = Vec3::Z * load.moment;
