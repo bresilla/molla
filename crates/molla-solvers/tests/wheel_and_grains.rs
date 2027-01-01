@@ -22,7 +22,7 @@ const SPEED: Real = 0.5;
 const RADIUS: Real = 0.25;
 const MASS: Real = 200.0;
 const LOAD: Real = 1500.0;
-const BLADE: [f32; 3] = [0.03, 0.15, 0.15];
+const BLADE: [f32; 3] = [2.5 * CELL, 0.15, 0.15];
 const START: f32 = 0.5;
 /// Way from the blade to the axle of the wheel before it (m).
 const AHEAD: Real = 1.0;

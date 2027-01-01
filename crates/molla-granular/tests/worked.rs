@@ -152,6 +152,8 @@ struct Pass {
     field: Field,
     /// Grains held in all looks together.
     held: usize,
+    /// Grains that went through the blade higher than a cell above its lower edge.
+    through: usize,
 }
 
 /// A plain blade drawn through a strip 3 m long and a block wide.
@@ -174,7 +176,10 @@ fn plough(blade: Blade, seed: u32, everywhere: bool) -> Pass {
         c.margin = if everywhere { 10.0 } else { 10.0 * CELL };
     });
     let total = w.total(&f);
-    let half = [0.03, 0.15, 0.2];
+    // Five cells thick: grains go through thinner ones.
+    let half = [2.5 * CELL, 0.15, 0.2];
+    // Side of the blade that a grain within its outline was last on.
+    let mut sides = std::collections::HashMap::new();
     let shape = ColliderShape::Box { half_extents: half };
     let mut plate = Collider::new(shape, [START, 0.17, 0.1]);
     let mut pass = Pass {
@@ -182,6 +187,7 @@ fn plough(blade: Blade, seed: u32, everywhere: bool) -> Pass {
         changes: Vec::new(),
         field: f.clone(),
         held: 0,
+        through: 0,
     };
     let dt = LOOK as f32 * DT;
     for look in 0..blade.looks {
@@ -209,6 +215,17 @@ fn plough(blade: Blade, seed: u32, everywhere: bool) -> Pass {
         pass.draught.push(push / f64::from(dt));
         for a in 0..3 {
             plate.position[a] += plate.linear_velocity[a] * dt;
+        }
+        for p in &sim.particles {
+            let at: [f32; 3] = std::array::from_fn(|a| p.x[a] - plate.position[a]);
+            // The grid rounds the lower edge off by a cell.
+            if at[1] < CELL - half[1] || at[1] > half[1] || at[2].abs() > half[2] {
+                sides.remove(&p.id);
+            } else if at[0].abs() > half[0] {
+                let ahead = at[0] > 0.0;
+                let was = sides.insert(p.id, ahead);
+                pass.through += usize::from(was == Some(true) && !ahead);
+            }
         }
         w.rest(&mut f, &mut sim, &tools, dt).unwrap();
         assert_eq!(w.total(&f), total, "after resting, look {look}");
@@ -269,6 +286,7 @@ fn compare(blade: Blade, seed: u32) {
     assert!(worst < 0.1, "{worst}");
     assert!(ground < 0.25, "{ground}");
     assert!(held < 0.8, "{held}");
+    assert_eq!((all.through, some.through), (0, 0), "through the blade");
 }
 
 #[test]
@@ -402,7 +420,7 @@ fn shear(crumbled: bool, times: usize) -> (f64, Vec<f64>) {
         heights = (0..96).map(|c| f.surface(Column(c))).collect();
         w.wake(&mut f, &mut sim, &near).unwrap();
     }
-    let half = [0.03, 0.15, 0.2];
+    let half = [2.5 * CELL, 0.15, 0.2];
     let shape = ColliderShape::Box { half_extents: half };
     let mut plate = Collider::new(shape, [0.3, 0.17, 0.1]);
     let (mut push, mut n) = (0.0, 0);
