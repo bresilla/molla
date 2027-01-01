@@ -13,8 +13,10 @@ use crate::material::GranularMaterial;
 
 const HEAD: usize = 10;
 /// Words of a tile ahead of those of its blocks.
-const TILE_HEAD: usize = 9;
+const TILE_HEAD: usize = 17;
 const TOTALS: usize = 3;
+/// Pressure of one count, Pa; the same in the shader.
+const PRESS_UNIT: f32 = 4.0;
 const AWAKE: u32 = 1;
 const LEAVING: u32 = 2;
 /// Height that stands for no solid ground.
@@ -417,6 +419,9 @@ impl GrainHost for GranularWorld {
                     grains: w[0],
                     left: w[1],
                     sides: sides(w),
+                    press: std::array::from_fn(|i| {
+                        [0, 1].map(|n| w[9 + 2 * i + n] as i32 as f32 * PRESS_UNIT)
+                    }),
                     way: way(w),
                 };
                 (key, activity)

@@ -117,7 +117,6 @@ struct Sample {
 }
 
 /// Mean stress and number of the grains in one cell of a column's height.
-type Pressures = BTreeMap<(Column, i32), (Mat3, u32)>;
 
 /// Grains by column, as places from its middle.
 type Stacks = BTreeMap<Column, Stack>;
@@ -388,64 +387,23 @@ impl Worked {
         }
     }
 
-    /// Mean stress in every cell of the columns that `host` holds grains of.
-    fn pressures(&self, field: &Field, host: &impl GrainHost) -> Result<Pressures> {
-        let mut out = Pressures::new();
-        for g in host.stresses()? {
-            let p = g.position;
-            if let Some(c) = field.nearest(f64::from(p.x), f64::from(p.z)) {
-                let all = out.entry((c, self.layer(p.y))).or_insert((Mat3::ZERO, 0));
-                all.0 += g.stress;
-                all.1 += 1;
-            }
-        }
-        for (stress, n) in out.values_mut() {
-            *stress *= 1.0 / *n as f32;
-        }
-        Ok(out)
-    }
-
-    /// Blocks at rest that moving grains push sideways by more than the limit.
-    fn pushed(&self, field: &Field, host: &impl GrainHost) -> Result<Vec<TileKey>> {
-        let material = self.material(host)?;
+    /// Blocks at rest beside `key` that its moving grains push sideways by more than the limit.
+    fn pushed<'a>(
+        &'a self,
+        key: TileKey,
+        press: &'a [[f32; 2]; 4],
+        material: &GranularMaterial,
+    ) -> impl Iterator<Item = TileKey> + 'a {
         let rest = material.poisson / (1.0 - material.poisson);
-        let pressures = self.pressures(field, host)?;
-        let n = self.config.block;
-        let mut out = Vec::new();
-        for key in self.awake.keys() {
-            let columns = self.columns(*key);
-            for (axis, side) in [(0, -1), (0, 1), (1, -1), (1, 1)] {
-                let (x, z) = if axis == 0 { (side, 0) } else { (0, side) };
-                let next = TileKey {
-                    z: key.z + z,
-                    x: key.x + x,
-                };
-                if self.awake.contains_key(&next) || self.is_walled(next) {
-                    continue;
-                }
-                let (mut push, mut weight) = (0.0, 0.0);
-                for m in 0..n {
-                    let edge = if side < 0 { 0 } else { n - 1 };
-                    let c = columns[if axis == 0 {
-                        m * n + edge
-                    } else {
-                        edge * n + m
-                    }];
-                    for (_, (s, _)) in pressures.range((c, i32::MIN)..=(c, i32::MAX)) {
-                        push -= s.col(2 * axis)[2 * axis];
-                        weight -= s.col(1)[1];
-                    }
-                }
-                if push - rest * weight > self.config.push_share * weight {
-                    out.push(next);
-                }
-            }
-        }
-        Ok(out)
-    }
-
-    fn layer(&self, y: f32) -> i32 {
-        ((y - self.config.floor as f32) / self.config.cell).floor() as i32
+        beyond(key)
+            .into_iter()
+            .zip(press)
+            .filter(move |(next, [push, weight])| {
+                !self.awake.contains_key(next)
+                    && !self.is_walled(*next)
+                    && push - rest * weight > self.config.push_share * weight
+            })
+            .map(|(next, _)| next)
     }
 
     /// Grains that a column at rest would wake with, from the top down to `depth` below its
@@ -631,7 +589,12 @@ impl Worked {
         if look.renew {
             self.since = 0.0;
         }
+        let material = self.material(host)?;
         for (key, a) in host.activity(&owners, look)? {
+            if self.awake.contains_key(&key) {
+                let pushed: Vec<TileKey> = self.pushed(key, &a.press, &material).collect();
+                self.pending.extend(pushed);
+            }
             let Some(block) = self.awake.get_mut(&key) else {
                 if a.left > 0 {
                     self.pending.insert(key);
@@ -644,12 +607,7 @@ impl Worked {
             if block.gone as f32 > self.config.strays * a.grains as f32 || creeps {
                 block.quiet = 0.0;
                 block.gone = 0;
-                let beyond = [(0, -1), (0, 1), (-1, 0), (1, 0)];
-                for (left, (z, x)) in a.sides.iter().zip(beyond) {
-                    let next = TileKey {
-                        z: key.z + z,
-                        x: key.x + x,
-                    };
+                for (left, next) in a.sides.iter().zip(beyond(key)) {
                     if *left {
                         self.pending.insert(next);
                     }
@@ -660,9 +618,6 @@ impl Worked {
             if look.renew {
                 block.gone = 0;
             }
-        }
-        if !self.awake.is_empty() {
-            self.pending.extend(self.pushed(field, host)?);
         }
         self.pending.retain(|k| !self.awake.contains_key(k));
         if look.renew && !self.awake.is_empty() {
@@ -906,4 +861,12 @@ impl Worked {
 
 fn gcd(a: u64, b: u64) -> u64 {
     if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// Blocks beyond the sides of one: -x, +x, -z, +z.
+fn beyond(key: TileKey) -> [TileKey; 4] {
+    [(0, -1), (0, 1), (-1, 0), (1, 0)].map(|(z, x)| TileKey {
+        z: key.z + z,
+        x: key.x + x,
+    })
 }

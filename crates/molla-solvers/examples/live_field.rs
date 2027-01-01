@@ -75,7 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     solver.cell_size = cell as f32;
     solver.max_particles = 1 << 19;
     solver.redo_steps = false;
-    solver.block_capacity = 1 << 14;
+    solver.block_capacity = arg(5, 2048.0) as u32;
     solver.max_substep = 4e-3;
     let engine = molla_granular::engine()?;
     let mut world = GranularWorld::new(&engine, solver, sand)?;
@@ -94,6 +94,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }),
         passes: Some(5.6),
     })?;
+    soil.set_slip_interval(arg(6, 1.0 / 30.0))?;
     let mut rigid = RigidWorld::new()?;
     rigid.scene.set_gravity(Vec3::ZERO)?;
     let middle = 0.5 * f64::from(long[1]);
@@ -157,7 +158,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 |_, _| false,
                 |scene, state, h, f| {
                     let at = Instant::now();
-                    soil.apply(scene, state, h, f)?;
+                    soil.apply(scene, state, h, f).inspect_err(|_| {
+                        println!(
+                            "at {t:.3} s, {} grains, {:?}",
+                            world.moving(),
+                            worked.counts()
+                        )
+                    })?;
                     on_field += at.elapsed().as_secs_f64();
                     let v = state.body_qd.host()?[index];
                     f[index].linear.x = (SPEED - v.linear.x) * MASS / h;

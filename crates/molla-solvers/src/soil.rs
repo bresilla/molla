@@ -121,6 +121,9 @@ pub struct SoilForces {
     under: Vec<Loaded>,
     left: Vec<Left>,
     reshape: Reshape,
+    /// Time between two looks at the slopes, and since the last one, s.
+    slips_every: Real,
+    slipped: Real,
 }
 
 /// Smallest vertical component of the body normal a column presses on; a
@@ -183,6 +186,8 @@ impl SoilForces {
             under: Vec::new(),
             left: Vec::new(),
             reshape: Reshape::default(),
+            slips_every: 0.0,
+            slipped: 0.0,
         })
     }
 
@@ -247,6 +252,16 @@ impl SoilForces {
             return Err(Error::Build("invalid reshaping of soil".into()));
         }
         self.reshape = reshape;
+        Ok(())
+    }
+
+    /// Lets slopes slip only every `seconds` instead of in every substep. Soil runs down later by
+    /// up to that time; what the field costs falls by about as much as there are fewer looks.
+    pub fn set_slip_interval(&mut self, seconds: Real) -> Result<()> {
+        if !(seconds >= 0.0 && seconds.is_finite()) {
+            return Err(Error::Build("invalid interval of slipping soil".into()));
+        }
+        self.slips_every = seconds;
         Ok(())
     }
 
@@ -466,7 +481,11 @@ impl SoilForces {
         self.push(&pressed, &rim, &mut under)?;
         self.pass(&under, dt)?;
         self.under = under;
-        if let Some(slope) = self.reshape.slope {
+        self.slipped += dt;
+        if let Some(slope) = self.reshape.slope
+            && self.slipped >= self.slips_every
+        {
+            self.slipped = 0.0;
             near.sort_unstable();
             near.dedup();
             self.field.settle(&slope, &near, ROUNDS)?;

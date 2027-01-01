@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use glam::Vec3;
+use glam::{Mat3, Vec3};
 use molla_core::{Error, Result};
 
 use rayon::prelude::*;
@@ -23,6 +23,8 @@ pub struct Activity {
     pub left: u32,
     /// The same within two cells of each side: -x, +x, -z, +z.
     pub sides: [bool; 4],
+    /// Pressure of all grains there against the side and downward, summed, Pa.
+    pub press: [[f32; 2]; 4],
     /// Mean way of the others from their places, in cells, then block by block that of
     /// those among them in the two topmost cells: along x, then z, [`BLOCK`] cells wide.
     pub way: Vec<Vec3>,
@@ -1225,6 +1227,22 @@ impl Activity {
         ];
         for (i, s) in self.sides.iter_mut().enumerate() {
             *s |= near[i] & touches[i] & left;
+        }
+    }
+
+    /// Adds the pressure of a grain with `stress` at `local` to the sides it lies near.
+    pub fn press(&mut self, local: Vec3, side: f32, strip: f32, stress: Mat3) {
+        let down = -stress.y_axis.y;
+        let (x, z) = (-stress.x_axis.x, -stress.z_axis.z);
+        let near = [
+            (local.x < strip, x),
+            (local.x > side - strip, x),
+            (local.z < strip, z),
+            (local.z > side - strip, z),
+        ];
+        for (sum, (_, out)) in self.press.iter_mut().zip(near).filter(|(_, n)| n.0) {
+            sum[0] += out;
+            sum[1] += down;
         }
     }
 }

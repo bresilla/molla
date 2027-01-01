@@ -450,7 +450,10 @@ fn p2g(
 
 const GROUND_HEAD: u32 = 10u;
 // words of a tile ahead of its blocks, and cells along the side of a block
-const TILE_HEAD: u32 = 9u;
+const TILE_HEAD: u32 = 17u;
+// pressure of one count, and the most that one grain counts, Pa
+const PRESS_UNIT: f32 = 4.0;
+const MOST_PRESS: f32 = 2e5;
 const BLOCK: u32 = 2u;
 const TOTALS: u32 = 3u;
 // first wrench word behind the 64 colliders
@@ -563,6 +566,11 @@ fn column_tops(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workg
     atomicMax(&tiles[column_word(place)], u32(max(high, 0.0) * 256.0) + 1u);
 }
 
+fn add_press(at: u32, out: i32, down: i32) {
+    atomicAdd(&tiles[at], bitcast<u32>(out));
+    atomicAdd(&tiles[at + 1u], bitcast<u32>(down));
+}
+
 @compute @workgroup_size(WG)
 fn tile_activity(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
     let p = thread_index(gid, nwg);
@@ -613,6 +621,11 @@ fn tile_activity(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_wor
         return;
     }
     atomicAdd(&tiles[o], 1u);
+    let press = vec3<i32>(round(clamp(-ps[2u * p].xyz, vec3<f32>(-MOST_PRESS), vec3<f32>(MOST_PRESS)) / PRESS_UNIT));
+    if local.x < 2.0 { add_press(o + 9u, press.x, press.y); }
+    if local.x > side - 2.0 { add_press(o + 11u, press.x, press.y); }
+    if local.y < 2.0 { add_press(o + 13u, press.z, press.y); }
+    if local.y > side - 2.0 { add_press(o + 15u, press.z, press.y); }
     if !gone {
         // way of the tile as a whole, signed
         let sum = vec3<i32>(round((d - round(d)) * 65536.0));
