@@ -140,8 +140,6 @@ struct Sample {
     footing: Vec<Grain>,
 }
 
-/// Mean stress and number of the grains in one cell of a column's height.
-
 /// Grains by column, as places from its middle.
 type Stacks = BTreeMap<Column, Stack>;
 
