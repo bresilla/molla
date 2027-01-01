@@ -260,7 +260,7 @@ fn is_awake(field: &Field, worked: &Worked, c: Column) -> bool {
 }
 
 /// Tops of the columns at rest, and their sides where the next one is lower.
-pub(super) fn draw_columns(canvas: &mut Canvas, field: &Field, worked: &Worked, from: f64) {
+pub(crate) fn draw_columns(canvas: &mut Canvas, field: &Field, worked: &Worked, from: f64) {
     let half = 0.5 * field.spacing();
     for c in all(field) {
         let [x, z] = field.position(c);
