@@ -7,10 +7,9 @@ use crate::harness::car::{self, Machine};
 use crate::harness::field::chance;
 use crate::harness::prelude::*;
 use crate::harness::sand::{GrainView, Sand};
-use crate::sand::field_blade::draw_columns;
 use molla_combustion::{CombustionEngine, Controls, EngineState};
 use molla_granular::ground::{Disturber, Freeze, Worked, WorkedConfig};
-use molla_granular::{GranularConfig, GranularMaterial, GranularWorld, YieldSurface};
+use molla_granular::{GranularConfig, GranularMaterial, GranularWorld, Particle, YieldSurface};
 use molla_sim::JointTargetMode;
 use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_sim::runtime::{ColliderDesc, ColliderHandle};
@@ -18,7 +17,7 @@ use molla_solvers::granular_coupling::{GranularCoupling, GranularLink};
 use molla_solvers::soil::{Reshape, SoilFootprint, SoilForces};
 use molla_solvers::vehicle::VehicleInput;
 use molla_terrain::soil::BekkerSoil;
-use molla_terrain::{Field, Ground, Layer, Slope, Surface};
+use molla_terrain::{Column, Field, Ground, Layer, Slope, Surface};
 use molla_vehicle::{Engine, EngineModel, Gear, TorqueCurve};
 use std::f64::consts::FRAC_PI_2;
 use std::time::Instant;
@@ -31,7 +30,7 @@ pub const CELL: f32 = 0.04;
 /// A column is two cells and three grains wide.
 const SPACING: f32 = 0.08 / 3.0;
 const WIDE: f64 = 0.08;
-const COLUMNS: [usize; 2] = [360, 48];
+const COLUMNS: [usize; 2] = [552, 48];
 /// Where the rear axle starts, m.
 pub const START: f64 = 3.9;
 const SPEED: f64 = 1.6;
@@ -51,6 +50,10 @@ fn cohesion() -> f32 {
     set("LIVE_COH", 28e3) as f32
 }
 const SOIL: Color32 = Color32::from_rgb(178, 84, 58);
+/// The untouched surface, paler than the soil below it.
+const DRY: Color32 = Color32::from_rgb(206, 160, 112);
+/// Soil that was worked and rests again.
+const TURNED: Color32 = Color32::from_rgb(150, 70, 47);
 pub const LIVE: [Color32; 1] = [SOIL];
 
 /// Value of an environment variable for trials.
@@ -378,6 +381,14 @@ impl Live {
         Ok(())
     }
 
+    /// Keeps the tractor in the middle of the field: the soil also pushes the plough sideways.
+    fn steer(&self) -> f64 {
+        let pose = self.tractor.pose(&self.world);
+        let heading = pose.rotation * Vec3::X;
+        let yaw = (-heading.z).atan2(heading.x);
+        (0.5 * pose.position.z - 1.5 * yaw).clamp(-0.4, 0.4)
+    }
+
     fn near(&self) -> Result<Vec<Disturber>> {
         let pose = self.world.scene.body_pose(self.tool)?;
         let velocity = self.world.scene.body_velocity(self.tool)?.linear;
@@ -427,9 +438,11 @@ impl Live {
         let (mut rigid, mut wheels) = (0.0, 0.0);
         for _ in 0..rounds as usize {
             self.set_lift(h, wanted(self.axle() - START))?;
+            let steer = self.steer();
             let (vehicle, soil) = (&mut self.tractor.vehicle, &mut self.soil);
             let input = VehicleInput {
                 throttle: 1.0,
+                steer,
                 ..Default::default()
             };
             self.coupling
@@ -490,7 +503,7 @@ impl Live {
         let time: f64 = last().map(|s| s.1).sum();
         let of = |part: fn(&Spent) -> f64| 1e3 * last().map(|s| part(&s.2)).sum::<f64>() / time;
         eprintln!(
-            "t {:5.2}: {:4.0} ms a second: tractor {:.0}, wheels {:.0}, waking {:.0}, grains {:.0}, resting {:.0}; {} grains, pull {:.1} kN, up {:.1} kN, {:.1} cm deep, treads {:.1} cm, slip {:.0} %, {:.2} m/s, {:.0} rpm",
+            "t {:5.2}: {:4.0} ms a second: tractor {:.0}, wheels {:.0}, waking {:.0}, grains {:.0}, resting {:.0}; {} grains, pull {:.1} kN, up {:.1} kN, {:.1} cm deep, treads {:.1} cm, slip {:.0} %, {:.2} m/s, {:.0} rpm, {:.2} m aside",
             self.time,
             of(Spent::all),
             of(|s| s.tractor),
@@ -507,10 +520,74 @@ impl Live {
             self.speed(),
             train(&self.tractor)
                 .map_or(0.0, |t| t.state.engine_speed * 60.0 / std::f64::consts::TAU),
+            self.tractor.pose(&self.world).position.z,
         );
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, eye: Vec3) -> Result<()> {
+    /// The soil at rest as one surface through the tops of its columns. Under the grains it runs on
+    /// a little lower, so that there is no gap.
+    fn draw_ground(&self, canvas: &mut Canvas) {
+        let field = self.soil.field();
+        let [nx, nz] = COLUMNS;
+        let here = self.axle();
+        // Height of every column, whether it is grains, and how much was done to it.
+        let of = |i: usize, k: usize| {
+            let c = field.column(i, k).unwrap_or(Column(0));
+            let [x, z] = field.position(c);
+            let y = field.surface(c);
+            let worked = ((y - field.given(c)).abs() / 0.03).clamp(0.0, 1.0);
+            (y, self.worked.is_awake(x, z), worked)
+        };
+        let all: Vec<(f64, bool, f64)> = (0..nx * nz).map(|n| of(n % nx, n / nx)).collect();
+        for k in 0..nz - 1 {
+            for i in 0..nx - 1 {
+                let corners = [[i, k], [i + 1, k], [i + 1, k + 1], [i, k + 1]];
+                let at = corners.map(|[i, k]| all[k * nx + i]);
+                let still = at.iter().filter(|a| !a.1).count();
+                if still == 0 {
+                    continue;
+                }
+                let mean = at.iter().filter(|a| !a.1).map(|a| a.0).sum::<f64>() / still as f64;
+                let high = at.map(|a| if a.1 { mean - 0.03 } else { a.0 });
+                let worked = at.map(|a| if a.1 { 1.0 } else { a.2 });
+                // Near the tractor every piece is split and roughened by a few millimetres.
+                let x = (i as f64 + 1.0) * WIDE;
+                let parts = if (x - here + 1.0).abs() < 7.0 { 3 } else { 1 };
+                let point = |a: usize, b: usize| {
+                    let (u, v) = (a as f64 / parts as f64, b as f64 / parts as f64);
+                    let mix = |q: [f64; 4]| {
+                        (1.0 - v) * ((1.0 - u) * q[0] + u * q[1])
+                            + v * ((1.0 - u) * q[3] + u * q[2])
+                    };
+                    let (m, n) = ((i * parts + a) as i64, (k * parts + b) as i64);
+                    let done = mix(worked);
+                    let inner = if parts == 1 { 0.0 } else { chance(m, n) - 0.5 };
+                    let y = mix(high) + inner * (0.004 + 0.008 * done);
+                    let side = (k as f64 + 0.5 + v) * WIDE - 0.5 * nz as f64 * WIDE;
+                    (Vec3::new((i as f64 + 0.5 + u) * WIDE, y, side), done)
+                };
+                for b in 0..parts {
+                    for a in 0..parts {
+                        let q = [
+                            point(a, b),
+                            point(a + 1, b),
+                            point(a + 1, b + 1),
+                            point(a, b + 1),
+                        ];
+                        let done = q.iter().map(|p| p.1).sum::<f64>() / 4.0;
+                        let (m, n) = ((i * parts + a) as i64, (k * parts + b) as i64);
+                        let colour = palette::mix(DRY, TURNED, done);
+                        let colour =
+                            palette::mix(colour, palette::GRAPHITE, 0.10 * chance(m + 7, n + 3));
+                        let q = q.map(|p| p.0);
+                        canvas.quad(q, q[0] - Vec3::Y, colour);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn draw(&self, canvas: &mut Canvas, grains: &[Particle], eye: Vec3) -> Result<()> {
         let (wall, half) = (0.05, 0.5 * COLUMNS[1] as f64 * WIDE);
         let (long, high) = (0.5 * length(), 0.5 * SURFACE);
         for (at, size) in [
@@ -522,13 +599,19 @@ impl Live {
             let pose = Transform::from_translation(Vec3::from(at));
             canvas.cuboid(pose, Vec3::from(size), palette::SKY);
         }
-        draw_columns(canvas, self.soil.field(), &self.worked, 0.0);
+        let low = Vec3::new(long, 0.5 * floor(), 0.0);
+        canvas.cuboid(
+            Transform::from_translation(low),
+            Vec3::new(long, 0.5 * floor() - 0.004, half),
+            TURNED,
+        );
+        self.draw_ground(canvas);
         let view = GrainView {
             colors: &LIVE,
             hidden: &[[0, 0], [0, 1], [1, 0], [2, 0], [2, 1]],
             ..Default::default()
         };
-        self.sand.draw_as(&self.sand.grains, canvas, view);
+        self.sand.draw_as(grains, canvas, view);
         let pose = self.tractor.pose(&self.world);
         let spec = &self.tractor.spec;
         let base = Vec3::new(spec.com_ahead, spec.com_height, 0.0);

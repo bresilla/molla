@@ -1,5 +1,6 @@
 use super::diesel_pto::smooth;
 use super::live_tractor::{Live, SURFACE, Tool, set};
+use crate::harness::glide::glide;
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
 use molla_granular::{ColliderShape, Particle, SdfGrid};
@@ -10,8 +11,8 @@ pub const SPEC: Spec = Spec {
     name: "live_plough",
     about: "A tractor ploughs a field, with grains only where the plough works.",
     look_for: "only the soil around the two shares is made of grains. Half a metre behind them it freezes into columns that keep the furrow. The tyres roll on columns as well and leave their treads. The panel shows how long the computer takes for each second, without the drawing.",
-    view: View::Fixed(camera([0.0; 3], DISTANCE, YAW, PITCH)),
-    seconds: 10.0,
+    view: View::Fixed(camera([0.0; 3], STANDS[0][4], STANDS[0][5], STANDS[0][6])),
+    seconds: 20.0,
     limits: Limits {
         budget: 1800.0,
         ..Limits::DEFAULT
@@ -20,9 +21,16 @@ pub const SPEC: Spec = Spec {
     build,
 };
 
-const DISTANCE: f64 = 7.5;
-const YAW: f64 = -0.72;
-const PITCH: f64 = 0.42;
+/// The camera: time, s; the point it looks at from the soil below the rear axle, distance, m; turn
+/// and height above the ground. The whole tractor first, then the shares, then the furrow from behind.
+const STANDS: [[f64; 7]; 6] = [
+    [3.0, -0.2, 0.5, 0.0, 10.5, -0.62, 0.34],
+    [6.5, -2.2, 0.0, 0.0, 4.6, -0.55, 0.50],
+    [11.0, -2.2, 0.0, 0.0, 4.6, -0.75, 0.50],
+    [14.5, -3.6, 0.0, 0.0, 6.4, -1.45, 0.42],
+    [17.5, -3.6, 0.0, 0.0, 6.4, -1.40, 0.42],
+    [20.0, -3.6, 0.0, 0.0, 7.5, -1.30, 0.40],
+];
 /// Way of the tractor before the plough goes down, and over which it does, m.
 const DOWN: [f64; 2] = [0.4, 1.0];
 const RAISED: f64 = 0.10;
@@ -183,7 +191,7 @@ impl LivePlough {
 
     fn panel(&self) -> Panel {
         let mut sheet = Sheet::default().with_letters(24.0);
-        let ticks: &[f64] = &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0];
+        let ticks: &[f64] = &[0.0, 5.0, 10.0, 15.0, 20.0];
         let smooth = |points: Vec<(f64, f64)>| {
             let mean = |w: &[(f64, f64)]| {
                 let y = w.iter().map(|p| p.1).sum::<f64>() / w.len() as f64;
@@ -353,15 +361,25 @@ impl Scene for LivePlough {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        let at = Vec3::new(self.live.axle() - 1.3, SURFACE, 0.0);
-        canvas.camera = Some(camera(at.to_array(), DISTANCE, YAW, PITCH));
+        let [_, x, y, z, distance, yaw, pitch] = glide(&STANDS, self.live.time);
+        let at = [self.live.axle() + x, SURFACE + y, z];
+        canvas.camera = Some(camera(at, distance, yaw, pitch));
         canvas.side = Some(0.38);
         let eye = Vec3::new(
-            YAW.sin() * PITCH.cos(),
-            PITCH.sin(),
-            YAW.cos() * PITCH.cos(),
+            yaw.sin() * pitch.cos(),
+            pitch.sin(),
+            yaw.cos() * pitch.cos(),
         );
-        let drawn = self.live.draw(canvas, eye);
+        let Ok(plough) = self.live.world.scene.body_pose(self.live.tool) else {
+            return;
+        };
+        // The small grains that are drawn for each one would reach out of the boards.
+        let free = |g: &&Particle| {
+            let at = plough.inverse_transform_point(Vec3::from_array(g.position.map(f64::from)));
+            SHARES.iter().all(|tip| share(at - *tip) > 0.012)
+        };
+        let grains: Vec<Particle> = self.live.sand.grains.iter().filter(free).copied().collect();
+        let drawn = self.live.draw(canvas, &grains, eye);
         drawn.and(self.draw_plough(canvas)).ok();
         canvas.panel_with(|| self.panel());
         canvas.text(format!("{:4.1} km/h", 3.6 * self.live.speed()));
