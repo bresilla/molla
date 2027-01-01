@@ -194,6 +194,9 @@ fn plough(change: impl Fn(&mut WorkedConfig)) -> Pass {
         w.wake(&mut sim, &tools).unwrap();
         assert_eq!(w.total(), total, "after waking, look {look}");
         pass.most = pass.most.max(sim.particles.len());
+        if look % 25 == 0 {
+            println!("look {look}: {} grains", sim.particles.len());
+        }
         sim.colliders = vec![blade];
         let mut push = 0.0;
         for k in 0..LOOK {
@@ -276,6 +279,7 @@ fn draft_pass() {
         c.seed = var("SEED", 1.0) as u32;
         c.rest_time = var("REST", 0.25);
         c.reserve = var("RESERVE", 2.0) * CELL;
+        c.push_share = Some(var("SHARE", 0.1));
     });
     let mut out = format!("{:?}\n{:?}\n", p.draught, p.changes);
     let h: Vec<f64> = (0..240).map(|c| p.field.surface(Column(c))).collect();

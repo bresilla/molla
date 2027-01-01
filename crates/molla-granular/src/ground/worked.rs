@@ -56,6 +56,9 @@ pub struct WorkedConfig {
     pub walls: [bool; 2],
     /// Whether a block that wakes takes over the sideways pressure of the grains beside it.
     pub pressed: bool,
+    /// Sideways pressure of grains against a block at rest, as a share of the soil's own mean
+    /// upright pressure, above which the block wakes.
+    pub push_share: Option<f32>,
 }
 
 impl WorkedConfig {
@@ -77,7 +80,8 @@ impl WorkedConfig {
             untouched: 0.02,
             seed: 1,
             walls: [false; 2],
-            pressed: true,
+            pressed: false,
+            push_share: Some(0.1),
         }
     }
 }
@@ -375,9 +379,6 @@ impl Worked {
     /// Mean stress in every cell of the columns that `host` holds grains of.
     fn pressures(&self, host: &impl GrainHost) -> Result<Pressures> {
         let mut out = Pressures::new();
-        if self.awake.is_empty() || !self.config.pressed {
-            return Ok(out);
-        }
         for g in host.stresses()? {
             let p = g.position;
             if let Some(c) = self.field.nearest(f64::from(p.x), f64::from(p.z)) {
@@ -388,6 +389,46 @@ impl Worked {
         }
         for (stress, n) in out.values_mut() {
             *stress *= 1.0 / *n as f32;
+        }
+        Ok(out)
+    }
+
+    /// Blocks at rest that moving grains push sideways by more than `share` of the upright
+    /// pressure, over the soil's own sideways pressure.
+    fn pushed(&self, host: &impl GrainHost, share: f32) -> Result<Vec<TileKey>> {
+        let material = self.material(host)?;
+        let rest = material.poisson / (1.0 - material.poisson);
+        let pressures = self.pressures(host)?;
+        let n = self.config.block;
+        let mut out = Vec::new();
+        for key in self.awake.keys() {
+            let columns = self.columns(*key);
+            for (axis, side) in [(0, -1), (0, 1), (1, -1), (1, 1)] {
+                let (x, z) = if axis == 0 { (side, 0) } else { (0, side) };
+                let next = TileKey {
+                    z: key.z + z,
+                    x: key.x + x,
+                };
+                if self.awake.contains_key(&next) || self.is_walled(next) {
+                    continue;
+                }
+                let (mut push, mut weight) = (0.0, 0.0);
+                for m in 0..n {
+                    let edge = if side < 0 { 0 } else { n - 1 };
+                    let c = columns[if axis == 0 {
+                        m * n + edge
+                    } else {
+                        edge * n + m
+                    }];
+                    for (_, (s, _)) in pressures.range((c, i32::MIN)..=(c, i32::MAX)) {
+                        push -= s.col(2 * axis)[2 * axis];
+                        weight -= s.col(1)[1];
+                    }
+                }
+                if push - rest * weight > share * weight {
+                    out.push(next);
+                }
+            }
         }
         Ok(out)
     }
@@ -521,7 +562,11 @@ impl Worked {
             return Ok(());
         }
         let material = self.material(host)?;
-        let pressures = self.pressures(host)?;
+        let pressures = if self.config.pressed && !self.awake.is_empty() {
+            self.pressures(host)?
+        } else {
+            Pressures::new()
+        };
         let made: Vec<(TileKey, Vec<(Column, Sample)>)> = want
             .into_iter()
             .map(|k| (k, self.columns(k)))
@@ -634,6 +679,11 @@ impl Worked {
             if look.renew {
                 block.gone = 0;
             }
+        }
+        if let Some(share) = self.config.push_share
+            && !self.awake.is_empty()
+        {
+            self.pending.extend(self.pushed(host, share)?);
         }
         self.pending.retain(|k| !self.awake.contains_key(k));
         let mut near = BTreeSet::new();

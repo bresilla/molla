@@ -13,10 +13,10 @@ pub const SPEC: Spec = Spec {
     about: "A blade goes through a field of soil columns. Only the soil around it is made of grains.",
     look_for: "the square tops are soil columns at rest. Ahead of the blade blocks of columns turn into red grains, behind it the settled grains turn back into columns that keep the furrow and its banks. Halfway the blade stops and the same moment is drawn as plain soil, so that one can look for the border.",
     view: View::Orbit {
-        start: camera([1.55, TOP, 0.05], 2.5, 2.3, 0.6),
+        start: camera([START, TOP, 0.0], 2.3, 3.55, 0.7),
         rate: 0.0,
     },
-    seconds: 9.0,
+    seconds: 7.0,
     limits: Limits {
         budget: 900.0,
         ..Limits::DEFAULT
@@ -40,10 +40,13 @@ const START: f64 = 0.62;
 const SPEED: f64 = 0.4;
 /// Time over which the blade goes down (s).
 const DOWN: f64 = 0.5;
-/// Film time (s) at which the blade stops, and at which it goes on. In between everything turns
-/// from columns and red grains to soil, over the whole field from one end to the other.
-const PAUSE: [f64; 2] = [3.5, 5.5];
-const SWEEP: [f64; 2] = [3.7, 5.2];
+/// Time at which the film holds still (s), how long it does, and when in that time everything turns
+/// from columns and red grains to soil, from one end of the field to the other.
+const HOLD: f64 = 3.5;
+const HELD: f64 = 2.0;
+const SWEEP: [f64; 2] = [0.2, 1.7];
+/// How much slower the clock runs while the film holds still.
+const SLOW: f64 = 1e4;
 const COLUMN: Color32 = Color32::from_rgb(214, 166, 112);
 /// Shades of the soil's grains.
 const SOIL: [Color32; 4] = [
@@ -74,9 +77,9 @@ struct FieldBlade {
     bed: Bed,
     /// The same field as grains everywhere, to compare with.
     all: Bed,
-    /// Time of the blade and of the film (s).
     time: f64,
-    film: f64,
+    /// How long the film has held still (s).
+    held: f64,
 }
 
 fn length(axis: usize) -> f64 {
@@ -139,7 +142,7 @@ fn build() -> Result<Box<dyn Scene>> {
         bed: Bed::new(None)?,
         all: Bed::new(Some(10.0))?,
         time: 0.0,
-        film: 0.0,
+        held: 0.0,
     }))
 }
 
@@ -205,9 +208,13 @@ impl Bed {
 }
 
 impl FieldBlade {
+    fn holds(&self) -> bool {
+        self.time >= HOLD && self.held < HELD
+    }
+
     /// Place along the field up to which everything is drawn as sand.
     fn front(&self) -> f64 {
-        length(0) * (self.film - SWEEP[0]) / (SWEEP[1] - SWEEP[0])
+        length(0) * (self.held - SWEEP[0]) / (SWEEP[1] - SWEEP[0])
     }
 
     fn is_awake(&self, c: Column) -> bool {
@@ -321,10 +328,13 @@ impl FieldBlade {
 }
 
 impl Scene for FieldBlade {
+    fn slowdown(&self) -> f64 {
+        if self.holds() { SLOW } else { 1.0 }
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
-        let film = self.film;
-        self.film += dt;
-        if film > PAUSE[0] && film < PAUSE[1] {
+        if self.holds() {
+            self.held += SLOW * dt;
             return Ok(());
         }
         self.bed.step(self.time, dt)?;
@@ -335,6 +345,7 @@ impl Scene for FieldBlade {
 
     fn draw(&self, canvas: &mut Canvas) {
         let (centre, _) = drive(self.time);
+        canvas.focus = Some(Vec3::new(centre.x - 0.1, TOP, 0.0));
         canvas.cuboid(Transform::new(centre, turned()), BLADE, palette::SKY);
         let half = 0.5 * length(1);
         let beam = TOP + 0.36;
@@ -344,20 +355,20 @@ impl Scene for FieldBlade {
             Vec3::new(0.03, beam - middle + 0.02, 0.03),
             palette::AMBER,
         );
-        let across = Vec3::new(centre.x, beam, 0.0);
+        // The arm comes from the far side, so that nothing stands before the furrow.
+        let far = half + 0.06;
         canvas.cuboid(
-            Transform::from_translation(across),
-            Vec3::new(0.035, 0.03, half + 0.09),
+            Transform::from_translation(Vec3::new(centre.x, beam, 0.5 * far - 0.015)),
+            Vec3::new(0.035, 0.03, 0.5 * far + 0.015),
+            palette::AMBER,
+        );
+        canvas.cuboid(
+            Transform::from_translation(Vec3::new(centre.x, 0.5 * (beam + TOP) + 0.01, far)),
+            Vec3::new(0.05, 0.5 * (beam - TOP), 0.025),
             palette::AMBER,
         );
         let wall = palette::mix(palette::STEEL, palette::IVORY, 0.4);
         for side in [-1.0, 1.0] {
-            let z = side * (half + 0.06);
-            canvas.cuboid(
-                Transform::from_translation(Vec3::new(centre.x, 0.5 * (beam + TOP) + 0.01, z)),
-                Vec3::new(0.05, 0.5 * (beam - TOP), 0.025),
-                palette::AMBER,
-            );
             canvas.cuboid(
                 Transform::from_translation(Vec3::new(
                     0.5 * length(0),
