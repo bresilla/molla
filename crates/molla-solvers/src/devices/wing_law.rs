@@ -46,7 +46,6 @@ pub struct WingLaw {
     pub delay: Real,
 }
 
-/// What the flow around a strip remembers.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WingFlow {
     /// Downwash the two parts of the wake have caught up with (m/s).
@@ -246,7 +245,6 @@ impl WingLaw {
     }
 }
 
-/// Cosine and sine of the angle of attack of a strip that moves with `vx` and `vy`.
 fn direction(vx: Real, vy: Real) -> (Real, Real) {
     let speed = vx.hypot(vy);
     if speed > 1e-9 {
