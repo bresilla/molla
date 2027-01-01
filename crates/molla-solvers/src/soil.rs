@@ -351,6 +351,11 @@ impl SoilForces {
         owners.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
         owners.dedup_by_key(|o| o.0);
         let columns: Vec<Column> = owners.iter().map(|o| o.0).collect();
+        if columns.iter().any(|c| self.field.is_dug(*c)) {
+            return Err(Error::Solver(
+                "a wheel or belt stands on soil that was dug out as grains".into(),
+            ));
+        }
         self.field.touch(&columns)?;
         let rim = if self.reshape.pushed > 0.0 {
             self.rim(&columns)
@@ -568,7 +573,9 @@ impl SoilForces {
                 ..Default::default()
             };
             state.end_pass(&self.soil, l.width, exponent);
-            self.field.set_creep(l.column, state.creep)?;
+            if !self.field.is_dug(l.column) {
+                self.field.set_creep(l.column, state.creep)?;
+            }
         }
         for u in self.under.iter().filter(|u| !loaded(u.column)) {
             left.push(Left {
@@ -698,7 +705,13 @@ impl SoilForces {
                     near.push(column);
                 }
                 let footing = self.field.footing(column);
-                let sinkage = footing.level - bottom;
+                // Grains of a dug column may stand where its soil stood; `apply` refuses it.
+                let dug = self.field.is_dug(column);
+                let sinkage = if dug {
+                    footing.plastic + self.field.given(column) + spacing - bottom
+                } else {
+                    footing.level - bottom
+                };
                 if sinkage > footing.plastic {
                     hits.push(Hit {
                         column,

@@ -23,7 +23,7 @@ rut is pressed soil only, and the forces are those of the pressure law alone.
 ## The field
 
 - Tiles of 32 by 32 columns. An untouched tile is one entry of 4 bytes, a touched column takes
-  29 bytes. Two hectares at 5 cm need 0.03 MB untouched and 0.23 GB if every column is touched.
+  30 bytes. Two hectares at 5 cm need 0.03 MB untouched and 0.24 GB if every column is touched.
 - A column keeps the **mass** and the **height** of its soil apart. So it can tell pressed soil
   (same mass, less height) from soil that was pushed away (less mass, less height).
 - Mass is counted in whole units of 2⁻²⁰ kg, about a milligram. `Field::total` and
