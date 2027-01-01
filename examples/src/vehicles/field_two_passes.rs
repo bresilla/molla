@@ -460,9 +460,13 @@ impl Passes {
 }
 
 impl Scene for Passes {
+    fn slowdown(&self) -> f64 {
+        1.0 / PACE
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
-        let steps = (PACE * dt * 60.0).ceil().max(1.0);
-        let h = PACE * dt / steps;
+        let steps = (dt * 60.0).ceil().max(1.0);
+        let h = dt / steps;
         let chassis = self
             .world
             .scene
