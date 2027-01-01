@@ -50,7 +50,7 @@ const HALF: f64 = 0.12;
 const MASS: f64 = 300.0;
 const LOAD: f64 = 3200.0;
 /// Place along the field of the cut in the panel (m).
-const CUT: f64 = 2.225;
+const CUT: f64 = 1.925;
 const LIVE: Color32 = Color32::from_rgb(226, 74, 58);
 
 struct WheelThenBlade {
