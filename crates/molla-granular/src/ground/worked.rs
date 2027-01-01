@@ -119,6 +119,9 @@ struct Sample {
 /// Mean stress and number of the grains in one cell of a column's height.
 type Pressures = BTreeMap<(Column, i32), (Mat3, u32)>;
 
+/// Grains by column, as places from its middle.
+type Stacks = BTreeMap<Column, Vec<[f64; 3]>>;
+
 /// Cells of frozen ground kept beside and under the grains: the reach of a grid node.
 const REACH: f32 = 1.5;
 
@@ -663,6 +666,7 @@ impl Worked {
         let material = self.material(host)?;
         let taken = host.take(owners, resting)?;
         self.moving -= taken.iter().map(Vec::len).sum::<usize>();
+        let mut stacks = BTreeMap::new();
         for (key, grains) in resting.iter().zip(taken) {
             let Some(block) = self.awake.remove(key) else {
                 continue;
@@ -674,9 +678,10 @@ impl Worked {
                 self.counts.untouched += 1;
                 continue;
             }
-            self.pack(*key, &block, &grains)?;
+            self.stack(*key, &block, &grains, &mut stacks);
             self.counts.packed += 1;
         }
+        self.pack(&stacks)?;
         self.set_border(host, &material)
     }
 
@@ -689,40 +694,79 @@ impl Worked {
             })
     }
 
-    /// Counts the grains of a block into its columns and gives each the height of its grains.
-    fn pack(&mut self, key: TileKey, block: &Block, grains: &[Grain]) -> Result<()> {
+    /// Sorts the grains of a block into its columns.
+    fn stack(&self, key: TileKey, block: &Block, grains: &[Grain], stacks: &mut Stacks) {
         let n = self.config.block;
         let wide = self.field.spacing();
         let corner = [key.x, key.z].map(|k| f64::from(k) * self.side());
-        let mut stacks: Vec<Vec<f32>> = vec![Vec::new(); n * n];
+        let mut columns = vec![Vec::new(); n * n];
         for g in grains {
-            let along = |v: f32, a: usize| {
-                let steps = ((f64::from(v) - corner[a]) / wide).floor().max(0.0);
-                (steps as usize).min(n - 1)
-            };
-            stacks[along(g.position.z, 1) * n + along(g.position.x, 0)].push(g.position.y);
+            let p = [g.position.x, g.position.z].map(f64::from);
+            let at: [f64; 2] = std::array::from_fn(|a| (p[a] - corner[a]) / wide);
+            let [i, k] = at.map(|v| (v.max(0.0) as usize).min(n - 1));
+            let off = |v: f64, n: usize| (v - n as f64 - 0.5) * wide;
+            columns[k * n + i].push([off(at[0], i), f64::from(g.position.y), off(at[1], k)]);
         }
-        let round = (wide / f64::from(self.config.spacing)).round().powi(2) as usize;
-        let given = f64::from(self.config.spacing).powi(3) / (wide * wide);
-        for (dug, mut stack) in block.dug.iter().zip(stacks) {
-            stack.sort_by(|a, b| b.total_cmp(a));
-            let mean = |from: usize| {
-                let of = &stack[from..from + round];
-                of.iter().map(|y| f64::from(*y)).sum::<f64>() / round as f64
-            };
-            // The upper grains lie half their own spacing below the surface.
-            let surface = if stack.len() >= 2 * round {
-                mean(0) + 0.5 * (mean(0) - mean(round))
-            } else {
-                self.config.floor + stack.len() as f64 * given
-            };
+        stacks.extend(block.dug.iter().map(Dug::column).zip(columns));
+    }
+
+    /// Counts the grains of every column into it and gives it their height.
+    fn pack(&mut self, stacks: &Stacks) -> Result<()> {
+        // Heights tell the tilt of every column, and that its height: twice is enough.
+        let level = |(c, s): (&Column, &Vec<_>)| (*c, self.height_of(s, [0.0; 2]));
+        let mut heights: BTreeMap<Column, f64> = stacks.iter().map(level).collect();
+        for _ in 0..2 {
+            let of = |(c, s): (&Column, &Vec<_>)| (*c, self.height_of(s, self.tilt(&heights, *c)));
+            heights = stacks.iter().map(of).collect();
+        }
+        for ((c, stack), height) in stacks.iter().zip(heights.values()) {
             let units = stack.len() as u64 * u64::from(self.grain_units);
             let units = u32::try_from(units)
                 .map_err(|_| Error::Solver("worked field: too many grains in a column".into()))?;
-            self.field
-                .fill(dug.column(), units, surface.max(self.config.floor))?;
+            self.field.fill(*c, units, height.max(self.config.floor))?;
         }
         Ok(())
+    }
+
+    /// Slope over a column of grains, whose surfaces lie at `heights`. Columns at rest beside it
+    /// count, grains that still move do not.
+    fn tilt(&self, heights: &BTreeMap<Column, f64>, c: Column) -> [f64; 2] {
+        let steps = self.field.steps(c).map(|v| v as i64);
+        std::array::from_fn(|axis| {
+            let height = |sign: i64| {
+                let mut next = steps;
+                next[axis] += sign;
+                let [Ok(i), Ok(k)] = next.map(usize::try_from) else {
+                    return None;
+                };
+                let c = self.field.column(i, k)?;
+                let [x, z] = self.field.position(c);
+                let rests = || (!self.is_awake(x, z)).then(|| self.field.surface(c));
+                heights.get(&c).copied().or_else(rests)
+            };
+            let (a, b) = (height(-1), height(1));
+            let way = (i32::from(a.is_some()) + i32::from(b.is_some())).max(1);
+            let own = heights[&c];
+            let rise = b.unwrap_or(own) - a.unwrap_or(own);
+            (rise / (f64::from(way) * self.field.spacing())).clamp(-1.0, 1.0)
+        })
+    }
+
+    /// Height over the middle of a column of grains, given by their places from that middle,
+    /// under a surface with this tilt.
+    fn height_of(&self, stack: &[[f64; 3]], tilt: [f64; 2]) -> f64 {
+        let wide = self.field.spacing();
+        let spacing = f64::from(self.config.spacing);
+        let round = (wide / spacing).round().powi(2) as usize;
+        if stack.len() < 2 * round {
+            return self.config.floor + stack.len() as f64 * spacing.powi(3) / (wide * wide);
+        }
+        let level = stack.iter().map(|g| g[1] - tilt[0] * g[0] - tilt[1] * g[2]);
+        let mut level: Vec<f64> = level.collect();
+        level.sort_by(|a, b| b.total_cmp(a));
+        let mean = |from: usize| level[from..from + round].iter().sum::<f64>() / round as f64;
+        // The uppermost grains lie half their own distance below the surface.
+        mean(0) + 0.5 * (mean(0) - mean(round))
     }
 
     /// Hands the solver the columns at rest and the frozen grains beside and under the others.

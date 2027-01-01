@@ -144,60 +144,62 @@ fn pressed_soil_stays_pressed() {
 
 /// What a blade did that went through a strip.
 struct Pass {
-    /// Mean push along x over every look, N.
+    /// Mean push against its way over every look, N.
     draught: Vec<f64>,
     /// Looks at which blocks woke or rested.
     changes: Vec<usize>,
     field: Field,
-    most: usize,
+    /// Grains held in all looks together.
+    held: usize,
 }
 
-const SPEED: f32 = 0.6;
-const DEPTH: f32 = 0.08;
+/// A plain blade drawn through a strip 3 m long and a block wide.
+#[derive(Clone, Copy)]
+struct Blade {
+    speed: f32,
+    depth: f32,
+    looks: usize,
+}
+
 const START: f32 = 0.6;
 const LOOK: usize = 40;
-const LOOKS: usize = 250;
+/// Look from which on the blade is down and has soil before it.
+const STEADY: usize = 80;
 
-/// Draws a plain blade, 8 cm deep, through a strip 3 m long and a block wide.
-fn plough(change: impl Fn(&mut WorkedConfig)) -> Pass {
+fn plough(blade: Blade, seed: u32, everywhere: bool) -> Pass {
     let (mut w, mut sim) = worked(field([60, 4]), |c| {
         c.walls = [true; 2];
-        c.margin = 10.0 * CELL;
-        change(c);
+        c.seed = seed;
+        c.margin = if everywhere { 10.0 } else { 10.0 * CELL };
     });
     let total = w.total();
     let half = [0.03, 0.15, 0.2];
-    let mut blade = Collider::new(
-        ColliderShape::Box { half_extents: half },
-        [START, 0.17, 0.1],
-    );
+    let shape = ColliderShape::Box { half_extents: half };
+    let mut plate = Collider::new(shape, [START, 0.17, 0.1]);
     let mut pass = Pass {
         draught: Vec::new(),
         changes: Vec::new(),
         field: w.field().clone(),
-        most: 0,
+        held: 0,
     };
     let dt = LOOK as f32 * DT;
-    for look in 0..LOOKS {
+    for look in 0..blade.looks {
         // It goes down while it drives on.
-        let down = blade.position[1] > half[1] - DEPTH;
-        blade.linear_velocity = [SPEED, if down { -0.8 } else { 0.0 }, 0.0];
-        let at = blade.position;
+        let down = plate.position[1] > half[1] - blade.depth;
+        plate.linear_velocity = [blade.speed, if down { -0.8 } else { 0.0 }, 0.0];
+        let at = plate.position;
         let tools = [Disturber {
             min: std::array::from_fn(|a| at[a] - half[a]),
             max: std::array::from_fn(|a| at[a] + half[a]),
-            velocity: blade.linear_velocity,
+            velocity: plate.linear_velocity,
             load: 0.0,
             load_rate: 0.0,
         }];
         let before = w.counts();
         w.wake(&mut sim, &tools).unwrap();
         assert_eq!(w.total(), total, "after waking, look {look}");
-        pass.most = pass.most.max(sim.particles.len());
-        if look % 25 == 0 {
-            println!("look {look}: {} grains", sim.particles.len());
-        }
-        sim.colliders = vec![blade];
+        pass.held += sim.particles.len();
+        sim.colliders = vec![plate];
         let mut push = 0.0;
         for k in 0..LOOK {
             sim.substep(DT, k as f32 * DT);
@@ -205,7 +207,7 @@ fn plough(change: impl Fn(&mut WorkedConfig)) -> Pass {
         }
         pass.draught.push(push / f64::from(dt));
         for a in 0..3 {
-            blade.position[a] += blade.linear_velocity[a] * dt;
+            plate.position[a] += plate.linear_velocity[a] * dt;
         }
         w.rest(&mut sim, &tools, dt).unwrap();
         assert_eq!(w.total(), total, "after resting, look {look}");
@@ -213,108 +215,79 @@ fn plough(change: impl Fn(&mut WorkedConfig)) -> Pass {
             pass.changes.push(look);
         }
     }
-    println!(
-        "{:?}, {} awake at the end, at most {} grains",
-        w.counts(),
-        w.awake().count(),
-        pass.most
-    );
+    println!("{:?}", w.counts());
     w.rest_all(&mut sim, true).unwrap();
     assert_eq!(w.total(), total);
     pass.field = w.field().clone();
     pass
 }
 
-#[test]
-#[ignore = "minutes"]
-fn a_blade_feels_no_seam() {
-    let margin = std::env::var("MARGIN").map_or(10.0, |v| v.parse().unwrap());
+/// Push and ground of a blade with columns around it against grains everywhere.
+fn compare(blade: Blade, seed: u32) {
     let (all, some) = std::thread::scope(|s| {
-        let all = s.spawn(|| plough(|c| c.margin = 10.0));
-        let some = plough(|c| c.margin = margin * CELL);
+        let all = s.spawn(|| plough(blade, seed, true));
+        let some = plough(blade, seed, false);
         (all.join().unwrap(), some)
     });
-    let steady = 80..LOOKS;
-    let mean = |p: &Pass| p.draught[steady.clone()].iter().sum::<f64>() / steady.len() as f64;
+    let steady = (blade.looks - STEADY) as f64;
+    let mean = |p: &Pass| p.draught[STEADY..].iter().sum::<f64>() / steady;
     let (a, b) = (mean(&all), mean(&some));
-    println!(
-        "draught {a:.2} N all grains, {b:.2} N with columns: {:.2} %",
-        100.0 * (b / a - 1.0)
-    );
+    let off = b / a - 1.0;
     let pair = |p: &Pass, k: usize| 0.5 * (p.draught[k] + p.draught[k + 1]);
-    let (mut worst, mut calm) = (0.0f64, 0.0f64);
-    for k in steady.start..LOOKS - 1 {
-        let off = (pair(&some, k) - pair(&all, k)).abs() / a;
-        if some.changes.iter().any(|c| (k..=k + 2).contains(&(c + 1))) {
-            worst = worst.max(off);
-        } else {
-            calm = calm.max(off);
-        }
-    }
-    println!("20 ms means off by {worst:.4} at most at a change, {calm:.4} elsewhere");
-    let end = START + SPEED * LOOKS as f32 * LOOK as f32 * DT;
-    let (mut sum, mut n, mut high) = (0.0, 0, 0.0f64);
+    let worst = (STEADY..blade.looks - 1)
+        .filter(|k| some.changes.iter().any(|c| (*k..=k + 2).contains(&(c + 1))))
+        .map(|k| (pair(&some, k) - pair(&all, k)).abs() / a)
+        .fold(0.0, f64::max);
+    let end = START + blade.speed * (blade.looks * LOOK) as f32 * DT;
+    // behind the blade, before it, and both
+    let mut ground = [(0.0, 0); 3];
     for c in (0..240).map(Column) {
         let x = all.field.position(c)[0] as f32;
         if (x - end).abs() < 0.15 {
             continue;
         }
-        let off = (some.field.surface(c) - all.field.surface(c)) / f64::from(SPACING);
-        sum += off * off;
-        high = high.max(off.abs());
-        n += 1;
+        let d = (some.field.surface(c) - all.field.surface(c)) / f64::from(SPACING);
+        for part in [usize::from(x > end), 2] {
+            ground[part].0 += d * d;
+            ground[part].1 += 1;
+        }
     }
-    let off = (sum / f64::from(n)).sqrt();
-    println!("ground off by {off:.3} spacings, {high:.3} at most");
-    assert!((b / a - 1.0).abs() < 0.03 && worst < 0.1);
-    assert!(off < 0.25);
+    let [behind, ahead, ground] = ground.map(|(sum, n)| (sum / f64::from(n)).sqrt());
+    let held = some.held as f64 / all.held as f64;
+    println!(
+        "push {a:.1} N with grains everywhere, {b:.1} N with columns: {:+.2} %",
+        100.0 * off
+    );
+    println!(
+        "20 ms means at a change off by {:.2} % of it at most",
+        100.0 * worst
+    );
+    println!("ground off by {behind:.3} spacings behind, {ahead:.3} ahead, {ground:.3} in all");
+    println!("{:.0} % of the grains", 100.0 * held);
+    assert!(off.abs() < 0.03, "{off}");
+    assert!(worst < 0.1, "{worst}");
+    assert!(ground < 0.25, "{ground}");
+    assert!(held < 0.8, "{held}");
 }
 
 #[test]
-#[ignore = "draft"]
-fn draft_pass() {
-    let var = |n: &str, d: f32| std::env::var(n).map_or(d, |v| v.parse().unwrap());
-    let p = plough(|c| {
-        c.margin = var("MARGIN", 10.0) * CELL;
-        c.seed = var("SEED", 1.0) as u32;
-        c.rest_time = var("REST", 0.25);
-        c.reserve = var("RESERVE", 2.0) * CELL;
-        c.push_share = var("SHARE", 1.0);
-    });
-    let mut out = format!("{:?}\n{:?}\n", p.draught, p.changes);
-    let h: Vec<f64> = (0..240).map(|c| p.field.surface(Column(c))).collect();
-    out += &format!("{h:?}\n");
-    std::fs::write(std::env::var("OUT").unwrap(), out).unwrap();
-}
-
-/// A plate stands still against the side of freshly woken ground, 8 cm high.
-#[test]
-#[ignore = "draft"]
-fn draft_stand() {
-    let f = field([24, 4]);
-    let layer = f.density(Column(0));
-    let heights = (0..96).map(|c| if c % 24 < 8 { -0.08 } else { 0.0 });
-    let ground = Ground {
-        surface: Surface::Every(heights.collect()),
-        layers: vec![Layer { thickness: 0.6, density: layer, loose_density: 1450.0, kind: 0 }],
+#[ignore = "minutes"]
+fn a_blade_feels_no_seam() {
+    let blade = Blade {
+        speed: 0.6,
+        depth: 0.08,
+        looks: 250,
     };
-    let f = Field::new([0.5 * WIDE; 2], WIDE, [24, 4], ground).unwrap();
-    let (mut w, mut sim) = worked(f, |c| {
-        c.walls = [true; 2];
-        c.margin = 10.0;
-    });
-    let shape = ColliderShape::Box { half_extents: [0.1, 0.15, 0.2] };
-    let plate = Collider::new(shape, [0.3, 0.0701, 0.1]);
-    w.wake(&mut sim, &[tool(0.6, 0.1)]).unwrap();
-    sim.colliders = vec![plate];
-    for look in 0..100 {
-        let mut push = 0.0;
-        for _ in 0..LOOK {
-            sim.substep(DT, 0.0);
-            push -= sim.impulses[0].x;
-        }
-        if look < 10 || look % 10 == 9 {
-            println!("{:.2} s: {:.2} N", (look + 1) as f32 * 0.01, push / (LOOK as f32 * DT));
-        }
-    }
+    compare(blade, 1);
+}
+
+#[test]
+#[ignore = "minutes"]
+fn a_fast_shallow_blade_feels_no_seam() {
+    let blade = Blade {
+        speed: 1.0,
+        depth: 0.05,
+        looks: 150,
+    };
+    compare(blade, 3);
 }
