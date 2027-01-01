@@ -21,6 +21,7 @@ pub mod suspension_setups;
 pub mod tracked_obstacles;
 pub mod tracked_skid_steer;
 pub mod tractor_hst;
+pub mod tractor_old_rut;
 pub mod tractor_pto;
 pub mod tractor_pull;
 pub mod truck_trailer;
@@ -42,6 +43,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&tracked_skid_steer::SPEC),
     Entry::Scene(&soft_field_ruts::SPEC),
     Entry::Scene(&field_two_passes::SPEC),
+    Entry::Scene(&tractor_old_rut::SPEC),
     Entry::Scene(&truck_trailer::SPEC),
     Entry::Scene(&bale_loader::SPEC),
     Entry::Scene(&leaf_springs::SPEC),

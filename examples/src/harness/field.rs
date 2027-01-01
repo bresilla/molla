@@ -36,6 +36,8 @@ const MARGIN: usize = 6;
 const WIDE: usize = TILE + 1 + 2 * MARGIN;
 /// Way from the viewed point within which tiles are drawn finer than their columns (m).
 const CLOSE: f64 = 6.5;
+/// The same for tiles drawn in quarters of a column (m).
+const CLOSEST: f64 = 3.2;
 
 /// Number from 0 to 1 that belongs to a place.
 pub fn chance(i: i64, k: i64) -> f64 {
@@ -100,7 +102,9 @@ impl Patch {
         values = even(&values);
         let wide = even(&values);
         for (v, w) in values.iter_mut().zip(wide) {
-            *v = [v[0], w[1], w[2]];
+            // Loose soil slips column by column; its flanks are drawn without those steps.
+            let loose = ease(w[1] / 0.02);
+            *v = [v[0] + (w[0] - v[0]) * loose, w[1], w[2]];
         }
         Self { first, values }
     }
@@ -128,6 +132,36 @@ impl Patch {
         }
         sum
     }
+}
+
+/// Steepest slope of loose soil farther than 3 m from `at`, degrees. An edge of firm soil
+/// below it does not count.
+pub fn steepest(field: &Field, at: Vec3) -> f64 {
+    let around = (-1..=1).flat_map(|di| (-1..=1).map(move |dk| (di, dk)));
+    let mut worst = 0.0_f64;
+    for tile in field.changed(0).1 {
+        let [is, ks] = field.tile_columns(tile);
+        for (i, k) in ks.flat_map(|k| is.clone().map(move |i| (i, k))) {
+            let Some(c) = field.column(i, k).filter(|&c| field.cover(c) > 0.0) else {
+                continue;
+            };
+            let [x, z] = field.position(c);
+            if (x - at.x).hypot(z - at.z) < 3.0 {
+                continue;
+            }
+            let firm = field.surface(c) - field.cover(c);
+            for (di, dk) in around.clone().filter(|&d| d != (0, 0)) {
+                let (i, k) = (i.checked_add_signed(di), k.checked_add_signed(dk));
+                let Some(low) = i.zip(k).and_then(|(i, k)| field.column(i, k)) else {
+                    continue;
+                };
+                let drop = field.surface(c) - field.surface(low).max(firm);
+                let away = field.spacing() * (di as f64).hypot(dk as f64);
+                worst = worst.max((drop / away).atan().to_degrees());
+            }
+        }
+    }
+    worst
 }
 
 fn ease(u: f64) -> f64 {
@@ -161,9 +195,11 @@ impl FieldSkin {
         for (n, skin) in skins.iter_mut().enumerate() {
             let tile = [n % across, n / across];
             let middle = [0, 1].map(|a| origin[a] + (tile[a] as f64 + 0.5) * side);
-            let close = (middle[0] - near.x).hypot(middle[1] - near.z) < CLOSE;
-            // Half a column, a column, or two columns wide.
+            let far = (middle[0] - near.x).hypot(middle[1] - near.z);
+            let close = far < CLOSE;
+            // From a quarter of a column to two columns wide.
             let parts = match (touched[n], close) {
+                (true, _) if far < CLOSEST => 8,
                 (true, _) => 4,
                 (false, true) => 2,
                 _ => 1,

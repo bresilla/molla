@@ -22,6 +22,7 @@ pub mod follow;
 pub mod framing;
 pub mod gpu;
 mod holds;
+pub mod glide;
 pub mod ground_work;
 pub mod landing;
 pub mod linkage;
@@ -35,6 +36,7 @@ pub mod sand;
 pub mod sheet;
 pub mod sprung_buggy;
 pub mod soft;
+pub mod sprung_tractor;
 pub mod steering;
 pub mod tone;
 #[allow(dead_code)]
