@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::harness::field::chance;
 use crate::harness::prelude::*;
 use crate::harness::sand::{GrainView, Sand};
@@ -33,7 +35,8 @@ const COLUMNS: [usize; 2] = [84, 40];
 const TOP: f64 = 0.28;
 const FLOOR: f64 = 0.08;
 const DEPTH: f64 = 0.08;
-const BLADE: Vec3 = Vec3::new(0.025, 0.15, 0.2);
+/// Five cells thick: grains go through thinner ones.
+const BLADE: Vec3 = Vec3::new(0.0625, 0.15, 0.2);
 /// Turn of the blade, so that it casts the soil to one side.
 const TURN: f64 = 0.4;
 const START: f64 = 0.62;
@@ -62,6 +65,32 @@ fn shade(a: u32, b: u32) -> u32 {
     (4.0 * chance(i64::from(a), i64::from(b))) as u32 % 4
 }
 
+/// Counts grains that go through a blade from its front to its back.
+#[derive(Default)]
+pub(super) struct Through {
+    /// Whether a grain within the outline of the blade was last before it.
+    before: HashMap<u32, bool>,
+    pub count: usize,
+}
+
+impl Through {
+    /// The grid rounds the edges off by a cell, so grains that near to one do not count.
+    pub fn look(&mut self, blade: &Collider, half: Vec3, cell: f64, grains: &[Particle]) {
+        let double = |v: [f32; 3]| Vec3::from_array(v.map(f64::from));
+        let [x, y, z, w] = blade.rotation.map(f64::from);
+        let back = Quat::from_xyzw(x, y, z, w).inverse();
+        for g in grains {
+            let at = back * (double(g.position) - double(blade.position));
+            if at.y < cell - half.y || at.y > half.y || at.z.abs() > half.z - cell {
+                self.before.remove(&g.id);
+            } else if at.x.abs() > half.x {
+                let was = self.before.insert(g.id, at.x > 0.0);
+                self.count += usize::from(was == Some(true) && at.x < 0.0);
+            }
+        }
+    }
+}
+
 /// The field, its grains and the blade in it.
 struct Bed {
     sand: Sand,
@@ -72,6 +101,7 @@ struct Bed {
     off: u64,
     /// Way of the blade (m) and push on it against its way (N) after every step.
     push: Vec<(f64, f64)>,
+    through: Through,
 }
 
 struct FieldBlade {
@@ -182,6 +212,7 @@ impl Bed {
             field,
             off: 0,
             push: Vec::new(),
+            through: Through::default(),
         })
     }
 
@@ -204,7 +235,11 @@ impl Bed {
         self.worked
             .rest(&mut self.field, &mut self.sand.world, &near, dt as f32)?;
         self.book();
-        self.sand.read_after(dt)
+        self.sand.read_after(dt)?;
+        let cell = f64::from(CELL);
+        self.through
+            .look(&blade(t + dt), BLADE, cell, &self.sand.grains);
+        Ok(())
     }
 
     /// Mean push over the way of the blade in `way`.
@@ -458,6 +493,12 @@ impl Scene for FieldBlade {
                 100.0 * (self.bed.mean_push(0.6..2.6) / self.all.mean_push(0.6..2.6) - 1.0).abs(),
                 3.0,
                 "%",
+            ),
+            Check::at_most(
+                "grains through the blade",
+                (self.bed.through.count + self.all.through.count) as f64,
+                0.0,
+                "",
             ),
             Check::at_least("furrow kept by the columns", -1e3 * lane, 20.0, "mm"),
         ]

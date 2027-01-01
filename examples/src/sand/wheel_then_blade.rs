@@ -1,4 +1,4 @@
-use super::field_blade::{draw_columns, raked};
+use super::field_blade::{Through, draw_columns, raked};
 use crate::harness::prelude::*;
 use crate::harness::sand::{GrainView, Sand};
 use crate::harness::sheet::{Area, Axes, Sheet};
@@ -18,7 +18,7 @@ pub const SPEC: Spec = Spec {
         start: camera([START + 0.5 * AHEAD, TOP, 0.0], 3.7, 3.95, 0.62),
         rate: 0.0,
     },
-    seconds: 7.0,
+    seconds: 9.0,
     limits: Limits {
         budget: 900.0,
         ..Limits::DEFAULT
@@ -30,12 +30,13 @@ pub const SPEC: Spec = Spec {
 const CELL: f32 = 0.025;
 const SPACING: f32 = 0.0125;
 const WIDE: f64 = 0.05;
-const COLUMNS: [usize; 2] = [96, 40];
+const COLUMNS: [usize; 2] = [120, 40];
 /// Height of the soil's surface and of the floor of the grains (m).
 const TOP: f64 = 0.28;
 const FLOOR: f64 = 0.08;
 const DEPTH: f64 = 0.1;
-const BLADE: Vec3 = Vec3::new(0.025, 0.15, 0.17);
+/// Five cells thick: grains go through thinner ones.
+const BLADE: Vec3 = Vec3::new(0.0625, 0.15, 0.17);
 const TURN: f64 = 0.4;
 /// Place of the blade across the lane: it takes one half of the rut.
 const ASIDE: f64 = 0.14;
@@ -66,6 +67,7 @@ struct WheelThenBlade {
     /// Heights across the lane before, after the wheel and after the blade (mm).
     cuts: [Vec<f64>; 3],
     push: f64,
+    through: Through,
     time: f64,
 }
 
@@ -174,6 +176,7 @@ fn build() -> Result<Box<dyn Scene>> {
         off: 0,
         cuts: std::array::from_fn(|_| Vec::new()),
         push: 0.0,
+        through: Through::default(),
         time: 0.0,
     };
     scene.cuts[0] = scene.cut();
@@ -298,7 +301,11 @@ impl Scene for WheelThenBlade {
         if free && f64::from(blade(self.time).position[0]) > CUT + 0.2 {
             self.cuts[2] = self.cut();
         }
-        self.sand.read_after(dt)
+        self.sand.read_after(dt)?;
+        let cell = f64::from(CELL);
+        self.through
+            .look(&blade(self.time), BLADE, cell, &self.sand.grains);
+        Ok(())
     }
 
     fn draw(&self, canvas: &mut Canvas) {
@@ -399,6 +406,12 @@ impl Scene for WheelThenBlade {
                 "",
             ),
             Check::at_most("blocks beyond the box", counts.outside as f64, 0.0, ""),
+            Check::at_most(
+                "grains through the blade",
+                self.through.count as f64,
+                0.0,
+                "",
+            ),
             Check::at_least("rut of the wheel", -self.mean(1, -1, 1), 20.0, "mm"),
             Check::at_least(
                 "deeper where the blade went",
