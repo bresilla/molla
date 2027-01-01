@@ -54,6 +54,8 @@ pub struct WorkedConfig {
     /// Whether the walls of the solver's box stand at the sides of the field along x and z and
     /// hold the soil there. A tool may come close to such a side.
     pub walls: [bool; 2],
+    /// Whether a block that wakes takes over the sideways pressure of the grains beside it.
+    pub pressed: bool,
 }
 
 impl WorkedConfig {
@@ -75,6 +77,7 @@ impl WorkedConfig {
             untouched: 0.02,
             seed: 1,
             walls: [false; 2],
+            pressed: true,
         }
     }
 }
@@ -110,6 +113,9 @@ struct Sample {
     grains: Vec<Grain>,
     footing: Vec<Grain>,
 }
+
+/// Mean stress and number of the grains in one cell of a column's height.
+type Pressures = BTreeMap<(Column, i32), (Mat3, u32)>;
 
 /// Cells of frozen ground kept beside and under the grains: the reach of a grid node.
 const REACH: f32 = 1.5;
@@ -366,6 +372,78 @@ impl Worked {
         }
     }
 
+    /// Mean stress in every cell of the columns that `host` holds grains of.
+    fn pressures(&self, host: &impl GrainHost) -> Result<Pressures> {
+        let mut out = Pressures::new();
+        if self.awake.is_empty() || !self.config.pressed {
+            return Ok(out);
+        }
+        for g in host.stresses()? {
+            let p = g.position;
+            if let Some(c) = self.field.nearest(f64::from(p.x), f64::from(p.z)) {
+                let all = out.entry((c, self.layer(p.y))).or_insert((Mat3::ZERO, 0));
+                all.0 += g.stress;
+                all.1 += 1;
+            }
+        }
+        for (stress, n) in out.values_mut() {
+            *stress *= 1.0 / *n as f32;
+        }
+        Ok(out)
+    }
+
+    fn layer(&self, y: f32) -> i32 {
+        ((y - self.config.floor as f32) / self.config.cell).floor() as i32
+    }
+
+    /// Passes the sideways pressure of moving grains beside a block on to the `grains` that one of
+    /// its columns wakes with: until now the block has held it up as a solid. It fades as in an
+    /// elastic layer that sticks to the floor.
+    fn press_on(
+        &self,
+        key: TileKey,
+        c: Column,
+        grains: &mut [Grain],
+        pressures: &Pressures,
+        material: &GranularMaterial,
+    ) {
+        let steps = self.field.steps(c).map(|n| n as i64);
+        let n = self.config.block as i64;
+        let corner = self.columns(key).first().map(|c| self.field.steps(*c));
+        let Some(corner) = corner.map(|c| c.map(|n| n as i64)) else {
+            return;
+        };
+        let (mu, lambda) = material.lame();
+        let depth = self.field.surface(c) - self.config.floor;
+        let fade = depth.max(1e-3) * f64::from(((lambda + 2.0 * mu) / (3.0 * mu)).sqrt());
+        for axis in 0..2 {
+            let beside = [corner[axis] - 1, corner[axis] + n].map(|at| {
+                let mut of = steps;
+                of[axis] = at;
+                let [Ok(i), Ok(k)] = of.map(usize::try_from) else {
+                    return None;
+                };
+                let way = ((at - steps[axis]).abs() as f64 - 0.5) * self.field.spacing();
+                let share = (-way / fade).exp() as f32;
+                self.field.column(i, k).map(|c| (c, share))
+            });
+            let (a, b) = (2 * axis, 2 - 2 * axis);
+            for g in grains.iter_mut() {
+                let layer = self.layer(g.position.y);
+                let own = g.stress.col(a)[a];
+                let found = beside.iter().flatten();
+                let most = found
+                    .filter_map(|(c, share)| {
+                        let there = pressures.get(&(*c, layer))?.0.col(a)[a];
+                        Some(own + share * (there - own))
+                    })
+                    .fold(own, f32::min);
+                g.stress.col_mut(a)[a] = most;
+                g.stress.col_mut(b)[b] += material.poisson * (most - own);
+            }
+        }
+    }
+
     /// Grains that a column at rest would wake with, from the top down to `depth` below its
     /// surface.
     pub fn resting_grains(&self, c: Column, depth: f32, material: &GranularMaterial) -> Vec<Grain> {
@@ -443,13 +521,18 @@ impl Worked {
             return Ok(());
         }
         let material = self.material(host)?;
+        let pressures = self.pressures(host)?;
         let made: Vec<(TileKey, Vec<(Column, Sample)>)> = want
             .into_iter()
             .map(|k| (k, self.columns(k)))
             .collect::<Vec<_>>()
             .into_par_iter()
             .map(|(k, columns)| {
-                let of = |c| (c, self.grains_of(c, &material));
+                let of = |c| {
+                    let mut made = self.grains_of(c, &material);
+                    self.press_on(k, c, &mut made.grains, &pressures, &material);
+                    (c, made)
+                };
                 (k, columns.into_iter().map(of).collect())
             })
             .collect();

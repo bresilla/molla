@@ -1,6 +1,7 @@
 use crate::harness::field::chance;
 use crate::harness::prelude::*;
 use crate::harness::sand::{GrainView, Sand};
+use crate::harness::sheet::{Area, Axes, Sheet};
 use molla_granular::ground::{Disturber, Worked, WorkedConfig};
 use molla_granular::{
     Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId, Particle,
@@ -58,17 +59,24 @@ fn shade(a: u32, b: u32) -> u32 {
     (4.0 * chance(i64::from(a), i64::from(b))) as u32 % 4
 }
 
-struct FieldBlade {
+/// The field, its grains and the blade in it.
+struct Bed {
     sand: Sand,
     worked: Worked,
-    /// Time of the blade and of the film (s).
-    time: f64,
-    film: f64,
     total: u64,
     /// Most units that columns and grains together were off at any step.
     off: u64,
-    most: usize,
-    draught: f64,
+    /// Way of the blade (m) and push on it against its way (N) after every step.
+    push: Vec<(f64, f64)>,
+}
+
+struct FieldBlade {
+    bed: Bed,
+    /// The same field as grains everywhere, to compare with.
+    all: Bed,
+    /// Time of the blade and of the film (s).
+    time: f64,
+    film: f64,
 }
 
 fn length(axis: usize) -> f64 {
@@ -127,59 +135,89 @@ fn field() -> Result<Field> {
 }
 
 fn build() -> Result<Box<dyn Scene>> {
-    let half = 0.5 * length(1) as f32;
-    let mut cfg = GranularConfig::new([0.0, 0.0, -half], [length(0) as f32, 0.8, half])
-        .with_grain_spacing(SPACING);
-    cfg.cell_size = CELL;
-    cfg.max_particles = 1 << 19;
-    let material = GranularMaterial::dry_sand();
-    let mut config = WorkedConfig::new(CELL, SPACING, FLOOR);
-    config.block = 4;
-    config.walls = [true; 2];
-    config.seed = 7;
-    let worked = Worked::new(field()?, config, &material)?;
     Ok(Box::new(FieldBlade {
-        sand: Sand::new(cfg, material)?,
-        total: worked.total(),
-        worked,
+        bed: Bed::new(None)?,
+        all: Bed::new(Some(10.0))?,
         time: 0.0,
         film: 0.0,
-        off: 0,
-        most: 0,
-        draught: 0.0,
     }))
 }
 
-impl FieldBlade {
-    fn tools(&self) -> Result<[Disturber; 1]> {
-        let blade = blade(self.time);
-        let (min, max) = blade.bounds(&[]).ok_or("a blade without an end")?;
-        Ok([Disturber {
-            min: min.to_array(),
-            max: max.to_array(),
-            velocity: blade.linear_velocity,
-            load: 0.0,
-            load_rate: 0.0,
-        }])
+fn tools(t: f64) -> Result<[Disturber; 1]> {
+    let blade = blade(t);
+    let (min, max) = blade.bounds(&[]).ok_or("a blade without an end")?;
+    Ok([Disturber {
+        min: min.to_array(),
+        max: max.to_array(),
+        velocity: blade.linear_velocity,
+        load: 0.0,
+        load_rate: 0.0,
+    }])
+}
+
+impl Bed {
+    /// Soil is grains within `margin` metres of the blade.
+    fn new(margin: Option<f32>) -> Result<Self> {
+        let half = 0.5 * length(1) as f32;
+        let mut cfg = GranularConfig::new([0.0, 0.0, -half], [length(0) as f32, 0.8, half])
+            .with_grain_spacing(SPACING);
+        cfg.cell_size = CELL;
+        cfg.max_particles = if margin.is_some() { 1 << 20 } else { 1 << 19 };
+        let material = GranularMaterial::dry_sand();
+        let mut config = WorkedConfig::new(CELL, SPACING, FLOOR);
+        config.block = 4;
+        config.walls = [true; 2];
+        config.seed = 7;
+        config.margin = margin.unwrap_or(config.margin);
+        let worked = Worked::new(field()?, config, &material)?;
+        Ok(Self {
+            sand: Sand::new(cfg, material)?,
+            total: worked.total(),
+            worked,
+            off: 0,
+            push: Vec::new(),
+        })
     }
 
     fn book(&mut self) {
         self.off = self.off.max(self.worked.total().abs_diff(self.total));
     }
 
+    fn step(&mut self, t: f64, dt: f64) -> Result<()> {
+        self.worked.wake(&mut self.sand.world, &tools(t)?)?;
+        self.book();
+        self.sand.world.set_colliders(&[blade(t)])?;
+        self.sand.world.step(dt as f32)?;
+        let push = -f64::from(self.sand.world.read_wrenches()?[0].force[0]);
+        self.push.push((SPEED * (t + dt), push));
+        let near = tools(t + dt)?;
+        self.worked.rest(&mut self.sand.world, &near, dt as f32)?;
+        self.book();
+        self.sand.read_after(dt)
+    }
+
+    /// Mean push over the way of the blade in `way`.
+    fn mean_push(&self, way: std::ops::Range<f64>) -> f64 {
+        let used = self.push.iter().filter(|p| way.contains(&p.0));
+        let (sum, n) = used.fold((0.0, 0), |(s, n), p| (s + p.1, n + 1));
+        sum / f64::from(n)
+    }
+}
+
+impl FieldBlade {
     /// Place along the field up to which everything is drawn as sand.
     fn front(&self) -> f64 {
         length(0) * (self.film - SWEEP[0]) / (SWEEP[1] - SWEEP[0])
     }
 
     fn is_awake(&self, c: Column) -> bool {
-        let [x, z] = self.worked.field().position(c);
-        self.worked.is_awake(x, z)
+        let [x, z] = self.bed.worked.field().position(c);
+        self.bed.worked.is_awake(x, z)
     }
 
     /// Tops of the columns at rest, and their sides where the next one is lower.
     fn draw_columns(&self, canvas: &mut Canvas, from: f64) {
-        let field = self.worked.field();
+        let field = self.bed.worked.field();
         let half = 0.5 * WIDE;
         for c in (0..(COLUMNS[0] * COLUMNS[1]) as u32).map(Column) {
             let [x, z] = field.position(c);
@@ -220,12 +258,12 @@ impl FieldBlade {
     /// Grains that the columns at rest up to `to` would wake with, near their surface.
     fn resting(&self, to: f64) -> Vec<Particle> {
         let material = GranularMaterial::dry_sand();
-        let field = self.worked.field();
+        let field = self.bed.worked.field();
         (0..(COLUMNS[0] * COLUMNS[1]) as u32)
             .map(Column)
             .filter(|c| field.position(*c)[0] < to && !self.is_awake(*c))
             .flat_map(|c| {
-                let grains = self.worked.resting_grains(c, 3.0 * CELL, &material);
+                let grains = self.bed.worked.resting_grains(c, 3.0 * CELL, &material);
                 let numbered = grains.into_iter().enumerate();
                 numbered.map(move |(n, g)| Particle {
                     position: g.position.to_array(),
@@ -239,8 +277,37 @@ impl FieldBlade {
             .collect()
     }
 
+    fn panel(&self) -> Panel {
+        let mut sheet = Sheet::default().with_letters(24.0);
+        let area = Area(110, 130, 760, 560);
+        let axes = Axes {
+            x: (0.0, 2.8),
+            y: (0.0, 800.0),
+            x_ticks: &[0.0, 0.5, 1.0, 1.5, 2.0, 2.5],
+            y_ticks: &[0.0, 200.0, 400.0, 600.0, 800.0],
+        };
+        let map = sheet.axes(area, &axes);
+        sheet.text(110, 40, "Push against its way, N", palette::GRAPHITE);
+        sheet.text(400, 735, "way of the blade, m", palette::GRAPHITE);
+        let curves = [
+            (&self.all, "grains everywhere", palette::STEEL),
+            (&self.bed, "grains near the blade", palette::CORAL),
+        ];
+        for (n, (bed, name, colour)) in curves.into_iter().enumerate() {
+            let points = bed.push.windows(3).map(|w| {
+                let mean = w.iter().map(|p| p.1).sum::<f64>() / 3.0;
+                (w[1].0, mean)
+            });
+            sheet.curve(area, &map, points, 4.0, colour);
+            sheet.text(130, 790 + 42 * n, name, colour);
+            let words = format!("{:7} grains", bed.sand.grains.len());
+            sheet.text(560, 790 + 42 * n, words, colour);
+        }
+        sheet.into_panel("Push on the blade")
+    }
+
     fn height(&self, x: std::ops::Range<f64>, z: std::ops::Range<f64>) -> f64 {
-        let field = self.worked.field();
+        let field = self.bed.worked.field();
         let (mut sum, mut n) = (0.0, 0);
         for c in (0..(COLUMNS[0] * COLUMNS[1]) as u32).map(Column) {
             let at = field.position(c);
@@ -260,18 +327,10 @@ impl Scene for FieldBlade {
         if film > PAUSE[0] && film < PAUSE[1] {
             return Ok(());
         }
-        let tools = self.tools()?;
-        self.worked.wake(&mut self.sand.world, &tools)?;
-        self.book();
-        self.most = self.most.max(self.sand.world.particle_count() as usize);
-        self.sand.world.set_colliders(&[blade(self.time)])?;
-        self.sand.world.step(dt as f32)?;
-        self.draught = -f64::from(self.sand.world.read_wrenches()?[0].force[0]);
+        self.bed.step(self.time, dt)?;
+        self.all.step(self.time, dt)?;
         self.time += dt;
-        let tools = self.tools()?;
-        self.worked.rest(&mut self.sand.world, &tools, dt as f32)?;
-        self.book();
-        self.sand.read_after(dt)
+        Ok(())
     }
 
     fn draw(&self, canvas: &mut Canvas) {
@@ -323,7 +382,7 @@ impl Scene for FieldBlade {
             ..Default::default()
         };
         let mut all = self.resting(front);
-        all.extend(self.sand.grains.iter().map(|g| Particle {
+        all.extend(self.bed.sand.grains.iter().map(|g| Particle {
             tag: if f64::from(g.position[0]) < front {
                 shade(g.id, 0)
             } else {
@@ -331,34 +390,35 @@ impl Scene for FieldBlade {
             },
             ..*g
         }));
-        self.sand.draw_as(&all, canvas, view);
+        self.bed.sand.draw_as(&all, canvas, view);
+        canvas.panel_with(|| self.panel());
         let all = COLUMNS[0] * COLUMNS[1];
-        let awake = self.worked.awake().count() * 16;
+        let awake = self.bed.worked.awake().count() * 16;
         canvas.text(format!(
             "columns at rest {:5.1} %",
             100.0 * (1.0 - awake as f64 / all as f64)
         ));
-        canvas.text(format!("moving grains  {:6}", self.sand.grains.len()));
-        canvas.text(format!("soil lost      {:6} units", self.off));
+        canvas.text(format!("moving grains  {:6}", self.bed.sand.grains.len()));
+        canvas.text(format!("soil lost      {:6} units", self.bed.off));
         canvas.text(format!(
             "push on blade  {:6.0} N",
-            self.draught.round() + 0.0
+            self.bed.push.last().map_or(0.0, |p| p.1).round() + 0.0
         ));
     }
 
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
-            finite: self.sand.finite(),
+            finite: self.bed.sand.finite(),
             energy: None,
-            clearance: self.sand.lowest(),
+            clearance: self.bed.sand.lowest(),
         })
     }
 
     fn checks(&self) -> Vec<Check> {
-        let counts = self.worked.counts();
+        let counts = self.bed.worked.counts();
         let lane = self.height(1.2..2.2, -0.1..0.1);
         vec![
-            Check::at_most("soil off at any step", self.off as f64, 0.0, "units"),
+            Check::at_most("soil off at any step", self.bed.off as f64, 0.0, "units"),
             Check::at_least("blocks that became grains", counts.woken as f64, 40.0, ""),
             Check::at_least(
                 "blocks that became columns again",
@@ -367,6 +427,12 @@ impl Scene for FieldBlade {
                 "",
             ),
             Check::at_most("blocks beyond the box", counts.outside as f64, 0.0, ""),
+            Check::at_most(
+                "push against grains everywhere, off by",
+                100.0 * (self.bed.mean_push(0.6..2.6) / self.all.mean_push(0.6..2.6) - 1.0).abs(),
+                3.0,
+                "%",
+            ),
             Check::at_least("furrow kept by the columns", -1e3 * lane, 20.0, "mm"),
         ]
     }

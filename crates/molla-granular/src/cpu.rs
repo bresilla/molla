@@ -600,6 +600,10 @@ impl GrainHost for CpuGranular {
         Ok(out)
     }
 
+    fn stresses(&self) -> Result<Vec<Grain>> {
+        Ok(self.particles.iter().map(CpuParticle::grain).collect())
+    }
+
     fn set_border(&mut self, solid: HeldGround, edge: &[Grain]) -> Result<()> {
         self.edge = edge.iter().map(|g| self.grain_particle(g)).collect();
         self.held = (!solid.tops.is_empty()).then_some(solid);

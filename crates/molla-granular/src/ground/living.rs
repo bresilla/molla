@@ -109,6 +109,10 @@ pub trait GrainHost {
     /// Removes the grains of `tiles`, which are in order, and returns those of
     /// each. The solver alone says which tile a grain leaves with.
     fn take(&mut self, owners: &Owners, tiles: &[TileKey]) -> Result<Vec<Vec<Grain>>>;
+    /// Grains that move, with their stress; none if the solver cannot tell.
+    fn stresses(&self) -> Result<Vec<Grain>> {
+        Ok(Vec::new())
+    }
     /// Replaces the ground at rest around the grains and its frozen edge grains.
     fn set_border(&mut self, solid: HeldGround, edge: &[Grain]) -> Result<()>;
 }

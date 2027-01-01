@@ -449,6 +449,10 @@ impl GrainHost for GranularWorld {
         Ok(grains_by_tile(&grains, tiles.iter().map(count)))
     }
 
+    fn stresses(&self) -> Result<Vec<Grain>> {
+        self.read_grain_states()
+    }
+
     fn set_border(&mut self, solid: HeldGround, edge: &[Grain]) -> Result<()> {
         if self.ground.frozen > 0 {
             self.write_ground(None, &[]);
