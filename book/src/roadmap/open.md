@@ -787,4 +787,4 @@ since the presolve already finishes in 1-3 iterations and the passes still
 start from `f = 0`.
 
 Measurements: A2 report, "Phase 6: chain_stairs cost, contact energy,
-proximal passes" (`molla-work/reports/a2.md`).
+proximal passes".
