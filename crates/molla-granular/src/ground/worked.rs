@@ -58,6 +58,9 @@ pub struct WorkedConfig {
     /// share of the upright pressure, above which the block wakes. Later would be too late: a
     /// block at rest holds the pressure up as a solid, and wakes without it.
     pub push_share: f32,
+    /// Distance from the nearest tool, m, beyond which grains that slide or push wake no more
+    /// ground. It bounds the work, and the ground out there holds as if it were rigid.
+    pub reach: f32,
 }
 
 impl WorkedConfig {
@@ -80,6 +83,7 @@ impl WorkedConfig {
             seed: 1,
             walls: [false; 2],
             push_share: 1.0,
+            reach: f32::INFINITY,
         }
     }
 }
@@ -590,10 +594,18 @@ impl Worked {
             self.since = 0.0;
         }
         let material = self.material(host)?;
+        let reached: Option<BTreeSet<TileKey>> = self.config.reach.is_finite().then(|| {
+            let reach = self.config.reach;
+            tools
+                .iter()
+                .flat_map(|d| self.near(field, d, reach))
+                .collect()
+        });
+        let in_reach = |k: &TileKey| reached.as_ref().is_none_or(|r| r.contains(k));
         for (key, a) in host.activity(&owners, look)? {
             if self.awake.contains_key(&key) {
                 let pushed: Vec<TileKey> = self.pushed(key, &a.press, &material).collect();
-                self.pending.extend(pushed);
+                self.pending.extend(pushed.into_iter().filter(in_reach));
             }
             let Some(block) = self.awake.get_mut(&key) else {
                 if a.left > 0 {
@@ -608,7 +620,7 @@ impl Worked {
                 block.quiet = 0.0;
                 block.gone = 0;
                 for (left, next) in a.sides.iter().zip(beyond(key)) {
-                    if *left {
+                    if *left && in_reach(&next) {
                         self.pending.insert(next);
                     }
                 }

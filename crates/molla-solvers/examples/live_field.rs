@@ -55,6 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = WorkedConfig::new(cell as f32, spacing as f32, -0.2);
     config.block = block;
     config.margin = 0.12;
+    config.reach = arg(7, f64::INFINITY) as f32;
     let worked_tools = |x: f32, v: f32, z: f32| {
         let half = [2.5 * cell as f32, 0.2, 0.2];
         let shape = ColliderShape::Box { half_extents: half };
@@ -100,8 +101,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let middle = 0.5 * f64::from(long[1]);
     let inertia = Mat3::from_diagonal(Vec3::splat(20.0));
     let body = rigid.scene.insert_body(BodyDesc {
-        params: BodyParams::new()
-            .with_pose(Transform::from_translation(Vec3::new(2.2, RADIUS, middle))),
+        params: BodyParams::new().with_pose(Transform::from_translation(Vec3::new(
+            arg(8, 2.2),
+            RADIUS,
+            middle,
+        ))),
         additional_mass: Some(MassProperties {
             mass: MASS,
             local_com: Vec3::ZERO,
