@@ -14,7 +14,7 @@ use molla_terrain::{Field, Slope};
 
 pub const SPEC: Spec = Spec {
     name: "live_blade",
-    about: "A wheel and a blade work a field faster than real time.",
+    about: "A wheel and a blade work a field with grains only around the blade.",
     look_for: "only the soil at the blade is made of grains; the rest is soil columns, and the grains turn back into columns once they lie still. The panel shows how long the computer takes for each second: everything counts except the drawing.",
     view: View::Orbit {
         start: camera([START + 0.5 * AHEAD, TOP, 0.0], 4.2, 3.95, 0.55),
@@ -262,7 +262,7 @@ impl LiveBlade {
             &format!("1 s takes {:.2} s", self.factor(1.0)),
             palette::GRAPHITE,
         );
-        sheet.into_panel("Faster than real time")
+        sheet.into_panel("Time it takes")
     }
 }
 

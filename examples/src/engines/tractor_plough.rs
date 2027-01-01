@@ -835,6 +835,8 @@ pub(super) struct Look<'a> {
     pub eye: Vec3,
     /// Angle of the first lug of each wheel.
     pub phases: [f64; 4],
+    /// Engine that is drawn in place of the tractor's own, when that has no cylinders.
+    pub engine: Option<(&'a CombustionEngine, &'a EngineState)>,
 }
 
 impl Look<'_> {
@@ -938,8 +940,15 @@ impl Look<'_> {
             [0.04, 0.26, 0.24],
             palette::VIOLET,
         );
-        let train = train(self.tractor)?;
-        if let EngineModel::Cylinders(engine) = &train.driveline.engine {
+        let own = || match &train(self.tractor).ok()?.driveline.engine {
+            EngineModel::Cylinders(engine) => Some((&**engine, gas(self.tractor).ok()?)),
+            _ => None,
+        };
+        let (engine, state) = self
+            .engine
+            .or_else(own)
+            .ok_or("the tractor has no cylinders to draw")?;
+        {
             let stand = Stand {
                 at: at(2.55, HIGH, 0.0),
                 turn: pose.rotation * Quat::from_rotation_y(FRAC_PI_2),
@@ -951,7 +960,7 @@ impl Look<'_> {
                 shaft: palette::LIME,
                 wheel: 0.19,
             };
-            cutaway::whole(canvas, engine, gas(self.tractor)?, &stand);
+            cutaway::whole(canvas, engine, state, &stand);
         }
         let shaft = |canvas: &mut Canvas, a: [f64; 2], b: [f64; 2], r: f64, turn: f64, colour| {
             let [a, b] = [a, b].map(|[x, y]| at(x, y, 0.0));
@@ -970,7 +979,7 @@ impl Look<'_> {
                 }
             }
         };
-        let crank = gas(self.tractor)?.angle;
+        let crank = state.angle;
         shaft(
             canvas,
             [2.02, HIGH],
@@ -1072,6 +1081,7 @@ impl Scene for TractorPlough {
                     YAW.cos() * pitch.cos(),
                 ),
                 phases: [0.0; 4],
+                engine: None,
             };
             let drawn = look.draw(canvas);
             drawn.and(self.draw_plough(canvas)).ok();

@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 
 use molla_core::{Error, Pack, Result, Unpack};
-use molla_math::{Real, SpatialVector, Transform, Vec3};
+use molla_math::{Mat3, Real, SpatialVector, Transform, Vec3};
 use molla_sim::runtime::{BodyHandle, ColliderGeometry, ColliderHandle, RigidScene};
 use molla_terrain::soil::{BekkerSoil, SoilColumn};
 use molla_terrain::{Column, Field, Ground, Layer, Slope, Surface, UNIT_MASS};
@@ -693,26 +693,36 @@ impl SoilForces {
         pose: Transform,
         near: &mut Vec<Column>,
     ) -> Vec<Hit> {
-        let reach = match *geometry {
-            ColliderGeometry::Ball { radius } => radius,
-            ColliderGeometry::Cuboid { half_extents } => half_extents.length(),
+        let axes = Mat3::from_quat(pose.rotation);
+        // How far the body reaches along x, y and z.
+        let reach: [Real; 3] = match *geometry {
+            ColliderGeometry::Ball { radius } => [radius; 3],
+            ColliderGeometry::Cuboid { half_extents: h } => std::array::from_fn(|a| {
+                (axes.x_axis[a] * h.x).abs()
+                    + (axes.y_axis[a] * h.y).abs()
+                    + (axes.z_axis[a] * h.z).abs()
+            }),
             ColliderGeometry::Cylinder {
                 half_height,
                 radius,
-            } => half_height.hypot(radius),
+            } => std::array::from_fn(|a| {
+                let along = axes.y_axis[a];
+                half_height * along.abs() + radius * (1.0 - along * along).max(0.0).sqrt()
+            }),
             _ => return Vec::new(),
         };
         let c = pose.position;
         let (origin, spacing, [nx, nz]) = (self.field.origin(), self.spacing(), self.size());
-        let cell = |v: Real, o: Real, n: usize| {
+        let cell = |a: usize, o: Real, n: usize| {
+            let (v, reach) = (c[a], reach[a]);
             let lo = ((v - reach - o) / spacing).ceil().max(0.0) as usize;
             let hi = (((v + reach - o) / spacing).floor().max(-1.0) + 1.0) as usize;
             lo.min(n)..hi.min(n)
         };
-        let below = c.y - reach - 1.0;
+        let below = c.y - reach[1] - 1.0;
         let mut hits = Vec::new();
-        for k in cell(c.z, origin[1], nz) {
-            for i in cell(c.x, origin[0], nx) {
+        for k in cell(2, origin[1], nz) {
+            for i in cell(0, origin[0], nx) {
                 let column = self.column(i, k);
                 let [x, z] = self.field.position(column);
                 let from = Vec3::new(x, below, z);

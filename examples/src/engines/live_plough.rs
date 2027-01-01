@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 pub const SPEC: Spec = Spec {
     name: "live_plough",
-    about: "A tractor ploughs a field, computed faster than real time.",
+    about: "A tractor ploughs a field, with grains only where the plough works.",
     look_for: "only the soil around the two shares is made of grains. Half a metre behind them it freezes into columns that keep the furrow. The tyres roll on columns as well and leave their treads. The panel shows how long the computer takes for each second, without the drawing.",
     view: View::Fixed(camera([0.0; 3], DISTANCE, YAW, PITCH)),
     seconds: 10.0,
@@ -189,9 +189,9 @@ impl LivePlough {
         let time = Area(110, 90, 760, 270);
         let axes = Axes {
             x: (0.0, SPEC.seconds),
-            y: (0.0, 1.2),
+            y: (0.0, 3.0),
             x_ticks: ticks,
-            y_ticks: &[0.0, 0.5, 1.0],
+            y_ticks: &[0.0, 1.0, 2.0, 3.0],
         };
         let map = sheet.axes(time, &axes);
         sheet.text(110, 40, "Computing one second takes, s", palette::GRAPHITE);
@@ -212,7 +212,7 @@ impl LivePlough {
         sheet.text(440, 825, "simulated time, s", palette::GRAPHITE);
         let words = format!("1 s takes {:.2} s", self.live.factor(1.0));
         sheet.text(130, 890, &words, palette::GRAPHITE);
-        sheet.into_panel("Ploughing in real time")
+        sheet.into_panel("Plough on a field of columns")
     }
 
     fn draw_share(canvas: &mut Canvas, pose: &Transform) {

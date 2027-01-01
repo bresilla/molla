@@ -1,13 +1,14 @@
 //! A tractor on a field of soil columns with a tool behind it. Only the soil around the tool is made
-//! of grains, and everything together runs faster than real time.
+//! of grains.
 
-use super::tractor_plough::{Look, driveline, gas, spec, train};
+use super::diesel_pto::engine;
+use super::tractor_plough::{Look, driveline, spec, train};
 use crate::harness::car::{self, Machine};
 use crate::harness::field::chance;
 use crate::harness::prelude::*;
 use crate::harness::sand::{GrainView, Sand};
 use crate::sand::field_blade::draw_columns;
-use molla_combustion::CombustionEngine;
+use molla_combustion::{CombustionEngine, Controls, EngineState};
 use molla_granular::ground::{Disturber, Freeze, Worked, WorkedConfig};
 use molla_granular::{GranularConfig, GranularMaterial, GranularWorld, YieldSurface};
 use molla_sim::JointTargetMode;
@@ -18,7 +19,7 @@ use molla_solvers::soil::{Reshape, SoilFootprint, SoilForces};
 use molla_solvers::vehicle::VehicleInput;
 use molla_terrain::soil::BekkerSoil;
 use molla_terrain::{Field, Ground, Layer, Slope, Surface};
-use molla_vehicle::Gear;
+use molla_vehicle::{Engine, EngineModel, Gear, TorqueCurve};
 use std::f64::consts::FRAC_PI_2;
 use std::time::Instant;
 
@@ -35,8 +36,12 @@ const SPEED: f64 = 1.6;
 /// Extra weights on the tractor, kg.
 const BALLAST: f64 = 2000.0;
 /// Exchanges of load and motion between grains and tool, and steps of the tractor, each second.
-const EXCHANGES: f64 = 120.0;
-const STEPS: f64 = 480.0;
+fn exchanges() -> f64 {
+    set("LIVE_EX", 120.0)
+}
+fn steps() -> f64 {
+    set("LIVE_STEPS", 480.0)
+}
 const COHESION: f32 = 12e3;
 const SOIL: Color32 = Color32::from_rgb(178, 84, 58);
 pub const LIVE: [Color32; 1] = [SOIL];
@@ -95,6 +100,51 @@ pub fn length() -> f64 {
     COLUMNS[0] as f64 * WIDE
 }
 
+/// Mean torque of an engine from its cylinders at a steady `speed`, N m.
+fn steady(engine: &CombustionEngine, throttle: f64, speed: f64) -> f64 {
+    const STEP: f64 = 1.0 / 1000.0;
+    let mut state = EngineState::resting(engine);
+    let controls = Controls::throttle(throttle);
+    for _ in 0..600 {
+        engine.advance(&mut state, controls, speed, STEP);
+    }
+    let torques = (0..400).map(|_| engine.advance(&mut state, controls, speed, STEP).torque);
+    torques.sum::<f64>() / 400.0
+}
+
+/// The torque curve of an engine with cylinders: its mean torque at full throttle and steady speed.
+/// It leaves out the beat of the cylinders and the time that the gas takes to follow a change.
+fn curve(engine: &CombustionEngine) -> Result<Engine> {
+    let speeds: Vec<f64> = (8..21)
+        .map(|n| 100.0 * f64::from(n))
+        .chain((0..17).map(|n| 2100.0 + 25.0 * f64::from(n)))
+        .map(CombustionEngine::from_rpm)
+        .collect();
+    let (points, drag) = std::thread::scope(|scope| {
+        let run = |n: f64| scope.spawn(move || steady(engine, 1.0, n));
+        let runs: Vec<_> = speeds.iter().map(|&n| run(n)).collect();
+        let middle = CombustionEngine::from_rpm(1700.0);
+        let drag = -steady(engine, 0.0, middle) / middle;
+        let points = speeds.iter().zip(runs);
+        let points: Vec<[f64; 2]> = points
+            .filter_map(|(&n, run)| run.join().ok().map(|torque| [n, torque]))
+            .collect();
+        (points, drag)
+    });
+    if std::env::var_os("LIVE_LOG").is_some() {
+        for [n, torque] in points.iter().step_by(3) {
+            eprintln!("{:.0} rpm {torque:.0} N m", n * 30.0 / std::f64::consts::PI);
+        }
+    }
+    Ok(Engine {
+        curve: TorqueCurve::new(points)?,
+        inertia: engine.inertia(0.0),
+        idle: engine.idle,
+        redline: 1.06 * CombustionEngine::from_rpm(2500.0),
+        drag: drag.max(0.0),
+    })
+}
+
 /// What a scene hangs behind the tractor.
 pub struct Tool {
     pub body: BodyHandle,
@@ -139,6 +189,9 @@ pub struct Live {
     drive: f64,
     rest: f64,
     pub turned: f64,
+    /// Engine as it is drawn; only its angle is used.
+    drawn: CombustionEngine,
+    picture: EngineState,
     pub time: f64,
     total: u64,
     /// Most units that columns and grains together were off at any step.
@@ -191,12 +244,15 @@ impl Live {
         let axle = Vec3::new(START, SURFACE + 0.002, 0.0);
         let mut spec = spec();
         spec.chassis_mass += BALLAST;
+        let mut line = driveline()?;
+        if set("LIVE_CYLINDERS", 0.0) == 0.0 {
+            line.engine = EngineModel::Curve(curve(&engine()?)?);
+        }
         let mut tractor = car::build(&mut world, spec, axle)?;
-        tractor.vehicle =
-            tractor
-                .vehicle
-                .clone()
-                .with_driveline(driveline()?, Gear::Forward(2), false)?;
+        tractor.vehicle = tractor
+            .vehicle
+            .clone()
+            .with_driveline(line, Gear::Forward(2), false)?;
         let mut treads = Vec::new();
         for wheel in &tractor.vehicle.wheels {
             let radius = tractor.spec.wheel_radius(wheel.steer.is_some());
@@ -217,6 +273,8 @@ impl Live {
             soil.insert(&world.scene, footprint)?;
             treads.push(collider);
         }
+        let drawn = engine()?;
+        let picture = EngineState::resting(&drawn);
         let tool = attach(&mut world, &mut sand.world, &tractor, axle)?;
         tractor.launch(&mut world, SPEED)?;
         let along = SpatialVector::new(Vec3::X * SPEED, Vec3::ZERO);
@@ -241,6 +299,8 @@ impl Live {
             drive: 0.0,
             rest: 0.0,
             turned: 0.0,
+            drawn,
+            picture,
             time: 0.0,
             total,
             off: 0,
@@ -351,9 +411,9 @@ impl Live {
         self.worked
             .wake(self.soil.field_mut(), &mut self.sand.world, &near)?;
         tick(&mut spent.waking);
-        let rounds = (dt * EXCHANGES).round().max(1.0);
+        let rounds = (dt * exchanges()).round().max(1.0);
         let h = dt / rounds;
-        let steps = (h * STEPS).round().max(1.0);
+        let steps = (h * steps()).round().max(1.0);
         self.push = Vec3::ZERO;
         let (mut rigid, mut wheels) = (0.0, 0.0);
         for _ in 0..rounds as usize {
@@ -386,7 +446,9 @@ impl Live {
             for n in 0..self.coupling.links().len() {
                 self.push += self.coupling.load(n).unwrap_or_default().force / rounds;
             }
-            let gears = train(&self.tractor)?.driveline.gearbox.final_drive;
+            let power = train(&self.tractor)?;
+            self.picture.angle += h * power.state.engine_speed;
+            let gears = power.driveline.gearbox.final_drive;
             self.turned += h * self.tractor.vehicle.readout()[2].spin * gears;
         }
         tick(&mut spent.grains);
@@ -471,11 +533,12 @@ impl Live {
             turned: self.turned,
             eye,
             phases: [0.05, 0.21, 0.13, 0.29],
+            engine: Some((&self.drawn, &self.picture)),
         };
         look.draw(canvas)
     }
 
     pub fn finite(&self) -> bool {
-        self.sand.finite() && self.depth().is_finite() && gas(&self.tractor).is_ok()
+        self.sand.finite() && self.depth().is_finite()
     }
 }
