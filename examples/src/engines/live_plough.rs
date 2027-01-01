@@ -233,10 +233,10 @@ impl LivePlough {
         sheet.curve(pull, &map, smooth(line), 4.0, palette::AMBER);
         sheet.text(440, 825, "simulated time, s", palette::GRAPHITE);
         let words = format!("1 s takes {:.2} s", self.live.factor(1.0));
-        sheet.text(130, 842, &words, palette::GRAPHITE);
+        sheet.text(130, 858, &words, palette::GRAPHITE);
         sheet.text(
             130,
-            878,
+            886,
             "measured in a run without pictures",
             palette::GRAPHITE,
         );

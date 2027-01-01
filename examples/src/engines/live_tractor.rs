@@ -597,7 +597,8 @@ impl Live {
             let c = field.column(i, k).unwrap_or(Column(0));
             let [x, z] = field.position(c);
             let y = field.surface(c);
-            let worked = ((y - field.given(c)).abs() / 0.03).clamp(0.0, 1.0);
+            let moved = ((y - field.given(c)).abs() / 0.03).clamp(0.0, 1.0);
+            let worked = if field.crumbled(c) > 0 { 1.0 } else { moved };
             (y, self.worked.is_awake(x, z), worked)
         };
         let all: Vec<(f64, bool, f64)> = (0..nx * nz).map(|n| of(n % nx, n / nx)).collect();

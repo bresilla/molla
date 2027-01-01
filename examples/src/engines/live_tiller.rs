@@ -164,7 +164,7 @@ fn build() -> Result<Box<dyn Scene>> {
         driveline: gears()?,
         speed: SPEED,
         ballast: 0.0,
-        floor: set("LIVE_FLOOR", 0.32),
+        floor: set("LIVE_FLOOR", 0.36),
         reach: set("LIVE_REACH", 0.2) as f32,
     };
     let mut live = Live::new(setup, |world, soil, tractor, axle| {
@@ -328,10 +328,10 @@ impl LiveTiller {
         sheet.curve(power, &map, smooth(line), 4.0, palette::VIOLET);
         sheet.text(440, 825, "simulated time, s", palette::GRAPHITE);
         let words = format!("1 s takes {:.2} s", self.live.factor(1.0));
-        sheet.text(130, 842, &words, palette::GRAPHITE);
+        sheet.text(130, 858, &words, palette::GRAPHITE);
         sheet.text(
             130,
-            878,
+            886,
             "measured in a run without pictures",
             palette::GRAPHITE,
         );

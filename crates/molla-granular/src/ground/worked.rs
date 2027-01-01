@@ -647,7 +647,9 @@ impl Worked {
             }
             let Some(block) = self.awake.get_mut(&key) else {
                 if !in_reach(&key) {
-                    if self.config.freeze.is_some() && a.grains > 0 && a.fast == 0 {
+                    // Now and then is enough, and each time the card sorts all grains.
+                    let idle = a.grains > 0 && a.fast == 0;
+                    if look.renew && self.config.freeze.is_some() && idle {
                         lying.push(key);
                     }
                 } else if a.left > 0 {
