@@ -187,6 +187,9 @@ pub struct Worked {
     moving: usize,
     /// Whether the solver's border is older than the blocks. It is renewed before the next step.
     stale: bool,
+    /// Whether a grain flew beyond the part of the ground that the solver was given. It then gets
+    /// all of it until none is out there.
+    wide: bool,
 }
 
 fn around(key: TileKey) -> impl Iterator<Item = TileKey> {
@@ -241,6 +244,7 @@ impl Worked {
             pending: BTreeSet::new(),
             since: 0.0,
             stale: false,
+            wide: false,
             next_id: 0,
             counts: WorkedCounts::default(),
             moving: 0,
@@ -678,7 +682,11 @@ impl Worked {
             // Others may have moved the columns beside the grains.
             self.stale = true;
         }
-        self.stale |= host.strays() > 0;
+        if host.strays() > 0 {
+            (self.wide, self.stale) = (true, true);
+        } else if self.wide && look.renew {
+            self.wide = self.flown(host)?;
+        }
         let mut near = BTreeSet::new();
         for d in tools {
             near.extend(self.near(field, d, self.config.margin + self.config.reserve));
@@ -905,7 +913,6 @@ impl Worked {
         mean(0) + 0.5 * (mean(0) - mean(round))
     }
 
-    /// Hands the solver the columns at rest and the frozen grains under the others.
     /// Part of the ground of `cells` cells from `first` that the solver has to know: as far as
     /// [`FLIGHT`] around the blocks that are grains, and all of it once one flew farther.
     fn window(&self, first: [f64; 2], cells: [usize; 2], all: bool) -> ([f64; 2], [usize; 2]) {
@@ -932,11 +939,8 @@ impl Worked {
         (corner, ends.map(|(from, to)| to - from))
     }
 
-    fn set_border(&mut self, field: &Field, host: &mut impl GrainHost) -> Result<()> {
-        self.stale = false;
-        if self.awake.is_empty() && host.moving() == 0 {
-            return host.set_border(HeldGround::new([0.0; 2], self.config.cell, [0, 0]), &[]);
-        }
+    /// Corner and cells of the field inside the solver's box.
+    fn covered(&self, host: &impl GrainHost) -> ([f64; 2], [usize; 2]) {
         let cell = f64::from(self.config.cell);
         let wide = self.grid.spacing;
         let [low, high] = host.extent();
@@ -952,7 +956,33 @@ impl Worked {
                 .floor()
                 .max(0.0) as usize
         });
-        let (first, cells) = self.window(first, cells, host.strays() > 0);
+        (first, cells)
+    }
+
+    /// Whether a grain is beyond the ground around the blocks that are grains. True if the solver
+    /// cannot tell where its grains are.
+    fn flown(&self, host: &impl GrainHost) -> Result<bool> {
+        let (first, cells) = self.covered(host);
+        let (first, cells) = self.window(first, cells, false);
+        let grains = host.stresses()?;
+        let end = [0, 1].map(|a| first[a] + cells[a] as f64 * f64::from(self.config.cell));
+        let beyond = |g: &Grain| {
+            let at = [g.position.x, g.position.z].map(f64::from);
+            (0..2).any(|a| at[a] < first[a] || at[a] > end[a])
+        };
+        Ok(grains.len() < host.moving() || grains.iter().any(beyond))
+    }
+
+    /// Hands the solver the columns at rest and the frozen grains under the others.
+    fn set_border(&mut self, field: &Field, host: &mut impl GrainHost) -> Result<()> {
+        self.stale = false;
+        if self.awake.is_empty() && host.moving() == 0 {
+            return host.set_border(HeldGround::new([0.0; 2], self.config.cell, [0, 0]), &[]);
+        }
+        let cell = f64::from(self.config.cell);
+        let [low, high] = host.extent();
+        let (first, cells) = self.covered(host);
+        let (first, cells) = self.window(first, cells, self.wide);
         let mut solid = HeldGround::new(first.map(|v| v as f32), self.config.cell, cells);
         for (n, top) in solid.tops.iter_mut().enumerate() {
             let x = first[0] + ((n % cells[0]) as f64 + 0.5) * cell;
