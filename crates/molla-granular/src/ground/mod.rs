@@ -13,6 +13,7 @@ pub mod living_world;
 pub mod load;
 pub mod store;
 pub mod surface;
+pub mod worked;
 
 pub use given::weight_stress;
 pub use grain::{Grain, KeptGrain, KeptScale, stress_of_stretch, stretch_of_stress};
@@ -25,3 +26,4 @@ pub use living_world::LivingGround;
 pub use load::{line_load_radius, load_radius};
 pub use store::{KeptTile, TileKey, TileStore};
 pub use surface::{GivenGround, GivenSurface, GroundLayer};
+pub use worked::{FAST_SHARE, Freeze, Worked, WorkedConfig, WorkedCounts};

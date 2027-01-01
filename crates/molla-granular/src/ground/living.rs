@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use glam::Vec3;
+use glam::{Mat3, Vec3};
 use molla_core::{Error, Result};
 
 use rayon::prelude::*;
@@ -21,8 +21,12 @@ pub struct Activity {
     /// Grains that have left their place. In a tile at rest, where grains are
     /// about to land, the sum of the decelerations with which they stop, m/s^2.
     pub left: u32,
-    /// The same within two cells of each side: -x, +x, -z, +z.
+    /// Whether one of those was within two cells of each side: -x, +x, -z, +z.
     pub sides: [bool; 4],
+    /// Grains faster than [`Look::fast`].
+    pub fast: u32,
+    /// Pressure of all grains there against the side and downward, summed, Pa.
+    pub press: [[f32; 2]; 4],
     /// Mean way of the others from their places, in cells, then block by block that of
     /// those among them in the two topmost cells: along x, then z, [`BLOCK`] cells wide.
     pub way: Vec<Vec3>,
@@ -78,6 +82,8 @@ pub struct Look {
     pub swing: f32,
     /// Width along each side of a tile that is measured on its own, m.
     pub strip: f32,
+    /// Speed above which a grain counts as fast, m/s.
+    pub fast: f32,
     /// Time since the last look, s.
     pub dt: f32,
     /// Whether every grain gets a new place after this look.
@@ -109,6 +115,10 @@ pub trait GrainHost {
     /// Removes the grains of `tiles`, which are in order, and returns those of
     /// each. The solver alone says which tile a grain leaves with.
     fn take(&mut self, owners: &Owners, tiles: &[TileKey]) -> Result<Vec<Vec<Grain>>>;
+    /// Grains that move, with their stress; none if the solver cannot tell.
+    fn stresses(&self) -> Result<Vec<Grain>> {
+        Ok(Vec::new())
+    }
     /// Replaces the ground at rest around the grains and its frozen edge grains.
     fn set_border(&mut self, solid: HeldGround, edge: &[Grain]) -> Result<()>;
 }
@@ -770,6 +780,7 @@ impl Living {
         // creep far too slow to see, until no tile is ever quiet
         self.since += dt;
         let look = Look {
+            fast: f32::INFINITY,
             limit: self.config.still,
             swing: self.swing,
             strip: 2.0 * self.config.cell,
@@ -1221,6 +1232,22 @@ impl Activity {
         ];
         for (i, s) in self.sides.iter_mut().enumerate() {
             *s |= near[i] & touches[i] & left;
+        }
+    }
+
+    /// Adds the pressure of a grain with `stress` at `local` to the sides it lies near.
+    pub fn press(&mut self, local: Vec3, side: f32, strip: f32, stress: Mat3) {
+        let down = -stress.y_axis.y;
+        let (x, z) = (-stress.x_axis.x, -stress.z_axis.z);
+        let near = [
+            (local.x < strip, x),
+            (local.x > side - strip, x),
+            (local.z < strip, z),
+            (local.z > side - strip, z),
+        ];
+        for (sum, (_, out)) in self.press.iter_mut().zip(near).filter(|(_, n)| n.0) {
+            sum[0] += out;
+            sum[1] += down;
         }
     }
 }

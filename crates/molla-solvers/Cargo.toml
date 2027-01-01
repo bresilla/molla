@@ -63,6 +63,7 @@ naga = { version = "30", features = ["wgsl-in", "spv-out"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 criterion = { version = "0.5", default-features = false, features = ["plotters", "cargo_bench_support"] }
 molla-optim = { path = "../molla-optim" }
+molla-granular = { path = "../molla-granular", default-features = false }
 
 [[example]]
 name = "check_primitives_shaders"
@@ -70,6 +71,10 @@ required-features = ["gpu"]
 
 [[example]]
 name = "prepare_primitives_gpu"
+required-features = ["gpu"]
+
+[[example]]
+name = "live_field"
 required-features = ["gpu"]
 
 [[bench]]

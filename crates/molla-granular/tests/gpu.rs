@@ -790,3 +790,29 @@ fn thin_colliders_are_named_with_their_thickness() {
         "{thin:?}"
     );
 }
+
+/// A rotor that turns about its length needs no smaller steps for being longer.
+#[test]
+#[ignore = "needs a real wgpu adapter"]
+fn a_long_rotor_is_judged_by_its_rim() {
+    let engine = engine();
+    let step = |long: f32, spin: [f32; 3]| {
+        let mut config = GranularConfig::new([-2.0; 3], [2.0; 3]).with_grain_spacing(0.05);
+        config.cell_size = 0.1;
+        config.max_particles = 1000;
+        config.max_substep = 0.01;
+        let mut world = GranularWorld::new(&engine, config, GranularMaterial::dry_sand()).unwrap();
+        let half = [0.25, 0.25, long];
+        let rotor = SdfGrid::from_fn(half.map(|h| -h), half, 0.05, |p| p.length() - 0.2);
+        let sdf = world.add_sdf(rotor).unwrap();
+        let rotor = Collider::new(ColliderShape::Grid { sdf }, [0.0; 3]);
+        world
+            .set_colliders(&[rotor.with_velocity([0.0; 3], spin)])
+            .unwrap();
+        world.stable_substep()
+    };
+    let (short, long) = (step(0.3, [0.0, 0.0, 200.0]), step(1.5, [0.0, 0.0, 200.0]));
+    assert!((short / long - 1.0).abs() < 0.02, "{short} and {long} s");
+    // End over end its ends are the fast ones.
+    assert!(step(1.5, [0.0, 200.0, 0.0]) < 0.6 * long);
+}

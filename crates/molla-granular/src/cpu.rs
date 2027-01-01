@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use glam::{Mat3, Vec3};
 use molla_core::{Error, Result};
 
-use crate::collider::Collider;
+use crate::collider::{Collider, Sunk};
 use crate::config::GranularConfig;
 use crate::emitter::box_lattice;
 use crate::ground::{
@@ -33,6 +33,8 @@ pub struct CpuParticle {
     pub variation: u16,
     /// Thin blades within reach and the face of each the grain is on.
     pub sides: Sides,
+    /// Tight body it is in.
+    pub sunk: Option<Sunk>,
     pub tag: u32,
     pub id: u32,
     /// Place it belongs to and for how long it has been away, for ground that rests.
@@ -58,7 +60,8 @@ pub struct CpuGranular {
     pub edge: Vec<CpuParticle>,
     /// Impulse the medium gave each collider in the last substep, N s.
     pub impulses: Vec<Vec3>,
-    /// Angular impulse about the world origin the medium gave each thin blade in the last substep.
+    /// Angular impulse about the world origin the medium gave each thin or tight body in the last
+    /// substep.
     pub turns: Vec<Vec3>,
     /// Grains put back on the face of a thin blade in all substeps so far.
     pub returned: u64,
@@ -186,6 +189,7 @@ impl CpuGranular {
                     .variation
                     .map_or(0, |v| v.code_at(x.as_dvec3().to_array())),
                 sides: Sides::default(),
+                sunk: None,
                 tag: 0,
                 id: self.particles.len() as u32,
                 place: None,
@@ -207,6 +211,7 @@ impl CpuGranular {
             material: g.material,
             variation: g.variation,
             sides: Sides::default(),
+            sunk: None,
             tag: g.tag,
             id: g.id,
             place: None,
@@ -239,6 +244,14 @@ impl CpuGranular {
             all.filter_map(|(i, c)| Blade::at(i, c, t)).collect()
         };
         let (blades, moved_blades) = (at(time), at(time + dt));
+        let tight = self.colliders.iter().enumerate().filter(|(_, c)| c.tight);
+        let tight: Vec<_> = tight
+            .map(|(i, c)| (i, c.advanced(time), c.advanced(time + dt)))
+            .collect();
+        let deepest: Vec<f32> = self.grids.iter().map(SdfGrid::deepest).collect();
+        let limits: Vec<f32> = (self.colliders.iter())
+            .map(|c| c.sink_limit(&deepest, dx))
+            .collect();
         for p in self.particles.iter_mut().chain(&mut self.edge) {
             p.sides = mark(&blades, p.sides, p.x, dx);
         }
@@ -299,7 +312,8 @@ impl CpuGranular {
                 }
             }
             let mut free = 1.0;
-            for (col, impulse) in self.colliders.iter().zip(&mut self.impulses) {
+            let given = self.impulses.iter_mut().zip(&mut self.turns);
+            for (col, (impulse, turn)) in self.colliders.iter().zip(given) {
                 if col.thin {
                     continue;
                 }
@@ -317,6 +331,9 @@ impl CpuGranular {
                 let before = v;
                 v = vb + friction_project(v - vb, n, col.friction);
                 *impulse += mass * (before - v);
+                if col.tight {
+                    *turn += x.cross(mass * (before - v));
+                }
             }
             for b in &blades {
                 let Some(n) = b.holds(x, 0.5 * dx) else {
@@ -389,6 +406,19 @@ impl CpuGranular {
                 }
             }
             let c = bm * (4.0 * inv_dx * inv_dx);
+            // what the rule for tight bodies adds to the strain of the grain
+            let mut pressed = Mat3::ZERO;
+            let mut sunk = p.sunk;
+            for (i, body, _) in &tight {
+                let Some(s) = sunk.filter(|s| s.body == *i) else {
+                    continue;
+                };
+                let (slowed, more) = body.slow(&s, limits[*i], p.x, vel, c);
+                self.impulses[*i] += mass * (vel - slowed);
+                self.turns[*i] += mass * p.x.cross(vel - slowed);
+                vel = slowed;
+                pressed += more;
+            }
             let mut way = dt * vel;
             if cfg.exact_places {
                 way += p.carried;
@@ -410,6 +440,10 @@ impl CpuGranular {
                     self.returned += 1;
                 }
             }
+            sunk = tight.iter().find_map(|(i, before, after)| {
+                let s = sunk.filter(|s| s.body == *i);
+                before.sink(after, &self.grids, *i, s, p.x, x)
+            });
             for a in 0..3 {
                 if x[a] < cfg.domain_min[a] {
                     x[a] = cfg.domain_min[a];
@@ -422,7 +456,17 @@ impl CpuGranular {
                     carried[a] = 0.0;
                 }
             }
-            let f_trial = (Mat3::IDENTITY + dt * c) * p.f;
+            if let Some(s) = p.sunk.filter(|_| seen > LEAST_SEEN) {
+                let first = origin + base * dx;
+                let density = around * inv_dx.powi(3) / (seen * room(&cfg, first, w));
+                let own = p.f.determinant() * p.volume_correction.exp();
+                let full = density * volume / mass * own;
+                let body = tight.iter().find(|t| t.0 == s.body);
+                pressed += body.map_or(Mat3::ZERO, |t| {
+                    t.1.settle(&s, limits[s.body], full, p.x, dx)
+                });
+            }
+            let f_trial = (Mat3::IDENTITY + dt * (c + pressed)) * p.f;
             let m = self.materials[p.material as usize].varied(p.variation);
             let (mu, lambda) = m.lame();
             let phi = m
@@ -461,6 +505,7 @@ impl CpuGranular {
                 material: p.material,
                 variation: p.variation,
                 sides: p.sides,
+                sunk,
                 tag: p.tag,
                 id: p.id,
                 place: p.place,
@@ -575,6 +620,8 @@ impl GrainHost for CpuGranular {
                 touches(p.x.x, corner[1] + side + 0.5 * cell),
             ];
             tile.count(local, side, look.strip, left, new, near);
+            tile.fast += u32::from(p.v.length() > look.fast);
+            tile.press(local, side, look.strip, p.grain().stress);
             if !left && !new {
                 let way = (p.x - place) / cell;
                 tile.way.resize(1 + many * many, Vec3::ZERO);
@@ -613,6 +660,10 @@ impl GrainHost for CpuGranular {
                 Err(_) => true,
             });
         Ok(out)
+    }
+
+    fn stresses(&self) -> Result<Vec<Grain>> {
+        Ok(self.particles.iter().map(CpuParticle::grain).collect())
     }
 
     fn set_border(&mut self, solid: HeldGround, edge: &[Grain]) -> Result<()> {

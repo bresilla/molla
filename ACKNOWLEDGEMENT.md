@@ -1246,6 +1246,24 @@ around it, and the limit on what a grain remembers is Molla's own.
 volume weight_. Letopis naučnih radova 33(1), 175-183.**
 Table 1, the density before and after a rotary tiller, gives the value 0.78.
 
+### [63] Soil that keeps ruts
+
+**A. Tolón Becerra et al. (2010). _Soil compaction distribution under tractor
+traffic in almond (Prunus amigdalus L.) orchard in Almería España_. Soil &
+Tillage Research 107, 49-56.**
+Table 3, rut depths after 1 to 8 passes, gives the exponent 5.6 of repeated
+passes. Figure 2, density over depth, gives the estimate of the share of a rut
+that is pushed aside.
+
+**A. Tolón-Becerra et al. (2012). _Subsoil compaction from tractor traffic in an
+olive (Olea europea L.) grove in Almería, Spain_. Soil Use and Management.**
+[doi:10.1111/sum.12002](https://doi.org/10.1111/sum.12002).
+Figure 2, rut depths of three tractors, which the tests compare with.
+
+**Project Chrono, SCM terrain.** Its documentation describes soil that is laid
+at the edge of a contact and erodes outwards. The rules of `molla-terrain` are
+written from that description; no code was reused.
+
 ## Citation and attribution notes
 
 Suggested short attribution:

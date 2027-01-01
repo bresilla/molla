@@ -76,6 +76,11 @@ impl SdfGrid {
         })
     }
 
+    /// Smallest sample, m.
+    pub(crate) fn deepest(&self) -> f32 {
+        self.values.iter().copied().fold(f32::INFINITY, f32::min)
+    }
+
     fn at(&self, c: [i32; 3]) -> f32 {
         let i: [u32; 3] = std::array::from_fn(|a| c[a].clamp(0, self.dims[a] as i32 - 1) as u32);
         self.values[(i[0] + self.dims[0] * (i[1] + self.dims[1] * i[2])) as usize]

@@ -448,9 +448,12 @@ fn p2g(
 
 // ---- ground at rest --------------------------------------------------------
 
-const GROUND_HEAD: u32 = 10u;
+const GROUND_HEAD: u32 = 11u;
 // words of a tile ahead of its blocks, and cells along the side of a block
-const TILE_HEAD: u32 = 9u;
+const TILE_HEAD: u32 = 18u;
+// pressure of one count, and the most that one grain counts, Pa
+const PRESS_UNIT: f32 = 4.0;
+const MOST_PRESS: f32 = 2e5;
 const BLOCK: u32 = 2u;
 const TOTALS: u32 = 3u;
 // first wrench word behind the 64 colliders
@@ -563,6 +566,11 @@ fn column_tops(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workg
     atomicMax(&tiles[column_word(place)], u32(max(high, 0.0) * 256.0) + 1u);
 }
 
+fn add_press(at: u32, out: i32, down: i32) {
+    atomicAdd(&tiles[at], bitcast<u32>(out));
+    atomicAdd(&tiles[at + 1u], bitcast<u32>(down));
+}
+
 @compute @workgroup_size(WG)
 fn tile_activity(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
     let p = thread_index(gid, nwg);
@@ -613,6 +621,12 @@ fn tile_activity(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_wor
         return;
     }
     atomicAdd(&tiles[o], 1u);
+    let press = vec3<i32>(round(clamp(-ps[2u * p].xyz, vec3<f32>(-MOST_PRESS), vec3<f32>(MOST_PRESS)) / PRESS_UNIT));
+    if length(pv[p].xyz) > bitcast<f32>(ground[10]) { atomicAdd(&tiles[o + 17u], 1u); }
+    if local.x < 2.0 { add_press(o + 9u, press.x, press.y); }
+    if local.x > side - 2.0 { add_press(o + 11u, press.x, press.y); }
+    if local.y < 2.0 { add_press(o + 13u, press.z, press.y); }
+    if local.y > side - 2.0 { add_press(o + 15u, press.z, press.y); }
     if !gone {
         // way of the tile as a whole, signed
         let sum = vec3<i32>(round((d - round(d)) * 65536.0));
@@ -1189,6 +1203,21 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
         }
     }
     let cmat = bm * (4.0 * P.inv_dx * P.inv_dx);
+    //@tight
+    let word = ps[2u * p + 1u].w;
+    let heavy = material_of(word);
+    var grain_mass = heavy.elastic.z * P.particle_volume;
+    if word >= 256.0 { grain_mass *= natural(heavy, word).z; }
+    let was_in = sunk_of(p);
+    var pressed = mat3x3<f32>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+    vel = slow(was_in, xw.xyz, vel, grain_mass, cmat, &pressed);
+    if was_in.body != 0u && seen > LEAST_SEEN {
+        let density = around * P.inv_dx * P.inv_dx * P.inv_dx / (seen * room(P.origin + base * P.dx, w));
+        let had = mat3x3<f32>(pf[3u * p].xyz, pf[3u * p + 1u].xyz, pf[3u * p + 2u].xyz);
+        let own = determinant(had) * exp(pv[p].w);
+        pressed += settle(was_in, density * P.particle_volume / grain_mass * own, xw.xyz);
+    }
+    //@end
     let f0 = pf[3u * p];
     let f1 = pf[3u * p + 1u];
     let f2 = pf[3u * p + 2u];
@@ -1201,13 +1230,20 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
         x = xw.xyz + moved;
         carried = way - moved;
     }
+    //@tight
+    let now_in = sink(was_in, xw.xyz, x);
+    //@end
     let speed = vel;
     for (var a = 0; a < 3; a++) {
         if x[a] < P.domain_min[a] { x[a] = P.domain_min[a]; vel[a] = max(vel[a], 0.0); carried[a] = 0.0; }
         if x[a] > P.domain_max[a] { x[a] = P.domain_max[a]; vel[a] = min(vel[a], 0.0); carried[a] = 0.0; }
     }
     let ident = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
+    //@tight
+    let f_trial = (ident + P.dt * (cmat + pressed)) * mat3x3<f32>(f0.xyz, f1.xyz, f2.xyz);
+    //@else
     let f_trial = (ident + P.dt * cmat) * mat3x3<f32>(f0.xyz, f1.xyz, f2.xyz);
+    //@end
 
     let material = ps[2u * p + 1u].w;
     let mat = material_of(material);
@@ -1269,6 +1305,10 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     for (var c = 0u; c < 3u; c++) {
         pc_words[3u * p + c] = vec4<f32>(cmat[c], pc_words[3u * p + c].w);
     }
+    //@tight
+    pc_words[3u * p].w = now_in.depth;
+    pc_words[3u * p + 1u].w = sunk_word(now_in);
+    //@end
     for (var c = 0u; c < 3u; c++) { pf[3u * p + c] = vec4<f32>(f_new[c], carried[c]); }
     ps[2u * p] = vec4<f32>(tau[0][0], tau[1][1], tau[2][2], s0.w + counted);
     ps[2u * p + 1u] = vec4<f32>(tau[1][0], tau[2][0], tau[2][1], material);

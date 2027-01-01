@@ -11,4 +11,5 @@ description = "Ground for molla machines: surfaces to drive on and the laws of s
 workspace = true
 
 [dependencies]
+molla-core = { path = "../molla-core", default-features = false }
 molla-math = { path = "../molla-math" }

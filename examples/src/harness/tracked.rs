@@ -238,8 +238,21 @@ impl Tracked {
             .collect()
     }
 
-    /// Hull, cab, blade, belts, road wheels and sprockets with a spoke.
+    /// The machine with a dozer blade.
     pub fn draw(&self, world: &RigidWorld, canvas: &mut Canvas, colour: Color32) {
+        self.draw_bare(world, canvas, colour);
+        let s = &self.spec;
+        let place = Vec3::new(0.5 * s.length + 0.75, -0.3, 0.0);
+        canvas.cuboid(
+            self.pose(world)
+                .compose(&Transform::from_translation(place)),
+            Vec3::new(0.08, 0.4, 0.5 * s.tread + 0.35),
+            palette::mix(colour, palette::GRAPHITE, 0.4),
+        );
+    }
+
+    /// Hull, cab, belts, road wheels and sprockets with a spoke.
+    pub fn draw_bare(&self, world: &RigidWorld, canvas: &mut Canvas, colour: Color32) {
         let pose = self.pose(world);
         let s = &self.spec;
         let at = |p: Vec3| pose.compose(&Transform::from_translation(p));
@@ -261,11 +274,6 @@ impl Tracked {
             at(cabin + Vec3::Y * 0.83),
             Vec3::new(0.52, 0.05, 0.54),
             colour,
-        );
-        canvas.cuboid(
-            at(Vec3::new(0.5 * s.length + 0.75, -0.3, 0.0)),
-            Vec3::new(0.08, 0.4, 0.5 * s.tread + 0.35),
-            palette::mix(colour, palette::GRAPHITE, 0.4),
         );
         for side in [1.0, -1.0] {
             let z = -side * 0.5 * s.tread;

@@ -1808,6 +1808,8 @@ dependencies = [
  "molla-compute",
  "molla-compute-primitives",
  "molla-core",
+ "molla-math",
+ "molla-terrain",
  "pollster",
  "rayon",
  "tracing",
@@ -1932,6 +1934,7 @@ dependencies = [
 name = "molla-terrain"
 version = "0.1.0"
 dependencies = [
+ "molla-core",
  "molla-math",
 ]
 

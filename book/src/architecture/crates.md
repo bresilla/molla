@@ -26,6 +26,7 @@ separate example package that depends on the member crates directly.
             │ molla-terrain                           │
             │ molla-vehicle                           │
             │ molla-wind                              │
+            │ molla-terrain                           │
             └──────────────────────────────────────────┘
 ```
 
@@ -61,6 +62,7 @@ separate example package that depends on the member crates directly.
 | `molla-terrain` | `terrain` | surfaces to drive on and the laws of soft soil; see [the molla-terrain chapter](../terrain/overview.md) |
 | `molla-vehicle` | `vehicle` | tyre models, suspension, powertrain, the 3-DOF vehicle, real-tyre FEM; see [the molla-vehicle chapter](../vehicle/overview.md) |
 | `molla-wind` | `wind` | one wind field for a whole scene: mean profile, turbulence, travelling gusts, and its WGSL twin; see [Wind](../solvers/wind.md) |
+| `molla-terrain` | `terrain` | fields of soil columns: tiles that take memory once touched, mass in whole units, ruts and loose soil; see [Soil that stays changed](../vehicle/soil.md) |
 
 ## Workspace members
 

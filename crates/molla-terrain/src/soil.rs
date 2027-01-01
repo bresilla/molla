@@ -82,6 +82,16 @@ impl BekkerSoil {
         (self.k_c / width.max(f64::MIN_POSITIVE) + self.k_phi) * sinkage.max(0.0).powf(self.n)
     }
 
+    /// Sinkage at which plastic loading reaches `pressure`, the inverse of [`Self::pressure`].
+    pub fn sinkage(&self, pressure: f64, width: f64) -> f64 {
+        let k = self.k_c / width.max(f64::MIN_POSITIVE) + self.k_phi;
+        if k > 0.0 {
+            (pressure.max(0.0) / k).powf(1.0 / self.n)
+        } else {
+            0.0
+        }
+    }
+
     /// Mohr-Coulomb shear strength `c + sigma tan(phi)`.
     pub fn shear_strength(&self, pressure: f64) -> f64 {
         self.cohesion + pressure.max(0.0) * self.friction_angle.tan()
@@ -100,6 +110,10 @@ pub struct SoilColumn {
     pub sinkage: f64,
     /// Normal pressure of the last update, Pa.
     pub pressure: f64,
+    /// Sinkage that earlier passes have added to what the pressure alone gives.
+    pub creep: f64,
+    /// Highest pressure of this pass without damping, Pa.
+    pub peak: f64,
 }
 
 impl SoilColumn {
@@ -113,13 +127,14 @@ impl SoilColumn {
             self.pressure = 0.0;
             return 0.0;
         }
-        let plastic = soil.pressure(sinkage, width);
+        let plastic = soil.pressure(sinkage - self.creep, width);
         let pressure = if plastic < elastic {
             self.plastic = sinkage - plastic / soil.elastic_stiffness;
             plastic
         } else {
             elastic
         };
+        self.peak = self.peak.max(pressure);
         self.pressure = (pressure + soil.damping * rate).max(0.0);
         self.pressure
     }
@@ -133,6 +148,18 @@ impl SoilColumn {
             let keep = (-length / soil.shear_modulus).exp();
             self.shear = self.shear * keep + step * ((1.0 - keep) / length);
         }
+    }
+
+    /// Ends a pass: the next one with the same load sinks deeper, to `N^(1/exponent)` times the
+    /// first sinkage on pass `N`. A light pass after heavy ones adds next to nothing, and no
+    /// passes are counted: the depth added so far stands for them.
+    pub fn end_pass(&mut self, soil: &BekkerSoil, width: f64, exponent: f64) {
+        let first = soil.sinkage(self.peak, width);
+        if first > 0.0 {
+            let passes = (1.0 + self.creep / first).powf(exponent) + 1.0;
+            self.creep = self.creep.max(first * (passes.powf(1.0 / exponent) - 1.0));
+        }
+        self.peak = 0.0;
     }
 
     /// Clears the contact-local state once the body has left the column.
@@ -170,6 +197,50 @@ mod tests {
         assert_eq!(column.plastic, rut);
         assert_eq!(column.sinkage, rut);
         assert_eq!((column.shear, column.pressure), (Vec3::ZERO, 0.0));
+    }
+
+    /// Presses a column until it carries `load`, lets go and ends the pass. Returns the sinkage.
+    fn pass(column: &mut SoilColumn, soil: &BekkerSoil, load: f64, width: f64) -> f64 {
+        let mut z = column.plastic;
+        while column.load(soil, z, 0.0, width) < load {
+            z += 1e-6;
+        }
+        column.release();
+        column.end_pass(soil, width, 5.6);
+        z
+    }
+
+    #[test]
+    fn equal_passes_sink_by_the_root_of_their_number() {
+        let soil = BekkerSoil::loam();
+        let (load, width) = (4e4, 0.4);
+        let mut column = SoilColumn::default();
+        let first = soil.sinkage(load, width);
+        assert!((soil.pressure(first, width) / load - 1.0).abs() < 1e-12);
+        for n in 1..=8 {
+            let z = pass(&mut column, &soil, load, width);
+            let want = first * f64::from(n).powf(1.0 / 5.6);
+            assert!((z / want - 1.0).abs() < 1e-3, "pass {n}: {z} m, not {want}");
+        }
+    }
+
+    #[test]
+    fn a_light_pass_after_heavy_ones_adds_next_to_nothing() {
+        let soil = BekkerSoil::loam();
+        let mut column = SoilColumn::default();
+        pass(&mut column, &soil, 4e4, 0.4);
+        let heavy = pass(&mut column, &soil, 4e4, 0.4);
+        let creep = column.creep;
+        for _ in 0..10 {
+            pass(&mut column, &soil, 4e3, 0.4);
+        }
+        assert!(column.creep >= creep && column.creep < creep + 1e-3 * heavy);
+        let mut fresh = SoilColumn::default();
+        for _ in 0..10 {
+            pass(&mut fresh, &soil, 4e3, 0.4);
+        }
+        let after = pass(&mut fresh, &soil, 4e4, 0.4);
+        assert!(after / soil.sinkage(4e4, 0.4) < 1.1, "{after}");
     }
 
     #[test]
