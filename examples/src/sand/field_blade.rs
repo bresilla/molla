@@ -16,7 +16,7 @@ pub const SPEC: Spec = Spec {
         start: camera([START, TOP, 0.0], 3.0, 2.45, 0.75),
         rate: 0.0,
     },
-    seconds: 7.0,
+    seconds: 9.0,
     limits: Limits {
         budget: 900.0,
         ..Limits::DEFAULT
