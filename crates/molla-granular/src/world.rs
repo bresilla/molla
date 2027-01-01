@@ -1461,26 +1461,10 @@ impl GranularWorld {
 
     /// Active blocks, peak blocks, overflow flag and padding from the last submitted step.
     fn read_counters(&self) -> Result<[u32; COUNTERS as usize]> {
-        let slice = self.grid.readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("granular block readback: {e}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("granular block readback: {e}")))?
-            .map_err(|e| Error::Gpu(format!("granular block readback: {e}")))?;
-        let counters = {
-            let mapped = slice
-                .get_mapped_range()
-                .map_err(|e| Error::Gpu(format!("granular block readback: {e}")))?;
-            let words: &[u32] = bytemuck::cast_slice(&mapped);
+        molla_compute::with_mapped(&self.device, &self.grid.readback, .., |bytes| {
+            let words: &[u32] = bytemuck::cast_slice(bytes);
             std::array::from_fn(|i| words[i])
-        };
-        self.grid.readback.unmap();
-        Ok(counters)
+        })
     }
 
     /// Count the blocks under the current particles and grow the grid until
@@ -1714,8 +1698,12 @@ impl GranularWorld {
 
     /// Block until all submitted work has finished.
     pub fn wait(&self) -> Result<()> {
+        molla_compute::check_device(&self.device)?;
         self.device
-            .poll(wgpu::PollType::wait_indefinitely())
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(molla_compute::READBACK_LIMIT),
+            })
             .map(|_| ())
             .map_err(|e| Error::Gpu(format!("granular wait: {e:?}")))
     }
@@ -1755,26 +1743,14 @@ impl GranularWorld {
             at += bytes;
         }
         self.queue.submit(Some(encoder.finish()));
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        self.wait()?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("granular readback: {e}")))?
-            .map_err(|e| Error::Gpu(format!("granular readback: {e:?}")))?;
-        let data = molla_core::gpu_readback!(slice).to_vec();
-        staging.unmap();
-        let mut left = data.as_slice();
-        Ok(ranges
-            .iter()
-            .map(|r| {
+        molla_compute::with_mapped(&self.device, &staging, .., |mut left| {
+            let part = |r: &(&wgpu::Buffer, u64, u64)| {
                 let (now, later) = left.split_at(r.2 as usize);
                 left = later;
                 now.to_vec()
-            })
-            .collect())
+            };
+            ranges.iter().map(part).collect()
+        })
     }
 
     /// Blocking readback of every particle that moves; the frozen grains at the
