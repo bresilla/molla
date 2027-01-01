@@ -6,8 +6,8 @@ use crate::harness::sprung_tractor::{self as tractor, SprungTractor, TRACK};
 use crate::render::draw::Camera;
 use molla_solvers::soil::{Reshape, SoilForces};
 use molla_solvers::suspension::Linkage;
+use molla_terrain::soil::BekkerSoil;
 use molla_terrain::{Column, Field, Ground, Layer, Slope, Surface, UNIT_MASS};
-use molla_vehicle::soil::BekkerSoil;
 use std::f64::consts::PI;
 
 pub const SPEC: Spec = Spec {

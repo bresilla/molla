@@ -5,8 +5,8 @@ use molla_sim::runtime::{BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry, C
 use molla_sim::{BodyParams, MassProperties};
 use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::soil::{Reshape, SoilFootprint, SoilForces};
+use molla_terrain::soil::BekkerSoil;
 use molla_terrain::{Column, Slope, UNIT_MASS};
-use molla_vehicle::soil::BekkerSoil;
 
 const DT: Real = 1.0 / 120.0;
 /// A power of two, so that columns lie mirrored to the last bit.

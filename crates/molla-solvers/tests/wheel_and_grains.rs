@@ -8,8 +8,8 @@ use molla_sim::runtime::{BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry};
 use molla_sim::{BodyParams, MassProperties};
 use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::soil::{Reshape, SoilFootprint, SoilForces};
+use molla_terrain::soil::BekkerSoil;
 use molla_terrain::{Column, Field, Ground, Layer, Slope, Surface};
-use molla_vehicle::soil::BekkerSoil;
 
 const WIDE: Real = 0.05;
 const SIZE: [usize; 2] = [108, 12];

@@ -51,7 +51,6 @@ molla-terrain = { path = "../molla-terrain" }
 molla-vehicle = { path = "../molla-vehicle", features = ["combustion", "electric"] }
 molla-granular = { path = "../molla-granular", default-features = false }
 molla-wind = { path = "../molla-wind" }
-molla-terrain = { path = "../molla-terrain" }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["plotters", "cargo_bench_support"] }

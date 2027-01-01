@@ -7,8 +7,8 @@ use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial};
 use molla_sim::runtime::{BodyDesc, ColliderDesc};
 use molla_sim::{BodyParams, MassProperties};
 use molla_solvers::soil::{Reshape, SoilFootprint, SoilForces};
+use molla_terrain::soil::BekkerSoil;
 use molla_terrain::{Field, Slope};
-use molla_vehicle::soil::BekkerSoil;
 
 pub const SPEC: Spec = Spec {
     name: "wheel_then_blade",

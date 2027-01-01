@@ -8,9 +8,9 @@ use crate::render::draw::Camera;
 use molla_sim::runtime::{ColliderDesc, ColliderHandle};
 use molla_solvers::soil::{Reshape, SoilBelt, SoilFootprint, SoilForces};
 use molla_solvers::tracked::TrackedInput;
+use molla_terrain::soil::BekkerSoil;
 use molla_terrain::{Field, Ground, Layer, Slope, Surface};
 use molla_vehicle::Gear;
-use molla_vehicle::soil::BekkerSoil;
 use std::f64::consts::PI;
 
 pub const SPEC: Spec = Spec {
