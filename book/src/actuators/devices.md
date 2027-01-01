@@ -13,6 +13,8 @@ did; the physics stays in the core.
 | Track (conveyor or tank) | `devices.belts`: collider surface velocity | travel, speed |
 | Connector | `devices.connectors` | presence, latch, link, tensile and shear load |
 
+Wings, hulls and flap drives have no Webots counterpart; see [wings in air and water](../solvers/flapping_wings.md).
+
 ## Step order
 
 1. `Devices::before_step` (from `RigidWorld::step_filtered` and

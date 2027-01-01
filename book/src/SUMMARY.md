@@ -96,6 +96,7 @@
 - [Fluids coupled to rigid bodies](./solvers/sph_coupling.md)
 - [Ropes and nets](./solvers/ropes.md)
 - [Wind](./solvers/wind.md)
+- [Wings in air and water](./solvers/flapping_wings.md)
 - [Wind turbine rotor](./solvers/wind_turbine.md)
 
 ---
@@ -206,6 +207,7 @@
   - [Drone orchard](./examples/drone_orchard.md)
     - [Drone flight](./examples/drone_flight.md)
     - [Agricultural spray](./examples/ag_spray.md)
+  - [Robot bird](./examples/robot_bird.md)
   - [Cable lab](./examples/cable_lab.md)
   - [Humanoids on stepped hills](./examples/humanoid_hills.md)
   - [Inside an electric motor](./examples/motor_field.md)
