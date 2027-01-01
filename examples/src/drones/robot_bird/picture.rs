@@ -169,7 +169,7 @@ impl Splash {
                     up.min(3.5),
                     0.25 * velocity.z + 0.5 * speed * spread(0.569_84),
                 ),
-                size: 0.005 + 0.008 * (spread(0.445_042) + 0.5),
+                size: 0.003 + 0.006 * (spread(0.445_042) + 0.5),
             });
         }
         let extra = self.drops.len().saturating_sub(MOST_DROPS);

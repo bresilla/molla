@@ -9,6 +9,7 @@ mod pilot;
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
 use crate::harness::tone;
+use crate::render::draw::Camera;
 use bird::Bird;
 use books::Books;
 use mission::{Leg, Mission, PLAN, Plan};
@@ -20,14 +21,20 @@ pub const SPEC: Spec = Spec {
     name: "robot_bird",
     about: "A 250 g robot bird with cloth wings flies, dives, swims with the same wings and flaps its way out of the water again.",
     look_for: "the cloth twists one way on the downstroke and the other way on the upstroke, which drives the bird ahead; in the water the same motor beats slower and the spars give way. Nothing is played back: motor, gear, springs, air and water decide where the bird goes. The drops are only painted on.",
-    view: View::Fixed(camera([0.0, LEVEL, 0.0], 1.75, 0.55, 0.16)),
-    seconds: 14.0,
+    view: View::Fixed(VIEW),
+    seconds: FLOWN + 6.0,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
 
+/// Time of the whole flight, and how much slower the leap is shown after it (s).
+const FLOWN: f64 = 13.0;
+const SLOW: f64 = 4.0;
+/// Height over the water at which the slow leap begins (m).
+const RISING: f64 = -0.45;
 const DT: f64 = 1.0 / 240.0;
+const VIEW: Camera = camera([0.0, LEVEL, 0.0], 1.75, 0.55, 0.16);
 const SUBSTEPS: usize = 16;
 /// Height of the water above the floor and place where the flight begins (m).
 const LEVEL: f64 = PLAN.level;
@@ -43,6 +50,14 @@ const RUN_OUT: f64 = 1.0;
 /// How fast the camera catches up with the bird (1/s).
 const AIM: f64 = 11.0;
 
+/// The flight, and the leap of the same flight computed once more and shown slowly.
+struct Show {
+    live: Dip,
+    again: Option<Dip>,
+    /// Time of the slow picture not computed yet (s).
+    owed: f64,
+}
+
 struct Dip {
     world: RigidWorld,
     bird: Bird,
@@ -50,6 +65,8 @@ struct Dip {
     splash: Splash,
     books: Books,
     time: f64,
+    /// Time it took to compute the pilot and the world (s).
+    spent: f64,
     mission: Mission,
     /// Height over the water (m), speed (m/s) and electric power (W) at every step.
     heights: Vec<f64>,
@@ -70,7 +87,11 @@ struct Dip {
 }
 
 fn build() -> Result<Box<dyn Scene>> {
-    Ok(Box::new(Dip::new(START, PLAN, SUBSTEPS)?))
+    Ok(Box::new(Show {
+        live: Dip::new(START, PLAN, SUBSTEPS)?,
+        again: None,
+        owed: 0.0,
+    }))
 }
 
 impl Dip {
@@ -91,6 +112,7 @@ impl Dip {
             splash: Splash::default(),
             books,
             time: 0.0,
+            spent: 0.0,
             mission: Mission::new(plan),
             heights: Vec::new(),
             speeds: Vec::new(),
@@ -113,8 +135,10 @@ impl Dip {
             self.swum[0] += velocity.with_y(0.0).length();
             self.swum[1] += 1.0;
         }
+        let clock = std::time::Instant::now();
         self.pilot.fly(&mut self.world, &self.bird, task, DT)?;
         self.world.step(DT)?;
+        self.spent += clock.elapsed().as_secs_f64();
         self.books.enter(&self.world, &self.bird, DT)?;
         self.time += DT;
 
@@ -155,7 +179,15 @@ impl Dip {
         Ok(())
     }
 
-    fn graphs(&self) -> Panel {
+    fn run(&mut self, time: f64) -> Result<()> {
+        for _ in 0..(time / DT).round() as usize {
+            self.advance()?;
+        }
+        Ok(())
+    }
+
+    /// Curves of the flight, with a mark at the time `now` of a slow picture.
+    fn graphs(&self, now: Option<f64>) -> Panel {
         let mut sheet = Sheet::new(600, 900);
         let plots: [(&str, &[f64], (f64, f64), &[f64], Color32); 3] = [
             (
@@ -185,7 +217,7 @@ impl Dip {
             sheet.text(64, top - 32, title, tone::INK);
             let area = Area(64, top, 510, 212);
             let axes = Axes {
-                x: (0.0, SPEC.seconds),
+                x: (0.0, FLOWN),
                 y,
                 x_ticks: &[0.0, 5.0, 10.0],
                 y_ticks,
@@ -194,9 +226,22 @@ impl Dip {
             let points = list.iter().enumerate().step_by(4);
             let points = points.map(|(i, &v)| ((i + 1) as f64 * DT, v));
             sheet.curve(area, &map, points, 2.5, colour);
+            if let Some(now) = now {
+                sheet.line(area, map(now, y.0), map(now, y.1), 2.0, tone::INK);
+            }
         }
         sheet.text(500, 868, "time, s", tone::INK);
-        sheet.into_panel("The bird's flight")
+        let cost = self.spent / self.time.max(DT);
+        sheet.text(
+            20,
+            868,
+            format!("1 s takes {cost:.2} s to compute"),
+            tone::INK,
+        );
+        sheet.into_panel(match now {
+            Some(_) => "The leap, 4 times slower",
+            None => "The bird's flight",
+        })
     }
 
     /// Wing beats in the last second.
@@ -211,20 +256,19 @@ impl Dip {
     }
 }
 
-impl Scene for Dip {
-    fn step(&mut self, dt: f64) -> Result<()> {
-        for _ in 0..(dt / DT).round() as usize {
-            self.advance()?;
-        }
-        Ok(())
-    }
-
+impl Dip {
     fn draw(&self, canvas: &mut Canvas) {
         picture::basin(canvas, BASIN, HALF, LEVEL);
         canvas.hero(|canvas| self.bird.draw(&self.world, canvas));
         self.splash.draw(canvas);
-        canvas.focus = Some(self.aim[0]);
-        canvas.locked = true;
+        // The camera goes under the water with the bird and then looks up a little.
+        let deep = (-(self.aim[0].y - LEVEL) / 0.6).clamp(0.0, 1.0);
+        let deep = deep * deep * (3.0 - 2.0 * deep);
+        canvas.camera = Some(Camera {
+            target: self.aim[0],
+            pitch: VIEW.pitch - 0.24 * deep,
+            ..VIEW
+        });
         let speed = self.speeds.last().copied();
         canvas.text(format!(
             "height over water {} m",
@@ -234,11 +278,6 @@ impl Scene for Dip {
         let beats = self.beating();
         canvas.text(format!("wing beats        {beats:3.0}   per s"));
         canvas.side = Some(1.0 / 3.0);
-        canvas.panel_with(|| self.graphs());
-    }
-
-    fn rows(&self) -> Option<RowTotals> {
-        Some(self.world.row_totals())
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -273,9 +312,50 @@ impl Scene for Dip {
                 0.8,
                 "m",
             ),
+            Check::at_most("time to compute a second", self.spent / self.time, 0.3, "s"),
             Check::note("most wing beats after the swim", self.fastest, "1/s"),
             Check::note("highest point after the swim", self.leap, "m"),
         ]
+    }
+}
+
+impl Scene for Show {
+    fn step(&mut self, dt: f64) -> Result<()> {
+        if self.live.time < FLOWN - 0.5 * DT {
+            return self.live.run(dt);
+        }
+        if let Some(bird) = &mut self.again {
+            self.owed += dt / SLOW;
+            let steps = (self.owed / DT + 1e-6).floor();
+            self.owed -= steps * DT;
+            return bird.run(steps * DT);
+        }
+        let mut bird = Dip::new(START, PLAN, SUBSTEPS)?;
+        while bird.time < FLOWN
+            && (bird.mission.leg < Leg::Leap || bird.heights.last() < Some(&RISING))
+        {
+            bird.advance()?;
+        }
+        self.again = Some(bird);
+        Ok(())
+    }
+
+    fn draw(&self, canvas: &mut Canvas) {
+        let again = self.again.as_ref();
+        again.unwrap_or(&self.live).draw(canvas);
+        canvas.panel_with(|| self.live.graphs(again.map(|bird| bird.time)));
+    }
+
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.live.world.row_totals())
+    }
+
+    fn sample(&self) -> Result<Sample> {
+        self.again.as_ref().unwrap_or(&self.live).sample()
+    }
+
+    fn checks(&self) -> Vec<Check> {
+        self.live.checks()
     }
 }
 
@@ -287,7 +367,7 @@ mod tests {
     fn flapping_flight_holds_its_height_for_ten_seconds() {
         let plan = Plan { dive: 1e9, ..PLAN };
         let mut bird = Dip::new(0.0, plan, SUBSTEPS).unwrap();
-        bird.step(10.0 + SETTLE).unwrap();
+        bird.run(10.0 + SETTLE).unwrap();
         println!("off its height by {:.2} m at most", bird.off);
         assert!(bird.off < 0.5, "{}", bird.off);
     }
@@ -299,7 +379,7 @@ mod tests {
         for substeps in [16, 32] {
             for shift in [-0.8, -0.4, -0.2, 0.0, 0.1, 0.4, 0.8] {
                 let mut bird = Dip::new(START + shift, PLAN, substeps).unwrap();
-                bird.step(SPEC.seconds).unwrap();
+                bird.run(FLOWN).unwrap();
                 let end = bird.heights.last().copied().unwrap();
                 let gained = bird.books.risen;
                 println!(
