@@ -1,5 +1,6 @@
 use super::diesel_pto::smooth;
-use super::live_tractor::{Live, SURFACE, Tool, set};
+use super::live_tractor::{Live, SURFACE, Setup, Tool, set};
+use super::tractor_plough::driveline;
 use crate::harness::glide::glide;
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
@@ -137,7 +138,14 @@ struct LivePlough {
 }
 
 fn build() -> Result<Box<dyn Scene>> {
-    let live = Live::new(|world, soil, tractor, axle| {
+    let setup = Setup {
+        driveline: driveline()?,
+        speed: 1.6,
+        ballast: 2000.0,
+        floor: 0.28,
+        reach: 0.4,
+    };
+    let live = Live::new(setup, |world, soil, tractor, axle| {
         let up = Vec3::Y * RAISED;
         let inertia = rigid::box_inertia(MASS, Vec3::new(1.2, 0.3, 0.45));
         let pose = Transform::from_translation(axle + PLOUGH + up);
@@ -169,6 +177,7 @@ fn build() -> Result<Box<dyn Scene>> {
             body,
             lift,
             links: SHARES.iter().map(link).collect(),
+            parts: Vec::new(),
             boxes: SHARES.iter().map(around).collect(),
             foot: Vec3::new(0.0, SHARES[0].y, 0.0),
             raised: RAISED,

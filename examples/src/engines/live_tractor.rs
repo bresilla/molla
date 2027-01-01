@@ -2,7 +2,7 @@
 //! of grains.
 
 use super::diesel_pto::engine;
-use super::tractor_plough::{Look, driveline, spec, train};
+use super::tractor_plough::{Look, spec, train};
 use crate::harness::car::{self, Machine};
 use crate::harness::field::chance;
 use crate::harness::prelude::*;
@@ -18,14 +18,11 @@ use molla_solvers::soil::{Reshape, SoilFootprint, SoilForces};
 use molla_solvers::vehicle::VehicleInput;
 use molla_terrain::soil::BekkerSoil;
 use molla_terrain::{Column, Field, Ground, Layer, Slope, Surface};
-use molla_vehicle::{Engine, EngineModel, Gear, TorqueCurve};
+use molla_vehicle::{Driveline, Engine, EngineModel, Gear, TorqueCurve};
 use std::f64::consts::FRAC_PI_2;
 use std::time::Instant;
 
 pub const SURFACE: f64 = 0.52;
-fn floor() -> f64 {
-    set("LIVE_FLOOR", 0.28)
-}
 pub const CELL: f32 = 0.04;
 /// A column is two cells and three grains wide.
 const SPACING: f32 = 0.08 / 3.0;
@@ -33,9 +30,6 @@ const WIDE: f64 = 0.08;
 const COLUMNS: [usize; 2] = [552, 48];
 /// Where the rear axle starts, m.
 pub const START: f64 = 3.9;
-const SPEED: f64 = 1.6;
-/// Extra weights on the tractor, kg.
-const BALLAST: f64 = 2000.0;
 /// Exchanges of load and motion between grains and tool, and steps of the tractor, each second. The
 /// rigid world splits each of its steps into eight.
 fn exchanges() -> f64 {
@@ -155,11 +149,26 @@ fn curve(engine: &CombustionEngine) -> Result<Engine> {
     })
 }
 
+/// What a scene asks of the tractor.
+pub struct Setup {
+    pub driveline: Driveline,
+    pub speed: f64,
+    /// Extra weights, kg.
+    pub ballast: f64,
+    /// Height of the floor of the grains, m: a little below the deepest cut.
+    pub floor: f64,
+    /// Distance around the tool, m, within which moving grains wake more soil. The wheels need
+    /// columns to roll on.
+    pub reach: f32,
+}
+
 /// What a scene hangs behind the tractor.
 pub struct Tool {
     pub body: BodyHandle,
     pub lift: JointHandle,
     pub links: Vec<GranularLink>,
+    /// Other bodies that belong to it.
+    pub parts: Vec<BodyHandle>,
     /// Boxes in the frame of the body around the parts that work the soil.
     pub boxes: Vec<[Vec3; 2]>,
     /// Lowest point of the tool in the frame of its body.
@@ -191,6 +200,11 @@ pub struct Live {
     boxes: Vec<[Vec3; 2]>,
     foot: Vec3,
     raised: f64,
+    ballast: f64,
+    floor: f64,
+    /// Engagement of the power take-off, from 0 to 1, and its work so far, J.
+    pub pto: f64,
+    pub shaft: f64,
     pub soil: SoilForces,
     pub sand: Sand,
     pub worked: Worked,
@@ -214,6 +228,7 @@ pub struct Live {
 
 impl Live {
     pub fn new(
+        setup: Setup,
         attach: impl FnOnce(&mut RigidWorld, &mut GranularWorld, &Machine, Vec3) -> Result<Tool>,
     ) -> Result<Self> {
         let half = 0.5 * COLUMNS[1] as f32 * WIDE as f32;
@@ -230,10 +245,10 @@ impl Live {
         let material = grains();
         let mut sand = Sand::new(cfg, material)?;
         let field = field()?;
-        let mut config = WorkedConfig::new(CELL, SPACING, floor());
+        let mut config = WorkedConfig::new(CELL, SPACING, setup.floor);
         config.block = 3;
         config.margin = 0.12;
-        config.reach = 0.4;
+        config.reach = setup.reach;
         config.walls = [true; 2];
         config.freeze = Some(Freeze {
             distance: 0.5,
@@ -255,8 +270,8 @@ impl Live {
         let mut world = RigidWorld::new()?;
         let axle = Vec3::new(START, SURFACE + 0.002, 0.0);
         let mut spec = spec();
-        spec.chassis_mass += BALLAST;
-        let mut line = driveline()?;
+        spec.chassis_mass += setup.ballast;
+        let mut line = setup.driveline;
         if set("LIVE_CYLINDERS", 0.0) == 0.0 {
             line.engine = EngineModel::Curve(curve(&engine()?)?);
         }
@@ -288,9 +303,11 @@ impl Live {
         let drawn = engine()?;
         let picture = EngineState::resting(&drawn);
         let tool = attach(&mut world, &mut sand.world, &tractor, axle)?;
-        tractor.launch(&mut world, SPEED)?;
-        let along = SpatialVector::new(Vec3::X * SPEED, Vec3::ZERO);
-        world.scene.set_body_velocity(tool.body, along)?;
+        tractor.launch(&mut world, setup.speed)?;
+        let along = SpatialVector::new(Vec3::X * setup.speed, Vec3::ZERO);
+        for body in std::iter::once(tool.body).chain(tool.parts) {
+            world.scene.set_body_velocity(body, along)?;
+        }
         let coupling = GranularCoupling::new(&world, &mut sand.world, tool.links, 1)?;
         if let Some(p) = &mut tractor.vehicle.powertrain {
             p.state.engine_speed = CombustionEngine::from_rpm(2200.0);
@@ -303,6 +320,10 @@ impl Live {
             boxes: tool.boxes,
             foot: tool.foot,
             raised: tool.raised,
+            ballast: setup.ballast,
+            floor: setup.floor,
+            pto: 0.0,
+            shaft: 0.0,
             soil,
             sand,
             worked,
@@ -436,6 +457,7 @@ impl Live {
         let steps = (h * steps()).round().max(1.0);
         self.push = Vec3::ZERO;
         let (mut rigid, mut wheels) = (0.0, 0.0);
+        let mut shaft = 0.0;
         for _ in 0..rounds as usize {
             self.set_lift(h, wanted(self.axle() - START))?;
             let steer = self.steer();
@@ -443,6 +465,7 @@ impl Live {
             let input = VehicleInput {
                 throttle: 1.0,
                 steer,
+                pto: self.pto,
                 ..Default::default()
             };
             self.coupling
@@ -458,7 +481,11 @@ impl Live {
                                 let at = Instant::now();
                                 soil.apply(scene, state, h, wrenches)?;
                                 wheels += at.elapsed().as_secs_f64();
-                                vehicle.drive(state, h, wrenches)
+                                vehicle.drive(state, h, wrenches)?;
+                                if let Some(first) = vehicle.pto_line().and_then(|l| l.first()) {
+                                    shaft += h * first.torque[0] * first.speed[0];
+                                }
+                                Ok(())
                             },
                         )?;
                     }
@@ -476,6 +503,7 @@ impl Live {
         tick(&mut spent.grains);
         spent.grains -= rigid;
         (spent.tractor, spent.wheels) = (rigid - wheels, wheels);
+        self.shaft += shaft;
         self.time += dt;
         let near = self.near()?;
         self.worked.rest(
@@ -599,10 +627,10 @@ impl Live {
             let pose = Transform::from_translation(Vec3::from(at));
             canvas.cuboid(pose, Vec3::from(size), palette::SKY);
         }
-        let low = Vec3::new(long, 0.5 * floor(), 0.0);
+        let low = Vec3::new(long, 0.5 * self.floor, 0.0);
         canvas.cuboid(
             Transform::from_translation(low),
-            Vec3::new(long, 0.5 * floor() - 0.004, half),
+            Vec3::new(long, 0.5 * self.floor - 0.004, half),
             TURNED,
         );
         self.draw_ground(canvas);
@@ -615,7 +643,7 @@ impl Live {
         let pose = self.tractor.pose(&self.world);
         let spec = &self.tractor.spec;
         let base = Vec3::new(spec.com_ahead, spec.com_height, 0.0);
-        let size = 0.5 * (0.5 * BALLAST / 7800.0 / 0.7).sqrt();
+        let size = 0.5 * (0.5 * self.ballast / 7800.0 / 0.7).sqrt();
         let at = Vec3::new(3.52 + size, 0.72, 0.0) - base;
         let at = Transform::new(pose.transform_point(at), pose.rotation);
         canvas.cuboid(at, Vec3::new(size, size, 0.35), palette::VIOLET);
