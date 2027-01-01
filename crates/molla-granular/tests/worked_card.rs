@@ -2,7 +2,8 @@
 
 #![cfg(feature = "gpu")]
 
-use molla_granular::ground::{Disturber, GrainHost, Worked, WorkedConfig};
+use molla_granular::cpu::CpuGranular;
+use molla_granular::ground::{Disturber, GrainHost, Look, Owners, Worked, WorkedConfig};
 use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, GranularWorld};
 use molla_terrain::{Column, Field, Ground, Layer, Surface};
 
@@ -109,4 +110,48 @@ fn a_blade_leaves_a_furrow_in_the_columns() {
     // Grains that rolled onto ground at rest come back too.
     w.rest_all(&mut f, &mut world, true).unwrap();
     assert_eq!((world.moving(), f.total()), (0, total));
+}
+
+/// The card sums the pressure of the grains against the sides of a block as the processor does.
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn the_push_on_ground_is_summed_as_on_the_processor() {
+    let (mut w, mut f, mut world) = bed();
+    let blade = Collider::new(
+        ColliderShape::Box {
+            half_extents: [0.03, 0.1, 0.1],
+        },
+        [0.6, 0.0, 0.5],
+    );
+    w.wake(&mut f, &mut world, &[tool(&blade)]).unwrap();
+    let grains: Vec<_> = world.stresses().unwrap();
+    let mut cpu = CpuGranular::new(*world.config(), world.materials()[0]);
+    cpu.add(&grains).unwrap();
+    let side = 4.0 * WIDE;
+    let owners = Owners {
+        side,
+        slack: 0.5 * CELL,
+        awake: w.awake().collect(),
+    };
+    let look = Look {
+        limit: 0.1,
+        swing: 0.0,
+        strip: 2.0 * CELL,
+        fast: 0.05,
+        dt: FRAME,
+        renew: false,
+    };
+    let card = world.activity(&owners, look).unwrap();
+    let host = cpu.activity(&owners, look).unwrap();
+    assert!(!host.is_empty());
+    assert_eq!(card.len(), host.len());
+    let mut most = 0.0f32;
+    for ((k, a), (l, b)) in card.iter().zip(&host) {
+        assert_eq!((k, a.grains, a.fast), (l, b.grains, b.fast));
+        for (p, q) in a.press.iter().flatten().zip(b.press.iter().flatten()) {
+            most = most.max(q.abs());
+            assert!((p - q).abs() < 1e-3 * q.abs() + 1.0, "{p} against {q} Pa");
+        }
+    }
+    assert!(most > 1000.0, "{most} Pa");
 }

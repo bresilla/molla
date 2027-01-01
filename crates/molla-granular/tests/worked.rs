@@ -1,7 +1,7 @@
 //! A field whose columns turn into grains and back.
 
 use molla_granular::cpu::CpuGranular;
-use molla_granular::ground::{Disturber, Worked, WorkedConfig};
+use molla_granular::ground::{Disturber, Freeze, Worked, WorkedConfig};
 use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial};
 use molla_terrain::{Column, Field, Ground, Layer, Surface};
 
@@ -516,4 +516,111 @@ fn a_grain_that_rolled_onto_ground_at_rest_comes_back() {
     assert_eq!(f.total(), total);
     assert_eq!(f.units(far), before + u64::from(w.grain_units()));
     assert_eq!(f.crumbled(far), u64::from(w.grain_units()));
+}
+
+/// Blocks that are still grains one frame after all of them were set off at `speed`.
+fn awake_after_a_frame(freeze: Option<Freeze>, speed: f32, beside: bool) -> usize {
+    let (mut w, mut f, mut sim) = worked(field([24, 12]), |c| c.freeze = freeze);
+    let total = w.total(&f);
+    let near = [tool(0.6, 0.3)];
+    w.wake(&mut f, &mut sim, &near).unwrap();
+    for p in &mut sim.particles {
+        p.v = glam::Vec3::X * speed;
+    }
+    sim.substep(DT, 0.0);
+    let tools = if beside { &near[..] } else { &[] };
+    w.rest(&mut f, &mut sim, tools, 1.0 / 60.0).unwrap();
+    assert_eq!(w.total(&f), total);
+    w.awake().count()
+}
+
+#[test]
+fn slow_soil_away_from_the_tool_freezes() {
+    let freeze = Some(Freeze {
+        distance: 0.1,
+        speed: 0.05,
+    });
+    assert_eq!(awake_after_a_frame(freeze, 0.02, false), 0);
+    assert!(awake_after_a_frame(None, 0.02, false) > 0);
+    assert!(awake_after_a_frame(freeze, 0.5, false) > 0);
+    assert!(awake_after_a_frame(freeze, 0.02, true) > 0);
+}
+
+/// Drops a grain at 3 m/s on ground at rest 0.6 m from the tool. Returns how many blocks it wakes.
+fn woken_by_a_grain(reach: f32) -> usize {
+    let (mut w, mut f, mut sim) = worked(field([24, 12]), |c| c.reach = reach);
+    let near = [tool(0.3, 0.3)];
+    w.wake(&mut f, &mut sim, &near).unwrap();
+    let before = w.awake().count();
+    sim.particles[0].x = glam::Vec3::new(0.92, 0.01, 0.32);
+    sim.particles[0].v = glam::Vec3::NEG_Y * 3.0;
+    for _ in 0..30 {
+        for _ in 0..8 {
+            sim.substep(DT, 0.0);
+        }
+        w.rest(&mut f, &mut sim, &near, 8.0 * DT).unwrap();
+        w.wake(&mut f, &mut sim, &near).unwrap();
+    }
+    w.awake().count() - before
+}
+
+#[test]
+fn grains_wake_no_ground_beyond_the_reach_of_a_tool() {
+    assert!(woken_by_a_grain(f32::INFINITY) > 0);
+    assert_eq!(woken_by_a_grain(0.2), 0);
+}
+
+#[test]
+fn a_grain_that_lies_out_of_reach_becomes_part_of_its_column() {
+    let (mut w, mut f, mut sim) = worked(field([24, 12]), |c| {
+        c.reach = 0.2;
+        c.freeze = Some(Freeze {
+            distance: 0.2,
+            speed: 0.05,
+        });
+    });
+    let near = [tool(0.3, 0.3)];
+    w.wake(&mut f, &mut sim, &near).unwrap();
+    let total = w.total(&f);
+    let far = f.nearest(0.92, 0.32).unwrap();
+    let (units, grains) = (f.units(far), sim.particles.len());
+    sim.particles[0].x = glam::Vec3::new(0.92, 0.01, 0.32);
+    sim.particles[0].v = glam::Vec3::ZERO;
+    for _ in 0..20 {
+        w.rest(&mut f, &mut sim, &near, 1.0 / 60.0).unwrap();
+        assert_eq!(w.total(&f), total);
+    }
+    assert_eq!(sim.particles.len(), grains - 1);
+    assert_eq!(f.units(far), units + u64::from(w.grain_units()));
+}
+
+/// The solver is given only the ground near the grains, and all of it once one flew farther.
+#[test]
+fn a_grain_that_flies_far_lands_on_the_ground() {
+    let (mut w, mut f, mut sim) = worked(field([120, 12]), |c| c.reach = 0.2);
+    let near = [tool(0.6, 0.3)];
+    w.wake(&mut f, &mut sim, &near).unwrap();
+    let known = sim.held.as_ref().unwrap().size[0];
+    assert!(known < 240, "{known} cells");
+    sim.particles[0].x = glam::Vec3::new(5.0, 0.06, 0.32);
+    sim.particles[0].v = glam::Vec3::ZERO;
+    for round in 0..100 {
+        w.wake(&mut f, &mut sim, &near).unwrap();
+        if round > 0 {
+            assert_eq!(sim.held.as_ref().unwrap().size[0], 240, "round {round}");
+        }
+        for _ in 0..20 {
+            sim.substep(DT, 0.0);
+        }
+        w.rest(&mut f, &mut sim, &near, 20.0 * DT).unwrap();
+    }
+    let there: Vec<f32> = sim
+        .particles
+        .iter()
+        .filter(|p| p.x.x > 4.0)
+        .map(|p| p.x.y)
+        .collect();
+    assert_eq!(there.len(), 1);
+    println!("the grain lies at {:.4} m", there[0]);
+    assert!(there[0] > -0.01, "{} m", there[0]);
 }

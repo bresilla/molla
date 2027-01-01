@@ -490,6 +490,38 @@ fn restored_soil_goes_on_bit_for_bit() {
     );
 }
 
+/// Steepest step between neighbours after a plate pressed soil aside that slips every `interval`.
+fn steepest_beside_a_plate(interval: Real) -> Real {
+    let mut r = plate(BekkerSoil::loam());
+    let reshape = Reshape {
+        pushed: 0.8,
+        slope: Some(SAND),
+        ..Default::default()
+    };
+    r.ground.set_reshape(reshape).unwrap();
+    r.ground.set_slip_interval(interval).unwrap();
+    let total = r.ground.field().total();
+    r.press(4e4);
+    let field = r.ground.field();
+    assert_eq!(field.total(), total);
+    let nx = r.ground.size()[0] as u32;
+    let steps = all(&r.ground).filter(|c| (c.0 + 1) % nx != 0);
+    let step = |c: Column| (field.surface(c) - field.surface(Column(c.0 + 1))).abs();
+    (steps.map(step).fold(0.0, Real::max) / SPACING).atan()
+}
+
+#[test]
+fn slopes_that_slip_now_and_then_end_as_flat() {
+    let (always, seldom) = (steepest_beside_a_plate(0.0), steepest_beside_a_plate(0.05));
+    let never = steepest_beside_a_plate(100.0);
+    println!("steepest {always:.3}, every 50 ms {seldom:.3}, never {never:.3} rad");
+    assert!((seldom - always).abs() < 0.02);
+    assert!(never > always + 0.05);
+    let mut r = plate(BekkerSoil::loam());
+    assert!(r.ground.set_slip_interval(-1.0).is_err());
+    assert!(r.ground.set_slip_interval(Real::NAN).is_err());
+}
+
 #[test]
 fn impossible_reshaping_is_refused() {
     let mut g = plate(BekkerSoil::loam()).ground;
