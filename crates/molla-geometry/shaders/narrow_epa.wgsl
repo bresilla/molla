@@ -88,7 +88,7 @@ fn plane_manifold(i: u32) {
         if (witness_sep < deepest - MANIFOLD_EPS * core_extent(kind, data)) {
             push_contact(xf.position.xyz + quat_rotate(xf.rotation, witness) + surface, n, witness_sep);
         }
-        reduce_contacts();
+        reduce_contacts(core_size(framed_core(shape, xf.position.xyz, 1.0), core_radius(kind, data)));
     }
     emit_contacts(i, flip, skin.x, vec3<f32>(0.0), vec3<f32>(0.0), 1.0);
 }
@@ -310,7 +310,7 @@ fn capsule_capsule_manifold(i: u32) {
         feature_contacts(segment_feature(a0, a1, n), segment_feature(b0, b1, -n), ca, cb, n, ra, rb, max_dist,
             closest.a + n * ra, witness_sep, false,
             select(a0, a1, dot(a1 - a0, n) > 0.0), select(b0, b1, dot(b1 - b0, n) < 0.0));
-        reduce_contacts();
+        reduce_contacts(min(core_size(ca, ra), core_size(cb, rb)));
     }
     emit_contacts(i, false, skin.x, ca.high, ca.low, scale);
 }

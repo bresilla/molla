@@ -14,6 +14,10 @@ const MANIFOLD_EPS: f32 = 7.6293945e-6;
 // give the manifold normal, and a face within it of `n` replaces `n`: 1 mm
 // on a 1 m box.
 const FACE_TIE: f32 = 1e-3;
+// Points of a pair closer than this share of its smaller shape's size are one
+// contact when the sine between their normals is at most COPY_SINE.
+const COPY: f32 = 1e-4;
+const COPY_SINE: f32 = 4.5e-5;
 // Depth, as a fraction of the pair's size, that a face axis must save over
 // the current normal to replace it.
 const FACE_PASS: f32 = 1e-5;
@@ -575,7 +579,7 @@ fn feature_contacts(fa: Feature, fb: Feature, ca: Core, cb: Core, n: vec3<f32>, 
             clip_against(fa, fb, normal_b, n, ra, rb, max_dist, true);
             clip_against(point_feature(deep_a), fb, normal_b, n, ra, rb, max_dist, true);
         }
-        let tie = FACE_TIE * min(core_span(ca) + 2.0 * ra, core_span(cb) + 2.0 * rb);
+        let tie = FACE_TIE * min(core_size(ca, ra), core_size(cb, rb));
         exact = fa.count >= 3u && fb.count >= 3u && !curved
             && -core_depth(ca, cb, reference) - ra - rb >= witness_sep - tie;
     }
@@ -584,9 +588,10 @@ fn feature_contacts(fa: Feature, fb: Feature, ca: Core, cb: Core, n: vec3<f32>, 
     }
 }
 
-// Drop repeated contacts and keep at most four spanning the widest area
+// Of repeated contacts of a pair whose smaller shape has the extent `size`
+// keep the deepest, and of the rest at most four spanning the widest area
 // around the deepest, in the order `reduce_points` keeps them.
-fn reduce_contacts() {
+fn reduce_contacts(size: f32) {
     if (raw_count == 0u) { return; }
     let origin = raw_mid(0u);
     var extent = 0.0;
@@ -596,21 +601,26 @@ fn reduce_contacts() {
         extent = max(extent, abs(raw_sep[j]));
     }
     if (!(extent > 0.0)) { extent = 1.0; }
+    let near = COPY * size / extent;
     var mids: array<vec3<f32>, RAW_POINTS>;
     var kept = 0u;
     for (var j = 0u; j < raw_count; j += 1u) {
         let m = (raw_mid(j) - origin) / extent;
-        var repeated = false;
+        var slot = kept;
         for (var k = 0u; k < kept; k += 1u) {
             let d = mids[k] - m;
-            if (dot(d, d) <= 1e-12 && dot(raw_n[k], raw_n[j]) >= 1.0 - 1e-6) { repeated = true; }
+            let turn = cross(raw_n[k], raw_n[j]);
+            if (dot(d, d) <= near * near && dot(turn, turn) <= COPY_SINE * COPY_SINE && dot(raw_n[k], raw_n[j]) > 0.0) {
+                slot = k;
+                break;
+            }
         }
-        if (repeated) { continue; }
-        mids[kept] = m;
-        raw_a[kept] = raw_a[j];
-        raw_n[kept] = raw_n[j];
-        raw_sep[kept] = raw_sep[j];
-        kept += 1u;
+        if (slot < kept && raw_sep[j] >= raw_sep[slot]) { continue; }
+        mids[slot] = m;
+        raw_a[slot] = raw_a[j];
+        raw_n[slot] = raw_n[j];
+        raw_sep[slot] = raw_sep[j];
+        kept = max(kept, slot + 1u);
     }
     raw_count = kept;
     if (raw_count <= MANIFOLD_POINTS) { return; }
@@ -1104,6 +1114,11 @@ fn core_span(c: Core) -> f32 {
     return span;
 }
 
+// Extent of a shape whose framed core is `c` with `radius` around it.
+fn core_size(c: Core, radius: f32) -> f32 {
+    return core_span(c) + 2.0 * radius;
+}
+
 // `start`, or the face normal of a box A, or the reversed face normal of a
 // box B, along which the framed pair overlaps least.
 fn face_pass(ca: Core, cb: Core, start: vec3<f32>) -> vec3<f32> {
@@ -1312,7 +1327,7 @@ fn separating_axis(sa: u32, sb: u32, ca: Core, cb: Core, ra: f32, rb: f32, n: ve
     let face_b = -polygon_normal(fb, -n);
     let sep_a = -core_depth(ca, cb, face_a) - ra - rb;
     let sep_b = -core_depth(ca, cb, face_b) - ra - rb;
-    let tolerance = FACE_TIE * min(core_span(ca) + 2.0 * ra, core_span(cb) + 2.0 * rb);
+    let tolerance = FACE_TIE * min(core_size(ca, ra), core_size(cb, rb));
     var face = face_a;
     var separation = sep_a;
     if (sep_b > sep_a + tolerance) {
@@ -1369,7 +1384,7 @@ fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, skin: vec2<f32>
     raw_count = 0u;
     if (edge_won) {
         edge_contacts(won_edge, ca, cb, skin.y / scale);
-        reduce_contacts();
+        reduce_contacts(min(core_size(ca, ra), core_size(cb, rb)));
     } else if (separation <= skin.y / scale) {
         let fa = framed_feature(sa, normal, point_a, scale);
         let fb = framed_feature(sb, -normal, point_a, scale);
@@ -1385,7 +1400,7 @@ fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, skin: vec2<f32>
         if (raw_count == 0u && !witness_known) { atomicAdd(&resident_status[COUNT_UNPLACED], 1u); }
         if (!settled) { atomicAdd(&resident_status[COUNT_UNSETTLED], 1u); }
         if (bounded) { lift_contacts(bound_sep, skin.y / scale); }
-        reduce_contacts();
+        reduce_contacts(min(core_size(ca, ra), core_size(cb, rb)));
     }
     emit_contacts(i, false, skin.x, point_a, vec3<f32>(0.0), scale);
 }

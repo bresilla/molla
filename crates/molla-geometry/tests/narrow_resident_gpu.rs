@@ -296,11 +296,17 @@ fn assert_device_manifolds(
     tolerances: &[f64],
 ) {
     let device = device_manifolds(model, pairs, injected);
+    // Of copies of a contact that are equally deep either side may keep any.
+    let length = |shape: u32| match model.shape_geometry[shape as usize] {
+        molla_sim::ShapeGeometry::Box { half_extents } => 2.0 * half_extents.max_element(),
+        _ => 0.0,
+    };
     let mut wrong = Vec::new();
     for (slot, points) in device.iter().enumerate() {
         let label = &labels[slot];
         let reference = &expected[slot];
         let tolerance = tolerances[slot];
+        let copy = 1e-4 * length(pairs[slot].a).min(length(pairs[slot].b));
         if points.len() != reference.len() {
             wrong.push(format!("{label}: {points:?} vs {reference:?}"));
             continue;
@@ -309,7 +315,9 @@ fn assert_device_manifolds(
         for (index, &(midpoint, normal, depth)) in points.iter().enumerate() {
             let found = reference.iter().enumerate().position(|(j, contact)| {
                 !matched[j]
-                    && (contact.0 - midpoint).length() < tolerance
+                    && ((contact.0 - midpoint).length() < tolerance
+                        || (contact.0 - midpoint).length() < copy
+                            && (contact.2 - depth).abs() < 1e-7)
                     && (contact.1 - normal).length() < 1e-5
                     && (contact.2 - depth).abs() < tolerance
             });
@@ -4515,4 +4523,52 @@ fn contacts_along_an_edge(strict: bool) -> Vec<String> {
         }
     }
     missed
+}
+
+/// A corner of a turned box ends just inside, on or past the far edge of a plank, which cuts it
+/// into two points up to 2 mm apart: points closer than 1e-4 of the plank's size are one contact,
+/// the deepest of them, as on the processor.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn points_closer_than_a_share_of_the_body_are_one_contact_on_device() {
+    use molla_geometry::{ShapePair, pair_contact};
+    use molla_math::Quat;
+    use std::f64::consts::{FRAC_PI_4, SQRT_2};
+    let plank = Vec3::new(0.01, 0.05, 0.5);
+    let plate = Vec3::new(0.5, 0.05, 0.5);
+    let mut builder = ModelBuilder::new();
+    let (mut pairs, mut labels) = (Vec::new(), Vec::new());
+    for past in [-1e-3, 1e-5, 2e-5, 3e-5, 1e-3] {
+        for lean in [-0.03, 0.0, 0.03] {
+            let turn = Quat::from_rotation_x(lean) * Quat::from_rotation_y(FRAC_PI_4);
+            // A leaning plate touches along a normal that leans as much, which moves the cut.
+            let cut = past + 0.005 * lean.abs();
+            let tip = Vec3::new(-plank.x - cut, 0.045, 0.0);
+            let corner = turn * Vec3::new(-plate.x, -plate.y, -plate.z);
+            let other = turn * Vec3::new(-plate.x, -plate.y, plate.z);
+            let corner = if corner.x < other.x { corner } else { other };
+            assert!((corner.x + plate.x * SQRT_2).abs() < 1e-12);
+            let lower = placed_box(&mut builder, plank, Transform::IDENTITY);
+            let upper = placed_box(&mut builder, plate, Transform::new(tip - corner, turn));
+            for (x, y) in [(lower, upper), (upper, lower)] {
+                pairs.push(ShapePair { a: x.0.0, b: y.0.0 });
+                labels.push(format!("past {past} lean {lean} first {}", x.0.0));
+            }
+        }
+    }
+    let mut model = builder.build().unwrap();
+    let state = model.state().unwrap();
+    let expected: Vec<Vec<_>> = pairs
+        .iter()
+        .map(|&pair| {
+            let mut out = Vec::new();
+            pair_contact(&model, &state, pair, 0.5, 0.0, &mut out);
+            out
+        })
+        .collect();
+    let counts: Vec<_> = expected.iter().map(Vec::len).collect();
+    assert!(counts[..24].iter().all(|&n| n == 3), "{counts:?}");
+    assert!(counts[24..].iter().all(|&n| n == 4), "{counts:?}");
+    let tolerances = vec![1e-6; pairs.len()];
+    assert_resident_matches_cpu(&mut model, &pairs, &labels, &expected, &tolerances);
 }
