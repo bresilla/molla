@@ -205,6 +205,56 @@ impl SpatialMatrix6 {
         Self { m }
     }
 
+    /// `T^T · self · T`: an inertia or damping given in one frame, seen from another, where `T`
+    /// takes twists of the other frame to the first.
+    #[must_use]
+    pub fn congruent(&self, t: &Self) -> Self {
+        let mut half = [[0.0; 6]; 6];
+        for (row, left) in half.iter_mut().zip(&self.m) {
+            for (k, value) in left.iter().enumerate().filter(|(_, v)| **v != 0.0) {
+                for (out, right) in row.iter_mut().zip(&t.m[k]) {
+                    *out += value * right;
+                }
+            }
+        }
+        let mut out = Self::ZERO;
+        for (k, row) in half.iter().enumerate() {
+            for (i, line) in out.m.iter_mut().enumerate() {
+                for (value, right) in line.iter_mut().zip(row) {
+                    *value += t.m[k][i] * right;
+                }
+            }
+        }
+        out
+    }
+
+    /// Takes the twist at the origin of a frame to the twist at `point`, in axes turned by
+    /// `rotation` from that frame.
+    #[must_use]
+    pub fn twist_at(rotation: Mat3, point: Vec3) -> Self {
+        let mut out = Self::ZERO;
+        for (i, axis) in [rotation.x_axis, rotation.y_axis, rotation.z_axis]
+            .into_iter()
+            .enumerate()
+        {
+            let arm = point.cross(axis);
+            out.m[i] = [axis.x, axis.y, axis.z, arm.x, arm.y, arm.z];
+            out.m[3 + i][3..].copy_from_slice(&axis.to_array());
+        }
+        out
+    }
+
+    /// A diagonal matrix.
+    #[must_use]
+    pub fn diagonal(linear: Vec3, angular: Vec3) -> Self {
+        let mut out = Self::ZERO;
+        for i in 0..3 {
+            out.m[i][i] = linear[i];
+            out.m[3 + i][3 + i] = angular[i];
+        }
+        out
+    }
+
     /// Scale every entry.
     #[must_use]
     pub fn scale(self, s: Real) -> Self {

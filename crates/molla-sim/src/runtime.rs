@@ -20,8 +20,8 @@ use molla_math::{Quat, Real, SpatialVector, Transform, Vec3};
 
 use crate::{
     BodyFlags, BodyParams, CoefficientCombineRule, ColliderMass, ContactMaterial, Control,
-    Heightfield, JointType, MassProperties, Model, ModelBuilder, SdfShape, ShapeFlags, State,
-    TriMesh,
+    Heightfield, JointType, MassProperties, MediumInertia, Model, ModelBuilder, SdfShape,
+    ShapeFlags, State, TriMesh,
 };
 
 macro_rules! handle {
@@ -740,6 +740,16 @@ impl RigidScene {
 
     pub fn model(&self) -> &Model {
         &self.snapshot.model
+    }
+
+    /// Sets what the medium adds to the inertia and damping of each compiled body, by body
+    /// index, until the next call; empty for none. Leaves the scene's stamps alone.
+    pub fn set_body_medium(&mut self, medium: Vec<MediumInertia>) -> Result<()> {
+        if !medium.is_empty() && medium.len() != self.snapshot.model.body_count {
+            return Err(Error::Build("one medium inertia per body is needed".into()));
+        }
+        self.snapshot.model.body_medium = medium;
+        Ok(())
     }
 
     /// Allocate and upload the current compiled model on the selected device.

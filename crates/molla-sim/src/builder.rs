@@ -3134,6 +3134,7 @@ impl ModelBuilder {
             body_inertia: Buffer::from_vec(self.body_inertia, s),
             body_inv_inertia: Buffer::from_vec(self.body_inv_inertia, s),
             body_com: Buffer::from_vec(self.body_com, s),
+            body_medium: Vec::new(),
             body_flags: Buffer::from_vec(self.body_flags, s),
             body_kinematic_acceleration: Buffer::from_vec(self.body_kinematic_acceleration, s),
             body_world: Buffer::from_vec(self.body_world, s),

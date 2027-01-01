@@ -2123,6 +2123,7 @@ fn cpu_step<'m>(
             row_stats,
             (integrator == Integrator::ImplicitGyroscopic).then_some((implicit_stats, recorded)),
             refine_above
+                .filter(|_| model.body_medium.is_empty())
                 .filter(|_| integrator == Integrator::Euler)
                 .map(|rate| (rate, refinement)),
         ),
@@ -2606,7 +2607,12 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                     implicit_inertia[j - j_begin] = i_s;
                 }
                 let p_init = bias - f_grav - f_ext;
-                i_a[j] = i_s;
+                i_a[j] = match model.body_medium.get(child) {
+                    Some(medium) => {
+                        i_s.add(&medium.about_origin(dt, Mat3::from_quat(cw.rotation), com_world))
+                    }
+                    None => i_s,
+                };
                 p_a[j] = p_init;
             }
             drop(kinematics_span);
