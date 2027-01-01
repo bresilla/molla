@@ -1,6 +1,6 @@
 use molla_core::WorldId;
 use molla_math::{Mat3, Quat, Vec3};
-use molla_sim::{Contacts, TetMaterial, Model, ModelBuilder, State, TetViscosity};
+use molla_sim::{Contacts, Model, ModelBuilder, State, TetMaterial, TetViscosity};
 use molla_solvers::{Solver, VbdSolver};
 
 #[cfg(feature = "gpu")]

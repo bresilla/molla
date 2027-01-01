@@ -29,7 +29,9 @@ pub mod motor;
 pub mod saved;
 pub mod table;
 
-pub use battery::{Battery, BatteryState, BatteryStep, BatteryTally, Cooling, Demand, Limits, Mark};
+pub use battery::{
+    Battery, BatteryState, BatteryStep, BatteryTally, Cooling, Demand, Limits, Mark,
+};
 pub use cell::{Cell, CellState, Lag};
 pub use drive::{BrakeSplit, DriveState, DriveStep, DriveTally, ElectricDrive};
 pub use flux::FluxMap;

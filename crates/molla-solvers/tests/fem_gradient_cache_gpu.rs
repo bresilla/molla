@@ -4,7 +4,7 @@ use molla_compute::Engine;
 use molla_core::WorldId;
 use molla_kernels::VbdClothKernel;
 use molla_math::{Mat3, Vec3};
-use molla_sim::{TetMaterial, Model, ModelBuilder, State, TetViscosity};
+use molla_sim::{Model, ModelBuilder, State, TetMaterial, TetViscosity};
 
 #[path = "common/gpu_readback.rs"]
 #[allow(dead_code)]

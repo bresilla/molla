@@ -21,13 +21,13 @@
 //!
 //! [`crate::summarize_contacts`] is the CPU twin of this sensor.
 
+use crate::contact_summary::BodyContactReading;
 use crate::device_results::{
     EncodedSensorFrame, SensorChannelSpec, SensorCommandBatch, SensorFramePool,
     SensorFramePoolConfig,
 };
 use crate::dispatch::{BindingsCache, SensorDispatchStats};
 use crate::readback::{DeviceBuffer, ReadbackConfig, ReadbackRing, ReadbackStamp, ReadbackStats};
-use crate::contact_summary::BodyContactReading;
 use crate::{SensorArrayLimits, SensorArrayStorage};
 use molla_compute::Engine;
 use molla_core::{Error, Result};
@@ -127,11 +127,12 @@ impl ContactSensor {
     /// contacts of the next update; their count must equal the contact count.
     pub fn set_forces(&mut self, engine: &Engine, forces: &[Vec3]) -> Result<()> {
         if forces.iter().any(|f| !f.is_finite()) {
-            return Err(Error::Solver("contact sensor: non-finite contact force".into()));
+            return Err(Error::Solver(
+                "contact sensor: non-finite contact force".into(),
+            ));
         }
         if forces.len() > self.forces.len() {
-            self.forces =
-                DeviceBuffer::from_host(engine, forces.to_vec(), BufferUsage::Storage)?;
+            self.forces = DeviceBuffer::from_host(engine, forces.to_vec(), BufferUsage::Storage)?;
         } else {
             self.forces.host_mut()?[..forces.len()].copy_from_slice(forces);
             self.forces.upload()?;

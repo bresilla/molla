@@ -104,12 +104,7 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
     });
 }
 
-pub fn paint(
-    painter: &egui::Painter,
-    camera: &Camera,
-    rect: egui::Rect,
-    puffs: &[PlumeBillboard],
-) {
+pub fn paint(painter: &egui::Painter, camera: &Camera, rect: egui::Rect, puffs: &[PlumeBillboard]) {
     paint_slot(painter, camera, rect, puffs, 0);
 }
 
@@ -210,7 +205,11 @@ impl egui_wgpu::CallbackTrait for Frame {
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let renderer = resources.get::<Renderer>().unwrap();
-        queue.write_buffer(&renderer.uniforms[self.slot], 0, bytemuck::cast_slice(&self.camera));
+        queue.write_buffer(
+            &renderer.uniforms[self.slot],
+            0,
+            bytemuck::cast_slice(&self.camera),
+        );
         let bytes = bytemuck::cast_slice(&self.vertices);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("plume billboards"),

@@ -11,7 +11,12 @@ use molla_solvers::devices::{
 };
 use molla_solvers::rigid_world::RigidWorld;
 
-fn dynamic_stage(w: &mut RigidWorld, pos: Vec3, dry_mass: f64, inertia: Vec3) -> molla_sim::runtime::BodyHandle {
+fn dynamic_stage(
+    w: &mut RigidWorld,
+    pos: Vec3,
+    dry_mass: f64,
+    inertia: Vec3,
+) -> molla_sim::runtime::BodyHandle {
     w.scene
         .insert_body(BodyDesc {
             params: BodyParams::new().with_pose(Transform::from_translation(pos)),
@@ -51,30 +56,56 @@ fn raptor_nozzle_thrust_varies_with_altitude_and_triggers_schmucker_flow_separat
     w.scene.set_gravity(Vec3::ZERO).unwrap();
     w.devices.rockets.set_flat_ground(Some(0.0), 0.0);
 
-    let stage_sl = dynamic_stage(&mut w, Vec3::new(0.0, 100.0, 0.0), 120_000.0, Vec3::splat(1e7));
-    let stage_vac = dynamic_stage(&mut w, Vec3::new(0.0, 120_000.0, 0.0), 120_000.0, Vec3::splat(1e7));
+    let stage_sl = dynamic_stage(
+        &mut w,
+        Vec3::new(0.0, 100.0, 0.0),
+        120_000.0,
+        Vec3::splat(1e7),
+    );
+    let stage_vac = dynamic_stage(
+        &mut w,
+        Vec3::new(0.0, 120_000.0, 0.0),
+        120_000.0,
+        Vec3::splat(1e7),
+    );
     let up_frame = Transform::from_rotation(Quat::from_rotation_z(FRAC_PI_2));
 
     let r_sl_low = w
         .devices
         .rockets
-        .insert_engine(&w.scene, RocketEngineSpec::raptor3_sea_level(stage_sl, up_frame, None, None, 0.0))
+        .insert_engine(
+            &w.scene,
+            RocketEngineSpec::raptor3_sea_level(stage_sl, up_frame, None, None, 0.0),
+        )
         .unwrap();
     let r_sl_high = w
         .devices
         .rockets
-        .insert_engine(&w.scene, RocketEngineSpec::raptor3_sea_level(stage_vac, up_frame, None, None, 0.0))
+        .insert_engine(
+            &w.scene,
+            RocketEngineSpec::raptor3_sea_level(stage_vac, up_frame, None, None, 0.0),
+        )
         .unwrap();
     let r_vac_at_sl = w
         .devices
         .rockets
-        .insert_engine(&w.scene, RocketEngineSpec::raptor3_vacuum(stage_sl, up_frame, None, None))
+        .insert_engine(
+            &w.scene,
+            RocketEngineSpec::raptor3_vacuum(stage_sl, up_frame, None, None),
+        )
         .unwrap();
 
     for e in [r_sl_low, r_sl_high, r_vac_at_sl] {
         w.devices
             .rockets
-            .command_engine(e, RocketEngineCommand { ignited: true, throttle: 1.0, gimbal_rad: [0.0, 0.0] })
+            .command_engine(
+                e,
+                RocketEngineCommand {
+                    ignited: true,
+                    throttle: 1.0,
+                    gimbal_rad: [0.0, 0.0],
+                },
+            )
             .unwrap();
     }
     for _ in 0..200 {
@@ -85,7 +116,12 @@ fn raptor_nozzle_thrust_varies_with_altitude_and_triggers_schmucker_flow_separat
     let read_rvac_sl = w.devices.rockets.engine_reading(r_vac_at_sl).unwrap();
 
     // Exact nozzle equation: F_vac - F_sl = P_a * A_e!
-    let ae = w.devices.rockets.engine_spec(r_sl_low).unwrap().exit_area_m2();
+    let ae = w
+        .devices
+        .rockets
+        .engine_spec(r_sl_low)
+        .unwrap()
+        .exit_area_m2();
     let expected_diff = us76_atmosphere(100.0).pressure_pa * ae;
     assert!(
         ((read_vac.thrust_n - read_sl.thrust_n) - expected_diff).abs() < 2_500.0,
@@ -112,7 +148,12 @@ fn multi_tank_drain_shifts_com_and_inertia_and_scales_slosh_with_axial_g() {
     w.scene.set_gravity(Vec3::new(0.0, -GRAVITY, 0.0)).unwrap();
     w.devices.rockets.set_flat_ground(Some(0.0), 0.0);
 
-    let stage = dynamic_stage(&mut w, Vec3::new(0.0, 1_000.0, 0.0), 100_000.0, Vec3::splat(2.0e7));
+    let stage = dynamic_stage(
+        &mut w,
+        Vec3::new(0.0, 1_000.0, 0.0),
+        100_000.0,
+        Vec3::splat(2.0e7),
+    );
     let lox = w
         .devices
         .rockets
@@ -169,7 +210,14 @@ fn multi_tank_drain_shifts_com_and_inertia_and_scales_slosh_with_axial_g() {
             .unwrap();
         w.devices
             .rockets
-            .command_engine(e, RocketEngineCommand { ignited: true, throttle: 1.0, gimbal_rad: [0.0, 0.0] })
+            .command_engine(
+                e,
+                RocketEngineCommand {
+                    ignited: true,
+                    throttle: 1.0,
+                    gimbal_rad: [0.0, 0.0],
+                },
+            )
             .unwrap();
         engines.push(e);
     }
@@ -198,11 +246,24 @@ fn tvc_gimbal_produces_tail_wags_dog_counter_torque_and_hot_staging_blasts_boost
     let mut w = RigidWorld::new().unwrap();
     w.scene.set_gravity(Vec3::ZERO).unwrap();
 
-    let booster = dynamic_stage(&mut w, Vec3::new(0.0, 100.0, 0.0), 275_000.0, Vec3::splat(1e8));
-    let ship = dynamic_stage(&mut w, Vec3::new(0.0, 145.0, 0.0), 120_000.0, Vec3::splat(2e7));
-    w.devices
-        .rockets
-        .register_interstage_blast_target(ship, booster, Vec3::new(0.0, 35.0, 0.0), 4.5);
+    let booster = dynamic_stage(
+        &mut w,
+        Vec3::new(0.0, 100.0, 0.0),
+        275_000.0,
+        Vec3::splat(1e8),
+    );
+    let ship = dynamic_stage(
+        &mut w,
+        Vec3::new(0.0, 145.0, 0.0),
+        120_000.0,
+        Vec3::splat(2e7),
+    );
+    w.devices.rockets.register_interstage_blast_target(
+        ship,
+        booster,
+        Vec3::new(0.0, 35.0, 0.0),
+        4.5,
+    );
 
     let up_frame = Transform::new(Vec3::new(0.0, -5.0, 0.0), Quat::from_rotation_z(FRAC_PI_2));
     let eng = w
@@ -267,12 +328,26 @@ fn rocket_aero_bellyflop_crossflow_grid_fin_choking_and_srp_drag_loss() {
     w.devices.rocket_aero.set_wind(WindField::calm());
 
     // 1. Starship in 90° horizontal belly-flop at 85 m/s downward -> strong upward crossflow drag!
-    let ship = dynamic_stage(&mut w, Vec3::new(0.0, 1_000.0, 0.0), 120_000.0, Vec3::splat(2e7));
+    let ship = dynamic_stage(
+        &mut w,
+        Vec3::new(0.0, 1_000.0, 0.0),
+        120_000.0,
+        Vec3::splat(2e7),
+    );
     w.scene
-        .set_body_pose(ship, Transform::new(Vec3::new(0.0, 1_000.0, 0.0), Quat::from_rotation_z(FRAC_PI_2)))
+        .set_body_pose(
+            ship,
+            Transform::new(
+                Vec3::new(0.0, 1_000.0, 0.0),
+                Quat::from_rotation_z(FRAC_PI_2),
+            ),
+        )
         .unwrap();
     w.scene
-        .set_body_velocity(ship, SpatialVector::new(Vec3::new(0.0, -85.0, 0.0), Vec3::ZERO))
+        .set_body_velocity(
+            ship,
+            SpatialVector::new(Vec3::new(0.0, -85.0, 0.0), Vec3::ZERO),
+        )
         .unwrap();
     let ab = w
         .devices
@@ -310,10 +385,18 @@ fn rocket_aero_bellyflop_crossflow_grid_fin_choking_and_srp_drag_loss() {
         let mut wf = RigidWorld::new().unwrap();
         wf.scene.set_gravity(Vec3::ZERO).unwrap();
         wf.devices.rockets.set_flat_ground(Some(0.0), 0.0);
-        let b = dynamic_stage(&mut wf, Vec3::new(0.0, 12_000.0, 0.0), 275_000.0, Vec3::splat(1e8));
+        let b = dynamic_stage(
+            &mut wf,
+            Vec3::new(0.0, 12_000.0, 0.0),
+            275_000.0,
+            Vec3::splat(1e8),
+        );
         let a = us76_atmosphere(12_000.0).speed_of_sound_mps;
         wf.scene
-            .set_body_velocity(b, SpatialVector::new(Vec3::new(0.0, -mach * a, 0.0), Vec3::ZERO))
+            .set_body_velocity(
+                b,
+                SpatialVector::new(Vec3::new(0.0, -mach * a, 0.0), Vec3::ZERO),
+            )
             .unwrap();
         let fin = wf
             .devices
@@ -340,7 +423,13 @@ fn rocket_aero_bellyflop_crossflow_grid_fin_choking_and_srp_drag_loss() {
         for _ in 0..20 {
             wf.step(0.01).unwrap();
         }
-        let f_mag = wf.devices.rocket_aero.surface_reading(fin).unwrap().world_force.length();
+        let f_mag = wf
+            .devices
+            .rocket_aero
+            .surface_reading(fin)
+            .unwrap()
+            .world_force
+            .length();
         let q = 0.5 * us76_atmosphere(12_000.0).density_kg_m3 * (mach * a).powi(2);
         f_mag / (q * 6.0) // Effective normalized C_N!
     };
@@ -356,10 +445,18 @@ fn rocket_aero_bellyflop_crossflow_grid_fin_choking_and_srp_drag_loss() {
     let mut ws = RigidWorld::new().unwrap();
     ws.scene.set_gravity(Vec3::ZERO).unwrap();
     ws.devices.rockets.set_flat_ground(Some(0.0), 0.0);
-    let b = dynamic_stage(&mut ws, Vec3::new(0.0, 20_000.0, 0.0), 275_000.0, Vec3::splat(1e8));
+    let b = dynamic_stage(
+        &mut ws,
+        Vec3::new(0.0, 20_000.0, 0.0),
+        275_000.0,
+        Vec3::splat(1e8),
+    );
     let a20 = us76_atmosphere(20_000.0).speed_of_sound_mps;
     ws.scene
-        .set_body_velocity(b, SpatialVector::new(Vec3::new(0.0, -2.2 * a20, 0.0), Vec3::ZERO))
+        .set_body_velocity(
+            b,
+            SpatialVector::new(Vec3::new(0.0, -2.2 * a20, 0.0), Vec3::ZERO),
+        )
         .unwrap();
     let ab_srp = ws
         .devices
@@ -386,18 +483,38 @@ fn rocket_aero_bellyflop_crossflow_grid_fin_choking_and_srp_drag_loss() {
     let e = ws
         .devices
         .rockets
-        .insert_engine(&ws.scene, RocketEngineSpec::raptor3_sea_level(b, up_frame, None, None, 0.0))
+        .insert_engine(
+            &ws.scene,
+            RocketEngineSpec::raptor3_sea_level(b, up_frame, None, None, 0.0),
+        )
         .unwrap();
     ws.step(0.01).unwrap();
-    let srp_off = ws.devices.rocket_aero.body_reading(ab_srp).unwrap().srp_drag_factor;
+    let srp_off = ws
+        .devices
+        .rocket_aero
+        .body_reading(ab_srp)
+        .unwrap()
+        .srp_drag_factor;
     ws.devices
         .rockets
-        .command_engine(e, RocketEngineCommand { ignited: true, throttle: 1.0, gimbal_rad: [0.0, 0.0] })
+        .command_engine(
+            e,
+            RocketEngineCommand {
+                ignited: true,
+                throttle: 1.0,
+                gimbal_rad: [0.0, 0.0],
+            },
+        )
         .unwrap();
     for _ in 0..80 {
         ws.step(0.01).unwrap();
     }
-    let srp_on = ws.devices.rocket_aero.body_reading(ab_srp).unwrap().srp_drag_factor;
+    let srp_on = ws
+        .devices
+        .rocket_aero
+        .body_reading(ab_srp)
+        .unwrap()
+        .srp_drag_factor;
     assert!(
         (srp_off - 1.0).abs() < 1e-6 && srp_on < 0.75,
         "SRP retropropulsion must reduce axial body drag factor: off={srp_off:.3}, on={srp_on:.3}"
@@ -417,7 +534,12 @@ fn flex_bending_modes_excite_imu_and_biquad_notch_rejects_bending_and_pogo_coupl
     let mut w = RigidWorld::new().unwrap();
     w.scene.set_gravity(Vec3::ZERO).unwrap();
     w.devices.rockets.set_flat_ground(Some(0.0), 0.0);
-    let b = dynamic_stage(&mut w, Vec3::new(0.0, 2_000.0, 0.0), 275_000.0, Vec3::splat(1.2e8));
+    let b = dynamic_stage(
+        &mut w,
+        Vec3::new(0.0, 2_000.0, 0.0),
+        275_000.0,
+        Vec3::splat(1.2e8),
+    );
     let flex_id = w
         .devices
         .rocket_structure
@@ -430,16 +552,30 @@ fn flex_bending_modes_excite_imu_and_biquad_notch_rejects_bending_and_pogo_coupl
     ideal_imu.gyro_quantization = 0.0;
     ideal_imu.latency_s = 0.0;
     ideal_imu.sample_rate_hz = 0.0;
-    let imu_id = w.devices.space_sensors.insert_imu(&w.scene, ideal_imu).unwrap();
+    let imu_id = w
+        .devices
+        .space_sensors
+        .insert_imu(&w.scene, ideal_imu)
+        .unwrap();
     let up_frame = Transform::new(Vec3::new(0.0, -34.7, 0.0), Quat::from_rotation_z(FRAC_PI_2));
     let eng = w
         .devices
         .rockets
-        .insert_engine(&w.scene, RocketEngineSpec::raptor3_sea_level(b, up_frame, None, None, 0.25))
+        .insert_engine(
+            &w.scene,
+            RocketEngineSpec::raptor3_sea_level(b, up_frame, None, None, 0.25),
+        )
         .unwrap();
     w.devices
         .rockets
-        .command_engine(eng, RocketEngineCommand { ignited: true, throttle: 1.0, gimbal_rad: [0.22, 0.0] })
+        .command_engine(
+            eng,
+            RocketEngineCommand {
+                ignited: true,
+                throttle: 1.0,
+                gimbal_rad: [0.22, 0.0],
+            },
+        )
         .unwrap();
 
     let mut max_tip = 0.0_f64;
@@ -458,13 +594,22 @@ fn flex_bending_modes_excite_imu_and_biquad_notch_rejects_bending_and_pogo_coupl
         max_imu_bend = max_imu_bend.max(r.imu_bending_rate_body.length());
         max_pogo_g = max_pogo_g.max(r.pogo_accel_g);
     }
-    assert!(max_tip > 1e-3, "lateral TVC must excite fuselage bending: {max_tip:.6} m");
-    assert!(max_imu_bend > 1e-4, "IMU must pick up elastic bending slope rate: {max_imu_bend:.6} rad/s");
+    assert!(
+        max_tip > 1e-3,
+        "lateral TVC must excite fuselage bending: {max_tip:.6} m"
+    );
+    assert!(
+        max_imu_bend > 1e-4,
+        "IMU must pick up elastic bending slope rate: {max_imu_bend:.6} rad/s"
+    );
     assert!(
         max_imu_flex_diff > 1e-4,
         "SpaceSensors ideal IMU must automatically include RocketStructure bending feedthrough: {max_imu_flex_diff:.6}"
     );
-    assert!(max_pogo_g > 1e-3, "thrust ramp must excite SP-8055 longitudinal Pogo mode: {max_pogo_g:.5} g");
+    assert!(
+        max_pogo_g > 1e-3,
+        "thrust ramp must excite SP-8055 longitudinal Pogo mode: {max_pogo_g:.5} g"
+    );
 
     // 3. Verify digital BiquadNotchFilter kills 1st bending sine (> 25 dB) while passing rigid rate!
     let fs = 60.0;
@@ -497,8 +642,18 @@ fn ullage_pressurization_cavitation_and_rotating_earth_coriolis() {
         .rockets
         .set_earth_rotation(earth_rotation_at_latitude(26.0));
 
-    let s_ok = dynamic_stage(&mut w, Vec3::new(0.0, 500.0, 0.0), 120_000.0, Vec3::splat(2e7));
-    let s_cav = dynamic_stage(&mut w, Vec3::new(100.0, 500.0, 0.0), 120_000.0, Vec3::splat(2e7));
+    let s_ok = dynamic_stage(
+        &mut w,
+        Vec3::new(0.0, 500.0, 0.0),
+        120_000.0,
+        Vec3::splat(2e7),
+    );
+    let s_cav = dynamic_stage(
+        &mut w,
+        Vec3::new(100.0, 500.0, 0.0),
+        120_000.0,
+        Vec3::splat(2e7),
+    );
     let t_ok = w
         .devices
         .rockets
@@ -551,17 +706,30 @@ fn ullage_pressurization_cavitation_and_rotating_earth_coriolis() {
     let e_ok = w
         .devices
         .rockets
-        .insert_engine(&w.scene, RocketEngineSpec::raptor3_sea_level(s_ok, up_frame, Some(t_ok), None, 0.0))
+        .insert_engine(
+            &w.scene,
+            RocketEngineSpec::raptor3_sea_level(s_ok, up_frame, Some(t_ok), None, 0.0),
+        )
         .unwrap();
     let e_cav = w
         .devices
         .rockets
-        .insert_engine(&w.scene, RocketEngineSpec::raptor3_sea_level(s_cav, up_frame, Some(t_cav), None, 0.0))
+        .insert_engine(
+            &w.scene,
+            RocketEngineSpec::raptor3_sea_level(s_cav, up_frame, Some(t_cav), None, 0.0),
+        )
         .unwrap();
     for e in [e_ok, e_cav] {
         w.devices
             .rockets
-            .command_engine(e, RocketEngineCommand { ignited: true, throttle: 1.0, gimbal_rad: [0.0, 0.0] })
+            .command_engine(
+                e,
+                RocketEngineCommand {
+                    ignited: true,
+                    throttle: 1.0,
+                    gimbal_rad: [0.0, 0.0],
+                },
+            )
             .unwrap();
     }
     for _ in 0..120 {
@@ -569,7 +737,10 @@ fn ullage_pressurization_cavitation_and_rotating_earth_coriolis() {
     }
     let r_ok = w.devices.rockets.engine_reading(e_ok).unwrap();
     let r_cav = w.devices.rockets.engine_reading(e_cav).unwrap();
-    assert!(!r_ok.cavitating && r_cav.cavitating, "low-ullage tank must trigger real pump cavitation");
+    assert!(
+        !r_ok.cavitating && r_cav.cavitating,
+        "low-ullage tank must trigger real pump cavitation"
+    );
     assert!(
         r_cav.thrust_n < 0.75 * r_ok.thrust_n,
         "cavitation must degrade thrust: ok={:.0} N, cav={:.0} N",
@@ -589,13 +760,23 @@ fn pifs_cp_shift_transonic_buffet_dryden_turbulence_and_knudsen_bridging() {
     let mut w = RigidWorld::new().unwrap();
     w.scene.set_gravity(Vec3::ZERO).unwrap();
     w.devices.rockets.set_flat_ground(Some(0.0), 0.0);
-    w.devices.rocket_aero.set_wind(WindField::boca_chica_moderate());
+    w.devices
+        .rocket_aero
+        .set_wind(WindField::boca_chica_moderate());
 
     // 1. High-altitude supersonic powered ascent -> underexpanded plume drives forward PIFS CP shift!
-    let b_pifs = dynamic_stage(&mut w, Vec3::new(0.0, 22_000.0, 0.0), 275_000.0, Vec3::splat(1e8));
+    let b_pifs = dynamic_stage(
+        &mut w,
+        Vec3::new(0.0, 22_000.0, 0.0),
+        275_000.0,
+        Vec3::splat(1e8),
+    );
     let a22 = us76_atmosphere(22_000.0).speed_of_sound_mps;
     w.scene
-        .set_body_velocity(b_pifs, SpatialVector::new(Vec3::new(0.0, 1.8 * a22, 0.0), Vec3::ZERO))
+        .set_body_velocity(
+            b_pifs,
+            SpatialVector::new(Vec3::new(0.0, 1.8 * a22, 0.0), Vec3::ZERO),
+        )
         .unwrap();
     let ab_pifs = w
         .devices
@@ -622,18 +803,36 @@ fn pifs_cp_shift_transonic_buffet_dryden_turbulence_and_knudsen_bridging() {
     let eng = w
         .devices
         .rockets
-        .insert_engine(&w.scene, RocketEngineSpec::raptor3_sea_level(b_pifs, up_frame, None, None, 0.0))
+        .insert_engine(
+            &w.scene,
+            RocketEngineSpec::raptor3_sea_level(b_pifs, up_frame, None, None, 0.0),
+        )
         .unwrap();
     w.devices
         .rockets
-        .command_engine(eng, RocketEngineCommand { ignited: true, throttle: 1.0, gimbal_rad: [0.0, 0.0] })
+        .command_engine(
+            eng,
+            RocketEngineCommand {
+                ignited: true,
+                throttle: 1.0,
+                gimbal_rad: [0.0, 0.0],
+            },
+        )
         .unwrap();
 
     // 2. Transonic Max-Q stage at M = 1.02, 8 km -> real stochastic transonic buffet torque!
-    let b_buf = dynamic_stage(&mut w, Vec3::new(200.0, 8_000.0, 0.0), 275_000.0, Vec3::splat(1e8));
+    let b_buf = dynamic_stage(
+        &mut w,
+        Vec3::new(200.0, 8_000.0, 0.0),
+        275_000.0,
+        Vec3::splat(1e8),
+    );
     let a8 = us76_atmosphere(8_000.0).speed_of_sound_mps;
     w.scene
-        .set_body_velocity(b_buf, SpatialVector::new(Vec3::new(0.0, 1.02 * a8, 0.0), Vec3::ZERO))
+        .set_body_velocity(
+            b_buf,
+            SpatialVector::new(Vec3::new(0.0, 1.02 * a8, 0.0), Vec3::ZERO),
+        )
         .unwrap();
     let ab_buf = w
         .devices
@@ -658,9 +857,17 @@ fn pifs_cp_shift_transonic_buffet_dryden_turbulence_and_knudsen_bridging() {
         .unwrap();
 
     // 3. Upper-atmosphere rarefied stage at 105 km -> Knudsen number enters transition regime!
-    let b_kn = dynamic_stage(&mut w, Vec3::new(400.0, 105_000.0, 0.0), 120_000.0, Vec3::splat(2e7));
+    let b_kn = dynamic_stage(
+        &mut w,
+        Vec3::new(400.0, 105_000.0, 0.0),
+        120_000.0,
+        Vec3::splat(2e7),
+    );
     w.scene
-        .set_body_velocity(b_kn, SpatialVector::new(Vec3::new(0.0, -3_000.0, 0.0), Vec3::ZERO))
+        .set_body_velocity(
+            b_kn,
+            SpatialVector::new(Vec3::new(0.0, -3_000.0, 0.0), Vec3::ZERO),
+        )
         .unwrap();
     let ab_kn = w
         .devices
@@ -687,7 +894,13 @@ fn pifs_cp_shift_transonic_buffet_dryden_turbulence_and_knudsen_bridging() {
     let mut peak_buffet = 0.0_f64;
     for _ in 0..80 {
         w.step(0.01).unwrap();
-        peak_buffet = peak_buffet.max(w.devices.rocket_aero.body_reading(ab_buf).unwrap().buffet_torque_nm);
+        peak_buffet = peak_buffet.max(
+            w.devices
+                .rocket_aero
+                .body_reading(ab_buf)
+                .unwrap()
+                .buffet_torque_nm,
+        );
     }
     let r_pifs = w.devices.rocket_aero.body_reading(ab_pifs).unwrap();
     let r_kn = w.devices.rocket_aero.body_reading(ab_kn).unwrap();
@@ -716,35 +929,71 @@ fn mars_co2_atmosphere_and_lunar_vacuum_propulsion_and_aero() {
 
     // 1. Mars surface RVac firing: ambient pressure is only 699 Pa -> NO Schmucker flow separation!
     let mut wm = RigidWorld::new().unwrap();
-    wm.scene.set_gravity(Vec3::new(0.0, -MARS_GRAVITY, 0.0)).unwrap();
+    wm.scene
+        .set_gravity(Vec3::new(0.0, -MARS_GRAVITY, 0.0))
+        .unwrap();
     wm.devices.rockets.set_flat_ground(Some(0.0), 0.0);
-    wm.devices.rockets.set_atmosphere(PlanetAtmosphere::MarsCospar);
-    let ship_m = dynamic_stage(&mut wm, Vec3::new(0.0, 200.0, 0.0), 120_000.0, Vec3::splat(2e7));
+    wm.devices
+        .rockets
+        .set_atmosphere(PlanetAtmosphere::MarsCospar);
+    let ship_m = dynamic_stage(
+        &mut wm,
+        Vec3::new(0.0, 200.0, 0.0),
+        120_000.0,
+        Vec3::splat(2e7),
+    );
     let up_frame = Transform::new(Vec3::new(0.0, -24.0, 0.0), Quat::from_rotation_z(FRAC_PI_2));
     let rvac = wm
         .devices
         .rockets
-        .insert_engine(&wm.scene, RocketEngineSpec::raptor3_vacuum(ship_m, up_frame, None, None))
+        .insert_engine(
+            &wm.scene,
+            RocketEngineSpec::raptor3_vacuum(ship_m, up_frame, None, None),
+        )
         .unwrap();
     wm.devices
         .rockets
-        .command_engine(rvac, RocketEngineCommand { ignited: true, throttle: 1.0, gimbal_rad: [0.0, 0.0] })
+        .command_engine(
+            rvac,
+            RocketEngineCommand {
+                ignited: true,
+                throttle: 1.0,
+                gimbal_rad: [0.0, 0.0],
+            },
+        )
         .unwrap();
     for _ in 0..150 {
         wm.step(0.01).unwrap();
     }
     let rm = wm.devices.rockets.engine_reading(rvac).unwrap();
-    assert!(!rm.flow_separated, "RVac must NOT flow-separate in thin 699 Pa Mars CO2!");
-    assert!(rm.effective_isp_s > 378.0, "RVac on Mars should retain near-vacuum Isp: {:.1}", rm.effective_isp_s);
+    assert!(
+        !rm.flow_separated,
+        "RVac must NOT flow-separate in thin 699 Pa Mars CO2!"
+    );
+    assert!(
+        rm.effective_isp_s > 378.0,
+        "RVac on Mars should retain near-vacuum Isp: {:.1}",
+        rm.effective_isp_s
+    );
 
     // 2. Lunar Vacuum: zero aero drag & pure vacuum Isp for HLS landing thruster!
     let mut wl = RigidWorld::new().unwrap();
-    wl.scene.set_gravity(Vec3::new(0.0, -MOON_GRAVITY, 0.0)).unwrap();
+    wl.scene
+        .set_gravity(Vec3::new(0.0, -MOON_GRAVITY, 0.0))
+        .unwrap();
     wl.devices.rockets.set_flat_ground(Some(0.0), 0.0);
     wl.devices.rockets.set_atmosphere(PlanetAtmosphere::Vacuum);
-    let ship_l = dynamic_stage(&mut wl, Vec3::new(0.0, 500.0, 0.0), 120_000.0, Vec3::splat(2e7));
+    let ship_l = dynamic_stage(
+        &mut wl,
+        Vec3::new(0.0, 500.0, 0.0),
+        120_000.0,
+        Vec3::splat(2e7),
+    );
     wl.scene
-        .set_body_velocity(ship_l, SpatialVector::new(Vec3::new(0.0, -200.0, 0.0), Vec3::ZERO))
+        .set_body_velocity(
+            ship_l,
+            SpatialVector::new(Vec3::new(0.0, -200.0, 0.0), Vec3::ZERO),
+        )
         .unwrap();
     let ab_l = wl
         .devices
@@ -770,19 +1019,35 @@ fn mars_co2_atmosphere_and_lunar_vacuum_propulsion_and_aero() {
     let hls_thr = wl
         .devices
         .rockets
-        .insert_engine(&wl.scene, RocketEngineSpec::hls_lunar_landing_thruster(ship_l, up_frame, None, None))
+        .insert_engine(
+            &wl.scene,
+            RocketEngineSpec::hls_lunar_landing_thruster(ship_l, up_frame, None, None),
+        )
         .unwrap();
     wl.devices
         .rockets
-        .command_engine(hls_thr, RocketEngineCommand { ignited: true, throttle: 0.5, gimbal_rad: [0.0, 0.0] })
+        .command_engine(
+            hls_thr,
+            RocketEngineCommand {
+                ignited: true,
+                throttle: 0.5,
+                gimbal_rad: [0.0, 0.0],
+            },
+        )
         .unwrap();
     for _ in 0..100 {
         wl.step(0.01).unwrap();
     }
     let ra_l = wl.devices.rocket_aero.body_reading(ab_l).unwrap();
     let rt_l = wl.devices.rockets.engine_reading(hls_thr).unwrap();
-    assert!(ra_l.world_force.length() < 1e-9, "Lunar vacuum must produce strictly zero aero drag");
-    assert!((rt_l.effective_isp_s - 335.0).abs() < 0.5, "HLS thruster must run at full 335 s vacuum Isp");
+    assert!(
+        ra_l.world_force.length() < 1e-9,
+        "Lunar vacuum must produce strictly zero aero drag"
+    );
+    assert!(
+        (rt_l.effective_isp_s - 335.0).abs() < 0.5,
+        "HLS thruster must run at full 335 s vacuum Isp"
+    );
 }
 
 #[test]
@@ -797,21 +1062,42 @@ fn open_loop_offcenter_and_tilted_ignition_spins_without_tvc() {
     w.devices.rockets.set_atmosphere(PlanetAtmosphere::Vacuum);
 
     let i_trans = 2.6e7;
-    let ship = dynamic_stage(&mut w, Vec3::new(0.0, 1_000.0, 0.0), 120_000.0, Vec3::new(i_trans, 1.5e6, i_trans));
+    let ship = dynamic_stage(
+        &mut w,
+        Vec3::new(0.0, 1_000.0, 0.0),
+        120_000.0,
+        Vec3::new(i_trans, 1.5e6, i_trans),
+    );
     // Start tilted 45° with zero spin!
     w.scene
-        .set_body_pose(ship, Transform::new(Vec3::new(0.0, 1_000.0, 0.0), Quat::from_rotation_z(0.785)))
+        .set_body_pose(
+            ship,
+            Transform::new(Vec3::new(0.0, 1_000.0, 0.0), Quat::from_rotation_z(0.785)),
+        )
         .unwrap();
     // Single off-center Raptor at x = +1.10 m, y = -24.2 m, gimbal LOCKED at 0°!
-    let frame = Transform::new(Vec3::new(1.10, -24.2, 0.0), Quat::from_rotation_z(FRAC_PI_2));
+    let frame = Transform::new(
+        Vec3::new(1.10, -24.2, 0.0),
+        Quat::from_rotation_z(FRAC_PI_2),
+    );
     let eng = w
         .devices
         .rockets
-        .insert_engine(&w.scene, RocketEngineSpec::raptor3_sea_level(ship, frame, None, None, 0.26))
+        .insert_engine(
+            &w.scene,
+            RocketEngineSpec::raptor3_sea_level(ship, frame, None, None, 0.26),
+        )
         .unwrap();
     w.devices
         .rockets
-        .command_engine(eng, RocketEngineCommand { ignited: true, throttle: 0.90, gimbal_rad: [0.0, 0.0] })
+        .command_engine(
+            eng,
+            RocketEngineCommand {
+                ignited: true,
+                throttle: 0.90,
+                gimbal_rad: [0.0, 0.0],
+            },
+        )
         .unwrap();
 
     for _ in 0..200 {
@@ -819,7 +1105,11 @@ fn open_loop_offcenter_and_tilted_ignition_spins_without_tvc() {
     }
     let vel = w.scene.body_velocity(ship).unwrap();
     let pose = w.scene.body_pose(ship).unwrap();
-    let tilt_deg = (pose.rotation * Vec3::Y).y.clamp(-1.0, 1.0).acos().to_degrees();
+    let tilt_deg = (pose.rotation * Vec3::Y)
+        .y
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees();
     // Exact Newton-Euler: τ_z ≈ +1.10 * (0.90 * 2.746e6) ≈ +2.72e6 N·m -> α ≈ 0.104 rad/s² -> ω ≈ +0.19 rad/s!
     assert!(
         vel.angular.z > 0.15,
@@ -835,10 +1125,20 @@ fn open_loop_offcenter_and_tilted_ignition_spins_without_tvc() {
     let mut wa = RigidWorld::new().unwrap();
     wa.scene.set_gravity(Vec3::ZERO).unwrap();
     wa.devices.rockets.set_flat_ground(Some(0.0), 0.0);
-    wa.devices.rockets.set_atmosphere(PlanetAtmosphere::EarthUs76);
-    let b = dynamic_stage(&mut wa, Vec3::new(0.0, 500.0, 0.0), 120_000.0, Vec3::new(i_trans, 1.5e6, i_trans));
+    wa.devices
+        .rockets
+        .set_atmosphere(PlanetAtmosphere::EarthUs76);
+    let b = dynamic_stage(
+        &mut wa,
+        Vec3::new(0.0, 500.0, 0.0),
+        120_000.0,
+        Vec3::new(i_trans, 1.5e6, i_trans),
+    );
     wa.scene
-        .set_body_velocity(b, SpatialVector::new(Vec3::new(0.0, 250.0, 0.0), Vec3::new(0.0, 0.0, 0.20)))
+        .set_body_velocity(
+            b,
+            SpatialVector::new(Vec3::new(0.0, 250.0, 0.0), Vec3::new(0.0, 0.0, 0.20)),
+        )
         .unwrap();
     wa.devices
         .rocket_aero
@@ -875,14 +1175,27 @@ fn nose_first_aerodynamic_instability_and_rotational_slosh_coupling() {
     let mut wa = RigidWorld::new().unwrap();
     wa.scene.set_gravity(Vec3::ZERO).unwrap();
     wa.devices.rockets.set_flat_ground(Some(0.0), 0.0);
-    wa.devices.rockets.set_atmosphere(PlanetAtmosphere::EarthUs76);
-    let b = dynamic_stage(&mut wa, Vec3::new(0.0, 2_000.0, 0.0), 120_000.0, Vec3::new(2.6e7, 1.5e6, 2.6e7));
+    wa.devices
+        .rockets
+        .set_atmosphere(PlanetAtmosphere::EarthUs76);
+    let b = dynamic_stage(
+        &mut wa,
+        Vec3::new(0.0, 2_000.0, 0.0),
+        120_000.0,
+        Vec3::new(2.6e7, 1.5e6, 2.6e7),
+    );
     // Tilt +12° around -Z (nose leaned toward +X), flying straight UP (+Y) at 220 m/s!
     wa.scene
-        .set_body_pose(b, Transform::new(Vec3::new(0.0, 2_000.0, 0.0), Quat::from_rotation_z(-0.21)))
+        .set_body_pose(
+            b,
+            Transform::new(Vec3::new(0.0, 2_000.0, 0.0), Quat::from_rotation_z(-0.21)),
+        )
         .unwrap();
     wa.scene
-        .set_body_velocity(b, SpatialVector::new(Vec3::new(0.0, 220.0, 0.0), Vec3::ZERO))
+        .set_body_velocity(
+            b,
+            SpatialVector::new(Vec3::new(0.0, 220.0, 0.0), Vec3::ZERO),
+        )
         .unwrap();
     wa.devices
         .rocket_aero
@@ -922,7 +1235,12 @@ fn nose_first_aerodynamic_instability_and_rotational_slosh_coupling() {
     //    real tangential/centripetal slosh (`α × r + ω × (ω × r)`) even with zero COM linear acceleration!
     let mut ws = RigidWorld::new().unwrap();
     ws.scene.set_gravity(Vec3::ZERO).unwrap();
-    let s = dynamic_stage(&mut ws, Vec3::ZERO, 120_000.0, Vec3::new(2.6e7, 1.5e6, 2.6e7));
+    let s = dynamic_stage(
+        &mut ws,
+        Vec3::ZERO,
+        120_000.0,
+        Vec3::new(2.6e7, 1.5e6, 2.6e7),
+    );
     ws.devices
         .rockets
         .register_stage_dry_mass(
@@ -976,7 +1294,12 @@ fn roll_vectoring_produces_pure_roll_and_free_free_bending_conserves_momentum() 
     let mut w = RigidWorld::new().unwrap();
     w.scene.set_gravity(Vec3::ZERO).unwrap();
     w.devices.rockets.set_atmosphere(PlanetAtmosphere::Vacuum);
-    let stage = dynamic_stage(&mut w, Vec3::ZERO, 120_000.0, Vec3::new(2.6e7, 1.5e6, 2.6e7));
+    let stage = dynamic_stage(
+        &mut w,
+        Vec3::ZERO,
+        120_000.0,
+        Vec3::new(2.6e7, 1.5e6, 2.6e7),
+    );
     let up_rot = Quat::from_rotation_z(FRAC_PI_2);
     let roll_rad = 0.10;
     for k in 0..3 {
@@ -985,7 +1308,10 @@ fn roll_vectoring_produces_pure_roll_and_free_free_bending_conserves_momentum() 
         let eid = w
             .devices
             .rockets
-            .insert_engine(&w.scene, RocketEngineSpec::raptor3_sea_level(stage, frame, None, None, 0.26))
+            .insert_engine(
+                &w.scene,
+                RocketEngineSpec::raptor3_sea_level(stage, frame, None, None, 0.26),
+            )
             .unwrap();
         w.devices
             .rockets
@@ -1018,8 +1344,16 @@ fn roll_vectoring_produces_pure_roll_and_free_free_bending_conserves_momentum() 
     // 2. Free-free Euler-Bernoulli bending modes must strictly conserve rigid-body linear momentum in 0-g!
     let mut wf = RigidWorld::new().unwrap();
     wf.scene.set_gravity(Vec3::ZERO).unwrap();
-    let fb = dynamic_stage(&mut wf, Vec3::ZERO, 120_000.0, Vec3::new(2.6e7, 1.5e6, 2.6e7));
-    wf.devices.rocket_structure.insert(&wf.scene, FlexBodySpec::starship_upper(fb)).unwrap();
+    let fb = dynamic_stage(
+        &mut wf,
+        Vec3::ZERO,
+        120_000.0,
+        Vec3::new(2.6e7, 1.5e6, 2.6e7),
+    );
+    wf.devices
+        .rocket_structure
+        .insert(&wf.scene, FlexBodySpec::starship_upper(fb))
+        .unwrap();
     for _ in 0..50 {
         wf.step(0.01).unwrap();
     }
@@ -1038,7 +1372,9 @@ fn spherical_planet_corotating_atmosphere_gives_zero_pad_wind_and_inertial_ascen
     let omega = Vec3::new(0.0, molla_solvers::devices::EARTH_OMEGA_RAD_S, 0.0); // Spinning around +Y North Pole
     w.devices.rockets.set_spherical_planet(Vec3::ZERO, r_earth);
     w.devices.rockets.set_earth_rotation(omega);
-    w.devices.rockets.set_atmosphere(PlanetAtmosphere::EarthUs76);
+    w.devices
+        .rockets
+        .set_atmosphere(PlanetAtmosphere::EarthUs76);
 
     // Rocket parked on the equator at (+R_earth, 0, 0) moving at exact co-rotating surface velocity Ω × r (~465.1 m/s)!
     let pad_pos = Vec3::new(r_earth, 0.0, 0.0);
@@ -1082,9 +1418,17 @@ fn spherical_planet_corotating_atmosphere_gives_zero_pad_wind_and_inertial_ascen
         .unwrap();
 
     // Second rocket climbing radially at +100 m/s relative to the co-rotating atmosphere!
-    let climb_ship = dynamic_stage(&mut w, pad_pos + Vec3::new(50.0, 0.0, 0.0), 120_000.0, Vec3::splat(2.5e7));
+    let climb_ship = dynamic_stage(
+        &mut w,
+        pad_pos + Vec3::new(50.0, 0.0, 0.0),
+        120_000.0,
+        Vec3::splat(2.5e7),
+    );
     w.scene
-        .set_body_velocity(climb_ship, SpatialVector::new(v_pad + Vec3::new(100.0, 0.0, 0.0), Vec3::ZERO))
+        .set_body_velocity(
+            climb_ship,
+            SpatialVector::new(v_pad + Vec3::new(100.0, 0.0, 0.0), Vec3::ZERO),
+        )
         .unwrap();
     let ab_climb = w
         .devices

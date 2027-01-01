@@ -827,7 +827,11 @@ fn cell_deformation_gradient(
 ) -> (crate::math::Mat3, Real) {
     match cell {
         FemCell::Tet(idx) => {
-            assert_eq!(u_local.len(), 12, "{label}: Tet u_local must be 12-component");
+            assert_eq!(
+                u_local.len(),
+                12,
+                "{label}: Tet u_local must be 12-component"
+            );
             let p = [
                 vertices[idx[0] as usize],
                 vertices[idx[1] as usize],
@@ -1249,12 +1253,17 @@ mod tests {
         assert_eq!(k_nh.len(), 6);
         for i in 0..6 {
             for j in 0..6 {
-                assert!((k_nh[i][j] - k_nh[j][i]).abs() < 1e-4, "NH tangent symmetry ({i},{j})");
+                assert!(
+                    (k_nh[i][j] - k_nh[j][i]).abs() < 1e-4,
+                    "NH tangent symmetry ({i},{j})"
+                );
             }
         }
 
         // Mooney-Rivlin plane-strain on Tri.
-        assert!(compute_element_mooney_rivlin_energy(&cell, &v, &zero, 20.0, 5.0, 100.0).abs() < 1e-12);
+        assert!(
+            compute_element_mooney_rivlin_energy(&cell, &v, &zero, 20.0, 5.0, 100.0).abs() < 1e-12
+        );
         let e_mr = compute_element_mooney_rivlin_energy(&cell, &v, &u, 20.0, 5.0, 100.0);
         assert!(e_mr > 0.0);
         let f_mr = compute_element_mooney_rivlin_force(&cell, &v, &u, 20.0, 5.0, 100.0);

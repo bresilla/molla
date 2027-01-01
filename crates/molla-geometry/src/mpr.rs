@@ -381,7 +381,11 @@ mod tests {
     use molla_sim::ShapeGeometry;
 
     fn placed(geom: ShapeGeometry, xf: Transform) -> Placed<'static> {
-        Placed { geom, xf, hulls: &[] }
+        Placed {
+            geom,
+            xf,
+            hulls: &[],
+        }
     }
 
     #[test]

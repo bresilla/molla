@@ -288,7 +288,11 @@ impl Channel {
                 .iter()
                 .zip(&self.bias)
                 .map(|(&t, &b)| {
-                    let white = if std > 0.0 { self.rng.normal() * std } else { 0.0 };
+                    let white = if std > 0.0 {
+                        self.rng.normal() * std
+                    } else {
+                        0.0
+                    };
                     let mut v = quantize(t + b + white, self.noise.quantization);
                     if let Some((lo, hi)) = self.cutoff {
                         v = v.clamp(lo, hi);
@@ -296,7 +300,8 @@ impl Channel {
                     v
                 })
                 .collect();
-            self.queue.push_back((time + self.timing.delay, time, sample));
+            self.queue
+                .push_back((time + self.timing.delay, time, sample));
         }
         self.fresh = false;
         let tolerance = 1e-9 * self.timing.delay.max(1.0);
@@ -461,6 +466,9 @@ mod tests {
         }
         let spread = (sq / runs as Real).sqrt();
         let expected = walk * 4.0_f64.sqrt();
-        assert!((spread - expected).abs() < 0.1 * expected, "{spread} {expected}");
+        assert!(
+            (spread - expected).abs() < 0.1 * expected,
+            "{spread} {expected}"
+        );
     }
 }

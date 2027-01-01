@@ -91,11 +91,18 @@ fn background_wind_change_moves_the_whole_air_mass_and_stays_steady() {
     assert!(air.set_background(Vec3::X, -1.0).is_err());
     let wind = Vec3::new(3.0, 0.0, 0.5);
     air.set_background(wind, 0.0).unwrap();
-    let points = [Vec3::new(0.0, 0.7, 0.0), Vec3::new(-0.8, 0.1, 0.8), Vec3::new(30.0, 2.0, -5.0)];
+    let points = [
+        Vec3::new(0.0, 0.7, 0.0),
+        Vec3::new(-0.8, 0.1, 0.8),
+        Vec3::new(30.0, 2.0, -5.0),
+    ];
     for step in 0..120 {
         air.step(1.0 / 60.0, &forces).unwrap();
         for p in points {
-            assert!(air.velocity_at(p).unwrap().distance(wind) < 1e-9, "step {step} at {p}");
+            assert!(
+                air.velocity_at(p).unwrap().distance(wind) < 1e-9,
+                "step {step} at {p}"
+            );
         }
     }
     let d = air.diagnostics();
@@ -127,18 +134,26 @@ fn gpu_background_wind_change_matches_cpu_around_a_working_rotor() {
     ];
     for step in 0..30 {
         if (10..16).contains(&step) {
-            let wind = c.ambient.lerp(Vec3::new(6.0, 0.0, 0.35), (step - 9) as f64 / 6.0);
+            let wind = c
+                .ambient
+                .lerp(Vec3::new(6.0, 0.0, 0.35), (step - 9) as f64 / 6.0);
             cpu.set_background(wind, 1.2).unwrap();
             gpu.set_background(wind, 1.2).unwrap();
         }
         cpu.step(1.0 / 60.0, &forces).unwrap();
         gpu.step(&engine, 1.0 / 60.0, &forces).unwrap();
         for (p, v) in points.iter().zip(gpu.sample(&engine, &points).unwrap()) {
-            assert!(cpu.velocity_at(*p).unwrap().distance(v) < 5e-5, "step {step} at {p}");
+            assert!(
+                cpu.velocity_at(*p).unwrap().distance(v) < 5e-5,
+                "step {step} at {p}"
+            );
         }
     }
     assert!(cpu.velocity_at(points[1]).unwrap().x > 4.0);
-    assert_eq!(gpu.snapshot(&engine).unwrap().diagnostics().ground_flux_max, 0.0);
+    assert_eq!(
+        gpu.snapshot(&engine).unwrap().diagnostics().ground_flux_max,
+        0.0
+    );
 }
 
 fn config() -> AirConfig {

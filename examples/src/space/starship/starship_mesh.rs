@@ -11,12 +11,12 @@ use std::f64::consts::{PI, TAU};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use molla_math::{Quat, Transform, Vec3};
 
-use crate::harness::look::palette;
-use crate::render::draw::{Camera, Triangle};
 use super::starship_sim::{
     BOOSTER_CATCH_PIN_LOCAL_Y, BOOSTER_HALF_LEN, CHOPSTICK_CATCH_Y, HOTSTAGE_RING_H, OLM_DECK_Y,
     SHIP_HALF_LEN, SHIP_PAD_X, SHIP_PAD_Z, StarshipScenario, StarshipSim,
 };
+use crate::harness::look::palette;
+use crate::render::draw::{Camera, Triangle};
 use crate::render::studio::PlumeBillboard;
 
 /// Visual world scale (`1 m SI = 0.04 studio units` -> 121 m stack = 4.84 units).
@@ -42,25 +42,54 @@ fn to_render(p: Vec3, origin: Vec3) -> Vec3 {
     (p - origin) * RENDER_SCALE
 }
 
-fn push_tri(out: &mut Vec<Triangle>, a: Vec3, b: Vec3, c: Vec3, origin: Vec3, color: Color32, mat: f32) {
+fn push_tri(
+    out: &mut Vec<Triangle>,
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+    origin: Vec3,
+    color: Color32,
+    mat: f32,
+) {
     let n = (b - a).cross(c - a);
     if n.length_squared() < 1e-12 {
         return;
     }
     out.push(Triangle {
-        p: [to_render(a, origin), to_render(b, origin), to_render(c, origin)],
+        p: [
+            to_render(a, origin),
+            to_render(b, origin),
+            to_render(c, origin),
+        ],
         color,
         material: mat,
         surface: None,
     });
 }
 
-fn push_quad(out: &mut Vec<Triangle>, a: Vec3, b: Vec3, c: Vec3, d: Vec3, origin: Vec3, color: Color32, mat: f32) {
+fn push_quad(
+    out: &mut Vec<Triangle>,
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+    d: Vec3,
+    origin: Vec3,
+    color: Color32,
+    mat: f32,
+) {
     push_tri(out, a, b, c, origin, color, mat);
     push_tri(out, a, c, d, origin, color, mat);
 }
 
-fn push_box(out: &mut Vec<Triangle>, pose: Transform, center: Vec3, half: Vec3, origin: Vec3, color: Color32, mat: f32) {
+fn push_box(
+    out: &mut Vec<Triangle>,
+    pose: Transform,
+    center: Vec3,
+    half: Vec3,
+    origin: Vec3,
+    color: Color32,
+    mat: f32,
+) {
     let c = |sx: f64, sy: f64, sz: f64| {
         pose.transform_point(center + Vec3::new(sx * half.x, sy * half.y, sz * half.z))
     };
@@ -108,9 +137,22 @@ fn push_frustum_y(
         let next = (i + 1) % segs;
         let mid_a = ((i as f64) + 0.5) * TAU / segs as f64;
         // Heatshield TPS black tiles cover the windward `-X` half of Starship!
-        let col = if mid_a.cos() < -0.05 { color_neg_x } else { color_pos_x };
+        let col = if mid_a.cos() < -0.05 {
+            color_neg_x
+        } else {
+            color_pos_x
+        };
         // Outward CCW around +Y: (r0[i], r1[i], r1[next], r0[next])
-        push_quad(out, ring0[i], ring1[i], ring1[next], ring0[next], origin, col, mat);
+        push_quad(
+            out,
+            ring0[i],
+            ring1[i],
+            ring1[next],
+            ring0[next],
+            origin,
+            col,
+            mat,
+        );
     }
     if cap_bottom && r0 > 1e-4 {
         let c0 = pose.transform_point(Vec3::new(0.0, y0, 0.0));
@@ -187,11 +229,7 @@ fn build_raptor_bells(
         );
         let r_exit = 0.5 * spec.exit_diameter_m;
         let bell_len = spec.exit_diameter_m * 1.15;
-        let col = if read.failed {
-            TOWER_RED
-        } else {
-            RAPTOR_BELL
-        };
+        let col = if read.failed { TOWER_RED } else { RAPTOR_BELL };
         push_frustum_y(
             out,
             bell_pose,
@@ -287,10 +325,30 @@ fn build_booster_mesh(out: &mut Vec<Triangle>, sim: &StarshipSim, pose: Transfor
     }
     // 4 Pivoting Titanium Grid Fins at y = +29.5 m!
     let fin_mounts = [
-        (Vec3::new(4.5, 29.5, 0.0), Vec3::X, Vec3::new(1.5, 0.0, 0.0), Vec3::new(1.5, 0.25, 1.85)),
-        (Vec3::new(-4.5, 29.5, 0.0), Vec3::X, Vec3::new(-1.5, 0.0, 0.0), Vec3::new(1.5, 0.25, 1.85)),
-        (Vec3::new(0.0, 29.5, 4.5), Vec3::Z, Vec3::new(0.0, 0.0, 1.5), Vec3::new(1.85, 0.25, 1.5)),
-        (Vec3::new(0.0, 29.5, -4.5), Vec3::Z, Vec3::new(0.0, 0.0, -1.5), Vec3::new(1.85, 0.25, 1.5)),
+        (
+            Vec3::new(4.5, 29.5, 0.0),
+            Vec3::X,
+            Vec3::new(1.5, 0.0, 0.0),
+            Vec3::new(1.5, 0.25, 1.85),
+        ),
+        (
+            Vec3::new(-4.5, 29.5, 0.0),
+            Vec3::X,
+            Vec3::new(-1.5, 0.0, 0.0),
+            Vec3::new(1.5, 0.25, 1.85),
+        ),
+        (
+            Vec3::new(0.0, 29.5, 4.5),
+            Vec3::Z,
+            Vec3::new(0.0, 0.0, 1.5),
+            Vec3::new(1.85, 0.25, 1.5),
+        ),
+        (
+            Vec3::new(0.0, 29.5, -4.5),
+            Vec3::Z,
+            Vec3::new(0.0, 0.0, -1.5),
+            Vec3::new(1.85, 0.25, 1.5),
+        ),
     ];
     for (idx, &(pivot, axis, offset, half)) in fin_mounts.iter().enumerate() {
         let defl = sim
@@ -355,10 +413,30 @@ fn build_ship_mesh(out: &mut Vec<Triangle>, sim: &StarshipSim, pose: Transform, 
     // 4 Real Actuated Body Flaps (visually pivoting dorsally toward +X with live aerodynamic deflection `δ`!)
     // [fwd_L(+Z), fwd_R(-Z), aft_L(+Z), aft_R(-Z)]
     let flap_geom = [
-        (Vec3::new(0.0, 14.5, 3.65), Vec3::Y, Vec3::new(0.0, 0.0, 1.9), Vec3::new(0.18, 3.6, 1.9)),
-        (Vec3::new(0.0, 14.5, -3.65), Vec3::NEG_Y, Vec3::new(0.0, 0.0, -1.9), Vec3::new(0.18, 3.6, 1.9)),
-        (Vec3::new(0.0, -15.5, 4.45), Vec3::Y, Vec3::new(0.0, 0.0, 2.5), Vec3::new(0.22, 6.2, 2.5)),
-        (Vec3::new(0.0, -15.5, -4.45), Vec3::NEG_Y, Vec3::new(0.0, 0.0, -2.5), Vec3::new(0.22, 6.2, 2.5)),
+        (
+            Vec3::new(0.0, 14.5, 3.65),
+            Vec3::Y,
+            Vec3::new(0.0, 0.0, 1.9),
+            Vec3::new(0.18, 3.6, 1.9),
+        ),
+        (
+            Vec3::new(0.0, 14.5, -3.65),
+            Vec3::NEG_Y,
+            Vec3::new(0.0, 0.0, -1.9),
+            Vec3::new(0.18, 3.6, 1.9),
+        ),
+        (
+            Vec3::new(0.0, -15.5, 4.45),
+            Vec3::Y,
+            Vec3::new(0.0, 0.0, 2.5),
+            Vec3::new(0.22, 6.2, 2.5),
+        ),
+        (
+            Vec3::new(0.0, -15.5, -4.45),
+            Vec3::NEG_Y,
+            Vec3::new(0.0, 0.0, -2.5),
+            Vec3::new(0.22, 6.2, 2.5),
+        ),
     ];
     for (idx, &(hinge_pt, hinge_axis, span_off, half)) in flap_geom.iter().enumerate() {
         let defl = sim
@@ -367,7 +445,10 @@ fn build_ship_mesh(out: &mut Vec<Triangle>, sim: &StarshipSim, pose: Transform, 
             .rocket_aero
             .surface_reading(sim.ship_flaps[idx])
             .map_or(0.5, |r| r.deflection_rad);
-        let fp = pose.compose(&Transform::new(hinge_pt, Quat::from_axis_angle(hinge_axis, defl)));
+        let fp = pose.compose(&Transform::new(
+            hinge_pt,
+            Quat::from_axis_angle(hinge_axis, defl),
+        ));
         push_box(out, fp, span_off, half, origin, TPS_BLACK, 10.0);
         push_box(
             out,
@@ -552,7 +633,10 @@ fn build_starbase_tower_and_pad(out: &mut Vec<Triangle>, sim: &StarshipSim, orig
     );
 }
 
-pub fn build_scene_mesh(sim: &StarshipSim, render_origin: Vec3) -> molla_core::Result<Vec<Triangle>> {
+pub fn build_scene_mesh(
+    sim: &StarshipSim,
+    render_origin: Vec3,
+) -> molla_core::Result<Vec<Triangle>> {
     let mut tris = Vec::with_capacity(9_500);
     let bp = sim.world.scene.body_pose(sim.booster)?;
     let sp = sim.world.scene.body_pose(sim.ship)?;
@@ -613,8 +697,14 @@ pub fn paint_overlays(
         }
     };
     if trails {
-        draw_trail(&sim.booster_trail, Color32::from_rgba_unmultiplied(255, 185, 86, 150));
-        draw_trail(&sim.ship_trail, Color32::from_rgba_unmultiplied(115, 220, 255, 165));
+        draw_trail(
+            &sim.booster_trail,
+            Color32::from_rgba_unmultiplied(255, 185, 86, 150),
+        );
+        draw_trail(
+            &sim.ship_trail,
+            Color32::from_rgba_unmultiplied(115, 220, 255, 165),
+        );
     }
 
     if let Some(nudge) = sim.user_nudge

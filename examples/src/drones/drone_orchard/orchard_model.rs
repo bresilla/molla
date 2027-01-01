@@ -40,7 +40,14 @@ pub fn build_with_flexibility(flexibility: f64) -> Result<Canopy> {
     let mut attachments = Vec::new();
     let fiber_stride = base.tree.model.fibers().iter().map(|f| f.id).max().unwrap() + 1;
     let bond_stride = base.tree.model.bonds().iter().map(|b| b.id).max().unwrap() + 1;
-    let root = base.tree.model.fibers().iter().find(|f| f.pin.is_some()).unwrap().center();
+    let root = base
+        .tree
+        .model
+        .fibers()
+        .iter()
+        .find(|f| f.pin.is_some())
+        .unwrap()
+        .center();
     let axis = Vec3::new(root.x, 0.0, root.z);
     for tree in 0..TREE_COUNT {
         let site = Vec3::new(
@@ -168,13 +175,19 @@ mod tests {
         let mut gap = f64::INFINITY;
         for a in 0..TREE_COUNT {
             for b in a + 1..TREE_COUNT {
-                for (p, q) in cells(a).iter().flat_map(|p| cells(b).iter().map(move |q| (p, q))) {
+                for (p, q) in cells(a)
+                    .iter()
+                    .flat_map(|p| cells(b).iter().map(move |q| (p, q)))
+                {
                     let d = p.center() - q.center();
                     gap = gap.min(d.x.hypot(d.z));
                 }
             }
         }
-        assert!(gap > 0.4, "closest cells of neighbouring trees {gap} m apart");
+        assert!(
+            gap > 0.4,
+            "closest cells of neighbouring trees {gap} m apart"
+        );
     }
 
     #[test]

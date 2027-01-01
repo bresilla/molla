@@ -659,8 +659,10 @@ mod tests {
         a.destroy_device().unwrap();
         assert!(weak.upgrade().is_none());
         assert!(
-            a.cached_gpu_program::<wgpu::ShaderModule>("same", |_, _| panic!("lost device compiled"))
-                .is_err()
+            a.cached_gpu_program::<wgpu::ShaderModule>("same", |_, _| panic!(
+                "lost device compiled"
+            ))
+            .is_err()
         );
         assert!(b.check_device().is_ok());
     }
@@ -697,7 +699,9 @@ mod tests {
             })
             .unwrap();
         let again = engine
-            .cached_gpu_program::<wgpu::ShaderModule>("retry", |_, _| panic!("valid variant rebuilt"))
+            .cached_gpu_program::<wgpu::ShaderModule>("retry", |_, _| {
+                panic!("valid variant rebuilt")
+            })
             .unwrap();
         assert!(Arc::ptr_eq(&valid, &again));
     }

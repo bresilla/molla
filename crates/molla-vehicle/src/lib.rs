@@ -25,14 +25,14 @@ pub mod tire;
 pub mod track;
 
 pub use driveline::{
-    Abs, Clutch, Coupling, DiffNode, Differential, Driveline, DrivelineState, Engine, Gear, Gearbox,
-    Hydrostatic, Output, Powershift, Pto, PtoDrive, TorqueConverter, TorqueCurve, WheelShaft,
-    ackermann,
+    Abs, Clutch, Coupling, DiffNode, Differential, Driveline, DrivelineState, Engine, Gear,
+    Gearbox, Hydrostatic, Output, Powershift, Pto, PtoDrive, TorqueConverter, TorqueCurve,
+    WheelShaft, ackermann,
 };
-pub use engine_model::{CrankDrive, EngineModel, EngineRun};
-pub use shaft_line::{ShaftLine, ShaftStage, StageKind, StageState};
 #[cfg(feature = "electric")]
 pub use engine_model::Supplied;
+pub use engine_model::{CrankDrive, EngineModel, EngineRun};
+pub use shaft_line::{ShaftLine, ShaftStage, StageKind, StageState};
 pub use soil_state::{
     SoilMaterialId, SoilParticleId, SoilRegionId, SoilRegionRequest, SoilResidencyLimits,
     SoilResidencyPlan, SoilStateError, SoilTileClaims, SoilTileCoord, SoilTileLayout,

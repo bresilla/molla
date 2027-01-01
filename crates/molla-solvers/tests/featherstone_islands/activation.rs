@@ -718,8 +718,7 @@ fn selective_articulation_scaling() {
         let (model, input, control) = fixture(&(0..count).collect::<Vec<_>>());
         let mut output = input.clone_host().unwrap();
         let contacts = Contacts::with_capacity(0);
-        let mut solver = FeatherstoneSolver::new_cpu()
-            .with_stable_motor_feedback(true);
+        let mut solver = FeatherstoneSolver::new_cpu().with_stable_motor_feedback(true);
         let masks: Vec<Vec<_>> = [0, 1, count]
             .into_iter()
             .map(|enabled| (0..count).map(|i| i < enabled).collect())

@@ -21,7 +21,9 @@ fn build_franka_7dof() -> (molla_sim::Model, usize, [Real; 7], [Real; 7]) {
         Vec3::Z,
     ];
     let link_lens = [0.333, 0.0, 0.316, 0.0, 0.384, 0.0, 0.107];
-    let lo = [-2.8973, -1.7628, -2.8973, -3.0718, -2.8973, -0.0175, -2.8973];
+    let lo = [
+        -2.8973, -1.7628, -2.8973, -3.0718, -2.8973, -0.0175, -2.8973,
+    ];
     let hi = [2.8973, 1.7628, 2.8973, -0.0698, 2.8973, 3.7525, 2.8973];
     let mut prev = BodyId::NONE;
     let mut ee_body = 0usize;
@@ -97,7 +99,10 @@ fn ik_6dof_pose_cpu_reaches_position_and_orientation() {
     let b_pos_err = (bp - target_pos).length();
     let b_rot_err = quat_angle_rad(br, target_rot);
     assert!(b_pos_err < 5.0e-4, "BatchIkSolver pos_err={b_pos_err:.6} m");
-    assert!(b_rot_err < 5.0e-3, "BatchIkSolver rot_err={b_rot_err:.6} rad");
+    assert!(
+        b_rot_err < 5.0e-3,
+        "BatchIkSolver rot_err={b_rot_err:.6} rad"
+    );
 }
 
 #[test]
@@ -129,7 +134,10 @@ fn ik_batch_joint_limits_and_sphere_avoid_cpu() {
     }
     let (p, _) = fk_pose(&model, ee_body, q);
     let dist = (p - (target_pos + Vec3::new(0.02, 0.0, 0.0))).length();
-    assert!(dist > 0.06, "EE stayed inside obstacle sphere: dist={dist:.4} m");
+    assert!(
+        dist > 0.06,
+        "EE stayed inside obstacle sphere: dist={dist:.4} m"
+    );
 }
 
 #[test]

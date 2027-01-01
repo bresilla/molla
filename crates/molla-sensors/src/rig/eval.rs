@@ -609,7 +609,10 @@ mod tests {
             height: 480,
         };
         let pose = Transform::IDENTITY;
-        assert_eq!(project(pose, camera, Vec3::new(0.0, 0.0, -2.0)), [320.0, 240.0]);
+        assert_eq!(
+            project(pose, camera, Vec3::new(0.0, 0.0, -2.0)),
+            [320.0, 240.0]
+        );
         let [u, v] = project(pose, camera, Vec3::new(1.0, 1.0, -2.0));
         assert!((u - (320.0 + 120.0)).abs() < 1e-9 && (v - (240.0 - 120.0)).abs() < 1e-9);
     }

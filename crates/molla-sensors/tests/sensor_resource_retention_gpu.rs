@@ -11,10 +11,10 @@ use molla_sensors::{
     AnnotationConfig, AnnotationProcessor, CameraBatch, CameraBatchOutputPool, CameraSpec,
     CloudFilter, CloudGrid, CloudGridConfig, CloudGridSpec, CloudProcessor, CloudProcessorConfig,
     CloudRaster, ContactSensor, FrameTarget, FrameTransformSensor, ImageProcessor,
-    ImageProcessorConfig, ImuMount, ImuSensor, LidarBatch, LidarScan,
-    PendingCloudGridInput, PendingCloudInput, PendingCloudJob, PendingCloudSource, Raycaster,
-    ScanMetadata, SensorCommandBatch, SensorFramePool, SensorFramePoolConfig, SensorScene,
-    ShapeLabel, TiledCameraConfig,
+    ImageProcessorConfig, ImuMount, ImuSensor, LidarBatch, LidarScan, PendingCloudGridInput,
+    PendingCloudInput, PendingCloudJob, PendingCloudSource, Raycaster, ScanMetadata,
+    SensorCommandBatch, SensorFramePool, SensorFramePoolConfig, SensorScene, ShapeLabel,
+    TiledCameraConfig,
 };
 use molla_sim::{BodyParams, Contacts, Model, ModelBuilder, State};
 use molla_storage::{Buffer, BufferElement, BufferUsage};

@@ -193,7 +193,9 @@ fn sliding_box_multi_substep_cpu_gpu_match() {
     let control = model_cpu.control();
     let mut contacts_cpu = Contacts::with_capacity(64);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new_cpu().with_iterations(8).with_substeps(substeps);
+    let mut solver = XpbdSolver::new_cpu()
+        .with_iterations(8)
+        .with_substeps(substeps);
     let mut cpu_traj = Vec::with_capacity(n_steps);
     for _ in 0..n_steps {
         pipeline

@@ -6,7 +6,7 @@
 
 use molla_core::{BodyId, WorldId};
 use molla_math::{Real, Transform, Vec3};
-use molla_sim::{Contacts, TetMaterial, ModelBuilder};
+use molla_sim::{Contacts, ModelBuilder, TetMaterial};
 use molla_solvers::{Solver, VbdSolver};
 
 fn cube_to_six_tets(corners: [u32; 8]) -> [[u32; 4]; 6] {

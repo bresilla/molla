@@ -2,9 +2,9 @@
 
 pub mod box_pyramid;
 pub mod brick_wall;
+pub mod chain_reaction;
 #[allow(dead_code)]
 pub mod collision_pour;
-pub mod chain_reaction;
 pub mod convex_pile;
 pub mod domino_run;
 pub mod friction_race;

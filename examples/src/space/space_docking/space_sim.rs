@@ -495,8 +495,8 @@ fn attach_petal_colliders(
         let axis_z = tang;
         let axis_y = axis_z.cross(axis_x).normalize();
         let rot = Quat::from_mat3(&Mat3::from_cols(axis_x, axis_y, axis_z)).normalize();
-        let center = Vec3::new(base_x + dir_x * 0.075, 0.0, 0.0)
-            + rad * (base_r + 0.075 * radial_flare);
+        let center =
+            Vec3::new(base_x + dir_x * 0.075, 0.0, 0.0) + rad * (base_r + 0.075 * radial_flare);
         let mut desc = ColliderDesc::new(ColliderGeometry::Cuboid {
             half_extents: Vec3::new(0.075, 0.018, 0.085),
         });
@@ -932,15 +932,16 @@ impl SpaceDockingSim {
         // 6. 16 Redundant Draco RCS Thrusters + Reaction Wheels (with realistic rotor imbalance jitter!)
         //    + Microgravity Liquid Propellant Slosh Tank EMM + LEO Space Environment!
         let prop_each = 28.0;
-        let chaser_thrusters =
-            mount_16_dragon_rcs(&mut world, chaser, -0.42, 0.46, 0.68, 650.0, 300.0, prop_each)?;
+        let chaser_thrusters = mount_16_dragon_rcs(
+            &mut world, chaser, -0.42, 0.46, 0.68, 650.0, 300.0, prop_each,
+        )?;
         world.devices.thrusters.refuel(chaser_thrusters[0], 0.0)?;
         let chaser_wheels = mount_reaction_wheels(&mut world, chaser, 10.0, 380.0, 240.0)?;
         for (idx, &rw) in chaser_wheels.iter().enumerate() {
             world.devices.reaction_wheels.set_imbalance(
                 rw,
                 ImbalanceSpec {
-                    static_unbalance: 1.5e-5, // Real aerospace RW static unbalance (kg·m)
+                    static_unbalance: 1.5e-5,  // Real aerospace RW static unbalance (kg·m)
                     dynamic_unbalance: 4.0e-6, // Real aerospace RW dynamic unbalance (kg·m²)
                     mount_offset: Vec3::new(0.05, 0.0, 0.0),
                     initial_phase: idx as f64 * 2.1,
@@ -954,8 +955,8 @@ impl SpaceDockingSim {
                 body: chaser,
                 tank_center_local: Vec3::new(0.10, 0.0, 0.0),
                 slosh_mass: 120.0,
-                stiffness: 580.0,  // f_n ≈ 0.35 Hz capillary restoring mode
-                damping: 52.0,     // ζ ≈ 0.10 viscous baffle damping
+                stiffness: 580.0, // f_n ≈ 0.35 Hz capillary restoring mode
+                damping: 52.0,    // ζ ≈ 0.10 viscous baffle damping
                 max_displacement: 0.24,
             },
         )?;
@@ -968,10 +969,13 @@ impl SpaceDockingSim {
             OrbitMode::ZeroG
         };
         if iss_leo {
-            world.devices.space_env.set_nrlmsise_atmosphere(Some(NrlmsiseAtmosphere {
-                frame_orbital_velocity: Vec3::new(7_664.0, 0.0, 0.0),
-                ..NrlmsiseAtmosphere::earth_lvlh(408_000.0, SolarActivity::Moderate)
-            }))?;
+            world
+                .devices
+                .space_env
+                .set_nrlmsise_atmosphere(Some(NrlmsiseAtmosphere {
+                    frame_orbital_velocity: Vec3::new(7_664.0, 0.0, 0.0),
+                    ..NrlmsiseAtmosphere::earth_lvlh(408_000.0, SolarActivity::Moderate)
+                }))?;
             world
                 .devices
                 .space_env
@@ -981,10 +985,7 @@ impl SpaceDockingSim {
                 .space_env
                 .set_magnetic_field(MagneticField::iss_leo())?;
         }
-        world
-            .devices
-            .space_env
-            .set_plume_impingement(true, 4.0)?;
+        world.devices.space_env.set_plume_impingement(true, 4.0)?;
         // Register physical surface facets on station forward bulkhead & all 4 solar wing segments!
         world.devices.space_env.insert_facet(
             &world.scene,
@@ -1529,17 +1530,20 @@ impl SpaceDockingSim {
                     eccentricity: 0.22,
                     initial_true_anomaly: 0.15,
                 };
-                self.world.devices.orbital.set_field(
-                    OrbitalField::eccentric_lvlh(orbit, Vec3::Y, Vec3::X, true, false)?,
-                )?;
-                self.world.devices.space_env.set_atmosphere(None)?;
                 self.world
                     .devices
-                    .space_env
-                    .set_nrlmsise_atmosphere(Some(NrlmsiseAtmosphere::earth_lvlh(
-                        408_000.0,
-                        SolarActivity::Moderate,
-                    )))?;
+                    .orbital
+                    .set_field(OrbitalField::eccentric_lvlh(
+                        orbit,
+                        Vec3::Y,
+                        Vec3::X,
+                        true,
+                        false,
+                    )?)?;
+                self.world.devices.space_env.set_atmosphere(None)?;
+                self.world.devices.space_env.set_nrlmsise_atmosphere(Some(
+                    NrlmsiseAtmosphere::earth_lvlh(408_000.0, SolarActivity::Moderate),
+                ))?;
                 self.world
                     .devices
                     .space_env
@@ -1788,18 +1792,27 @@ impl SpaceDockingSim {
             .devices
             .motors
             .command(self.solar_port_joint, MotorCommand::Position(sarj_angle))?;
-        self.world
-            .devices
-            .motors
-            .command(self.solar_starboard_joint, MotorCommand::Position(sarj_angle))?;
+        self.world.devices.motors.command(
+            self.solar_starboard_joint,
+            MotorCommand::Position(sarj_angle),
+        )?;
         if self.station_free_drift {
             self.world
                 .devices
                 .space_env
                 .set_magnetorquer_dipole(self.station_mtb, Vec3::ZERO)?;
-        } else if let Some(mtb_r) = self.world.devices.space_env.magnetorquer_reading(self.station_mtb) {
+        } else if let Some(mtb_r) = self
+            .world
+            .devices
+            .space_env
+            .magnetorquer_reading(self.station_mtb)
+        {
             let sq = self.world.scene.body_pose(self.station)?.rotation;
-            let h_b = self.world.devices.reaction_wheels.body_momentum(self.station);
+            let h_b = self
+                .world
+                .devices
+                .reaction_wheels
+                .body_momentum(self.station);
             let b_b = sq.conjugate() * mtb_r.field_world;
             let cmd = desaturation_dipole_body(h_b, b_b, 0.05, Vec3::splat(4_000.0));
             self.world
@@ -1873,7 +1886,8 @@ impl SpaceDockingSim {
                         .command(hj, MotorCommand::Position(HOOK_OPEN_RAD))?;
                 }
                 // Note: `RateHold.angular_velocity` is in the spacecraft's control (body) frame!
-                let station_omega_in_chaser = chaser_pose.rotation.conjugate() * station_vel.angular;
+                let station_omega_in_chaser =
+                    chaser_pose.rotation.conjugate() * station_vel.angular;
                 self.world.devices.spacecraft.command(
                     self.chaser_gnc,
                     SpacecraftCommand::RateHold {
@@ -2167,8 +2181,16 @@ impl SpaceDockingSim {
                     let dur = 3.8;
                     let s = (t_dep / dur).clamp(0.0, 1.0);
                     let h = 3.0 * s * s - 2.0 * s * s * s;
-                    let hd = if s < 1.0 { (6.0 * s - 6.0 * s * s) / dur } else { 0.0 };
-                    let hdd = if s < 1.0 { (6.0 - 12.0 * s) / (dur * dur) } else { 0.0 };
+                    let hd = if s < 1.0 {
+                        (6.0 * s - 6.0 * s * s) / dur
+                    } else {
+                        0.0
+                    };
+                    let hdd = if s < 1.0 {
+                        (6.0 - 12.0 * s) / (dur * dur)
+                    } else {
+                        0.0
+                    };
                     let delta = dep_pos - self.seg_start_pos;
                     self.world.devices.spacecraft.command(
                         self.chaser_gnc,
@@ -2229,22 +2251,26 @@ impl SpaceDockingSim {
             );
         }
 
-        let q_wall = WALL_HEAT_COEFF_W_M2K * VESTIBULE_WALL_AREA_M2 * (T_WALL_K - self.vestibule_temp_k);
+        let q_wall =
+            WALL_HEAT_COEFF_W_M2K * VESTIBULE_WALL_AREA_M2 * (T_WALL_K - self.vestibule_temp_k);
         let du_dt = mdot_in * GAS_CP * T_SUPPLY_K
             - mdot_out * GAS_CP * self.vestibule_temp_k
             - self.vestibule_pressure_pa * dv_dt
             + q_wall;
         self.air_mass_kg = (self.air_mass_kg + (mdot_in - mdot_out) * dt).max(0.0);
         if self.air_mass_kg > 1e-5 {
-            self.air_energy_j = (self.air_energy_j + du_dt * dt)
-                .clamp(self.air_mass_kg * GAS_CV * 120.0, self.air_mass_kg * GAS_CV * 450.0);
+            self.air_energy_j = (self.air_energy_j + du_dt * dt).clamp(
+                self.air_mass_kg * GAS_CV * 120.0,
+                self.air_mass_kg * GAS_CV * 450.0,
+            );
             self.vestibule_temp_k = self.air_energy_j / (self.air_mass_kg * GAS_CV);
-            self.vestibule_pressure_pa =
-                self.air_mass_kg * GAS_R * self.vestibule_temp_k / vol_now;
+            self.vestibule_pressure_pa = self.air_mass_kg * GAS_R * self.vestibule_temp_k / vol_now;
             if self.vestibule_pressure_pa > 20_000.0 {
                 self.max_gas_temp_k = self.max_gas_temp_k.max(self.vestibule_temp_k);
             }
-            if (self.vent_pos_z_open || self.vent_neg_z_open) && self.vestibule_pressure_pa > 3_000.0 {
+            if (self.vent_pos_z_open || self.vent_neg_z_open)
+                && self.vestibule_pressure_pa > 3_000.0
+            {
                 self.min_blowdown_temp_k = self.min_blowdown_temp_k.min(self.vestibule_temp_k);
             }
         } else {
@@ -2293,13 +2319,13 @@ impl SpaceDockingSim {
                 let c_com = cp.transform_point(coms[ci]);
                 let r_com = rp.transform_point(coms[ri]);
 
-                let apply_at = |w: &mut [SpatialVector], idx: usize, com: Vec3, pt: Vec3, f: Vec3| {
-                    w[idx].linear += f;
-                    w[idx].angular += (pt - com).cross(f);
-                };
-                let vel_at = |v: SpatialVector, com: Vec3, pt: Vec3| {
-                    v.linear + v.angular.cross(pt - com)
-                };
+                let apply_at =
+                    |w: &mut [SpatialVector], idx: usize, com: Vec3, pt: Vec3, f: Vec3| {
+                        w[idx].linear += f;
+                        w[idx].angular += (pt - com).cross(f);
+                    };
+                let vel_at =
+                    |v: SpatialVector, com: Vec3, pt: Vec3| v.linear + v.angular.cross(pt - com);
 
                 // A. 6 REAL Stewart-Platform Linear Actuator Struts (chaser <-> free 6-DOF capture_ring)!
                 let k_strut = 110_000.0;
@@ -2334,7 +2360,8 @@ impl SpaceDockingSim {
                     let a = p as f64 * (TAU / 3.0);
                     let rad_l = Vec3::new(0.0, a.cos(), a.sin()) * 0.46;
                     let p_stat = port_world.transform_point(rad_l);
-                    let p_ring = rp.transform_point(Vec3::new(RING_FACE_OFFSET_X, 0.0, 0.0) + rad_l);
+                    let p_ring =
+                        rp.transform_point(Vec3::new(RING_FACE_OFFSET_X, 0.0, 0.0) + rad_l);
                     let err = p_ring - p_stat;
                     let dist = err.length();
                     if pawls_armed && !pawls_latched[p] && dist < 0.042 {
@@ -2372,7 +2399,8 @@ impl SpaceDockingSim {
                     let mut f_n = 0.0;
                     if sep < 0.0 && lat < 0.35 {
                         let pen = -sep;
-                        let v_sep = (vel_at(cv, c_com, p_chas) - vel_at(sv, s_com, p_stat)).dot(port_axis);
+                        let v_sep =
+                            (vel_at(cv, c_com, p_chas) - vel_at(sv, s_com, p_stat)).dot(port_axis);
                         f_n = (k_seal_pad * pen - c_seal_pad * v_sep).max(0.0);
                         let f_vec = port_axis * f_n;
                         apply_at(wrenches, ci, c_com, p_chas, f_vec);
@@ -2404,9 +2432,8 @@ impl SpaceDockingSim {
                     // Over-center jaw contact point on hook (`y = -0.016 m` lever arm about hinge pin!).
                     let p_jaw_world = hp.transform_point(Vec3::new(0.24, -0.016, 0.0));
                     let rad_l = Vec3::new(0.0, a.cos(), a.sin()) * 0.584;
-                    let p_striker = sp.transform_point(
-                        Vec3::new(STATION_PORT_X - 0.075, 0.0, 0.0) + rad_l,
-                    );
+                    let p_striker =
+                        sp.transform_point(Vec3::new(STATION_PORT_X - 0.075, 0.0, 0.0) + rad_l);
                     let p_flange_ref = cp.transform_point(
                         Vec3::new(CHASER_BULKHEAD_X + RING_FACE_OFFSET_X - 0.075, 0.0, 0.0) + rad_l,
                     );
@@ -2430,11 +2457,8 @@ impl SpaceDockingSim {
                 }
 
                 // E. REAL Outward Vestibule Air Pressure Force (`F = P * A_vestibule`, 61.6 kN at 1 atm)!
-                let chaser_flange_c = cp.transform_point(Vec3::new(
-                    CHASER_BULKHEAD_X + RING_FACE_OFFSET_X,
-                    0.0,
-                    0.0,
-                ));
+                let chaser_flange_c =
+                    cp.transform_point(Vec3::new(CHASER_BULKHEAD_X + RING_FACE_OFFSET_X, 0.0, 0.0));
                 let axial_sep = (chaser_flange_c - port_world.position).dot(port_axis);
                 if pressure_pa > 10.0 && axial_sep < 0.25 {
                     let containment = (1.0 - (axial_sep.max(0.0) / 0.18)).clamp(0.0, 1.0);
@@ -2477,7 +2501,11 @@ impl SpaceDockingSim {
                     let p_w = gp.transform_point(grab.local_point);
                     let v_w = vel_at(gv, g_com, p_w);
                     let err = grab.target_world - p_w;
-                    let m_ref = if grab.body == chaser_h { 3_200.0 } else { 6_500.0 };
+                    let m_ref = if grab.body == chaser_h {
+                        3_200.0
+                    } else {
+                        6_500.0
+                    };
                     let f_raw = err * (m_ref * 2.4) - v_w * (m_ref * 2.2);
                     let f_cap = m_ref * 2.8;
                     let f_mag = f_raw.length();
@@ -2518,7 +2546,11 @@ impl SpaceDockingSim {
         self.vent_net_torque_nm = diag.vent_torque_nm * inv_n;
         // Read native Simons/Dettleff plume impingement from `molla-solvers::devices::space_env`!
         let f_imp_total = self.world.devices.space_env.body_plume_force(self.station)
-            + self.world.devices.space_env.body_plume_force(self.solar_port)
+            + self
+                .world
+                .devices
+                .space_env
+                .body_plume_force(self.solar_port)
             + self
                 .world
                 .devices
@@ -2551,7 +2583,12 @@ impl SpaceDockingSim {
 
         // 5. Update Hardware-in-the-Loop Navigation Filter (IMU + Star Tracker + LiDAR)
         //    and Flexible Solar Wing CSI bending telemetry.
-        if let Some(r_imu) = self.world.devices.space_sensors.imu_reading(self.chaser_imu) {
+        if let Some(r_imu) = self
+            .world
+            .devices
+            .space_sensors
+            .imu_reading(self.chaser_imu)
+        {
             let r_st = self
                 .world
                 .devices
@@ -2710,15 +2747,43 @@ impl SpaceDockingSim {
             .slosh_reading(self.chaser_slosh)
             .unwrap_or_default();
         let env_f = self.world.devices.space_env.body_aero_force(self.station)
-            + self.world.devices.space_env.body_aero_force(self.solar_port)
-            + self.world.devices.space_env.body_aero_force(self.solar_port_outer)
-            + self.world.devices.space_env.body_aero_force(self.solar_starboard)
-            + self.world.devices.space_env.body_aero_force(self.solar_starboard_outer)
+            + self
+                .world
+                .devices
+                .space_env
+                .body_aero_force(self.solar_port)
+            + self
+                .world
+                .devices
+                .space_env
+                .body_aero_force(self.solar_port_outer)
+            + self
+                .world
+                .devices
+                .space_env
+                .body_aero_force(self.solar_starboard)
+            + self
+                .world
+                .devices
+                .space_env
+                .body_aero_force(self.solar_starboard_outer)
             + self.world.devices.space_env.body_srp_force(self.station)
             + self.world.devices.space_env.body_srp_force(self.solar_port)
-            + self.world.devices.space_env.body_srp_force(self.solar_port_outer)
-            + self.world.devices.space_env.body_srp_force(self.solar_starboard)
-            + self.world.devices.space_env.body_srp_force(self.solar_starboard_outer);
+            + self
+                .world
+                .devices
+                .space_env
+                .body_srp_force(self.solar_port_outer)
+            + self
+                .world
+                .devices
+                .space_env
+                .body_srp_force(self.solar_starboard)
+            + self
+                .world
+                .devices
+                .space_env
+                .body_srp_force(self.solar_starboard_outer);
         let mtb_r = self
             .world
             .devices
@@ -2737,7 +2802,11 @@ impl SpaceDockingSim {
             .space_env
             .flex_joint_reading(self.solar_starboard_flex)
             .unwrap_or_default();
-        let wing_flex_deg = flex_p.deflection.abs().max(flex_s.deflection.abs()).to_degrees();
+        let wing_flex_deg = flex_p
+            .deflection
+            .abs()
+            .max(flex_s.deflection.abs())
+            .to_degrees();
         let wing_flex_energy_j = self.world.devices.space_env.total_flex_elastic_energy_j();
         let altitude_km = match self.orbit_mode {
             OrbitMode::ZeroG => 0.0,

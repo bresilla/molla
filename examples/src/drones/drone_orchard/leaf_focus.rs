@@ -65,7 +65,11 @@ pub fn summary(world: &Orchard, focus: &Focus) -> Summary {
     Summary {
         tree: focus.tree,
         leaf: tally(&spray.deposits, focus.leaf),
-        tree_parcels: spray.deposits.iter().filter(|d| range.contains(&d.leaf)).count(),
+        tree_parcels: spray
+            .deposits
+            .iter()
+            .filter(|d| range.contains(&d.leaf))
+            .count(),
         wet_leaves: range.filter(|&i| spray.wet_litres[i] > 0.0).count(),
     }
 }
@@ -130,7 +134,13 @@ pub struct Focus {
 
 impl Focus {
     /// Frames the wetted face of `leaf`, leaning toward the overview heading `yaw_hint`.
-    pub fn new(world: &Orchard, leaf: usize, tree: usize, start: f64, yaw_hint: f64) -> Option<Self> {
+    pub fn new(
+        world: &Orchard,
+        leaf: usize,
+        tree: usize,
+        start: f64,
+        yaw_hint: f64,
+    ) -> Option<Self> {
         let s = surface(world, leaf)?;
         let spray = world.spray.as_ref()?;
         let flip = orientation(world, leaf, &s)[2];
@@ -140,7 +150,12 @@ impl Focus {
             .filter(|d| d.leaf == leaf)
             .map(|d| d.side * flip)
             .sum();
-        let face = s.normal * if wetted != 0.0 { wetted.signum() } else { s.normal.y.signum() };
+        let face = s.normal
+            * if wetted != 0.0 {
+                wetted.signum()
+            } else {
+                s.normal.y.signum()
+            };
         let heading = Vec3::new(yaw_hint.sin(), 0.0, yaw_hint.cos());
         let forward = (face + heading * 0.55).normalize();
         Some(Self {
@@ -267,7 +282,13 @@ fn thousands(value: f64) -> String {
     out
 }
 
-pub fn overlay(painter: &egui::Painter, rect: Rect, camera: &Camera, world: &Orchard, focus: &Focus) {
+pub fn overlay(
+    painter: &egui::Painter,
+    rect: Rect,
+    camera: &Camera,
+    world: &Orchard,
+    focus: &Focus,
+) {
     if world.spray.is_none() {
         return;
     }
@@ -295,7 +316,9 @@ pub fn overlay(painter: &egui::Painter, rect: Rect, camera: &Camera, world: &Orc
         const STEPS: usize = 16;
         let edge = |i: usize, sign: f64| {
             let t = i as f64 / STEPS as f64;
-            camera.project(s.point(t, sign * leafy_draw::half_width(t)), rect).0
+            camera
+                .project(s.point(t, sign * leafy_draw::half_width(t)), rect)
+                .0
         };
         let outline: Vec<_> = (0..=STEPS)
             .map(|i| edge(i, 1.0))
@@ -303,7 +326,10 @@ pub fn overlay(painter: &egui::Painter, rect: Rect, camera: &Camera, world: &Orc
             .collect();
         painter.add(egui::Shape::closed_line(
             outline,
-            Stroke::new(2.0, fade(Color32::from_rgba_unmultiplied(255, 255, 255, 150))),
+            Stroke::new(
+                2.0,
+                fade(Color32::from_rgba_unmultiplied(255, 255, 255, 150)),
+            ),
         ));
     }
     let current = summary(world, focus);
@@ -317,7 +343,11 @@ pub fn overlay(painter: &egui::Painter, rect: Rect, camera: &Camera, world: &Orc
         Pos2::new(rect.left() + 56.0, rect.bottom() - 56.0 - height),
         egui::vec2(width, height),
     );
-    painter.rect_filled(panel, 14.0, fade(Color32::from_rgba_unmultiplied(8, 12, 16, 190)));
+    painter.rect_filled(
+        panel,
+        14.0,
+        fade(Color32::from_rgba_unmultiplied(8, 12, 16, 190)),
+    );
     let left = panel.left() + 28.0;
     let line = |y: f32, text: String, size: f32, color: Color32| {
         painter.text(

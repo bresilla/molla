@@ -573,9 +573,11 @@ impl SpaceSensors {
             ) else {
                 continue;
             };
-            let (acc, alpha) = imu.prev_velocity.map_or((Vec3::ZERO, Vec3::ZERO), |(v0, w0)| {
-                ((vel.linear - v0) / dt, (vel.angular - w0) / dt)
-            });
+            let (acc, alpha) = imu
+                .prev_velocity
+                .map_or((Vec3::ZERO, Vec3::ZERO), |(v0, w0)| {
+                    ((vel.linear - v0) / dt, (vel.angular - w0) / dt)
+                });
             imu.prev_velocity = Some((vel.linear, vel.angular));
             let sensor = pose.compose(&imu.spec.mount_frame);
             let lever = sensor.position - pose.transform_point(mass.local_com);
@@ -589,7 +591,9 @@ impl SpaceSensors {
             let to_sensor = sensor.rotation.conjugate();
             let to_mount = imu.spec.mount_frame.rotation.conjugate();
             let (flex_rate, flex_acc) = (inputs.flex)(imu.spec.body)
-                .map_or((Vec3::ZERO, Vec3::ZERO), |(w, a)| (to_mount * w, to_mount * a));
+                .map_or((Vec3::ZERO, Vec3::ZERO), |(w, a)| {
+                    (to_mount * w, to_mount * a)
+                });
             let omega = to_sensor * vel.angular + flex_rate;
             let force = to_sensor * felt + flex_acc;
             imu.gyro.advance(now, &omega.to_array());
@@ -633,14 +637,22 @@ impl SpaceSensors {
 
         for lidar in self.lidars.values_mut() {
             let s = lidar.spec;
-            let (Ok(host), Ok(host_vel), Ok(host_mass), Ok(target), Ok(target_vel), Ok(target_mass)) = (
+            let (
+                Ok(host),
+                Ok(host_vel),
+                Ok(host_mass),
+                Ok(target),
+                Ok(target_vel),
+                Ok(target_mass),
+            ) = (
                 scene.body_pose(s.body),
                 scene.body_velocity(s.body),
                 scene.body_mass_properties(s.body),
                 scene.body_pose(s.target_body),
                 scene.body_velocity(s.target_body),
                 scene.body_mass_properties(s.target_body),
-            ) else {
+            )
+            else {
                 continue;
             };
             let mut truth = [0.0; 12];
@@ -662,7 +674,8 @@ impl SpaceSensors {
                     let rng = &mut lidar.rng;
                     let host_com = host.transform_point(host_mass.local_com);
                     let target_com = target.transform_point(target_mass.local_com);
-                    let v_sensor = host_vel.linear + host_vel.angular.cross(sensor.position - host_com);
+                    let v_sensor =
+                        host_vel.linear + host_vel.angular.cross(sensor.position - host_com);
                     let v_target = target_vel.linear + target_vel.angular.cross(point - target_com);
                     let range_rate = (v_target - v_sensor).dot(rel_world / range);
                     let azimuth = rel.y.atan2(rel.x);
@@ -673,8 +686,7 @@ impl SpaceSensors {
                     let elevation_rad = elevation + rng.normal() * s.bearing_noise_rad;
                     let range_rate_mps = range_rate + rng.normal() * s.range_rate_noise_mps;
                     let attitude_error = rng.normal_vec3() * s.pose_att_noise_rad;
-                    let relative =
-                        (host.rotation.conjugate() * target.rotation).normalize();
+                    let relative = (host.rotation.conjugate() * target.rotation).normalize();
                     let cos_el = elevation_rad.cos();
                     lidar.held = LidarReading {
                         range_m,
