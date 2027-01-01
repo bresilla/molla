@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use crate::core::{Error, Result};
+use crate::core::Result;
 use crate::{FemCell, FemMesh};
 
 /// Fixed-width per-cell metadata for GPU limiter stencils.
@@ -391,21 +391,7 @@ fn read_storage_buffer_f32(
     });
     enc.copy_buffer_to_buffer(buf, 0, &staging, 0, bytes);
     queue.submit(std::iter::once(enc.finish()));
-    let slice = staging.slice(..);
-    let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |r| {
-        let _ = tx.send(r);
-    });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| Error::Gpu(format!("dg_swe_limiter readback poll: {e:?}")))?;
-    rx.recv()
-        .map_err(|e| Error::Gpu(format!("dg_swe_limiter readback recv: {e}")))?
-        .map_err(|e| Error::Gpu(format!("dg_swe_limiter readback map: {e:?}")))?;
-    let mapped = slice.get_mapped_range().expect("mapped GPU buffer range");
-    let mut out: Vec<f32> = bytemuck::cast_slice::<u8, f32>(&mapped).to_vec();
-    drop(mapped);
-    staging.unmap();
+    let mut out: Vec<f32> = molla_compute::read_mapped(device, &staging, ..)?;
     out.truncate(n as usize);
     Ok(out)
 }

@@ -440,22 +440,7 @@ impl MassMatrixKernel {
         });
         encoder.copy_buffer_to_buffer(mass_out, 0, &staging, 0, byte_size);
         queue.submit(std::iter::once(encoder.finish()));
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("crba poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("crba recv: {e}")))?
-            .map_err(|e| Error::Gpu(format!("crba map: {e:?}")))?;
-        let mapped = molla_core::gpu_readback!(slice);
-        let out: Vec<f32> = bytemuck::cast_slice::<u8, f32>(&mapped).to_vec();
-        drop(mapped);
-        staging.unmap();
-        Ok(out)
+        molla_compute::read_mapped(&device, &staging, ..)
     }
 }
 

@@ -1,4 +1,4 @@
-//! Aerodynamics: the air bodies move through and the drag they feel.
+//! Aerodynamics: the air bodies move through, the water below it, and the drag they feel.
 //!
 //! The wind is a [`Wind`] sampled at the centre of pressure of every drag
 //! element and at every rotor, unless the host gives a body its own velocity.
@@ -18,6 +18,30 @@ pub struct DragId(pub u64);
 
 /// Sea-level air density (kg/m³).
 pub const AIR_DENSITY: Real = 1.225;
+/// Dynamic viscosity of air at 15 C (Pa s).
+pub const AIR_VISCOSITY: Real = 1.81e-5;
+
+/// Still water below a level plane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Water {
+    /// Height of the surface (m).
+    pub level: Real,
+    /// Density (kg/m³) and dynamic viscosity (Pa·s).
+    pub density: Real,
+    pub viscosity: Real,
+}
+
+impl Water {
+    /// Fresh water at 20 C with its surface at `level`.
+    #[must_use]
+    pub const fn fresh(level: Real) -> Self {
+        Self {
+            level,
+            density: 998.0,
+            viscosity: 1.0e-3,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DragSpec {
@@ -45,6 +69,7 @@ pub struct DragReading {
 #[derive(Clone, Default)]
 pub struct Aero {
     wind: Wind,
+    water: Option<Water>,
     /// Start of this step and of the next one (s).
     time: Real,
     next_time: Real,
@@ -76,6 +101,39 @@ impl Aero {
                 self.body_wind.remove(&body);
                 Ok(())
             }
+        }
+    }
+
+    /// Water below the air, or `None` for air everywhere. Wings and hulls feel it.
+    pub fn set_water(&mut self, water: Option<Water>) -> Result<()> {
+        if water.is_some_and(|w| {
+            !w.level.is_finite()
+                || !w.density.is_finite()
+                || !w.viscosity.is_finite()
+                || w.density <= 0.0
+                || w.viscosity <= 0.0
+        }) {
+            return Err(Error::Build(
+                "water needs a level and a positive density and viscosity".into(),
+            ));
+        }
+        self.water = water;
+        Ok(())
+    }
+
+    pub fn water(&self) -> Option<Water> {
+        self.water
+    }
+
+    /// Density and viscosity around a part whose share `wet` is in the water.
+    #[must_use]
+    pub fn medium(&self, wet: Real) -> [Real; 2] {
+        match self.water {
+            Some(water) => [
+                AIR_DENSITY + (water.density - AIR_DENSITY) * wet,
+                AIR_VISCOSITY + (water.viscosity - AIR_VISCOSITY) * wet,
+            ],
+            None => [AIR_DENSITY, AIR_VISCOSITY],
         }
     }
 

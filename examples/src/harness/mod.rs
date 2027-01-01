@@ -17,8 +17,10 @@ pub mod buggy;
 pub mod car;
 pub mod checks;
 pub mod cloud;
+pub mod field;
 pub mod follow;
 pub mod framing;
+pub mod glide;
 pub mod gpu;
 pub mod ground_work;
 mod holds;
@@ -34,6 +36,7 @@ pub mod sand;
 pub mod sheet;
 pub mod soft;
 pub mod sprung_buggy;
+pub mod sprung_tractor;
 pub mod steering;
 pub mod tone;
 #[allow(dead_code)]

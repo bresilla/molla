@@ -624,6 +624,11 @@ impl RigidWorld {
         mut forces: impl FnMut(&RigidScene, &molla_sim::State, Real, &mut [SpatialVector]) -> Result<()>,
         shared: Option<&mut BreakableForceStep>,
     ) -> Result<StepRun> {
+        if self.devices.immersed.active() && self.solver.integrator != crate::Integrator::Euler {
+            return Err(Error::Solver(
+                "wings and hulls in a medium need the Euler integrator".into(),
+            ));
+        }
         let is_shared = shared.is_some();
         self.contact_revision = None;
         if !is_shared {

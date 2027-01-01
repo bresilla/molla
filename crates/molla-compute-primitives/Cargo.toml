@@ -1,6 +1,6 @@
 [package]
 name = "molla-compute-primitives"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -12,13 +12,14 @@ workspace = true
 
 [features]
 default = []
-gpu = ["dep:wgpu", "molla-core/gpu"]
+gpu = ["dep:molla-compute", "dep:wgpu", "molla-compute/gpu", "molla-core/gpu"]
 resource-counters = ["gpu", "wgpu/counters", "molla-core/gpu-metrics"]
 
 [dependencies]
 molla-core = { path = "../molla-core", default-features = false }
 molla-math = { path = "../molla-math" }
 bytemuck = { version = "1.18", features = ["derive"] }
+molla-compute = { path = "../molla-compute", default-features = false, optional = true }
 wgpu = { version = "30", optional = true, default-features = false, features = [
     "wgsl",
     "vulkan",

@@ -29,7 +29,8 @@ molla/
 │   ├── molla-solvers/      RigidWorld, Solver family, devices, IK, MPM, SPH, soil coupling
 │   ├── molla-autograd/     CPU tape and adjoints
 │   ├── molla-fem/          FEM stack and FEM GPU kernels
-│   ├── molla-vehicle/      terrain, tyres, suspension, powertrain, real-tyre FEM
+│   ├── molla-terrain/      surfaces to drive on, laws of soft soil
+│   ├── molla-vehicle/      tyres, suspension, powertrain, real-tyre FEM
 │   └── molla/              umbrella crate
 │       ├── src/lib.rs      `pub use molla_x as x;` per member, plus `prelude`
 │       ├── examples/       step_scene

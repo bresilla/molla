@@ -7,7 +7,7 @@ use crate::strands::{
     StrandModel,
 };
 use molla_compute::Engine;
-use molla_core::{Error, Result};
+use molla_core::Result;
 use molla_geometry::{
     cell_contact::{edges, face_normal},
     convex_cut::ConvexCell,
@@ -410,19 +410,8 @@ impl GpuStrands {
         encoder.copy_buffer_to_buffer(&self.buffers[8], 0, &rigid.staging, tail + 4, 4);
         self.published_revision = None;
         queue.submit([encoder.finish()]);
-        let slice = rigid.staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = tx.send(result);
-        });
-        self.owner
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("strand rigid readback poll: {e}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(e.to_string()))?
-            .map_err(|e| Error::Gpu(e.to_string()))?;
+        let bytes: Vec<u8> = molla_compute::read_mapped(&self.owner, &rigid.staging, ..)?;
         let decoded = {
-            let bytes = molla_core::gpu_readback!(slice);
             let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
             let (total, status) = (word(tail as usize), word(tail as usize + 4));
             if status != 0 {
@@ -442,7 +431,6 @@ impl GpuStrands {
                 Ok((bodies, pins, total as usize))
             }
         };
-        rigid.staging.unmap();
         engine.check_device()?;
         let (bodies, pins, contacts) = decoded?;
         let mut next = coupling.bodies.clone();

@@ -1,5 +1,140 @@
 # Changelog
 
+## [0.1.1] - 2027-01-01
+
+### <!-- 0 -->⛰️  Features
+
+- Count the soil in the blades
+- Till in real time
+- Till a field of columns live
+- Film the live plough
+- Fit the live plough to the fine film
+- Tight shares on the live plough
+- Tools that hold sand at their edges
+- Plough a field of columns live
+- Freeze slow soil behind a tool
+- Add a live blade with its time factor
+- Bound the ground that grains wake
+- Time a wheel and blade on a field
+- Drive a sprung tractor over ruts
+- Draw loose flanks without steps
+- Add a wheel before a blade
+- Let wheels and grains share a field
+- Wake crumbled soil as crumbled
+- Show the push beside the blade
+- Wake soil before it is pushed
+- Pass pressure on to woken soil
+- Turn field columns into grains
+- Dig soil out of columns and back
+- Drive a field twice
+- Push soil aside and repeat passes
+- Sink deeper on later passes
+- Save and restore fields
+- Let steep soil slip
+- Add fields of soil columns
+- Show the bird's leap again slowly
+- Add robot bird that flies and swims
+- Give wings a wake and late stall
+- Add motor drive of flapping wings
+- Add wing strips and hulls in water
+- Add medium inertia to rigid bodies
+- Read buffers back with a time limit
+- Count unsettled friction in row totals
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Keep the ground under a far grain
+- Take imports from molla-terrain
+- Keep the soil layer in tools thin
+- Count simulated time in two passes
+- Make the field blades five cells
+- Rest grains that rolled away too
+- Cut the lane where both have passed
+- Show the rut before the blade
+- Put grains underneath back
+- Film the blade to its end
+- Level tilted columns when packed
+- Leave woken columns out of slopes
+- Let soil slip once a wheel has gone
+- Draw ruts across the grid smoothly
+- Turn wing lift about mid chord
+- Hold water loads to known mass
+- Hold resting xpbd contacts on card
+- Merge contact copies on the card
+- Give slow exact solves 128 passes
+- Merge copies of a contact by body size
+- Push particles off shape mid planes
+- Move kinematic bodies in xpbd
+
+### <!-- 2 -->🚜 Refactor
+
+- Use the shared readback
+- Drop frozen grains underneath
+- Drop frozen grains beside
+- Wake soil by push alone
+- Keep ruts in a field
+- Use the shared readback
+- Use the shared readback
+- Use the shared readback
+- Use the shared readback
+- Use the shared readback
+- Read back through molla-compute
+- Move the ground to molla-terrain
+
+### <!-- 3 -->📚 Documentation
+
+- Share grains with a renderer
+- Describe the live plough and tiller
+- Describe tools that hold sand
+- Say what the push on a blade is worth
+- Describe crumbled soil and wheels
+- Give the figures of the last run
+- Explain grains in a field
+- Explain soil that stays
+- Correct count of bird starts
+- Describe the bird's slow leap
+- Shorten notes on wing law
+
+### <!-- 4 -->⚡ Performance
+
+- Judge a rotor by its rim speed
+- Leave out grains under firm soil
+- Read several buffers in one wait
+- Send only the ground near grains
+- Set the border once per step
+- Step the live tractor at 60 Hz
+- Drive the live tractor by a curve
+- Sum the push on ground on the card
+
+### <!-- 5 -->🎨 Styling
+
+- Drop needless conversions
+- Drop a stray comment
+- Format the code with rustfmt
+- Format the code with rustfmt
+
+### <!-- 6 -->🧪 Testing
+
+- Build the variation shader as used
+- Check reach, freezing and rim speed
+- Drive farther behind the wheel
+- Let no grain through the blade
+- Let blocks rest behind the blade
+- Turn columns to grains on the card
+- Drop the dense soil kept to compare
+- Keep soil out of a wheel's own rut
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Real-time plough and tiller
+- Use the Rust version of the dev shell
+
+### Merge
+
+- Tools that hold sand at their edges
+- Develop into the terrain field
+- Tractor on the terrain field
+
 ## [0.1.0] - 2027-01-01
 
 ### <!-- 0 -->⛰️  Features

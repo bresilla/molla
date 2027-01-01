@@ -203,6 +203,9 @@ fn matrix<const FILTER_LOCKED: bool>(
         let r = Mat3::from_quat(cw.rotation);
         let i_world = r * body_inertia[child] * r.transpose();
         composite[k] = spatial_inertia_at_world_origin(body_mass[child], com_world, i_world);
+        if let Some(medium) = model.body_medium.get(child) {
+            composite[k] = composite[k].add(&medium.about_origin(0.0, r, com_world));
+        }
     }
     local_dof_offset[n_joints] = local_dof_total;
 

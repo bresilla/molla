@@ -1,8 +1,8 @@
 # molla-vehicle overview
 
 `crates/molla-vehicle` holds the models of wheeled and tracked machines: tyres,
-drivelines, track contact laws, soft soil and terrain queries. It depends only
-on `molla-math` and is re-exported through the facade as `molla::vehicle`.
+drivelines and track contact laws. It depends on `molla-math` and, for the ground,
+on [`molla-terrain`](../terrain/overview.md), and is re-exported as `molla::vehicle`.
 `molla-solvers` puts these models on `RigidWorld`.
 
 ## Subsystems
@@ -13,9 +13,6 @@ on `molla-math` and is re-exported through the facade as `molla::vehicle`.
 | `real_tire` | The patch brush: inflation pressure and carcass stiffness set the contact patch, and each tread cell is a bristle with static and sliding friction |
 | `driveline` | Engine torque curve with a governor droop, a `Coupling` that is an automatic clutch, a powershift with two overlapping clutches or a torque converter with lock-up, gearbox, open, locked and limited-slip differentials (`DiffNode`) whose outputs may carry a gear of their own, ABS and Ackermann geometry |
 | `track` | `TrackMaterial` (anisotropic Coulomb friction and the load-based normal support law `support`) and `TrackMotor` (torque and power caps) |
-| `soil` | `BekkerSoil` (Bekker-Wong pressure-sinkage, Janosi-Hanamoto shear, elastic unloading stiffness and damping; `dry_sand()` and `loam()`) and `SoilColumn`, the loading state of one soil column |
-| `terrain` | `FlatTerrain`, `HeightfieldTerrain`, SDF and triangle-mesh terrain queries; granular soil is `molla-granular` |
-| `soil_state` | World-tile coordinates and bounded soil residency metadata |
 
 Turning gears lose a share of the power that passes, in either direction. Below 2 rad/s at their
 input the loss fades, and gears that stand still pass on the full torque. A real gearbox can hold
@@ -30,7 +27,7 @@ back a little torque at standstill through friction between its teeth; molla lea
 | `suspension` | Wheel suspensions from bodies and joints: see [Suspension](./suspension.md) |
 | `track_forces` | `TrackDesc` / `TrackForces`: belt contacts (normal support from the machine load, damped while closing, and the friction ellipse) and sprocket servos solved together by backward Euler; the generic contact solve skips the contacts the law owns |
 | `tracked` | `TrackedVehicle`: skid steer through a steering drive and a differential |
-| `soil` | `SoilForces`: a soil contact model on a heightfield. Ball, cuboid and cylinder footprints press grid columns by Bekker pressure, shear them by Janosi-Hanamoto and leave plastic ruts; belt footprints react on their sprocket |
+| `soil` | `SoilForces`: a soil contact model on a heightfield. Ball, cuboid and cylinder footprints press grid columns by Bekker pressure, shear them by Janosi-Hanamoto and leave plastic ruts; belt footprints react on their sprocket. Shoulders, slipping slopes and deeper later passes: see [Soil that stays changed](./soil.md) |
 | `tire_gpu` | Batched steady-state brush and Magic Formula 6.1 evaluation on the GPU, in `f32` |
 
 Call `SoilForces::apply` and `TrackedVehicle::drive` (or `WheelForces`) from
@@ -55,7 +52,7 @@ state. This accessor performs no upload, submission or readback.
 ## Testing
 
 ```bash
-make test-vehicles       # molla-vehicle unit tests, vehicle, wheel_forces, track_forces, tracked, soil
+make test-vehicles       # molla-vehicle unit tests, vehicle, wheel_forces, track_forces, tracked, soil, molla-terrain
 make test-vehicles-gpu   # tire_gpu against the CPU models
 ```
 

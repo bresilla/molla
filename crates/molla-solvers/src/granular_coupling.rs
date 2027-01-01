@@ -26,6 +26,8 @@ pub struct GranularLink {
     /// Collider pose in the body frame.
     pub local: Transform,
     pub friction: f32,
+    /// Holds the grains at its edges, see [`Collider::with_tight`]; for thin tools.
+    pub tight: bool,
 }
 
 impl GranularLink {
@@ -35,6 +37,7 @@ impl GranularLink {
             shape,
             local: Transform::IDENTITY,
             friction: 0.5,
+            tight: false,
         }
     }
 
@@ -45,6 +48,11 @@ impl GranularLink {
 
     pub fn with_friction(mut self, friction: f32) -> Self {
         self.friction = friction;
+        self
+    }
+
+    pub fn with_tight(mut self, tight: bool) -> Self {
+        self.tight = tight;
         self
     }
 }
@@ -89,6 +97,7 @@ fn collider(link: &GranularLink, pose: Transform, linear: Vec3, angular: Vec3) -
         .with_rotation([q.x as f32, q.y as f32, q.z as f32, q.w as f32])
         .with_velocity(f32x3(linear), f32x3(angular))
         .with_friction(link.friction)
+        .with_tight(link.tight)
 }
 
 impl GranularCoupling {

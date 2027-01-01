@@ -11,9 +11,8 @@ use molla_sim::JointType;
 use molla_sim::runtime::{
     BodyHandle, BodyKind, ColliderGeometry, ColliderHandle, JointHandle, RigidScene, SceneStamp,
 };
-use molla_vehicle::{
-    Terrain, TireModel, TireOutput, TireTransient, WheelContact, wheel_ground_wrench,
-};
+use molla_terrain::Terrain;
+use molla_vehicle::{TireModel, TireOutput, TireTransient, WheelContact, wheel_ground_wrench};
 
 mod readout;
 pub use readout::{WheelSampleIter, WheelSamples};

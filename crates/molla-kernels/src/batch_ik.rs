@@ -755,23 +755,7 @@ impl BatchIkKernel {
         encoder.copy_buffer_to_buffer(&self.best_buf, 0, &self.staging_buf, 0, byte_len);
         self.queue.submit([encoder.finish()]);
 
-        let slice = self.staging_buf.slice(..byte_len);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = tx.send(res);
-        });
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        rx.recv()
-            .map_err(|_| Error::Gpu("BatchIkKernel: map channel closed".into()))?
-            .map_err(|e| Error::Gpu(format!("BatchIkKernel: map failed: {e:?}")))?;
-
-        let data = slice
-            .get_mapped_range()
-            .map_err(|e| Error::Gpu(format!("BatchIkKernel: map range failed: {e:?}")))?;
-        let results: Vec<GpuIkResult> = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
-        self.staging_buf.unmap();
-        Ok(results)
+        molla_compute::read_mapped(&self.device, &self.staging_buf, ..byte_len)
     }
 }
 

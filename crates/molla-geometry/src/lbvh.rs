@@ -957,19 +957,7 @@ impl LbvhBroadPhase {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         encoder.copy_buffer_to_buffer(&self.nodes, 0, &staging, 0, byte_size);
         self.queue.submit(std::iter::once(encoder.finish()));
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("recv: {e}")))?
-            .map_err(|e| Error::Gpu(format!("map: {e:?}")))?;
-        let mapped = molla_core::gpu_readback!(slice);
-        let raw: &[GpuLbvhNode] = bytemuck::cast_slice(&mapped);
+        let raw: Vec<GpuLbvhNode> = molla_compute::read_mapped(&self.device, &staging, ..)?;
         let out: Vec<DebugNode> = raw[..node_count]
             .iter()
             .map(|n| DebugNode {
@@ -981,8 +969,6 @@ impl LbvhBroadPhase {
                 aabb_max: [n.aabb_max[0], n.aabb_max[1], n.aabb_max[2]],
             })
             .collect();
-        drop(mapped);
-        staging.unmap();
         Ok(out)
     }
 
@@ -1027,23 +1013,9 @@ impl LbvhBroadPhase {
         encoder.copy_buffer_to_buffer(&self.pair_b, 0, &staging, pair_bytes, pair_bytes);
         self.queue.submit(std::iter::once(encoder.finish()));
 
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("staging recv: {e}")))?
-            .map_err(|e| Error::Gpu(format!("staging map: {e:?}")))?;
-        let mapped = molla_core::gpu_readback!(slice);
-        let words: &[u32] = bytemuck::cast_slice(&mapped);
+        let words: Vec<u32> = molla_compute::read_mapped(&self.device, &staging, ..)?;
         let pair_a = words[..to_read].to_vec();
         let pair_b = words[to_read..2 * to_read].to_vec();
-        drop(mapped);
-        staging.unmap();
         Ok((count, root, pair_a, pair_b))
     }
 
@@ -1191,22 +1163,7 @@ fn read_u32(
     encoder.copy_buffer_to_buffer(buf, 0, &staging, 0, byte_size);
     queue.submit(std::iter::once(encoder.finish()));
 
-    let slice = staging.slice(..);
-    let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| {
-        let _ = tx.send(result);
-    });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| Error::Gpu(format!("device poll: {e:?}")))?;
-    rx.recv()
-        .map_err(|e| Error::Gpu(format!("staging recv: {e}")))?
-        .map_err(|e| Error::Gpu(format!("staging map: {e:?}")))?;
-    let mapped = molla_core::gpu_readback!(slice);
-    let out: Vec<u32> = bytemuck::cast_slice::<u8, u32>(&mapped).to_vec();
-    drop(mapped);
-    staging.unmap();
-    Ok(out)
+    molla_compute::read_mapped(device, &staging, ..)
 }
 
 /// 30-bit Morton code from three normalised f32s in `[0, 1]`.

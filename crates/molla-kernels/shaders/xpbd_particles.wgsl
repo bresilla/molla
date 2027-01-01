@@ -300,6 +300,7 @@ fn sd_box(p_world: vec3<f32>, xf: Transform, half: vec3<f32>) -> vec4<f32> {
     let inv = xf_inverse(xf);
     let p_local = inv.position.xyz + quat_rotate(inv.rotation, p_world);
     let q = abs(p_local) - half;
+    let side = select(vec3<f32>(-1.0), vec3<f32>(1.0), p_local >= vec3<f32>(0.0));
     let outside = max(q, vec3<f32>(0.0));
     let outside_len = length(outside);
     let inside_d = min(max(q.x, max(q.y, q.z)), 0.0);
@@ -308,17 +309,17 @@ fn sd_box(p_world: vec3<f32>, xf: Transform, half: vec3<f32>) -> vec4<f32> {
     var n_local: vec3<f32>;
     if (outside_len > 1e-9) {
         // Outside: normal points along the positive components of `q`.
-        n_local = sign(p_local) * (outside / outside_len);
+        n_local = side * (outside / outside_len);
     } else {
         // Inside: pick the axis whose face is closest. `q` is negative
         // here, so we want max(q) which is the least-negative.
         var n = vec3<f32>(0.0, 1.0, 0.0);
         if (q.x >= q.y && q.x >= q.z) {
-            n = vec3<f32>(sign(p_local.x), 0.0, 0.0);
+            n = vec3<f32>(side.x, 0.0, 0.0);
         } else if (q.y >= q.z) {
-            n = vec3<f32>(0.0, sign(p_local.y), 0.0);
+            n = vec3<f32>(0.0, side.y, 0.0);
         } else {
-            n = vec3<f32>(0.0, 0.0, sign(p_local.z));
+            n = vec3<f32>(0.0, 0.0, side.z);
         }
         n_local = n;
     }
@@ -344,39 +345,23 @@ fn sd_capsule(p_world: vec3<f32>, xf: Transform, half_h: f32, radius: f32) -> ve
     return vec4<f32>(n_world, len - radius);
 }
 
-fn sd_cylinder(p_world: vec3<f32>, xf: Transform, half_h: f32, radius: f32) -> vec4<f32> {
-    // Finite cylinder, axis +Y, height 2*half_h, radius `radius`.
-    let inv = xf_inverse(xf);
-    let p_local = inv.position.xyz + quat_rotate(inv.rotation, p_world);
-    let r_xz = length(vec2<f32>(p_local.x, p_local.z));
-    let dx = r_xz - radius;
-    let dy = abs(p_local.y) - half_h;
-    let outside = vec2<f32>(max(dx, 0.0), max(dy, 0.0));
-    let outside_len = length(outside);
-    let inside_d = min(max(dx, dy), 0.0);
-    let sd = outside_len + inside_d;
-    var n_local: vec3<f32>;
-    if (r_xz > 1e-9) {
-        let n_radial = vec3<f32>(p_local.x / r_xz, 0.0, p_local.z / r_xz);
-        if (outside_len > 1e-9) {
-            n_local = (n_radial * outside.x + vec3<f32>(0.0, sign(p_local.y), 0.0) * outside.y) / outside_len;
-        } else {
-            // Inside: nearest face.
-            if (dx > dy) {
-                n_local = n_radial;
-            } else {
-                n_local = vec3<f32>(0.0, sign(p_local.y), 0.0);
-            }
-        }
-    } else {
-        // On the axis — pick the cap face direction.
-        n_local = vec3<f32>(0.0, sign(p_local.y), 0.0);
-        if (abs(p_local.y) < 1e-9) {
-            n_local = vec3<f32>(1.0, 0.0, 0.0);
-        }
+// Cylinder of half height data.x and radius data.y along local y.
+fn sd_cylinder(p: vec3<f32>, xf: Transform, data: vec3<f32>) -> vec4<f32> {
+    let local = quat_rotate(quat_conj(xf.rotation), p - xf.position.xyz);
+    var radial = vec3<f32>(local.x, 0.0, local.z);
+    let r = length(radial);
+    radial = select(vec3<f32>(1.0, 0.0, 0.0), radial / r, r > 1e-9);
+    let axial = vec3<f32>(0.0, select(1.0, -1.0, local.y < 0.0), 0.0);
+    let dx = r - data.y;
+    let dy = abs(local.y) - data.x;
+    let ox = max(dx, 0.0);
+    let oy = max(dy, 0.0);
+    let outside = sqrt(ox * ox + oy * oy);
+    var n_local = select(axial, radial, dx > dy);
+    if outside > 1e-9 {
+        n_local = (radial * ox + axial * oy) / outside;
     }
-    let n_world = normalize(quat_rotate(xf.rotation, n_local));
-    return vec4<f32>(n_world, sd);
+    return vec4<f32>(quat_rotate(xf.rotation, n_local), outside + min(max(dx, dy), 0.0));
 }
 
 // ─────────────────────────────────────────────────────────────────
@@ -408,7 +393,7 @@ fn particle_vs_shapes(@builtin(global_invocation_id) gid: vec3<u32>) {
         } else if (kind == KIND_CAPSULE) {
             nd = sd_capsule(p, xf, data.x, data.y);
         } else if (kind == KIND_CYLINDER) {
-            nd = sd_cylinder(p, xf, data.x, data.y);
+            nd = sd_cylinder(p, xf, data);
         } else {
             continue;
         }

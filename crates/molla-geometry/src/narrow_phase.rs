@@ -206,7 +206,25 @@ impl Context<'_> {
                 self.with_convex(b, |cb| convex_manifold(ca, cb, self.max_dist, out));
             }),
         }
-        reduce_points(out, start);
+        if out.len() > start + 1 {
+            reduce_points(out, start, self.size(a).min(self.size(b)));
+        }
+    }
+
+    /// Extent of a shape; planes, fields and distance fields have none.
+    fn size(&self, side: &Side) -> Real {
+        match side.geom {
+            ShapeGeometry::Plane { .. }
+            | ShapeGeometry::Heightfield { .. }
+            | ShapeGeometry::Sdf { .. } => Real::INFINITY,
+            ShapeGeometry::TriMesh { mesh_id } => self
+                .with_mesh(mesh_id, |_, bvh, _| {
+                    let (lo, hi) = bvh.root_aabb();
+                    (hi - lo).max_element()
+                })
+                .unwrap_or(Real::INFINITY),
+            _ => self.with_convex(side, |c| c.scale()),
+        }
     }
 
     /// Separation beyond the margin up to which the sides touch: `TOUCH` of the

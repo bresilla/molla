@@ -5,6 +5,7 @@ members = [
     "crates/molla-core",
     "crates/molla-math",
     "crates/molla-wind",
+    "crates/molla-terrain",
     "crates/molla-storage",
     "crates/molla-compute",
     "crates/molla-sim",

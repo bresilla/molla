@@ -1,7 +1,9 @@
 //! Granular media: MLS-MPM sand with Drucker-Prager plasticity.
 
+pub mod field_blade;
 pub mod grain_trailer;
 pub mod hourglass;
+pub mod live_blade;
 pub mod mixing_drum;
 pub mod mud_stuck;
 pub mod sand_avalanche;
@@ -24,6 +26,7 @@ pub mod sand_silo_deep;
 pub mod sand_stamp;
 pub mod sand_wheel_braked;
 pub mod sand_wheel_heavy;
+pub mod wheel_then_blade;
 
 use crate::catalog::Entry;
 
@@ -52,4 +55,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&sand_excavator::SPEC),
     Entry::Scene(&sand_plough::SPEC),
     Entry::Scene(&grain_trailer::SPEC),
+    Entry::Scene(&field_blade::SPEC),
+    Entry::Scene(&wheel_then_blade::SPEC),
+    Entry::Scene(&live_blade::SPEC),
 ];

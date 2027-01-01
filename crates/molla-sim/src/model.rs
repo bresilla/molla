@@ -4,6 +4,8 @@ use molla_core::{Error, Result};
 use molla_math::{Mat3, Real, SpatialVector, Transform, Vec3};
 use molla_storage::{Buffer, BufferUsage};
 
+use crate::fluid::MediumInertia;
+
 /// Regular grid of height samples (heightmap) — terrain primitive.
 /// Surface is sampled at `(origin.x + i·cell_size, origin.y + height[i,j],
 /// origin.z + j·cell_size_z)` for `i ∈ [0, nx)`, `j ∈ [0, nz)`.
@@ -625,6 +627,9 @@ pub struct Model {
     pub body_inv_inertia: Buffer<Mat3>,
     /// Per-body centre of mass in body frame (m).
     pub body_com: Buffer<Vec3>,
+    /// Inertia and damping the medium adds to each body, about its centre of mass in body axes.
+    /// Empty without a medium. CPU solvers only.
+    pub body_medium: Vec<MediumInertia>,
     /// Per-body bitflags (see [`super::BodyFlags`]).
     pub body_flags: Buffer<u32>,
     /// Prescribed world COM/angular acceleration for driven kinematic bodies.
@@ -1234,6 +1239,7 @@ impl Model {
             body_inertia: Buffer::from_vec(Vec::new(), s),
             body_inv_inertia: Buffer::from_vec(Vec::new(), s),
             body_com: Buffer::from_vec(Vec::new(), s),
+            body_medium: Vec::new(),
             body_flags: Buffer::from_vec(Vec::new(), s),
             body_kinematic_acceleration: Buffer::from_vec(Vec::new(), s),
             body_world: Buffer::from_vec(Vec::new(), s),

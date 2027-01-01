@@ -5,7 +5,7 @@ use molla_sim::runtime::{
 use molla_sim::{BodyParams, JointType, MassProperties};
 use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::soil::{SoilBelt, SoilFootprint, SoilForces};
-use molla_vehicle::soil::BekkerSoil;
+use molla_terrain::soil::BekkerSoil;
 
 const DT: Real = 1.0 / 120.0;
 const G: Real = 9.81;

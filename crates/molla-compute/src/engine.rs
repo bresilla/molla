@@ -184,6 +184,8 @@ impl Engine {
         queue: Arc<wgpu::Queue>,
         adapter_info: Option<AdapterInfo>,
     ) -> Self {
+        let health = Arc::new(DeviceHealth::default());
+        crate::readback::watch(&device, &health);
         Self {
             backend: Backend::External,
             programs: Default::default(),
@@ -191,7 +193,7 @@ impl Engine {
             adapter_info,
             device: Some(device),
             queue: Some(queue),
-            health: Some(Arc::new(DeviceHealth::default())),
+            health: Some(health),
         }
     }
 
@@ -448,6 +450,7 @@ fn init_gpu(backends: wgpu::Backends, features: wgpu::Features) -> Result<Engine
     let health = Arc::new(DeviceHealth::default());
     let signal = health.clone();
     device.set_device_lost_callback(move |reason, message| signal.record(reason, message));
+    crate::readback::watch(&device, &health);
     Ok(Engine {
         programs: Default::default(),
         pipeline_cache: None,

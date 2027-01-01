@@ -1,7 +1,7 @@
 use super::*;
-use crate::FlatTerrain;
 use crate::real_tire::dispatch_tests::{MixedTerrain, compare_contact, compare_history};
 use crate::real_tire::{brush_load_sensitivity, brush_pressure_stiffness_factor};
+use molla_terrain::FlatTerrain;
 
 #[test]
 fn repeated_and_changed_inputs_match_fresh_factors_bitwise() {

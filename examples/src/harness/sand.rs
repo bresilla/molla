@@ -321,6 +321,15 @@ impl Sand {
         };
         draw_grains(self.world.config(), &self.grains, canvas, view);
     }
+
+    /// Draw `grains`, this sand's own or others with them, as one bed.
+    pub fn draw_as(&self, grains: &[Particle], canvas: &mut Canvas, view: GrainView) {
+        let view = GrainView {
+            apart: &self.scatter.apart,
+            ..view
+        };
+        draw_grains(self.world.config(), grains, canvas, view);
+    }
 }
 
 /// Share of the room around a grain that others fill, between which the small grains shrink to

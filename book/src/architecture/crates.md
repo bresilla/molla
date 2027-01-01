@@ -23,8 +23,10 @@ separate example package that depends on the member crates directly.
             │ molla-solvers                           │
             │ molla-autograd                          │
             │ molla-fem                               │
+            │ molla-terrain                           │
             │ molla-vehicle                           │
             │ molla-wind                              │
+            │ molla-terrain                           │
             └──────────────────────────────────────────┘
 ```
 
@@ -57,8 +59,10 @@ separate example package that depends on the member crates directly.
 | `molla-solvers` | `solvers` | `RigidWorld`, the `Solver` family, devices, wheels and tracks, IK, arm control, MPM, SPH, strands, airflow |
 | `molla-autograd` | `autograd` | CPU tape and hand-written adjoints |
 | `molla-fem` | `fem` | the FEM stack and its GPU kernels |
-| `molla-vehicle` | `vehicle` | terrain, tyre models, suspension, powertrain, the 3-DOF vehicle, real-tyre FEM; see [the molla-vehicle chapter](../vehicle/overview.md) |
+| `molla-terrain` | `terrain` | surfaces to drive on and the laws of soft soil; see [the molla-terrain chapter](../terrain/overview.md) |
+| `molla-vehicle` | `vehicle` | tyre models, suspension, powertrain, the 3-DOF vehicle, real-tyre FEM; see [the molla-vehicle chapter](../vehicle/overview.md) |
 | `molla-wind` | `wind` | one wind field for a whole scene: mean profile, turbulence, travelling gusts, and its WGSL twin; see [Wind](../solvers/wind.md) |
+| `molla-terrain` | `terrain` | fields of soil columns: tiles that take memory once touched, mass in whole units, ruts and loose soil; see [Soil that stays changed](../vehicle/soil.md) |
 
 ## Workspace members
 
@@ -81,6 +85,7 @@ members = [
     "crates/molla-autograd",
     "crates/molla-fem",
     "crates/molla-compute-primitives",
+    "crates/molla-terrain",
     "crates/molla-vehicle",
     "crates/molla",
 ]

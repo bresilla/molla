@@ -2,11 +2,12 @@
 
 use molla_core::{Error, Result};
 use molla_math::{Real, Vec3};
+use molla_terrain::Terrain;
 use molla_vehicle::real_tire::{
     RealTireParams, RealWheelState, SurfaceMaterial, TireBrushState, TireContactCell,
     evaluate_brush_tire, evaluate_planar_brush_tire_persistent,
 };
-use molla_vehicle::{Terrain, TireOutput, WheelContact};
+use molla_vehicle::{TireOutput, WheelContact};
 
 #[derive(Clone, Copy, Debug)]
 pub struct PressureTireConfig {
@@ -282,7 +283,7 @@ pub(crate) fn evaluate_with_surface(
 mod tests {
     use super::*;
     use molla_math::Quat;
-    use molla_vehicle::FlatTerrain;
+    use molla_terrain::FlatTerrain;
     use molla_vehicle::real_tire::solve_loaded_tire_hub_height;
 
     fn state(pressure_pa: Real) -> PressureTireState {

@@ -75,7 +75,7 @@ pub use actuator::{
     ActuatorTransmission, AdhesionActuator, GeneralActuator, GeneralActuatorBank, MuscleCurve,
     Transmission,
 };
-pub use fluid::ShapeFluid;
+pub use fluid::{MediumInertia, ShapeFluid};
 pub use keyframe::Keyframe;
 pub use kinematics::{DofColumn, GeneralizedForce, PointChain, PointKinematics, rotvec};
 pub use layer::{EllipsoidFluid, FluidMedium, ModelLayer, PassiveParams};

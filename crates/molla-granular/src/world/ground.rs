@@ -11,10 +11,12 @@ use crate::ground::{
 };
 use crate::material::GranularMaterial;
 
-const HEAD: usize = 10;
+const HEAD: usize = 11;
 /// Words of a tile ahead of those of its blocks.
-const TILE_HEAD: usize = 9;
+const TILE_HEAD: usize = 18;
 const TOTALS: usize = 3;
+/// Pressure of one count, Pa; the same in the shader.
+const PRESS_UNIT: f32 = 4.0;
 const AWAKE: u32 = 1;
 const LEAVING: u32 = 2;
 /// Height that stands for no solid ground.
@@ -29,7 +31,7 @@ pub(super) struct CardGround {
     pub frozen: u32,
     /// Way of a grain from its place in cells, and the time since the last look
     /// over the cell size, s/m, and in 63rds of a swing.
-    pub look: ([f32; 2], u32),
+    pub look: ([f32; 3], u32),
     /// Grains beyond the solid ground at the last look.
     pub strays: usize,
     /// Counters of a tile on the card.
@@ -43,7 +45,7 @@ impl CardGround {
             words: storage(device, "granular ground", (HEAD * 4) as u64),
             tiles: storage(device, "granular tiles", (TOTALS * 4) as u64),
             frozen: 0,
-            look: ([1.0, 0.0], 63),
+            look: ([1.0, 0.0, f32::INFINITY], 63),
             strays: 0,
             tile_words: TILE_HEAD + 4,
         }
@@ -205,6 +207,7 @@ impl GranularWorld {
         words[7] = self.ground.look.0[0].to_bits();
         words[8] = self.ground.look.0[1].to_bits();
         words[9] = self.ground.look.1;
+        words[10] = self.ground.look.0[2].to_bits();
         words.extend(solid.tops.iter().map(|t| t.max(NOTHING).to_bits()));
         let (mut tiles, mut columns) = (0, 0);
         if let Some(o) = owners.filter(|_| !solid.tops.is_empty()) {
@@ -290,14 +293,17 @@ impl GranularWorld {
             return Ok(Vec::new());
         }
         let set = &self.grains;
-        let x = self.read_range(&set.x, at * 16, n * 16)?;
-        let v = self.read_range(&set.v, at * 16, n * 16)?;
-        let s = self.read_range(&set.s, at * 32, n * 32)?;
-        let id = self.read_range(&set.id, at * 4, n * 4)?;
-        let x: &[[f32; 4]] = bytemuck::cast_slice(&x);
-        let v: &[[f32; 4]] = bytemuck::cast_slice(&v);
-        let s: &[[f32; 8]] = bytemuck::cast_slice(&s);
-        let id: &[u32] = bytemuck::cast_slice(&id);
+        let all = self.read_ranges(&[
+            (&set.x, at * 16, n * 16),
+            (&set.v, at * 16, n * 16),
+            (&set.s, at * 32, n * 32),
+            (&set.id, at * 4, n * 4),
+        ])?;
+        let [x, v, s, id] = [0, 1, 2, 3].map(|i| &all[i]);
+        let x: &[[f32; 4]] = bytemuck::cast_slice(x);
+        let v: &[[f32; 4]] = bytemuck::cast_slice(v);
+        let s: &[[f32; 8]] = bytemuck::cast_slice(s);
+        let id: &[u32] = bytemuck::cast_slice(id);
         Ok((0..n as usize)
             .map(|i| {
                 let t = s[i];
@@ -373,7 +379,7 @@ impl GrainHost for GranularWorld {
         }
         let share = (63.0 * look.dt / look.swing.max(f32::MIN_POSITIVE)).round();
         self.ground.look = (
-            [look.limit, look.dt / self.config.cell_size],
+            [look.limit, look.dt / self.config.cell_size, look.fast],
             share.clamp(1.0, 63.0) as u32 | (u32::from(look.renew) << 6),
         );
         self.write_ground(Some(owners), &[]);
@@ -417,6 +423,10 @@ impl GrainHost for GranularWorld {
                     grains: w[0],
                     left: w[1],
                     sides: sides(w),
+                    fast: w[17],
+                    press: std::array::from_fn(|i| {
+                        [0, 1].map(|n| w[9 + 2 * i + n] as i32 as f32 * PRESS_UNIT)
+                    }),
                     way: way(w),
                 };
                 (key, activity)
@@ -447,6 +457,10 @@ impl GrainHost for GranularWorld {
             }
         };
         Ok(grains_by_tile(&grains, tiles.iter().map(count)))
+    }
+
+    fn stresses(&self) -> Result<Vec<Grain>> {
+        self.read_grain_states()
     }
 
     fn set_border(&mut self, solid: HeldGround, edge: &[Grain]) -> Result<()> {

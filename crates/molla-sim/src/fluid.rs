@@ -1,7 +1,7 @@
 //! Shape geometry of the ellipsoid fluid model: equivalent semi-axes and
 //! the added mass and inertia of the displaced fluid.
 
-use molla_math::{Real, Vec3};
+use molla_math::{Mat3, Real, SpatialMatrix6, Vec3};
 
 use crate::ShapeGeometry;
 use crate::layer::EllipsoidFluid;
@@ -125,4 +125,28 @@ pub fn carlson_rd(x: Real, y: Real, z: Real) -> Real {
                 + ed * (-C1 + C5 * ed - C6 * dz * ee)
                 + dz * (C2 * ee + dz * (-C3 * ec + dz * C4 * ea)))
             / (ave * ave.sqrt())
+}
+
+/// Inertia and damping that the medium around a body adds to it. Forward dynamics solves with
+/// `M + inertia + h damping`, which keeps a light body stable in a dense medium.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MediumInertia {
+    pub inertia: SpatialMatrix6,
+    pub damping: SpatialMatrix6,
+}
+
+impl MediumInertia {
+    pub const ZERO: Self = Self {
+        inertia: SpatialMatrix6::ZERO,
+        damping: SpatialMatrix6::ZERO,
+    };
+
+    /// The matrix over a step `h` about the origin of world axes, for a body with its centre of
+    /// mass at `center` and turned by `rotation`.
+    #[must_use]
+    pub fn about_origin(&self, h: Real, rotation: Mat3, center: Vec3) -> SpatialMatrix6 {
+        self.inertia
+            .add(&self.damping.scale(h))
+            .congruent(&SpatialMatrix6::twist_at(rotation, center))
+    }
 }

@@ -830,19 +830,9 @@ impl GpuStrands {
             16,
         );
         engine.queue().unwrap().submit([encoder.finish()]);
-        let slice = self.staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = tx.send(result);
-        });
-        self.owner
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("strand readback poll: {e}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(e.to_string()))?
-            .map_err(|e| Error::Gpu(e.to_string()))?;
+        let words: Vec<u32> = molla_compute::read_mapped(&self.owner, &self.staging, ..)?;
+        let bytes: &[u8] = bytemuck::cast_slice(&words);
         let result = {
-            let bytes = molla_core::gpu_readback!(slice);
             let offset = (self.state_bytes + self.bond_bytes) as usize;
             let words: &[u32] = bytemuck::cast_slice(&bytes[offset..offset + 16]);
             self.last_coupled = Some(CoupledDiagnostics {
@@ -850,9 +840,8 @@ impl GpuStrands {
                 relative_residual: f32::from_bits(words[2]),
                 initial_preconditioned_norm_squared: f32::from_bits(words[3]),
             });
-            self.decode_snapshot(&bytes)
+            self.decode_snapshot(bytes)
         };
-        self.staging.unmap();
         engine.check_device()?;
         self.published_revision = result
             .as_ref()

@@ -11,8 +11,8 @@ mod magic_formula;
 pub use brush::BrushTire;
 pub use magic_formula::{MagicFormula, MfCoefficients};
 
-use crate::terrain::Terrain;
 use molla_math::{Real, Vec3};
+use molla_terrain::Terrain;
 use std::f64::consts::PI;
 
 /// Operating point of a tyre in the ISO-W contact frame.

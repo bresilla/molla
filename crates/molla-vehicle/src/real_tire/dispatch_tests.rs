@@ -1,5 +1,5 @@
 use super::*;
-use crate::{FlatTerrain, Terrain};
+use molla_terrain::{FlatTerrain, Terrain};
 
 macro_rules! same_bits {
     ($a:expr, $b:expr, $($field:ident),+ $(,)?) => {

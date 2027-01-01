@@ -83,15 +83,13 @@ impl JointSolveCounts {
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(source, offset, &readback, 0, size);
         (engine.queue().ok_or_else(missing)?).submit([encoder.finish()]);
-        map_read(device, &readback)?;
+        let counts: Vec<[f32; 4]> = molla_compute::read_mapped(device, &readback, ..)?;
         let mut total = Self::default();
-        for words in molla_core::gpu_readback!(readback.slice(..)).chunks_exact(16) {
-            let [solved, unfinished, error, _]: [f32; 4] = bytemuck::pod_read_unaligned(words);
+        for [solved, unfinished, error, _] in counts {
             total.solved += solved as u64;
             total.unfinished += unfinished as u64;
             total.largest_error = total.largest_error.max(error);
         }
-        readback.unmap();
         Ok(total)
     }
 }
@@ -610,6 +608,9 @@ impl RigidWorld {
         let mut sleeping = self.sleeping.clone();
         let configured = self.solver.substeps;
         let substeps = configured.max(1);
+        if self.devices.immersed.active() {
+            return Err(unsupported("wings and hulls in a medium"));
+        }
         let sub_dt = dt / substeps as Real;
         let devices_backup = self.devices.clone();
         let tracks_backup = self.tracks.clone();
@@ -1058,18 +1059,6 @@ fn canonical_shape_exclusions(
     exclusions.sort_unstable();
     exclusions.dedup();
     exclusions
-}
-
-fn map_read(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<()> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-        let _ = tx.send(r);
-    });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| Error::Gpu(e.to_string()))?;
-    let mapping = rx.recv().map_err(|e| Error::Gpu(e.to_string()))?;
-    mapping.map_err(|e| Error::Gpu(e.to_string()))
 }
 
 impl RuntimeGpu {
@@ -2182,11 +2171,8 @@ impl RuntimeGpu {
                 8,
             );
             queue.submit([encoder.finish()]);
-            map_read(device, &compiled.break_readback)?;
-            let mapped = molla_core::gpu_readback!(compiled.break_readback.slice(..));
-            let header = bytemuck::pod_read_unaligned::<[u32; 3]>(&mapped);
-            drop(mapped);
-            compiled.break_readback.unmap();
+            let header: Vec<u32> =
+                molla_compute::read_mapped(device, &compiled.break_readback, ..12)?;
             notification_bytes = 12;
             if header[0] & !BREAK_STOP != 0 {
                 return Err(compiled.failure(&self.engine, header[0] & !BREAK_STOP));
@@ -2322,8 +2308,7 @@ impl RuntimeGpu {
             }
             queue.submit([encoder.finish()]);
         }
-        map_read(device, &compiled.readback)?;
-        let mapped = molla_core::gpu_readback!(compiled.readback.slice(..));
+        let mapped: Vec<u8> = molla_compute::read_mapped(device, &compiled.readback, ..)?;
         let status = bytemuck::pod_read_unaligned::<u32>(&mapped[..4]);
         let mut next = scene.state().clone_host()?;
         let section =
@@ -2448,8 +2433,6 @@ impl RuntimeGpu {
         } else {
             Ok(Vec::new())
         };
-        drop(mapped);
-        compiled.readback.unmap();
         if status & !BREAK_STOP != 0 {
             return Err(compiled.failure(&self.engine, status & !BREAK_STOP));
         }

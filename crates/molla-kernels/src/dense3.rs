@@ -6,7 +6,7 @@
 //! 9-float matrices; this wrapper packs/unpacks `Mat3` for callers.
 
 use bytemuck::{Pod, Zeroable};
-use molla_core::{Error, Result};
+use molla_core::Result;
 use molla_math::{Mat3, Real, Vec3};
 
 #[repr(C)]
@@ -294,24 +294,7 @@ impl Dense3Kernel {
         queue.submit(std::iter::once(encoder.finish()));
 
         let read = |buf: &wgpu::Buffer| -> Result<Vec<f32>> {
-            let slice = buf.slice(..);
-            let (sender, receiver) = std::sync::mpsc::channel::<Result<()>>();
-            slice.map_async(wgpu::MapMode::Read, move |r| {
-                sender
-                    .send(r.map_err(|e| Error::Gpu(format!("dense3 readback: {e:?}"))))
-                    .ok();
-            });
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::Gpu(format!("dense3 readback poll: {e:?}")))?;
-            receiver
-                .recv()
-                .map_err(|e| Error::Gpu(format!("dense3 readback recv: {e:?}")))??;
-            let data = molla_core::gpu_readback!(slice);
-            let v: Vec<f32> = bytemuck::cast_slice(&data).to_vec();
-            drop(data);
-            buf.unmap();
-            Ok(v)
+            molla_compute::read_mapped(device, buf, ..)
         };
         let raw_l = read(&stage_l)?;
         let raw_m = read(&stage_m)?;
@@ -607,23 +590,7 @@ impl Dense3Kernel {
         encoder.copy_buffer_to_buffer(&adj_a_buf, 0, &stage, 0, bytes);
         queue.submit(std::iter::once(encoder.finish()));
 
-        let slice = stage.slice(..);
-        let (sender, receiver) = std::sync::mpsc::channel::<Result<()>>();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            sender
-                .send(r.map_err(|e| Error::Gpu(format!("adj_svd readback: {e:?}"))))
-                .ok();
-        });
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("adj_svd readback poll: {e:?}")))?;
-        receiver
-            .recv()
-            .map_err(|e| Error::Gpu(format!("adj_svd readback recv: {e:?}")))??;
-        let data = molla_core::gpu_readback!(slice);
-        let raw: Vec<f32> = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
-        stage.unmap();
+        let raw: Vec<f32> = molla_compute::read_mapped(device, &stage, ..)?;
 
         // Unpack 9-float row-major.
         let mut out = Vec::with_capacity(n);

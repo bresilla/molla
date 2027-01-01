@@ -495,7 +495,7 @@ fn world_xf_of(shape: u32) -> Transform {
     return xf_compose(body_q[u32(body)], local);
 }
 
-// SDF helpers — kept identical to xpbd_particles.wgsl so the contact
+// SDF helpers — the same rules as in xpbd_particles.wgsl, so the contact
 // model stays consistent across solvers.
 fn sd_sphere(p: vec3<f32>, xf: Transform, radius: f32) -> vec4<f32> {
     let d = p - xf.position.xyz;
@@ -511,21 +511,22 @@ fn sd_box(p: vec3<f32>, xf: Transform, half: vec3<f32>) -> vec4<f32> {
     let inv = xf_inverse(xf);
     let p_local = inv.position.xyz + quat_rotate(inv.rotation, p);
     let q = abs(p_local) - half;
+    let side = select(vec3<f32>(-1.0), vec3<f32>(1.0), p_local >= vec3<f32>(0.0));
     let outside = max(q, vec3<f32>(0.0));
     let outside_len = length(outside);
     let inside_d = min(max(q.x, max(q.y, q.z)), 0.0);
     let sd = outside_len + inside_d;
     var n_local: vec3<f32>;
     if (outside_len > 1e-9) {
-        n_local = sign(p_local) * (outside / outside_len);
+        n_local = side * (outside / outside_len);
     } else {
         var n = vec3<f32>(0.0, 1.0, 0.0);
         if (q.x >= q.y && q.x >= q.z) {
-            n = vec3<f32>(sign(p_local.x), 0.0, 0.0);
+            n = vec3<f32>(side.x, 0.0, 0.0);
         } else if (q.y >= q.z) {
-            n = vec3<f32>(0.0, sign(p_local.y), 0.0);
+            n = vec3<f32>(0.0, side.y, 0.0);
         } else {
-            n = vec3<f32>(0.0, 0.0, sign(p_local.z));
+            n = vec3<f32>(0.0, 0.0, side.z);
         }
         n_local = n;
     }

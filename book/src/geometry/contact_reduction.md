@@ -13,7 +13,11 @@ Every pair's candidate points (clipped face corners, triangle
 contacts, signed-distance samples) go through
 `manifold::reduce_points`:
 
-1. Repeated points, the same midpoint and normal, are dropped.
+1. Of repeated points the deepest stays: those within 1e-4 of the smaller shape's size of an
+   earlier one, with a normal within 4.5e-5 rad of its. Neighbouring triangles report the
+   same place of an edge mostly within 1e-5 of the size, and every point that stays has
+   a spring of its own. Points at one place with different normals, as from both walls of
+   a groove, all stay.
 2. Past four points, `contact_reduction::spread_indices` keeps the
    ones that span the widest area across the deepest contact's
    normal:

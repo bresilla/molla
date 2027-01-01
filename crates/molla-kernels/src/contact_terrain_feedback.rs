@@ -374,33 +374,16 @@ impl PreparedContactFeedback {
             );
         }
         self.queue.submit([encoder.finish()]);
-        let slice = self.staging.slice(..2 * node_bytes + bristle_bytes);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = tx.send(result);
+        let bytes = 2 * node_bytes + bristle_bytes;
+        let output = molla_compute::with_mapped(&self.device, &self.staging, ..bytes, |view| {
+            let rows: &[[f32; 4]] = bytemuck::cast_slice(view);
+            ContactFeedbackOutput {
+                velocities: rows[..n].to_vec(),
+                forces: rows[n..2 * n].to_vec(),
+                bristles: rows[2 * n..].to_vec(),
+            }
         });
-        let mapped = (|| {
-            self.device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::Gpu(e.to_string()))?;
-            self.health.check()?;
-            rx.recv()
-                .map_err(|e| Error::Gpu(e.to_string()))?
-                .map_err(|e| Error::Gpu(e.to_string()))
-        })();
-        if let Err(error) = mapped {
-            self.failed = true;
-            return Err(error);
-        }
-        let view = molla_core::gpu_readback!(slice);
-        let rows: &[[f32; 4]] = bytemuck::cast_slice(&view);
-        let output = ContactFeedbackOutput {
-            velocities: rows[..n].to_vec(),
-            forces: rows[n..2 * n].to_vec(),
-            bristles: rows[2 * n..].to_vec(),
-        };
-        drop(view);
-        self.staging.unmap();
-        Ok(output)
+        self.failed = output.is_err();
+        output
     }
 }

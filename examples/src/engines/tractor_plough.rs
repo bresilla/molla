@@ -143,7 +143,7 @@ fn tyre(radius: f64, load: f64) -> Arc<dyn TireModel> {
     })
 }
 
-fn spec() -> MachineSpec {
+pub(super) fn spec() -> MachineSpec {
     MachineSpec {
         com_ahead: 1.45,
         com_height: 1.2,
@@ -154,7 +154,7 @@ fn spec() -> MachineSpec {
     }
 }
 
-fn driveline() -> Result<Driveline> {
+pub(super) fn driveline() -> Result<Driveline> {
     let axle = |l, r| Box::new(DiffNode::axle(Differential::Locked, l, r));
     Ok(Driveline {
         engine: engine()?.into(),
@@ -326,17 +326,25 @@ fn build() -> Result<Box<dyn Scene>> {
     Ok(Box::new(scene))
 }
 
+pub(super) fn train(tractor: &Machine) -> Result<&Powertrain> {
+    let train = tractor.vehicle.powertrain.as_ref();
+    Ok(train.ok_or("the tractor has no engine")?)
+}
+
+pub(super) fn gas(tractor: &Machine) -> Result<&EngineState> {
+    match &train(tractor)?.state.engine {
+        EngineRun::Cylinders(state) => Ok(state),
+        _ => Err("the engine has no cylinders".into()),
+    }
+}
+
 impl TractorPlough {
     fn train(&self) -> Result<&Powertrain> {
-        let train = self.tractor.vehicle.powertrain.as_ref();
-        Ok(train.ok_or("the tractor has no engine")?)
+        train(&self.tractor)
     }
 
     fn gas(&self) -> Result<&EngineState> {
-        match &self.train()?.state.engine {
-            EngineRun::Cylinders(state) => Ok(state),
-            _ => Err("the engine has no cylinders".into()),
-        }
+        gas(&self.tractor)
     }
 
     fn engine_speed(&self) -> f64 {
@@ -759,46 +767,6 @@ impl TractorPlough {
         }
     }
 
-    /// Tyres with slanting lugs and a rim whose spokes show how fast they turn.
-    fn draw_wheels(&self, canvas: &mut Canvas) {
-        let spec = &self.tractor.spec;
-        for wheel in &self.tractor.vehicle.wheels {
-            let Ok(w) = self.world.scene.body_pose(wheel.body) else {
-                continue;
-            };
-            let r = spec.wheel_radius(wheel.steer.is_some());
-            let half = 0.5 * spec.width * (r / spec.radius).sqrt();
-            let across = w.rotation * Vec3::Z;
-            let disc = |canvas: &mut Canvas, out: f64, radius: f64, colour| {
-                let end = across * (half * out);
-                canvas.rod(w.position - end, w.position + end, radius, 48, colour);
-            };
-            disc(canvas, 0.94, 0.94 * r, palette::GRAPHITE);
-            disc(canvas, 0.98, 0.60 * r, palette::IVORY);
-            disc(canvas, 1.06, 0.14 * r, palette::TEAL);
-            let lugs = 18;
-            for i in 0..2 * lugs {
-                let side = if i % 2 == 0 { 1.0 } else { -1.0 };
-                let turn = Quat::from_rotation_z(0.5 * TAU * i as f64 / lugs as f64);
-                let slant = turn * Quat::from_rotation_x(0.6 * side);
-                let at = turn * Vec3::X * (0.955 * r) + Vec3::Z * (0.48 * half * side);
-                let bar = Transform::new(w.position + w.rotation * at, w.rotation * slant);
-                let size = Vec3::new(0.045 * r, 0.032 * r, 0.52 * half);
-                canvas.cuboid(bar, size, palette::GRAPHITE);
-            }
-            for side in [-1.0, 1.0] {
-                for i in 0..6 {
-                    let a = TAU * i as f64 / 6.0;
-                    let at = |d: f64| {
-                        let out = Vec3::new(d * a.cos(), d * a.sin(), 0.99 * half * side);
-                        w.position + w.rotation * out
-                    };
-                    canvas.cylinder(at(0.1 * r), at(0.56 * r), 0.04 * r, palette::TEAL);
-                }
-            }
-        }
-    }
-
     fn draw_plough(&self, canvas: &mut Canvas) -> Result<()> {
         let pose = self.world.scene.body_pose(self.plough)?;
         let at = |x: f64, y: f64, z: f64| pose.transform_point(Vec3::new(x, y, z));
@@ -855,12 +823,67 @@ impl TractorPlough {
         }
         Ok(())
     }
+}
+
+/// The tractor as it is drawn.
+pub(super) struct Look<'a> {
+    pub world: &'a RigidWorld,
+    pub tractor: &'a Machine,
+    /// Angle of the shafts to the axles.
+    pub turned: f64,
+    /// Direction from the engine to the camera.
+    pub eye: Vec3,
+    /// Angle of the first lug of each wheel.
+    pub phases: [f64; 4],
+    /// Engine that is drawn in place of the tractor's own, when that has no cylinders.
+    pub engine: Option<(&'a CombustionEngine, &'a EngineState)>,
+}
+
+impl Look<'_> {
+    /// Tyres with slanting lugs and a rim whose spokes show how fast they turn.
+    fn wheels(&self, canvas: &mut Canvas) {
+        let spec = &self.tractor.spec;
+        for (wheel, phase) in self.tractor.vehicle.wheels.iter().zip(self.phases) {
+            let Ok(w) = self.world.scene.body_pose(wheel.body) else {
+                continue;
+            };
+            let r = spec.wheel_radius(wheel.steer.is_some());
+            let half = 0.5 * spec.width * (r / spec.radius).sqrt();
+            let across = w.rotation * Vec3::Z;
+            let disc = |canvas: &mut Canvas, out: f64, radius: f64, colour| {
+                let end = across * (half * out);
+                canvas.rod(w.position - end, w.position + end, radius, 48, colour);
+            };
+            disc(canvas, 0.94, 0.94 * r, palette::GRAPHITE);
+            disc(canvas, 0.98, 0.60 * r, palette::IVORY);
+            disc(canvas, 1.06, 0.14 * r, palette::TEAL);
+            let lugs = 18;
+            for i in 0..2 * lugs {
+                let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+                let turn = Quat::from_rotation_z(phase + 0.5 * TAU * i as f64 / lugs as f64);
+                let slant = turn * Quat::from_rotation_x(0.6 * side);
+                let at = turn * Vec3::X * (0.955 * r) + Vec3::Z * (0.48 * half * side);
+                let bar = Transform::new(w.position + w.rotation * at, w.rotation * slant);
+                let size = Vec3::new(0.045 * r, 0.032 * r, 0.52 * half);
+                canvas.cuboid(bar, size, palette::GRAPHITE);
+            }
+            for side in [-1.0, 1.0] {
+                for i in 0..6 {
+                    let a = TAU * i as f64 / 6.0;
+                    let at = |d: f64| {
+                        let out = Vec3::new(d * a.cos(), d * a.sin(), 0.99 * half * side);
+                        w.position + w.rotation * out
+                    };
+                    canvas.cylinder(at(0.1 * r), at(0.56 * r), 0.04 * r, palette::TEAL);
+                }
+            }
+        }
+    }
 
     /// Open frame, engine, gears and axles, each part in the colour of its bar in the panel.
-    fn draw_tractor(&self, canvas: &mut Canvas) -> Result<()> {
+    pub fn draw(&self, canvas: &mut Canvas) -> Result<()> {
         const HIGH: f64 = 1.02;
-        let pitch = self.pitch();
-        let pose = self.tractor.pose(&self.world);
+        let pose = self.tractor.pose(self.world);
         let machine = &self.tractor.spec;
         let base = Vec3::new(machine.com_ahead, machine.com_height, 0.0);
         let at = |x: f64, y: f64, z: f64| pose.transform_point(Vec3::new(x, y, z) - base);
@@ -917,24 +940,27 @@ impl TractorPlough {
             [0.04, 0.26, 0.24],
             palette::VIOLET,
         );
-        let train = self.train()?;
-        if let EngineModel::Cylinders(engine) = &train.driveline.engine {
+        let own = || match &train(self.tractor).ok()?.driveline.engine {
+            EngineModel::Cylinders(engine) => Some((&**engine, gas(self.tractor).ok()?)),
+            _ => None,
+        };
+        let (engine, state) = self
+            .engine
+            .or_else(own)
+            .ok_or("the tractor has no cylinders to draw")?;
+        {
             let stand = Stand {
                 at: at(2.55, HIGH, 0.0),
                 turn: pose.rotation * Quat::from_rotation_y(FRAC_PI_2),
                 legs: 0.0,
                 scale: 1.6,
-                eye: Vec3::new(
-                    YAW.sin() * pitch.cos(),
-                    pitch.sin(),
-                    YAW.cos() * pitch.cos(),
-                ),
+                eye: self.eye,
                 colour: palette::STEEL,
                 pistons: palette::AMBER,
                 shaft: palette::LIME,
                 wheel: 0.19,
             };
-            cutaway::whole(canvas, engine, self.gas()?, &stand);
+            cutaway::whole(canvas, engine, state, &stand);
         }
         let shaft = |canvas: &mut Canvas, a: [f64; 2], b: [f64; 2], r: f64, turn: f64, colour| {
             let [a, b] = [a, b].map(|[x, y]| at(x, y, 0.0));
@@ -953,7 +979,7 @@ impl TractorPlough {
                 }
             }
         };
-        let crank = self.gas()?.angle;
+        let crank = state.angle;
         shaft(
             canvas,
             [2.02, HIGH],
@@ -992,7 +1018,7 @@ impl TractorPlough {
             let end = 0.5 * machine.track - 0.2;
             canvas.rod(at(x, high, -end), at(x, high, end), 0.06, 24, palette::TEAL);
         }
-        self.draw_wheels(canvas);
+        self.wheels(canvas);
         Ok(())
     }
 }
@@ -1044,7 +1070,20 @@ impl Scene for TractorPlough {
         canvas.camera = Some(camera([0.0; 3], distance, YAW, self.pitch()));
         canvas.ground(|canvas| self.draw_field(canvas, axle));
         canvas.hero(|canvas| {
-            let drawn = self.draw_tractor(canvas);
+            let pitch = self.pitch();
+            let look = Look {
+                world: &self.world,
+                tractor: &self.tractor,
+                turned: self.turned,
+                eye: Vec3::new(
+                    YAW.sin() * pitch.cos(),
+                    pitch.sin(),
+                    YAW.cos() * pitch.cos(),
+                ),
+                phases: [0.0; 4],
+                engine: None,
+            };
+            let drawn = look.draw(canvas);
             drawn.and(self.draw_plough(canvas)).ok();
         });
         canvas.panel_with(|| self.plots());

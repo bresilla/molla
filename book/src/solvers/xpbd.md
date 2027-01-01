@@ -134,6 +134,12 @@ Where the spin or path after a hit matters, use `RigidWorld`.
 
 **Creep.** A box pushed with 98 % of what friction can hold creeps by
 146 mm in 2 s (8 iterations, 1/240 s).
+Two boxes piled on a 20 degree slope with friction 0.5 slide up to 0.87 m
+in 5 s, where one box alone stays to 0.1 µm.
+
+**Turning bodies.** A kinematic body drags and pushes with its linear
+velocity only. A box on a turntable of 1 rad/s stays where it is while the
+table turns under it.
 
 **Momentum.** The share of a push is worked out per body, so two bodies
 that touch several others do not get equal and opposite parts. A free

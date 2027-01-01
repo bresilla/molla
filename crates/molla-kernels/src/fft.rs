@@ -577,24 +577,8 @@ fn readback_into(
     encoder.copy_buffer_to_buffer(src, 0, &stage, 0, bytes);
     queue.submit(std::iter::once(encoder.finish()));
 
-    let slice = stage.slice(..);
-    let (sender, receiver) = std::sync::mpsc::channel::<Result<()>>();
-    slice.map_async(wgpu::MapMode::Read, move |r| {
-        sender
-            .send(r.map_err(|e| Error::Gpu(format!("fft readback: {e:?}"))))
-            .ok();
-    });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| Error::Gpu(format!("fft readback poll: {e:?}")))?;
-    receiver
-        .recv()
-        .map_err(|e| Error::Gpu(format!("fft readback recv: {e:?}")))??;
-    let data = molla_core::gpu_readback!(slice);
-    let bytes_read: &[Complex32] = bytemuck::cast_slice(&data);
-    dst.copy_from_slice(bytes_read);
-    drop(data);
-    stage.unmap();
+    let bytes_read: Vec<Complex32> = molla_compute::read_mapped(device, &stage, ..)?;
+    dst.copy_from_slice(&bytes_read);
     Ok(())
 }
 

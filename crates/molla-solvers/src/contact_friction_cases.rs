@@ -504,6 +504,10 @@ fn creeping_caps_of_legssteep_221_stay_unsettled() {
     let case = creeping();
     let solution = case.rounds();
     assert_eq!(solution.stats.unsettled_caps, 1);
+    let mut totals = crate::RowTotals::default();
+    totals.add(solution.stats);
+    totals.add(RowSolveStats::default());
+    assert_eq!((totals.steps, totals.unsettled_caps), (2, 1));
     let left = case.left(&solution);
     assert!((left - 0.093).abs() <= 0.002, "{left} m/s left");
     case.assert_whole("legssteep-221");

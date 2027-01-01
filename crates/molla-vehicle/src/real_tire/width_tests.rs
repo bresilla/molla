@@ -1,5 +1,5 @@
 use super::*;
-use crate::{FlatTerrain, Terrain};
+use molla_terrain::{FlatTerrain, Terrain};
 
 #[test]
 fn brush_cells_resolve_both_shoulders_not_only_the_centerline() {

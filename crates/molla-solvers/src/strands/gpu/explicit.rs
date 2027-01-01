@@ -4,7 +4,7 @@ use super::super::explicit::{
 };
 use super::{StrandModel, buffer, finite, invalid, m4, v4, vec3};
 use molla_compute::Engine;
-use molla_core::{Error, Result};
+use molla_core::Result;
 use molla_geometry::convex_cut::RigidCellMotion;
 use molla_kernels::strands_explicit::{
     CellRecord, ExplicitDispatch, ExplicitParams, ExplicitProgram, LINK_LOAD_BYTES, LinkRecord,
@@ -403,19 +403,7 @@ impl GpuExplicitStrands {
         let end = state_bytes + link_bytes;
         encoder.copy_buffer_to_buffer(&self.status, 0, &self.staging, end, 16);
         queue.submit([encoder.finish()]);
-        let slice = self.staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = tx.send(result);
-        });
-        self.owner
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("explicit strand readback: {e}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(e.to_string()))?
-            .map_err(|e| Error::Gpu(e.to_string()))?;
-        let bytes = molla_core::gpu_readback!(slice).to_vec();
-        self.staging.unmap();
+        let bytes: Vec<u8> = molla_compute::read_mapped(&self.owner, &self.staging, ..)?;
         engine.check_device()?;
         self.set_pace(&bytes);
         Ok(bytes)
