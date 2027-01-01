@@ -248,7 +248,7 @@ impl LiveBlade {
         sheet.text(110, 40, "Computing one second takes, s", palette::GRAPHITE);
         sheet.text(440, 735, "simulated time, s", palette::GRAPHITE);
         let real = [(0.0, 1.0), (SPEC.seconds, 1.0)];
-        sheet.curve(area, &map, real.into_iter(), 3.0, palette::GRAPHITE);
+        sheet.curve(area, &map, real, 3.0, palette::GRAPHITE);
         let points = self.spent.windows(15).step_by(3).map(|w| {
             let mean = w.iter().map(|s| s.1).sum::<f64>() / w.len() as f64;
             (w[w.len() / 2].0, mean)
@@ -259,7 +259,7 @@ impl LiveBlade {
         sheet.text(
             130,
             890,
-            &format!("1 s takes {:.2} s", self.factor(1.0)),
+            format!("1 s takes {:.2} s", self.factor(1.0)),
             palette::GRAPHITE,
         );
         sheet.into_panel("Time it takes")
