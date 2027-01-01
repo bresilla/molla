@@ -1,0 +1,343 @@
+use crate::harness::field::chance;
+use crate::harness::prelude::*;
+use crate::harness::sand::{GrainView, Sand};
+use molla_granular::ground::{Disturber, Worked, WorkedConfig};
+use molla_granular::{
+    Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId, Particle,
+};
+use molla_terrain::{Column, Field, Ground, Layer, Surface};
+
+pub const SPEC: Spec = Spec {
+    name: "field_blade",
+    about: "A blade goes through a field of soil columns. Only the soil around it is made of grains.",
+    look_for: "the square tops are soil columns at rest. Ahead of the blade blocks of columns turn into red grains, behind it the settled grains turn back into columns that keep the furrow and its banks. In the second half everything is drawn as sand, and the border between the two cannot be seen.",
+    view: View::Orbit {
+        start: camera([1.5, TOP, 0.0], 3.1, 2.25, 0.62),
+        rate: 0.02,
+    },
+    seconds: 7.0,
+    limits: Limits {
+        budget: 900.0,
+        ..Limits::DEFAULT
+    },
+    gpu: true,
+    build,
+};
+
+const CELL: f32 = 0.025;
+const SPACING: f32 = 0.0125;
+const WIDE: f64 = 0.05;
+const COLUMNS: [usize; 2] = [84, 40];
+/// Height of the soil's surface and of the floor of the grains (m).
+const TOP: f64 = 0.28;
+const FLOOR: f64 = 0.08;
+const DEPTH: f64 = 0.08;
+const BLADE: Vec3 = Vec3::new(0.025, 0.15, 0.2);
+/// Turn of the blade, so that it casts the soil to one side.
+const TURN: f64 = 0.4;
+const START: f64 = 0.62;
+const SPEED: f64 = 0.4;
+/// Time over which the blade goes down (s).
+const DOWN: f64 = 0.5;
+/// Time at which everything begins to be drawn as sand, and how long that takes to cross the
+/// field (s).
+const SAND: [f64; 2] = [4.0, 1.5];
+const SOIL: Color32 = Color32::from_rgb(214, 166, 112);
+const LIVE: Color32 = Color32::from_rgb(226, 74, 58);
+
+struct FieldBlade {
+    sand: Sand,
+    worked: Worked,
+    time: f64,
+    total: u64,
+    /// Most units that columns and grains together were off at any step.
+    off: u64,
+    most: usize,
+    draught: f64,
+}
+
+fn length(axis: usize) -> f64 {
+    COLUMNS[axis] as f64 * WIDE
+}
+
+/// Centre and velocity of the blade.
+fn drive(t: f64) -> (Vec3, Vec3) {
+    let down = (t / DOWN).min(1.0);
+    let high = TOP + BLADE.y + 0.03 - (DEPTH + 0.03) * down;
+    let fall = if t < DOWN { (DEPTH + 0.03) / DOWN } else { 0.0 };
+    (
+        Vec3::new(START + SPEED * t, high, 0.0),
+        Vec3::new(SPEED, -fall, 0.0),
+    )
+}
+
+fn turned() -> Quat {
+    Quat::from_rotation_y(TURN)
+}
+
+fn blade(t: f64) -> Collider {
+    let (centre, v) = drive(t);
+    let float = |v: Vec3| v.to_array().map(|x| x as f32);
+    let shape = ColliderShape::Box {
+        half_extents: float(BLADE),
+    };
+    Collider::new(shape, float(centre))
+        .with_rotation(turned().to_array().map(|x| x as f32))
+        .with_velocity(float(v), [0.0; 3])
+        .with_friction(0.4)
+}
+
+fn field() -> Result<Field> {
+    let layer = Layer {
+        thickness: TOP,
+        density: 1600.0,
+        loose_density: 1450.0,
+        kind: 0,
+    };
+    // A raked surface, uneven by a few millimetres.
+    let wave = |x: f64, z: f64| {
+        0.004 * (7.0 * x + 2.0 * (3.0 * z).sin()).sin() + 0.003 * (11.0 * z - 4.0 * x).cos()
+    };
+    let every = (0..COLUMNS[0] * COLUMNS[1]).map(|n| {
+        let (i, k) = (n % COLUMNS[0], n / COLUMNS[0]);
+        let rough = 0.003 * (chance(i as i64, k as i64) - 0.5);
+        TOP + wave(i as f64 * WIDE, k as f64 * WIDE) + rough
+    });
+    let ground = Ground {
+        surface: Surface::Every(every.collect()),
+        layers: vec![layer],
+    };
+    let origin = [0.5 * WIDE, 0.5 * WIDE - 0.5 * length(1)];
+    Ok(Field::new(origin, WIDE, COLUMNS, ground)?)
+}
+
+fn build() -> Result<Box<dyn Scene>> {
+    let half = 0.5 * length(1) as f32;
+    let mut cfg = GranularConfig::new([0.0, 0.0, -half], [length(0) as f32, 0.8, half])
+        .with_grain_spacing(SPACING);
+    cfg.cell_size = CELL;
+    cfg.max_particles = 1 << 19;
+    let material = GranularMaterial::dry_sand();
+    let mut config = WorkedConfig::new(CELL, SPACING, FLOOR);
+    config.block = 4;
+    config.walls = [true; 2];
+    config.seed = 7;
+    let worked = Worked::new(field()?, config, &material)?;
+    Ok(Box::new(FieldBlade {
+        sand: Sand::new(cfg, material)?,
+        total: worked.total(),
+        worked,
+        time: 0.0,
+        off: 0,
+        most: 0,
+        draught: 0.0,
+    }))
+}
+
+impl FieldBlade {
+    fn tools(&self) -> Result<[Disturber; 1]> {
+        let blade = blade(self.time);
+        let (min, max) = blade.bounds(&[]).ok_or("a blade without an end")?;
+        Ok([Disturber {
+            min: min.to_array(),
+            max: max.to_array(),
+            velocity: blade.linear_velocity,
+            load: 0.0,
+            load_rate: 0.0,
+        }])
+    }
+
+    fn book(&mut self) {
+        self.off = self.off.max(self.worked.total().abs_diff(self.total));
+    }
+
+    /// Place along the field up to which everything is drawn as sand.
+    fn front(&self) -> f64 {
+        length(0) * (self.time - SAND[0]) / SAND[1]
+    }
+
+    fn is_awake(&self, c: Column) -> bool {
+        let [x, z] = self.worked.field().position(c);
+        self.worked.is_awake(x, z)
+    }
+
+    /// Tops of the columns at rest, and their sides where the next one is lower.
+    fn draw_columns(&self, canvas: &mut Canvas, from: f64) {
+        let field = self.worked.field();
+        let half = 0.5 * WIDE;
+        for c in (0..(COLUMNS[0] * COLUMNS[1]) as u32).map(Column) {
+            let [x, z] = field.position(c);
+            if x < from || self.is_awake(c) {
+                continue;
+            }
+            let [i, k] = field.steps(c);
+            let y = field.surface(c);
+            let shade = 0.05 + 0.13 * chance(i as i64 + 31, k as i64);
+            let colour = palette::mix(SOIL, palette::GRAPHITE, shade);
+            let p = |dx: f64, dz: f64, y: f64| Vec3::new(x + dx * half, y, z + dz * half);
+            let inside = p(0.0, 0.0, y - 0.1);
+            let top = [(-0.96, -0.96), (0.96, -0.96), (0.96, 0.96), (-0.96, 0.96)];
+            canvas.quad(top.map(|(a, b)| p(a, b, y)), inside, colour);
+            let side = palette::mix(colour, palette::GRAPHITE, 0.25);
+            for (di, dk) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
+                let next = (i as i64 + di, k as i64 + dk);
+                let next = (next.0 >= 0 && next.1 >= 0)
+                    .then(|| field.column(next.0 as usize, next.1 as usize))
+                    .flatten();
+                let low = match next {
+                    Some(n) if !self.is_awake(n) => field.surface(n).min(y) - 0.004,
+                    _ => y - 0.06,
+                };
+                let (a, b) = (0.96 * di as f64, 0.96 * dk as f64);
+                let (u, v) = (0.96 * dk as f64, 0.96 * di as f64);
+                let wall = [
+                    p(a - u, b - v, y),
+                    p(a + u, b + v, y),
+                    p(a + u, b + v, low),
+                    p(a - u, b - v, low),
+                ];
+                canvas.quad(wall, inside, side);
+            }
+        }
+    }
+
+    /// Grains that the columns at rest up to `to` would wake with, near their surface.
+    fn resting(&self, to: f64) -> Vec<Particle> {
+        let material = GranularMaterial::dry_sand();
+        let field = self.worked.field();
+        (0..(COLUMNS[0] * COLUMNS[1]) as u32)
+            .map(Column)
+            .filter(|c| field.position(*c)[0] < to && !self.is_awake(*c))
+            .flat_map(|c| self.worked.resting_grains(c, 3.0 * CELL, &material))
+            .enumerate()
+            .map(|(n, g)| Particle {
+                position: g.position.to_array(),
+                velocity: [0.0; 3],
+                material: MaterialId(0),
+                tag: 1,
+                id: u32::MAX - n as u32,
+                variation: 0,
+            })
+            .collect()
+    }
+
+    fn height(&self, x: std::ops::Range<f64>, z: std::ops::Range<f64>) -> f64 {
+        let field = self.worked.field();
+        let (mut sum, mut n) = (0.0, 0);
+        for c in (0..(COLUMNS[0] * COLUMNS[1]) as u32).map(Column) {
+            let at = field.position(c);
+            if x.contains(&at[0]) && z.contains(&at[1]) && !self.is_awake(c) {
+                sum += field.surface(c) - field.given(c);
+                n += 1;
+            }
+        }
+        sum / f64::from(n)
+    }
+}
+
+impl Scene for FieldBlade {
+    fn step(&mut self, dt: f64) -> Result<()> {
+        let tools = self.tools()?;
+        self.worked.wake(&mut self.sand.world, &tools)?;
+        self.book();
+        self.most = self.most.max(self.sand.world.particle_count() as usize);
+        self.sand.world.set_colliders(&[blade(self.time)])?;
+        self.sand.world.step(dt as f32)?;
+        self.draught = -f64::from(self.sand.world.read_wrenches()?[0].force[0]);
+        self.time += dt;
+        let tools = self.tools()?;
+        self.worked.rest(&mut self.sand.world, &tools, dt as f32)?;
+        self.book();
+        self.sand.read_after(dt)
+    }
+
+    fn draw(&self, canvas: &mut Canvas) {
+        let (centre, _) = drive(self.time);
+        canvas.cuboid(Transform::new(centre, turned()), BLADE, palette::SKY);
+        let half = 0.5 * length(1);
+        let beam = TOP + 0.36;
+        let middle = 0.5 * (centre.y + beam);
+        canvas.cuboid(
+            Transform::from_translation(Vec3::new(centre.x, middle, 0.0)),
+            Vec3::new(0.03, beam - middle + 0.02, 0.03),
+            palette::AMBER,
+        );
+        let across = Vec3::new(centre.x, beam, 0.0);
+        canvas.cuboid(
+            Transform::from_translation(across),
+            Vec3::new(0.035, 0.03, half + 0.09),
+            palette::AMBER,
+        );
+        let wall = palette::mix(palette::STEEL, palette::IVORY, 0.4);
+        for side in [-1.0, 1.0] {
+            let z = side * (half + 0.06);
+            canvas.cuboid(
+                Transform::from_translation(Vec3::new(centre.x, 0.5 * (beam + TOP) + 0.01, z)),
+                Vec3::new(0.05, 0.5 * (beam - TOP), 0.025),
+                palette::AMBER,
+            );
+            canvas.cuboid(
+                Transform::from_translation(Vec3::new(
+                    0.5 * length(0),
+                    0.5 * TOP,
+                    side * (half + 0.05),
+                )),
+                Vec3::new(0.5 * length(0) + 0.1, 0.5 * TOP + 0.01, 0.05),
+                wall,
+            );
+            let x = 0.5 * length(0) + side * (0.5 * length(0) + 0.05);
+            canvas.cuboid(
+                Transform::from_translation(Vec3::new(x, 0.5 * TOP, 0.0)),
+                Vec3::new(0.05, 0.5 * TOP + 0.01, half),
+                wall,
+            );
+        }
+        let front = self.front();
+        self.draw_columns(canvas, front);
+        let blend = ((self.time - SAND[0]) / SAND[1]).clamp(0.0, 1.0);
+        let colors = [palette::mix(LIVE, SOIL, blend), SOIL];
+        let view = GrainView {
+            colors: &colors,
+            hidden: &[[0, 0], [0, 1], [1, 0], [2, 0], [2, 1]],
+            ..Default::default()
+        };
+        self.sand.draw_with(self.resting(front), canvas, view);
+        let all = COLUMNS[0] * COLUMNS[1];
+        let awake = self.worked.awake().count() * 16;
+        canvas.text(format!(
+            "columns at rest {:5.1} %",
+            100.0 * (1.0 - awake as f64 / all as f64)
+        ));
+        canvas.text(format!("moving grains  {:6}", self.sand.grains.len()));
+        canvas.text(format!("soil lost      {:6} units", self.off));
+        canvas.text(format!(
+            "push on blade  {:6.0} N",
+            self.draught.round() + 0.0
+        ));
+    }
+
+    fn sample(&self) -> Result<Sample> {
+        Ok(Sample {
+            finite: self.sand.finite(),
+            energy: None,
+            clearance: self.sand.lowest(),
+        })
+    }
+
+    fn checks(&self) -> Vec<Check> {
+        let counts = self.worked.counts();
+        let lane = self.height(1.2..2.2, -0.1..0.1);
+        vec![
+            Check::at_most("soil off at any step", self.off as f64, 0.0, "units"),
+            Check::at_least("blocks that became grains", counts.woken as f64, 40.0, ""),
+            Check::at_least(
+                "blocks that became columns again",
+                counts.packed as f64,
+                20.0,
+                "",
+            ),
+            Check::at_most("blocks beyond the box", counts.outside as f64, 0.0, ""),
+            Check::at_least("furrow kept by the columns", -1e3 * lane, 20.0, "mm"),
+        ]
+    }
+}
