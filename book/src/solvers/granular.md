@@ -408,12 +408,15 @@ sand, cells of 2 cm, 1.4 m/s; the layer in cells over the whole face, one run ea
 
 | cells of travel | 10 | 40 | 80 | 120 | 160 |
 |---|---|---|---|---|---|
-| ordinary | 1.53 | 2.60 | 3.28 | 3.78 | |
-| tight | 0.66 | 0.84 | 0.89 | 0.95 | 1.05 |
+| ordinary | 1.53 | 2.60 | 3.28 | 3.78 | 3.90 |
+| tight | 0.66 | 0.84 | 0.88 | 0.99 | 1.05 |
 
-The layer still grows a little over the second half, by about a tenth. The density in the cell
-ahead reaches 1.11. About a fifth of the grains in the layer stay for more than 40 cells of travel,
-as in an ordinary board.
+The layer still grows by about 7 % over the second half, while the heap ahead grows by a quarter.
+The density in the cell ahead reaches 1.10. About a fifth of
+the grains in the layer stay for more than 40 cells of travel, against 31 % in the ordinary blade.
+
+In firm soil the layer stays at 0.8 to 0.9 cells, but the cell ahead is looser than at an ordinary
+blade, 0.77 to 0.88 against 0.92 to 0.95. Why is open.
 
 | check | ordinary | tight |
 |---|---|---|
