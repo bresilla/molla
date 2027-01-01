@@ -585,6 +585,60 @@ Known limits:
 no cube: 1.04 cm in cells of 1.5 cm gives 2.97. Each grain stands for the cube of the distance, so the density stays
 that of the material. A tile must be a whole number of cells and of grains; anything else is refused.
 
+## Handing the state to a renderer
+
+A renderer that runs on `wgpu` can draw the grains without fetching them. Molla then works on the
+renderer's device, and the renderer binds the solver's own buffer:
+
+```rust
+let engine = Engine::from_device(device.clone(), queue.clone(), None);
+let mut sand = GranularWorld::new(&engine, config, GranularMaterial::dry_sand())?;
+
+// For every picture:
+sand.step(1.0 / 30.0)?;
+let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+    label: Some("grains"),
+    layout: &pipeline.get_bind_group_layout(0),
+    entries: &[wgpu::BindGroupEntry {
+        binding: 0,
+        resource: sand.position_buffer().as_entire_binding(),
+    }],
+});
+// ... and in the pass: pass.draw(0..sand.particle_count(), 0..1);
+```
+
+- The buffer holds one `vec4<f32>` per grain: the place, and its tag in `w`. The shader reads it as
+  `var<storage, read>`.
+- **Ask for the buffer anew after every step.** It changes when the grains are sorted.
+- `velocity_buffer` and `id_buffer` have the same order.
+- With `Worked`, the count also holds the frozen grains at the edge of ground at rest.
+- The device needs the limits molla asks for, and for full speed the feature `SHADER_FLOAT32_ATOMIC`.
+
+`cargo run --release -p molla-granular --example shared_device` is the whole program.
+
+Of a field of columns take only what changed. `Field::changed` gives the tiles of 32 by 32 columns
+that changed since the last call, and every reader keeps its own number:
+
+```rust
+let (next, tiles) = field.changed(seen);
+for tile in tiles {
+    let [x, z] = field.tile_columns(tile);
+    for (i, k) in z.flat_map(|k| x.clone().map(move |i| (i, k))) {
+        let column = field.column(i, k).unwrap();
+        mesh.set_height(i, k, field.surface(column));
+    }
+}
+seen = next;
+```
+
+Where the renderer has another device, `read_positions` fetches the grains. Measured with a whole
+tractor at 30 pictures a second on an RTX 4080, in seconds for each simulated second:
+
+| Scene | Grains fetched | Changed tiles read |
+|---|---|---|
+| `live_plough`, 65,000 grains, 8,900 columns a picture | 0.020 | 0.002 |
+| `live_tiller`, 38,000 grains, 6,100 columns a picture | 0.012 | 0.001 |
+
 ## Coupling with `RigidWorld`
 
 `molla::solvers::granular_coupling` (feature `gpu`) links rigid bodies to the
