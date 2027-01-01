@@ -1409,33 +1409,7 @@ mod gpu {
             encoder.copy_buffer_to_buffer(&self.anchor_out, 0, &staging, 0, ANCHOR_OUT_BYTES);
             queue.submit(std::iter::once(encoder.finish()));
 
-            let slice = staging.slice(..);
-            let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::Gpu(format!("hydroelastic anchor readback poll: {e:?}")))?;
-            match rx.recv() {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    return Err(Error::Gpu(format!(
-                        "hydroelastic anchor readback map: {e:?}"
-                    )));
-                }
-                Err(e) => {
-                    return Err(Error::Gpu(format!(
-                        "hydroelastic anchor readback chan: {e:?}"
-                    )));
-                }
-            }
-            let mut w = [0.0_f32; 12];
-            {
-                let data = molla_core::gpu_readback!(slice);
-                w.copy_from_slice(bytemuck::cast_slice::<u8, f32>(&data));
-            }
-            staging.unmap();
+            let w: Vec<f32> = molla_compute::read_mapped(device, &staging, ..)?;
 
             let row = |i: usize| {
                 (
