@@ -35,12 +35,13 @@ pub const START: f64 = 3.9;
 const SPEED: f64 = 1.6;
 /// Extra weights on the tractor, kg.
 const BALLAST: f64 = 2000.0;
-/// Exchanges of load and motion between grains and tool, and steps of the tractor, each second.
+/// Exchanges of load and motion between grains and tool, and steps of the tractor, each second. The
+/// rigid world splits each of its steps into eight.
 fn exchanges() -> f64 {
-    set("LIVE_EX", 120.0)
+    set("LIVE_EX", 60.0)
 }
 fn steps() -> f64 {
-    set("LIVE_STEPS", 480.0)
+    set("LIVE_STEPS", 60.0)
 }
 const COHESION: f32 = 12e3;
 const SOIL: Color32 = Color32::from_rgb(178, 84, 58);

@@ -323,9 +323,12 @@ impl Scene for LivePlough {
     fn step(&mut self, dt: f64) -> Result<()> {
         self.live.advance(dt, depth)?;
         let live = &mut self.live;
-        live.sand.read_after(dt)?;
-        let pose = live.world.scene.body_pose(live.tool)?;
-        self.through.look(&live.sand.grains, &pose);
+        // For the picture and the count only. Without them the card hardly idles between steps.
+        if set("LIVE_BARE", 0.0) == 0.0 {
+            live.sand.read_after(dt)?;
+            let pose = live.world.scene.body_pose(live.tool)?;
+            self.through.look(&live.sand.grains, &pose);
+        }
         let (pull, deep) = (-1e-3 * live.push.x, 100.0 * live.depth());
         self.log.push([live.time, pull, deep]);
         if self.log.len().is_multiple_of(30) && std::env::var_os("LIVE_LOG").is_some() {
