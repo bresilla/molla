@@ -713,21 +713,7 @@ impl SoftVtContactKernel {
             encoder.copy_buffer_to_buffer(buffer, u64::from(*index) * 4, &staging, 4 * k as u64, 4);
         }
         self.queue.submit(std::iter::once(encoder.finish()));
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("device poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("recv: {e}")))?
-            .map_err(|e| Error::Gpu(format!("map: {e:?}")))?;
-        let mapped = molla_core::gpu_readback!(slice);
-        let values = bytemuck::cast_slice::<u8, u32>(&mapped).to_vec();
-        drop(mapped);
-        staging.unmap();
+        let values = molla_compute::read_mapped::<u32>(&self.device, &staging, ..)?;
         Ok(values)
     }
 }

@@ -1005,25 +1005,10 @@ impl BarrierNewtonGpu {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         encoder.copy_buffer_to_buffer(&self.scalars, 0, &self.scalar_stage, 0, 64);
         self.queue.submit(std::iter::once(encoder.finish()));
-        let slice = self.scalar_stage.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel::<Result<()>>();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            tx.send(r.map_err(|e| Error::Gpu(format!("bn map: {e:?}"))))
-                .ok();
-        });
-        let result = (|| {
-            self.device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::Gpu(format!("bn poll: {e:?}")))?;
-            rx.recv()
-                .map_err(|e| Error::Gpu(format!("bn recv: {e:?}")))??;
-            let data = molla_core::gpu_readback!(slice);
-            let mut out = [0.0f32; 16];
-            out.copy_from_slice(bytemuck::cast_slice(&data));
-            Ok(out)
-        })();
-        self.scalar_stage.unmap();
-        result
+        let values = molla_compute::read_mapped::<f32>(&self.device, &self.scalar_stage, ..64)?;
+        let mut out = [0.0f32; 16];
+        out.copy_from_slice(&values);
+        Ok(out)
     }
 
     /// Evaluate energy + min-gap + grad_inf of `x_iter + alpha·p` into
@@ -1425,21 +1410,7 @@ impl BarrierNewtonGpu {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         encoder.copy_buffer_to_buffer(buf, 0, &stage, 0, bytes);
         self.queue.submit(std::iter::once(encoder.finish()));
-        let slice = stage.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel::<Result<()>>();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            tx.send(r.map_err(|e| Error::Gpu(format!("bn map v: {e:?}"))))
-                .ok();
-        });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("bn poll v: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("bn recv v: {e:?}")))??;
-        let data = molla_core::gpu_readback!(slice);
-        let v: Vec<[f32; 4]> = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
-        stage.unmap();
+        let v: Vec<[f32; 4]> = molla_compute::read_mapped(&self.device, &stage, ..)?;
         Ok(v.into_iter().take(n).map(|r| [r[0], r[1], r[2]]).collect())
     }
 

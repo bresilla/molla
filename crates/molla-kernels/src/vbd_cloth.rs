@@ -745,21 +745,7 @@ impl VbdClothKernel {
         encoder.clear_buffer(&self.solve_stats, 4, Some(4));
         encoder.clear_buffer(&self.solve_stats, 12, Some(8));
         queue.submit(std::iter::once(encoder.finish()));
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("device poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("recv: {e}")))?
-            .map_err(|e| Error::Gpu(format!("map: {e:?}")))?;
-        let mapped = molla_core::gpu_readback!(slice);
-        let words = bytemuck::cast_slice::<u8, u32>(&mapped).to_vec();
-        drop(mapped);
-        staging.unmap();
+        let words = molla_compute::read_mapped::<u32>(device, &staging, ..)?;
         Ok(ClothSolveStats {
             residual: f32::from_bits(words[0]),
             max_residual: f32::from_bits(words[1]),

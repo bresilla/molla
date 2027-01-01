@@ -1589,22 +1589,7 @@ impl BsrAlgebraKernel {
                 });
             enc.copy_buffer_to_buffer(&c_row_offsets_buf, (nrows as u64) * 4, &staging, 0, bytes);
             self.queue.submit(std::iter::once(enc.finish()));
-            let slice = staging.slice(..);
-            let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-            self.device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::Gpu(format!("sparse_gpu spgemm total_nnz poll: {e:?}")))?;
-            rx.recv()
-                .map_err(|e| Error::Gpu(format!("sparse_gpu spgemm total_nnz recv: {e}")))?
-                .map_err(|e| Error::Gpu(format!("sparse_gpu spgemm total_nnz map: {e:?}")))?;
-            let mapped = molla_core::gpu_readback!(slice);
-            let v = u32::from_le_bytes([mapped[0], mapped[1], mapped[2], mapped[3]]);
-            drop(mapped);
-            staging.unmap();
-            v
+            molla_compute::read_mapped::<u32>(&self.device, &staging, ..)?[0]
         };
 
         let c_nnz = total_nnz_u32;
@@ -1914,22 +1899,7 @@ fn read_u32_buffer(
     });
     encoder.copy_buffer_to_buffer(src, 0, &staging, 0, size);
     queue.submit(std::iter::once(encoder.finish()));
-    let slice = staging.slice(..);
-    let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |r| {
-        let _ = tx.send(r);
-    });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| Error::Gpu(format!("sparse_gpu read poll: {e:?}")))?;
-    rx.recv()
-        .map_err(|e| Error::Gpu(format!("sparse_gpu read recv: {e}")))?
-        .map_err(|e| Error::Gpu(format!("sparse_gpu read map: {e:?}")))?;
-    let mapped = molla_core::gpu_readback!(slice);
-    let v: Vec<u32> = bytemuck::cast_slice::<u8, u32>(&mapped).to_vec();
-    drop(mapped);
-    staging.unmap();
-    Ok(v)
+    molla_compute::read_mapped(device, &staging, ..)
 }
 
 fn read_f32_buffer(
@@ -1954,20 +1924,5 @@ fn read_f32_buffer(
     });
     encoder.copy_buffer_to_buffer(src, 0, &staging, 0, size);
     queue.submit(std::iter::once(encoder.finish()));
-    let slice = staging.slice(..);
-    let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |r| {
-        let _ = tx.send(r);
-    });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| Error::Gpu(format!("sparse_gpu read poll: {e:?}")))?;
-    rx.recv()
-        .map_err(|e| Error::Gpu(format!("sparse_gpu read recv: {e}")))?
-        .map_err(|e| Error::Gpu(format!("sparse_gpu read map: {e:?}")))?;
-    let mapped = molla_core::gpu_readback!(slice);
-    let v: Vec<f32> = bytemuck::cast_slice::<u8, f32>(&mapped).to_vec();
-    drop(mapped);
-    staging.unmap();
-    Ok(v)
+    molla_compute::read_mapped(device, &staging, ..)
 }

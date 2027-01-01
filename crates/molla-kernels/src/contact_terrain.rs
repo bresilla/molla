@@ -992,9 +992,9 @@ impl ContactFeedbackKernel {
         queue.submit(std::iter::once(encoder.finish()));
 
         Ok(ContactFeedbackOutput {
-            velocities: read_vec4(device, &stage_vel, "contact_feedback velocities")?,
-            bristles: read_vec4(device, &stage_bristle, "contact_feedback bristles")?,
-            forces: read_vec4(device, &stage_force, "contact_feedback forces")?,
+            velocities: molla_compute::read_mapped(device, &stage_vel, ..)?,
+            bristles: molla_compute::read_mapped(device, &stage_bristle, ..)?,
+            forces: molla_compute::read_mapped(device, &stage_force, ..)?,
         })
     }
     pub fn dispatch_blocking_with_gpu_terrain(
@@ -1266,9 +1266,9 @@ impl ContactFeedbackKernel {
         queue.submit(std::iter::once(encoder.finish()));
 
         Ok(ContactFeedbackOutput {
-            velocities: read_vec4(device, &stage_vel, "contact_feedback gpu vel")?,
-            bristles: read_vec4(device, &stage_bristle, "contact_feedback gpu bristles")?,
-            forces: read_vec4(device, &stage_force, "contact_feedback gpu forces")?,
+            velocities: molla_compute::read_mapped(device, &stage_vel, ..)?,
+            bristles: molla_compute::read_mapped(device, &stage_bristle, ..)?,
+            forces: molla_compute::read_mapped(device, &stage_force, ..)?,
         })
     }
 
@@ -1323,13 +1323,13 @@ impl ContactFeedbackKernel {
         queue.submit(std::iter::once(encoder.finish()));
 
         Ok(ContactFeedbackOutput {
-            velocities: read_vec4(device, &stage_vel, "contact_feedback resident velocities")?,
+            velocities: molla_compute::read_mapped(device, &stage_vel, ..)?,
             bristles: if let Some(stage) = stage_bristle.as_ref() {
-                read_vec4(device, stage, "contact_feedback resident bristles")?
+                molla_compute::read_mapped(device, stage, ..)?
             } else {
                 Vec::new()
             },
-            forces: read_vec4(device, &stage_force, "contact_feedback resident forces")?,
+            forces: molla_compute::read_mapped(device, &stage_force, ..)?,
         })
     }
 
@@ -1622,27 +1622,4 @@ fn stage_vec4(device: &wgpu::Device, label: &str, len: usize) -> wgpu::Buffer {
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     })
-}
-
-fn read_vec4(device: &wgpu::Device, buf: &wgpu::Buffer, label: &str) -> Result<Vec<[f32; 4]>> {
-    let slice = buf.slice(..);
-    let (sender, receiver) = std::sync::mpsc::channel::<Result<()>>();
-    let label = label.to_string();
-    let callback_label = label.clone();
-    slice.map_async(wgpu::MapMode::Read, move |r| {
-        sender
-            .send(r.map_err(|e| Error::Gpu(format!("{callback_label} readback: {e:?}"))))
-            .ok();
-    });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| Error::Gpu(format!("{label} readback poll: {e:?}")))?;
-    receiver
-        .recv()
-        .map_err(|e| Error::Gpu(format!("{label} readback recv: {e:?}")))??;
-    let data = slice.get_mapped_range().expect("mapped GPU buffer range");
-    let out: Vec<[f32; 4]> = bytemuck::cast_slice(&data).to_vec();
-    drop(data);
-    buf.unmap();
-    Ok(out)
 }
