@@ -51,8 +51,8 @@ fn scene(slab_half: Vec3, slab: Vec3, cube: Vec3) -> Model {
     b.build().unwrap()
 }
 
-/// `way` is how far the free body gets in one second; speeds are compared from step `from` on.
-fn compare(what: &str, way: Real, from: usize, build: impl Fn() -> Model) {
+/// `way` is how far the free body gets in one second.
+fn compare(what: &str, way: Real, build: impl Fn() -> Model) {
     let speeds = [(0, SpatialVector::new(Vec3::X * SPEED, Vec3::ZERO))];
     let engine = Engine::new_gpu().expect("GPU adapter");
     let cpu = run(None, build(), &speeds, STEPS, 1);
@@ -67,15 +67,15 @@ fn compare(what: &str, way: Real, from: usize, build: impl Fn() -> Model) {
         "{what}: card      x {:.5} m, {:.5} m/s",
         q.position.x, v.linear.x
     );
-    let worst = |f: fn(&(Transform, SpatialVector)) -> Vec3, from: usize| {
-        let gaps = cpu[from..]
+    let worst = |f: fn(&(Transform, SpatialVector)) -> Vec3| {
+        let gaps = cpu
             .iter()
-            .zip(&gpu[from..])
+            .zip(&gpu)
             .map(|(a, b)| (f(&a[1]) - f(&b[1])).length());
         gaps.fold(0.0, Real::max)
     };
-    let place = worst(|s| s.0.position, 0);
-    let speed = worst(|s| s.1.linear, from);
+    let place = worst(|s| s.0.position);
+    let speed = worst(|s| s.1.linear);
     println!("{what}: apart by {place:.2e} m, {speed:.2e} m/s");
     assert!((cpu[STEPS - 1][1].0.position.x - way).abs() < WAY_LIMIT);
     assert!(place < PLACE_LIMIT && speed < SPEED_LIMIT);
@@ -86,7 +86,7 @@ fn compare(what: &str, way: Real, from: usize, build: impl Fn() -> Model) {
 fn a_moving_platform_carries_a_box_on_device() {
     // Friction brings the box up to speed first.
     let way = SPEED - SPEED * SPEED / (2.0 * FRICTION * GRAVITY);
-    compare("platform", way, 60, || {
+    compare("platform", way, || {
         scene(
             Vec3::new(2.0, 0.05, 1.0),
             Vec3::Y * 0.5,
@@ -98,7 +98,7 @@ fn a_moving_platform_carries_a_box_on_device() {
 #[test]
 #[ignore = "needs a real wgpu adapter"]
 fn a_moving_body_pushes_a_box_on_device() {
-    compare("pusher", SPEED, 0, || {
+    compare("pusher", SPEED, || {
         scene(
             Vec3::new(0.05, 0.1, 0.3),
             Vec3::new(-0.15, 0.11, 0.0),
