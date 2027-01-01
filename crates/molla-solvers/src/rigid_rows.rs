@@ -13,7 +13,7 @@ use crate::convex_constraints::{
 
 const HARDNESS: Real = 1e-6;
 const DISK_HARDNESS: Real = 1e-6;
-const PASSES: usize = 32;
+const PASSES: usize = 128;
 /// Most iterations of one inner Newton solve.
 const NEWTON_ITERATIONS: usize = 64;
 /// Residual at which the proximal passes of an exact solve stop.
