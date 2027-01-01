@@ -1189,6 +1189,14 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
         }
     }
     let cmat = bm * (4.0 * P.inv_dx * P.inv_dx);
+    //@tight
+    let word = ps[2u * p + 1u].w;
+    let heavy = material_of(word);
+    var grain_mass = heavy.elastic.z * P.particle_volume;
+    if word >= 256.0 { grain_mass *= natural(heavy, word).z; }
+    let was_in = sunk_of(p);
+    vel = slow(was_in, xw.xyz, vel, grain_mass);
+    //@end
     let f0 = pf[3u * p];
     let f1 = pf[3u * p + 1u];
     let f2 = pf[3u * p + 2u];
@@ -1201,6 +1209,9 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
         x = xw.xyz + moved;
         carried = way - moved;
     }
+    //@tight
+    let now_in = sink(was_in, xw.xyz, x);
+    //@end
     let speed = vel;
     for (var a = 0; a < 3; a++) {
         if x[a] < P.domain_min[a] { x[a] = P.domain_min[a]; vel[a] = max(vel[a], 0.0); carried[a] = 0.0; }
@@ -1269,6 +1280,10 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     for (var c = 0u; c < 3u; c++) {
         pc_words[3u * p + c] = vec4<f32>(cmat[c], pc_words[3u * p + c].w);
     }
+    //@tight
+    pc_words[3u * p].w = now_in.depth;
+    pc_words[3u * p + 1u].w = sunk_word(now_in);
+    //@end
     for (var c = 0u; c < 3u; c++) { pf[3u * p + c] = vec4<f32>(f_new[c], carried[c]); }
     ps[2u * p] = vec4<f32>(tau[0][0], tau[1][1], tau[2][2], s0.w + counted);
     ps[2u * p + 1u] = vec4<f32>(tau[1][0], tau[2][0], tau[2][1], material);

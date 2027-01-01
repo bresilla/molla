@@ -47,6 +47,9 @@ pub struct Collider {
     pub friction: f32,
     /// Keeps the sand on both faces apart although the body is thinner than a cell. Boxes only.
     pub thin: bool,
+    /// Stops grains that sink into the body before they come out at its far side, which the grid's
+    /// contact alone lets happen near edges and in thin walls. For tools pushed through the sand.
+    pub tight: bool,
 }
 
 /// Force and torque the medium exerted on a collider, averaged over the last step.
@@ -67,6 +70,7 @@ impl Collider {
             angular_velocity: [0.0; 3],
             friction: 0.5,
             thin: false,
+            tight: false,
         }
     }
 
@@ -87,6 +91,12 @@ impl Collider {
         self
     }
 
+    /// Let no grain through the body, also beside its edges.
+    pub fn with_tight(mut self, tight: bool) -> Self {
+        self.tight = tight;
+        self
+    }
+
     pub fn with_friction(mut self, friction: f32) -> Self {
         self.friction = friction;
         self
@@ -102,14 +112,100 @@ impl Collider {
     /// A grid shape whose grid is missing reports no contact.
     pub fn distance_in(&self, grids: &[SdfGrid], x: Vec3) -> (f32, Vec3) {
         let q = Quat::from_array(self.rotation).normalize();
-        let p = q.inverse() * (x - Vec3::from(self.position));
-        let (d, n) = match self.shape {
+        let (d, n) = self.local_in(grids, q.inverse() * (x - Vec3::from(self.position)));
+        (d, q * n)
+    }
+
+    fn local_in(&self, grids: &[SdfGrid], p: Vec3) -> (f32, Vec3) {
+        match self.shape {
             ColliderShape::Grid { sdf } => grids
                 .get(sdf.0 as usize)
                 .map_or((f32::INFINITY, Vec3::Y), |g| g.distance(p)),
             shape => local_distance(shape, p),
+        }
+    }
+
+    /// The collider after moving with its twist for `time`.
+    pub(crate) fn advanced(&self, time: f32) -> Collider {
+        let spin = Quat::from_scaled_axis(Vec3::from(self.angular_velocity) * time);
+        Collider {
+            position: (Vec3::from(self.position) + Vec3::from(self.linear_velocity) * time)
+                .to_array(),
+            rotation: (spin * Quat::from_array(self.rotation)).to_array(),
+            ..*self
+        }
+    }
+
+    /// State of a grain that moved from `start` to `end` while body `index` moved from `self` to
+    /// `after`, or `None` when it ends outside. It belongs to the face its start lay beyond, so
+    /// that one near an edge does not count as come in by the edge.
+    pub(crate) fn sink(
+        &self,
+        after: &Collider,
+        grids: &[SdfGrid],
+        index: usize,
+        old: Option<Sunk>,
+        start: Vec3,
+        end: Vec3,
+    ) -> Option<Sunk> {
+        let local = |c: &Collider, x: Vec3| {
+            Quat::from_array(c.rotation).normalize().inverse() * (x - Vec3::from(c.position))
         };
-        (d, q * n)
+        let (a, b) = (local(self, start), local(after, end));
+        let (d, n) = self.local_in(grids, b);
+        if d >= 0.0 {
+            return None;
+        }
+        let (normal, depth) = match (old, self.flat_face(a)) {
+            (Some(s), _) => (s.normal, s.depth - (b - a).dot(s.normal)),
+            (None, Some((axis, half))) => {
+                let mut n = Vec3::ZERO;
+                n[axis] = if a[axis] >= 0.0 { 1.0 } else { -1.0 };
+                (n, half - b.dot(n))
+            }
+            (None, None) => (n, -d),
+        };
+        (depth > 0.0).then_some(Sunk {
+            body: index,
+            normal,
+            depth,
+        })
+    }
+
+    /// How deep grains may sink into the body, m, or 0 when it isn't tight: as deep as they do at
+    /// any body whose contact acts on a grid of `cell`, but never past the middle of a flat one.
+    pub(crate) fn sink_limit(&self, deepest: &[f32], cell: f32) -> f32 {
+        if !self.tight {
+            return 0.0;
+        }
+        let thickness = self.shape.thickness(deepest).unwrap_or(f32::MAX);
+        cell.min(0.5 * thickness)
+    }
+
+    /// Velocity of a grain at `x` in the body, its speed deeper into it taken down the more the
+    /// nearer it is to `limit`.
+    pub(crate) fn slow(&self, s: &Sunk, limit: f32, x: Vec3, v: Vec3) -> Vec3 {
+        let n = Quat::from_array(self.rotation).normalize() * s.normal;
+        let deeper = (self.velocity_at(x) - v).dot(n).max(0.0);
+        v + n * deeper * (s.depth / limit).clamp(0.0, 1.0)
+    }
+
+    /// Axis and half thickness of the pair of flat faces that the local point `p` lies furthest
+    /// beyond, or `None` for shapes without one there.
+    fn flat_face(&self, p: Vec3) -> Option<(usize, f32)> {
+        match self.shape {
+            ColliderShape::Box { half_extents } => {
+                let h = Vec3::from(half_extents);
+                let q = p.abs() - h;
+                let axis = (0..3).max_by(|&a, &b| q[a].total_cmp(&q[b]))?;
+                Some((axis, h[axis]))
+            }
+            ColliderShape::Cylinder {
+                radius,
+                half_height,
+            } => (p.y.abs() - half_height >= p.x.hypot(p.z) - radius).then_some((1, half_height)),
+            _ => None,
+        }
     }
 
     /// World-axis box around the collider; `None` for shapes without an extent
@@ -147,7 +243,8 @@ impl Collider {
             + Vec3::from(self.angular_velocity).cross(x - Vec3::from(self.position))
     }
 
-    pub(crate) fn gpu(&self) -> GpuCollider {
+    /// Record for the card; `sink` is the depth from [`Collider::sink_limit`].
+    pub(crate) fn gpu(&self, sink: f32) -> GpuCollider {
         let (kind, dims) = match self.shape {
             ColliderShape::HalfSpace => (0.0, [0.0; 3]),
             ColliderShape::Sphere { radius } => (1.0, [radius, 0.0, 0.0]),
@@ -178,7 +275,7 @@ impl Collider {
                 self.angular_velocity[2],
                 0.0,
             ],
-            dims: [dims[0], dims[1], dims[2], 0.0],
+            dims: [dims[0], dims[1], dims[2], sink],
         }
     }
 }
@@ -243,6 +340,16 @@ fn local_distance(shape: ColliderShape, p: Vec3) -> (f32, Vec3) {
             }
         }
     }
+}
+
+/// A grain inside a tight body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sunk {
+    pub body: usize,
+    /// Outward normal, in the body's frame, of the face it came in by.
+    pub normal: Vec3,
+    /// How far it is below that face, m.
+    pub depth: f32,
 }
 
 /// Thinnest solid, in grid cells, that keeps grains on one side of it.
@@ -360,6 +467,54 @@ mod tests {
         assert_eq!(t(ColliderShape::Grid { sdf: SdfId(0) }), Some(0.018));
         assert_eq!(t(ColliderShape::Grid { sdf: SdfId(1) }), Some(0.0));
         assert_eq!(t(ColliderShape::Grid { sdf: SdfId(2) }), None);
+    }
+
+    #[test]
+    fn a_grain_near_an_edge_belongs_to_the_face_it_came_in_by() {
+        let half_extents = [0.02, 0.1, 0.1];
+        let moving = [1.0, 0.0, 0.0];
+        let c = Collider::new(ColliderShape::Box { half_extents }, [0.0; 3])
+            .with_velocity(moving, [0.0; 3])
+            .with_tight(true);
+        let after = c.advanced(0.005);
+        let x = Vec3::new(0.021, -0.099, 0.0);
+        let first = c.sink(&after, &[], 2, None, x, x).unwrap();
+        assert!(first.body == 2 && first.normal == Vec3::X);
+        assert!((first.depth - 0.004).abs() < 1e-6, "{first:?}");
+        let on = after.sink(&after.advanced(0.005), &[], 2, Some(first), x, x);
+        let on = on.unwrap();
+        assert!(
+            (on.depth - 0.009).abs() < 1e-6 && on.normal == Vec3::X,
+            "{on:?}"
+        );
+        let below = Vec3::new(0.021, -0.101, 0.0);
+        assert_eq!(c.sink(&after, &[], 2, Some(first), x, below), None);
+    }
+
+    #[test]
+    fn a_sinking_grain_slows_to_the_body_and_may_always_leave() {
+        let half_extents = [0.02, 0.1, 0.1];
+        let c = Collider::new(ColliderShape::Box { half_extents }, [0.0; 3])
+            .with_velocity([1.0, 0.0, 0.0], [0.0; 3])
+            .with_tight(true);
+        let limit = c.sink_limit(&[], 0.018);
+        assert_eq!(limit, 0.018);
+        assert_eq!(c.sink_limit(&[], 0.05), 0.02);
+        assert_eq!(c.with_tight(false).sink_limit(&[], 0.05), 0.0);
+        let at = |share: f32, v: Vec3| {
+            let s = Sunk {
+                body: 0,
+                normal: Vec3::X,
+                depth: share * limit,
+            };
+            c.slow(&s, limit, Vec3::ZERO, v)
+        };
+        let still = Vec3::new(0.0, 0.3, 0.0);
+        for (share, along) in [(0.0, 0.0), (0.25, 0.25), (1.0, 1.0), (1.5, 1.0)] {
+            assert!((at(share, still) - Vec3::new(along, 0.3, 0.0)).length() < 1e-6);
+        }
+        let out = Vec3::new(1.4, 0.3, 0.0);
+        assert_eq!(at(1.0, out), out);
     }
 
     #[test]

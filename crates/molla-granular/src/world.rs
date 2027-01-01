@@ -3,6 +3,7 @@
 mod grains;
 mod ground;
 mod off_card;
+mod shader;
 #[cfg(test)]
 mod sort_tests;
 #[cfg(test)]
@@ -251,6 +252,9 @@ struct Pipelines {
     p2g: wgpu::ComputePipeline,
     grid: wgpu::ComputePipeline,
     g2p: wgpu::ComputePipeline,
+    /// With the parts for tight bodies, from the first one on.
+    g2p_tight: Option<wgpu::ComputePipeline>,
+    layout: wgpu::PipelineLayout,
     body: wgpu::ComputePipeline,
     keys: wgpu::ComputePipeline,
     tops: wgpu::ComputePipeline,
@@ -349,11 +353,7 @@ impl GranularWorld {
             )));
         }
 
-        let source = format!(
-            "{}{}",
-            shader_prelude(native_atomics),
-            include_str!("../shaders/granular.wgsl")
-        );
+        let source = shader::source(shader_prelude(native_atomics), false);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("molla::granular"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -423,11 +423,13 @@ impl GranularWorld {
             p2g: pipeline("p2g"),
             grid: pipeline("grid_update"),
             g2p: pipeline("g2p"),
+            g2p_tight: None,
             body: pipeline("body_update"),
             keys: pipeline("sort_keys"),
             tops: pipeline("column_tops"),
             activity: pipeline("tile_activity"),
             leaving: pipeline("leaving_keys"),
+            layout: pipeline_layout,
         };
 
         let params = molla_core::gpu_create_buffer!(
@@ -794,6 +796,7 @@ impl GranularWorld {
             self.check_shape(c)?;
         }
         self.colliders = colliders.to_vec();
+        self.prepare_tight();
         self.warn_thin();
         Ok(())
     }
@@ -809,6 +812,9 @@ impl GranularWorld {
         for (body, c) in kinematic.chain(bodies) {
             let index = counts[usize::from(body)];
             counts[usize::from(body)] += 1;
+            if c.tight {
+                continue;
+            }
             let Some(t) = c.shape.thickness(&self.sdf_deepest) else {
                 continue;
             };
@@ -821,6 +827,34 @@ impl GranularWorld {
             }
         }
         thin
+    }
+
+    fn sink_limit(&self, c: &Collider) -> f32 {
+        c.sink_limit(&self.sdf_deepest, self.config.cell_size)
+    }
+
+    /// Build the program that minds tight bodies when the first one appears.
+    fn prepare_tight(&mut self) {
+        let bodies = self.bodies.iter().map(|b| &b.collider);
+        if self.pipelines.g2p_tight.is_some()
+            || !self.colliders.iter().chain(bodies).any(|c| c.tight)
+        {
+            return;
+        }
+        let text = shader::source(shader_prelude(self.native_atomics), true);
+        let module = (self.device).create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("molla::granular tight"),
+            source: wgpu::ShaderSource::Wgsl(text.into()),
+        });
+        let pipeline = (self.device).create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("g2p tight"),
+            layout: Some(&self.pipelines.layout),
+            module: &module,
+            entry_point: Some("g2p"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        self.pipelines.g2p_tight = Some(pipeline);
     }
 
     fn warn_thin(&mut self) {
@@ -951,6 +985,7 @@ impl GranularWorld {
             );
         }
         self.bodies.push(body);
+        self.prepare_tight();
         self.body_loads.push(Wrench::default());
         self.warn_thin();
         Ok(BodyId(self.bodies.len() - 1))
@@ -1215,7 +1250,7 @@ impl GranularWorld {
                 .bodies
                 .iter()
                 .map(|b| {
-                    let mut g = b.collider.gpu();
+                    let mut g = b.collider.gpu(self.sink_limit(&b.collider));
                     g.angular[3] = 1.0;
                     g
                 })
@@ -1247,7 +1282,9 @@ impl GranularWorld {
                 );
                 self.queue.submit(Some(full.finish()));
             }
-            let gpu: Vec<GpuCollider> = self.colliders.iter().map(Collider::gpu).collect();
+            let gpu: Vec<GpuCollider> = (self.colliders.iter())
+                .map(|c| c.gpu(self.sink_limit(c)))
+                .collect();
             if !gpu.is_empty() {
                 molla_core::gpu_write_buffer!(
                     self.queue,
@@ -1403,7 +1440,8 @@ impl GranularWorld {
                 molla_core::gpu_metrics::record_dispatch();
             }
             Stage::G2p => {
-                pass.set_pipeline(&self.pipelines.g2p);
+                let p = &self.pipelines;
+                pass.set_pipeline(p.g2p_tight.as_ref().unwrap_or(&p.g2p));
                 dispatch_groups(pass, self.count.div_ceil(WG));
             }
             Stage::Sort | Stage::Blocks => {}
