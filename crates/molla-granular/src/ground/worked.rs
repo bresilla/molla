@@ -61,7 +61,22 @@ pub struct WorkedConfig {
     /// Distance from the nearest tool, m, beyond which grains that slide or push wake no more
     /// ground. It bounds the work, and the ground out there holds as if it were rigid.
     pub reach: f32,
+    /// Turns slow soil that no tool is near back into columns without waiting for rest.
+    pub freeze: Option<Freeze>,
 }
+
+/// Which blocks become columns although they still move. Their mass is kept and the rest of their
+/// motion is lost.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Freeze {
+    /// Distance from the nearest tool, m.
+    pub distance: f32,
+    /// Speed that no more than [`FAST_SHARE`] of the grains may pass, m/s.
+    pub speed: f32,
+}
+
+/// Share of the grains of a block that may still be fast when it freezes.
+pub const FAST_SHARE: f32 = 0.05;
 
 impl WorkedConfig {
     pub fn new(cell: f32, spacing: f32, floor: f64) -> Self {
@@ -84,6 +99,7 @@ impl WorkedConfig {
             walls: [false; 2],
             push_share: 1.0,
             reach: f32::INFINITY,
+            freeze: None,
         }
     }
 }
@@ -586,6 +602,7 @@ impl Worked {
             limit: self.config.still,
             swing: 0.0,
             strip: 2.0 * self.config.cell,
+            fast: self.config.freeze.map_or(f32::INFINITY, |f| f.speed),
             dt,
             renew: self.since >= self.config.rest_time,
         };
@@ -602,8 +619,12 @@ impl Worked {
                 .collect()
         });
         let in_reach = |k: &TileKey| reached.as_ref().is_none_or(|r| r.contains(k));
+        let mut slow = BTreeSet::new();
         for (key, a) in host.activity(&owners, look)? {
             if self.awake.contains_key(&key) {
+                if a.fast as f32 <= FAST_SHARE * a.grains as f32 {
+                    slow.insert(key);
+                }
                 let pushed: Vec<TileKey> = self.pushed(key, &a.press, &material).collect();
                 self.pending.extend(pushed.into_iter().filter(in_reach));
             }
@@ -646,7 +667,15 @@ impl Worked {
         };
         let ready =
             |k: &&TileKey| !near.contains(k) && settled(k) && around(**k).all(|n| settled(&n));
-        let resting: Vec<TileKey> = self.awake.keys().filter(ready).copied().collect();
+        let mut close = BTreeSet::new();
+        if let Some(freeze) = self.config.freeze {
+            let hold = |d| self.near(field, d, freeze.distance);
+            close.extend(tools.iter().flat_map(hold));
+        }
+        let freezes =
+            |k: &&TileKey| self.config.freeze.is_some() && slow.contains(k) && !close.contains(k);
+        let rests = |k: &&TileKey| ready(k) || freezes(k);
+        let resting: Vec<TileKey> = self.awake.keys().filter(rests).copied().collect();
         self.put_away(field, host, &owners, &resting, false)
     }
 

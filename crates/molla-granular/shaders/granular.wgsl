@@ -448,9 +448,9 @@ fn p2g(
 
 // ---- ground at rest --------------------------------------------------------
 
-const GROUND_HEAD: u32 = 10u;
+const GROUND_HEAD: u32 = 11u;
 // words of a tile ahead of its blocks, and cells along the side of a block
-const TILE_HEAD: u32 = 17u;
+const TILE_HEAD: u32 = 18u;
 // pressure of one count, and the most that one grain counts, Pa
 const PRESS_UNIT: f32 = 4.0;
 const MOST_PRESS: f32 = 2e5;
@@ -622,6 +622,7 @@ fn tile_activity(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_wor
     }
     atomicAdd(&tiles[o], 1u);
     let press = vec3<i32>(round(clamp(-ps[2u * p].xyz, vec3<f32>(-MOST_PRESS), vec3<f32>(MOST_PRESS)) / PRESS_UNIT));
+    if length(pv[p].xyz) > bitcast<f32>(ground[10]) { atomicAdd(&tiles[o + 17u], 1u); }
     if local.x < 2.0 { add_press(o + 9u, press.x, press.y); }
     if local.x > side - 2.0 { add_press(o + 11u, press.x, press.y); }
     if local.y < 2.0 { add_press(o + 13u, press.z, press.y); }

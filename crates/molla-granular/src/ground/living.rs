@@ -21,8 +21,10 @@ pub struct Activity {
     /// Grains that have left their place. In a tile at rest, where grains are
     /// about to land, the sum of the decelerations with which they stop, m/s^2.
     pub left: u32,
-    /// The same within two cells of each side: -x, +x, -z, +z.
+    /// Whether one of those was within two cells of each side: -x, +x, -z, +z.
     pub sides: [bool; 4],
+    /// Grains faster than [`Look::fast`].
+    pub fast: u32,
     /// Pressure of all grains there against the side and downward, summed, Pa.
     pub press: [[f32; 2]; 4],
     /// Mean way of the others from their places, in cells, then block by block that of
@@ -80,6 +82,8 @@ pub struct Look {
     pub swing: f32,
     /// Width along each side of a tile that is measured on its own, m.
     pub strip: f32,
+    /// Speed above which a grain counts as fast, m/s.
+    pub fast: f32,
     /// Time since the last look, s.
     pub dt: f32,
     /// Whether every grain gets a new place after this look.
@@ -776,6 +780,7 @@ impl Living {
         // creep far too slow to see, until no tile is ever quiet
         self.since += dt;
         let look = Look {
+            fast: f32::INFINITY,
             limit: self.config.still,
             swing: self.swing,
             strip: 2.0 * self.config.cell,

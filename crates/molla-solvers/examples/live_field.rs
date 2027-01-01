@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use molla_granular::ground::{Disturber, GrainHost, Worked, WorkedConfig};
+use molla_granular::ground::{Disturber, Freeze, GrainHost, Worked, WorkedConfig};
 use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, GranularWorld};
 use molla_math::{Mat3, Quat, Transform, Vec3};
 use molla_sim::runtime::{BodyDesc, ColliderDesc, ColliderGeometry};
@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let spacing = wide / across;
     let block = 3usize;
     let size = [
-        (10.0 / wide) as usize / block * block,
+        (arg(11, 10.0) / wide) as usize / block * block,
         (3.0 / wide) as usize / block * block,
     ];
     let layer = Layer {
@@ -55,6 +55,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = WorkedConfig::new(cell as f32, spacing as f32, -0.2);
     config.block = block;
     config.margin = 0.12;
+    if arg(9, 0.0) > 0.0 {
+        config.freeze = Some(Freeze {
+            distance: arg(10, 0.5) as f32,
+            speed: arg(9, 0.0) as f32,
+        });
+    }
     config.reach = arg(7, f64::INFINITY) as f32;
     let worked_tools = |x: f32, v: f32, z: f32| {
         let half = [2.5 * cell as f32, 0.2, 0.2];
@@ -147,6 +153,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
     let mut spent = [0.0; 6];
     let (mut push, mut most, mut steps, mut sum) = (0.0, 0, 0, 0);
+    let (mut last, mut each) = (0.0, String::new());
     let start = Instant::now();
     for frame in 0..frames {
         let t = frame as f64 * dt;
@@ -198,6 +205,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tick(&mut lap, 5);
         spent[0] -= on_field;
         spent[1] += on_field;
+        if (frame + 1) % rate as usize == 0 {
+            let now = start.elapsed().as_secs_f64();
+            each += &format!(" {:.2}", now - last);
+            last = now;
+        }
         most = most.max(world.moving());
         sum += world.moving();
         if worked.total(soil.field()) != total {
@@ -222,5 +234,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         1e3 * all / seconds,
         2.0 * push / frames as f64
     );
+    println!("  second by second{each}");
+    if let Ok(path) = std::env::var("SURFACE") {
+        worked.rest_all(soil.field_mut(), &mut world, false)?;
+        let field = soil.field();
+        let heights: Vec<String> = (0..(size[0] * size[1]) as u32)
+            .map(|c| format!("{:.6}", field.surface(molla_terrain::Column(c))))
+            .collect();
+        std::fs::write(path, heights.join("\n"))?;
+        println!("  {} units lost", worked.total(field).abs_diff(total));
+    }
     Ok(())
 }

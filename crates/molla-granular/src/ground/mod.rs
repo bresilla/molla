@@ -26,4 +26,4 @@ pub use living_world::LivingGround;
 pub use load::{line_load_radius, load_radius};
 pub use store::{KeptTile, TileKey, TileStore};
 pub use surface::{GivenGround, GivenSurface, GroundLayer};
-pub use worked::{Worked, WorkedConfig, WorkedCounts};
+pub use worked::{FAST_SHARE, Freeze, Worked, WorkedConfig, WorkedCounts};

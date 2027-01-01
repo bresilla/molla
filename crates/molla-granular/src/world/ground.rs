@@ -11,9 +11,9 @@ use crate::ground::{
 };
 use crate::material::GranularMaterial;
 
-const HEAD: usize = 10;
+const HEAD: usize = 11;
 /// Words of a tile ahead of those of its blocks.
-const TILE_HEAD: usize = 17;
+const TILE_HEAD: usize = 18;
 const TOTALS: usize = 3;
 /// Pressure of one count, Pa; the same in the shader.
 const PRESS_UNIT: f32 = 4.0;
@@ -31,7 +31,7 @@ pub(super) struct CardGround {
     pub frozen: u32,
     /// Way of a grain from its place in cells, and the time since the last look
     /// over the cell size, s/m, and in 63rds of a swing.
-    pub look: ([f32; 2], u32),
+    pub look: ([f32; 3], u32),
     /// Grains beyond the solid ground at the last look.
     pub strays: usize,
     /// Counters of a tile on the card.
@@ -45,7 +45,7 @@ impl CardGround {
             words: storage(device, "granular ground", (HEAD * 4) as u64),
             tiles: storage(device, "granular tiles", (TOTALS * 4) as u64),
             frozen: 0,
-            look: ([1.0, 0.0], 63),
+            look: ([1.0, 0.0, f32::INFINITY], 63),
             strays: 0,
             tile_words: TILE_HEAD + 4,
         }
@@ -207,6 +207,7 @@ impl GranularWorld {
         words[7] = self.ground.look.0[0].to_bits();
         words[8] = self.ground.look.0[1].to_bits();
         words[9] = self.ground.look.1;
+        words[10] = self.ground.look.0[2].to_bits();
         words.extend(solid.tops.iter().map(|t| t.max(NOTHING).to_bits()));
         let (mut tiles, mut columns) = (0, 0);
         if let Some(o) = owners.filter(|_| !solid.tops.is_empty()) {
@@ -375,7 +376,7 @@ impl GrainHost for GranularWorld {
         }
         let share = (63.0 * look.dt / look.swing.max(f32::MIN_POSITIVE)).round();
         self.ground.look = (
-            [look.limit, look.dt / self.config.cell_size],
+            [look.limit, look.dt / self.config.cell_size, look.fast],
             share.clamp(1.0, 63.0) as u32 | (u32::from(look.renew) << 6),
         );
         self.write_ground(Some(owners), &[]);
@@ -419,6 +420,7 @@ impl GrainHost for GranularWorld {
                     grains: w[0],
                     left: w[1],
                     sides: sides(w),
+                    fast: w[17],
                     press: std::array::from_fn(|i| {
                         [0, 1].map(|n| w[9 + 2 * i + n] as i32 as f32 * PRESS_UNIT)
                     }),

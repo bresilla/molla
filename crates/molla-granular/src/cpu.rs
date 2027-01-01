@@ -575,6 +575,7 @@ impl GrainHost for CpuGranular {
                 touches(p.x.x, corner[1] + side + 0.5 * cell),
             ];
             tile.count(local, side, look.strip, left, new, near);
+            tile.fast += u32::from(p.v.length() > look.fast);
             tile.press(local, side, look.strip, p.grain().stress);
             if !left && !new {
                 let way = (p.x - place) / cell;
