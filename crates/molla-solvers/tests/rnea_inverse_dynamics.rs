@@ -171,15 +171,7 @@ mod gpu_parity {
 
         let tau_cpu = inverse_dynamics(&model, &state, 0, qdd).unwrap();
         let mut tau_gpu = vec![0.0_f64; qdd.len()];
-        molla_kernels::inverse_dynamics_gpu(
-            &engine,
-            &model,
-            &state,
-            0,
-            qdd,
-            &mut tau_gpu,
-        )
-        .unwrap();
+        molla_kernels::inverse_dynamics_gpu(&engine, &model, &state, 0, qdd, &mut tau_gpu).unwrap();
         assert_eq!(tau_cpu.len(), tau_gpu.len(), "{label}: length mismatch");
         for (i, (&c, &g)) in tau_cpu.iter().zip(tau_gpu.iter()).enumerate() {
             assert!(

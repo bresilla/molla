@@ -333,7 +333,10 @@ mod tests {
                 f
             },
         );
-        assert!(res10.converged, "10D Rosenbrock did not converge: {res10:?}");
+        assert!(
+            res10.converged,
+            "10D Rosenbrock did not converge: {res10:?}"
+        );
         assert!(res10.value < 1e-12, "value={}", res10.value);
         for &xi in &x10 {
             assert!((xi - 1.0).abs() < 1e-5, "xi={xi}");

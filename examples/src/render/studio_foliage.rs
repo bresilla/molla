@@ -145,7 +145,14 @@ pub fn load(device: &wgpu::Device, queue: &wgpu::Queue) -> Textures {
     let srgb = wgpu::TextureFormat::Rgba8UnormSrgb;
     let linear = wgpu::TextureFormat::Rgba8Unorm;
     Textures {
-        leaf_color: upload(device, queue, "leaf albedo", leaves(&leaf_color), srgb, true),
+        leaf_color: upload(
+            device,
+            queue,
+            "leaf albedo",
+            leaves(&leaf_color),
+            srgb,
+            true,
+        ),
         leaf_normal: upload(
             device,
             queue,
@@ -154,7 +161,14 @@ pub fn load(device: &wgpu::Device, queue: &wgpu::Queue) -> Textures {
             linear,
             false,
         ),
-        bark_color: upload(device, queue, "bark albedo", bark(&decode(BARK_COLOR)), srgb, false),
+        bark_color: upload(
+            device,
+            queue,
+            "bark albedo",
+            bark(&decode(BARK_COLOR)),
+            srgb,
+            false,
+        ),
         bark_normal: upload(
             device,
             queue,
@@ -180,7 +194,10 @@ mod tests {
         assert_eq!(alpha.dimensions(), color.dimensions());
         let bark = decode(BARK_COLOR);
         let size = layout::BARK_CELL;
-        assert_eq!(bark.dimensions(), (size, size * layout::BARK_SETS.len() as u32));
+        assert_eq!(
+            bark.dimensions(),
+            (size, size * layout::BARK_SETS.len() as u32)
+        );
         let mut atlas = color;
         for (p, a) in atlas.pixels_mut().zip(alpha.pixels()) {
             p.0[3] = a.0[0];

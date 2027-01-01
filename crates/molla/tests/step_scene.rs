@@ -77,7 +77,11 @@ fn pendulum_sensors_agree_with_joint_state() {
         let analytic = analytic_rod_force(s.angle, s.rate);
         worst_rod = worst_rod.max((rod.length() - analytic).abs() / analytic);
         let towards_pivot = (PIVOT - s.bob_position).normalize();
-        assert!(rod.normalize().dot(towards_pivot) > 0.999, "rod direction at {}", s.time);
+        assert!(
+            rod.normalize().dot(towards_pivot) > 0.999,
+            "rod direction at {}",
+            s.time
+        );
 
         let rotation = Quat::from_rotation_y(s.angle);
         let accelerometer = rotation * s.bob_specific_force * BOB_MASS;
@@ -85,7 +89,10 @@ fn pendulum_sensors_agree_with_joint_state() {
     }
     println!("rod force vs analytic {worst_rod:.2e}, accelerometer vs rod {worst_imu:.2e}");
     assert!(worst_rod < 5e-3, "rod force off analytic by {worst_rod}");
-    assert!(worst_imu < 5e-3, "accelerometer off rod force by {worst_imu}");
+    assert!(
+        worst_imu < 5e-3,
+        "accelerometer off rod force by {worst_imu}"
+    );
     let last = run.samples.last().unwrap();
     assert!(((last.bob_position - PIVOT).length() - LENGTH).abs() < 1e-6);
 }
@@ -105,7 +112,10 @@ fn resting_box_reads_gravity_and_weight() {
         assert!(s.block_support.contacts > 0);
         assert!((s.block_support.net - Vec3::Z * weight).length() < 0.01 * weight);
         let drift = s.block_position - BOX_START;
-        assert!(drift.x.abs() < 1e-3 && drift.y.abs() < 1e-3, "box slid to {drift:?}");
+        assert!(
+            drift.x.abs() < 1e-3 && drift.y.abs() < 1e-3,
+            "box slid to {drift:?}"
+        );
     }
     println!(
         "accelerometer off g by {worst_accel:.2e} m/s^2, support off m g by {worst_support:.2e}, \

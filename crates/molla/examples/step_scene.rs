@@ -115,8 +115,10 @@ pub fn build() -> Result<StepScene> {
 
     let tilt = Quat::from_rotation_y(SWING);
     let bob = builder.insert_body(BodyDesc {
-        params: BodyParams::new()
-            .with_pose(Transform::new(PIVOT + tilt * Vec3::new(0.0, 0.0, -LENGTH), tilt)),
+        params: BodyParams::new().with_pose(Transform::new(
+            PIVOT + tilt * Vec3::new(0.0, 0.0, -LENGTH),
+            tilt,
+        )),
         additional_mass: Some(solid_ball(BOB_MASS, BOB_RADIUS)),
         ..BodyDesc::default()
     })?;
@@ -307,7 +309,10 @@ pub fn run(seconds: Real) -> Result<(StepScene, Vec<Sample>)> {
 
 fn main() -> Result<()> {
     let (scene, samples) = run(6.0)?;
-    println!("molla step_scene: CPU RigidWorld at {:.0} Hz, gravity -Z", 1.0 / DT);
+    println!(
+        "molla step_scene: CPU RigidWorld at {:.0} Hz, gravity -Z",
+        1.0 / DT
+    );
     println!(
         "pendulum: {LENGTH} m to the bob, {BOB_MASS} kg, released at {SWING} rad; \
          box: {BOX_MASS} kg, {} m cube, dropped from z = {} m",

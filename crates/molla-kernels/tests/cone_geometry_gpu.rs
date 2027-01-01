@@ -78,7 +78,10 @@ fn run(requests: &[ConeGpuRequest]) -> Vec<ConeGpuGeometry> {
         });
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         rx.recv().unwrap().unwrap();
-        let mapped = staging.slice(..).get_mapped_range().expect("mapped GPU buffer range");
+        let mapped = staging
+            .slice(..)
+            .get_mapped_range()
+            .expect("mapped GPU buffer range");
         let next = bytemuck::cast_slice::<u8, ConeGpuGeometry>(&mapped).to_vec();
         if !result.is_empty() {
             assert_eq!(

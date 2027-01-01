@@ -574,13 +574,17 @@ impl SensorRig {
             if c.is_finite() && c >= 0.0 {
                 Ok(())
             } else {
-                Err(Error::Build("distance cutoff must be finite and >= 0".into()))
+                Err(Error::Build(
+                    "distance cutoff must be finite and >= 0".into(),
+                ))
             }
         };
         let scalar = |j: JointId| -> Result<()> {
             match joint(j)? {
                 JointType::Revolute | JointType::Prismatic => Ok(()),
-                _ => Err(Error::Build("joint limit sensors need a scalar joint".into())),
+                _ => Err(Error::Build(
+                    "joint limit sensors need a scalar joint".into(),
+                )),
             }
         };
         let actuator = |a: Actuator| -> Result<()> {
@@ -653,7 +657,9 @@ impl SensorRig {
                     || camera.width == 0
                     || camera.height == 0
                 {
-                    return Err(Error::Build("camera needs a fovy in (0, pi) and pixels".into()));
+                    return Err(Error::Build(
+                        "camera needs a fovy in (0, pi) and pixels".into(),
+                    ));
                 }
                 2
             }

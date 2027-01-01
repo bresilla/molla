@@ -70,7 +70,12 @@ fn leaves() -> (Vec<Attachment>, Vec<Particle>, Vec<Anchor>, Vec<BladeFrame>) {
             valid: i != 2,
         });
     }
-    (vec![a; points.len()], particles, anchors, vec![frame; points.len()])
+    (
+        vec![a; points.len()],
+        particles,
+        anchors,
+        vec![frame; points.len()],
+    )
 }
 
 fn config() -> Config {
@@ -90,7 +95,12 @@ fn coupled_leaves_sample_the_device_air_like_host_queries() {
     let mut device = GpuAttachments::new(&engine, coefficients, &particles).unwrap();
     device.couple_air(&engine, &air.coupling()).unwrap();
     for _ in 0..30 {
-        let positions: Vec<_> = host.snapshot(&engine).unwrap().iter().map(|p| p.position).collect();
+        let positions: Vec<_> = host
+            .snapshot(&engine)
+            .unwrap()
+            .iter()
+            .map(|p| p.position)
+            .collect();
         let wind = air.sample(&engine, &positions).unwrap();
         host.step_spatial_blades(&engine, &anchors, config(), &wind, &frames)
             .unwrap();
@@ -99,12 +109,21 @@ fn coupled_leaves_sample_the_device_air_like_host_queries() {
             .unwrap();
         air.step(&engine, DT, &AirForces::new(grid())).unwrap();
     }
-    let (h, d) = (host.snapshot(&engine).unwrap(), device.snapshot(&engine).unwrap());
+    let (h, d) = (
+        host.snapshot(&engine).unwrap(),
+        device.snapshot(&engine).unwrap(),
+    );
     for (i, (h, d)) in h.iter().zip(&d).enumerate() {
         assert_eq!(h.attached, d.attached, "leaf {i}");
-        assert!(h.position.distance(d.position) < 1e-4, "leaf {i}: {h:?} {d:?}");
+        assert!(
+            h.position.distance(d.position) < 1e-4,
+            "leaf {i}: {h:?} {d:?}"
+        );
         assert!(h.velocity.distance(d.velocity) < 1e-3, "leaf {i}");
-        assert!((h.wind_speed - d.wind_speed).abs() < 1e-4 && d.wind_speed > 0.5, "leaf {i}");
+        assert!(
+            (h.wind_speed - d.wind_speed).abs() < 1e-4 && d.wind_speed > 0.5,
+            "leaf {i}"
+        );
     }
 }
 
@@ -173,7 +192,16 @@ fn device_reactions_match_host_force_deposits() {
         assert!(h.distance(*d) < 1e-4 * largest.max(1.0), "{h:?} {d:?}");
     }
     let (linear, angular) = device_air.take_boundary_impulses(&engine).unwrap();
-    assert!(linear.distance(boundary.0) < 1e-6 && boundary.0.length() > 1e-6, "{linear:?} {boundary:?}");
-    assert!(angular.distance(boundary.1) < 1e-6, "{angular:?} {boundary:?}");
-    assert_eq!(device_air.take_boundary_impulses(&engine).unwrap().0, Vec3::ZERO);
+    assert!(
+        linear.distance(boundary.0) < 1e-6 && boundary.0.length() > 1e-6,
+        "{linear:?} {boundary:?}"
+    );
+    assert!(
+        angular.distance(boundary.1) < 1e-6,
+        "{angular:?} {boundary:?}"
+    );
+    assert_eq!(
+        device_air.take_boundary_impulses(&engine).unwrap().0,
+        Vec3::ZERO
+    );
 }

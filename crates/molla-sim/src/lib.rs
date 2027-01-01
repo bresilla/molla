@@ -27,10 +27,10 @@ mod model;
 mod muscle;
 pub mod runtime;
 pub mod soft_belt;
+mod soft_material;
 mod soft_surface;
 pub mod spherical_cone;
 mod state;
-mod soft_material;
 mod tet_viscosity;
 
 pub use articulation::{eval_body_velocities, eval_fk, eval_fk_joints};
@@ -52,12 +52,12 @@ pub use joint_limit_reference::JointLimitReference;
 pub use mass::{ColliderMass, MassProperties};
 pub use model::{Heightfield, Model, SdfShape, TriMesh};
 pub use muscle::{DEFAULT_TAU_ACTIVATION, DEFAULT_TENDON_STIFFNESS_RATIO, MuscleConfig};
+pub use soft_material::{ClothMaterial, TetMaterial};
 pub use soft_surface::{
     ClothMeshId, INVALID_VERT, SoftSurface, SoftSurfaceKind, compute_surface_edges,
     compute_tet_surface_triangles, first_soft_crossing, soft_crossings, soft_vertex_rings,
 };
 pub use state::State;
-pub use soft_material::{ClothMaterial, TetMaterial};
 pub use tet_viscosity::TetViscosity;
 
 pub mod actuator;

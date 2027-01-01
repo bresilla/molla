@@ -91,7 +91,11 @@ impl Crosswind {
 fn mix(a: Color32, b: Color32, t: f64) -> Color32 {
     let t = t.clamp(0.0, 1.0) as f32;
     let channel = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgb(channel(a.r(), b.r()), channel(a.g(), b.g()), channel(a.b(), b.b()))
+    Color32::from_rgb(
+        channel(a.r(), b.r()),
+        channel(a.g(), b.g()),
+        channel(a.b(), b.b()),
+    )
 }
 
 fn arrow(painter: &egui::Painter, center: Pos2, direction: egui::Vec2, color: Color32) {
@@ -101,7 +105,11 @@ fn arrow(painter: &egui::Painter, center: Pos2, direction: egui::Vec2, color: Co
     let stroke = Stroke::new(4.0_f32, color);
     painter.line_segment([tail, tip - direction * 4.0], stroke);
     painter.add(egui::Shape::convex_polygon(
-        vec![tip, tip - direction * 14.0 + side * 9.0, tip - direction * 14.0 - side * 9.0],
+        vec![
+            tip,
+            tip - direction * 14.0 + side * 9.0,
+            tip - direction * 14.0 - side * 9.0,
+        ],
         color,
         Stroke::NONE,
     ));
@@ -134,7 +142,12 @@ pub fn overlay(painter: &egui::Painter, rect: Rect, camera: &Camera, wind: &Cros
             color,
         );
     };
-    text(egui::vec2(24.0, 16.0), format!("WIND · {state}"), 16.0, accent);
+    text(
+        egui::vec2(24.0, 16.0),
+        format!("WIND · {state}"),
+        16.0,
+        accent,
+    );
     text(
         egui::vec2(24.0, 42.0),
         format!("{:.1} m/s", horizontal.length()),
@@ -147,7 +160,11 @@ pub fn overlay(painter: &egui::Painter, rect: Rect, camera: &Camera, wind: &Cros
         rect,
     );
     let center = Pos2::new(gauge.right() - 54.0, gauge.center().y);
-    painter.circle_stroke(center, 34.0, Stroke::new(1.5_f32, accent.gamma_multiply(0.6)));
+    painter.circle_stroke(
+        center,
+        34.0,
+        Stroke::new(1.5_f32, accent.gamma_multiply(0.6)),
+    );
     if horizontal.length() > 0.05 && (b - a).length() > 1.0 {
         arrow(painter, center, (b - a).normalized(), accent);
     }
@@ -181,7 +198,10 @@ pub fn overlay(painter: &egui::Painter, rect: Rect, camera: &Camera, wind: &Cros
     let detail = if wind.onset().is_some_and(|t| time < t) {
         format!("the wind picks up to {} across the rows", label(wind.speed))
     } else {
-        format!("spraying in a {} crosswind: watch the spray drift", label(wind.speed))
+        format!(
+            "spraying in a {} crosswind: watch the spray drift",
+            label(wind.speed)
+        )
     };
     line(66.0, detail, 22.0, Color32::from_rgb(236, 226, 210));
 }

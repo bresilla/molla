@@ -122,7 +122,10 @@ fn vectorized_joint_position_auto_reset_cpu() {
             saw_done = true;
         }
     }
-    assert!(saw_done, "episodes should truncate and auto-reset at max_episode_steps");
+    assert!(
+        saw_done,
+        "episodes should truncate and auto-reset at max_episode_steps"
+    );
 }
 
 #[cfg(feature = "gpu")]

@@ -10,8 +10,8 @@
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use molla_math::{GRAVITY, Mat3, Quat, SpatialVector, Transform, Vec3};
-use molla_sim::{BodyParams, JointType, MassProperties};
 use molla_sim::runtime::{BodyDesc, BodyHandle, JointDesc};
+use molla_sim::{BodyParams, JointType, MassProperties};
 use molla_solvers::devices::{
     ConnectorSpec, EARTH_EQUATORIAL_RADIUS, EARTH_MU, GimbalSpec, J2Perturbation, MotorCommand,
     MotorLimits, MotorSpec, OrbitalField, ReactionWheelCommand, ReactionWheelSpec,
@@ -111,7 +111,10 @@ fn thruster_linear_and_lever_arm_torque_match_newton_euler() {
     let main = w
         .devices
         .thrusters
-        .insert(&w.scene, ThrusterSpec::ideal(craft, Transform::IDENTITY, 20.0))
+        .insert(
+            &w.scene,
+            ThrusterSpec::ideal(craft, Transform::IDENTITY, 20.0),
+        )
         .unwrap();
     w.devices.thrusters.set_throttle(main, 0.5).unwrap(); // 10 N
     run(&mut w, 2.0);
@@ -241,7 +244,10 @@ fn thruster_propellant_depletion_matches_tsiolkovsky_rocket_equation() {
     run(&mut w, 25.0);
 
     let r = w.devices.thrusters.reading(engine).unwrap();
-    assert!(r.starved, "engine should report starved after fuel exhaustion");
+    assert!(
+        r.starved,
+        "engine should report starved after fuel exhaustion"
+    );
     assert_eq!(r.propellant_remaining, 0.0);
     assert_eq!(r.thrust, 0.0);
 
@@ -290,7 +296,10 @@ fn reaction_wheel_conserves_angular_momentum_and_respects_saturation() {
     let read = w.devices.reaction_wheels.reading(rw).unwrap();
     assert!(read.saturated, "wheel should saturate at 20 rad/s");
     assert!((read.speed - 20.0).abs() < 1e-9, "{read:?}");
-    assert!((read.applied_torque).abs() < 1e-9, "zero torque once saturated");
+    assert!(
+        (read.applied_torque).abs() < 1e-9,
+        "zero torque once saturated"
+    );
 
     // Exact total angular momentum conservation: I_z * ω_z + I_w * Ω = 0.
     let omega = w.scene.body_velocity(sat).unwrap().angular;
@@ -550,9 +559,20 @@ fn central_gravity_circular_orbit_and_j2_nodal_precession() {
     run(&mut w, period);
     let p = w.scene.body_pose(sat).unwrap().position;
     let v = w.scene.body_velocity(sat).unwrap().linear;
-    assert!((p.length() - r0).abs() < 0.05, "radius drift: {}", p.length());
-    assert!((v.length() - v_circ).abs() < 0.05, "speed drift: {}", v.length());
-    assert!((p - Vec3::new(r0, 0.0, 0.0)).length() < 0.1, "full orbit closure: {p:?}");
+    assert!(
+        (p.length() - r0).abs() < 0.05,
+        "radius drift: {}",
+        p.length()
+    );
+    assert!(
+        (v.length() - v_circ).abs() < 0.05,
+        "speed drift: {}",
+        v.length()
+    );
+    assert!(
+        (p - Vec3::new(r0, 0.0, 0.0)).length() < 0.1,
+        "full orbit closure: {p:?}"
+    );
 
     // J2 oblateness check: inclined prograde orbit about +Y pole precesses
     // westward (node drifts in the -Y rotation direction, so angular momentum
@@ -655,8 +675,7 @@ fn spacecraft_6dof_pose_hold_and_kill_rot_with_12_thruster_rcs() {
 
     // Now command a simultaneous 3D translation + 3D attitude slew.
     let target_pos = Vec3::new(4.0, -2.5, 3.0);
-    let target_rot =
-        Quat::from_euler(glam::EulerRot::XYZ, 0.4, -0.6, 0.8).normalize();
+    let target_rot = Quat::from_euler(glam::EulerRot::XYZ, 0.4, -0.6, 0.8).normalize();
     w.devices
         .spacecraft
         .command(
@@ -673,7 +692,10 @@ fn spacecraft_6dof_pose_hold_and_kill_rot_with_12_thruster_rcs() {
     let pos_err = pose.position.distance(target_pos);
     let rot_err = pose.rotation.angle_between(target_rot);
     assert!(
-        pos_err < 0.02 && rot_err < 0.01 && vel.linear.length() < 0.02 && vel.angular.length() < 0.02,
+        pos_err < 0.02
+            && rot_err < 0.01
+            && vel.linear.length() < 0.02
+            && vel.angular.length() < 0.02,
         "6-DOF pose hold error: pos={pos_err:.4}, rot={rot_err:.4}, vel={vel:?}"
     );
 }
@@ -736,10 +758,22 @@ fn hybrid_reaction_wheels_and_rcs_slews_fuel_free_then_desaturates_steadily() {
         )
         .unwrap();
     run(&mut w, 6.0);
-    let rot_err = w.scene.body_pose(craft).unwrap().rotation.angle_between(target_rot);
+    let rot_err = w
+        .scene
+        .body_pose(craft)
+        .unwrap()
+        .rotation
+        .angle_between(target_rot);
     let fuel_burned: f64 = thrusters
         .iter()
-        .map(|&id| 5.0 - w.devices.thrusters.reading(id).unwrap().propellant_remaining)
+        .map(|&id| {
+            5.0 - w
+                .devices
+                .thrusters
+                .reading(id)
+                .unwrap()
+                .propellant_remaining
+        })
         .sum();
     assert!(rot_err < 0.01, "wheel slew error {rot_err}");
     assert!(
@@ -762,7 +796,10 @@ fn hybrid_reaction_wheels_and_rcs_slews_fuel_free_then_desaturates_steadily() {
     // absorbed from the external disturbance.
     run(&mut w, 5.0);
     let before_speed = w.devices.reaction_wheels.reading(wheels[1]).unwrap().speed;
-    assert!(before_speed > 45.0, "wheel retained absorbed momentum: {before_speed}");
+    assert!(
+        before_speed > 45.0,
+        "wheel retained absorbed momentum: {before_speed}"
+    );
 
     let hold_rot = target_rot;
     w.devices
@@ -778,7 +815,12 @@ fn hybrid_reaction_wheels_and_rcs_slews_fuel_free_then_desaturates_steadily() {
     let mut max_att_err: f64 = 0.0;
     for _ in 0..(8.0 / DT) as usize {
         w.step(DT).unwrap();
-        let err = w.scene.body_pose(craft).unwrap().rotation.angle_between(hold_rot);
+        let err = w
+            .scene
+            .body_pose(craft)
+            .unwrap()
+            .rotation
+            .angle_between(hold_rot);
         max_att_err = max_att_err.max(err);
     }
     let after_speed = w.devices.reaction_wheels.reading(wheels[1]).unwrap().speed;
@@ -1015,15 +1057,24 @@ fn free_floating_spacecraft_arm_conserves_linear_and_angular_momentum_in_zero_g(
         w.scene.body_velocity(base).unwrap().angular.z < -0.05,
         "base should recoil against arm swing"
     );
-    assert!(total_p.length() < 1e-6, "linear momentum drift: {total_p:?}");
-    assert!(total_l.length() < 1e-5, "angular momentum drift: {total_l:?}");
+    assert!(
+        total_p.length() < 1e-6,
+        "linear momentum drift: {total_p:?}"
+    );
+    assert!(
+        total_l.length() < 1e-5,
+        "angular momentum drift: {total_l:?}"
+    );
 }
 
 #[test]
 fn spacecraft_tracks_6dof_rendezvous_trajectory_in_orbital_lvlh_frame() {
     let mut w = RigidWorld::new().unwrap();
     w.scene.set_gravity(Vec3::ZERO).unwrap();
-    w.devices.orbital.set_field(OrbitalField::iss_leo()).unwrap();
+    w.devices
+        .orbital
+        .set_field(OrbitalField::iss_leo())
+        .unwrap();
 
     let craft = free_body(&mut w, Vec3::new(-10.0, 2.0, 0.0), 25.0, Vec3::splat(5.0));
     let thrusters = mount_12_thruster_rcs(&mut w, craft, 0.6, 50.0, None, 0.0);
@@ -1102,7 +1153,10 @@ fn space_devices_reject_invalid_specs_and_commands() {
     assert!(
         w.devices
             .thrusters
-            .insert(&w.scene, ThrusterSpec::ideal(craft, Transform::IDENTITY, -1.0))
+            .insert(
+                &w.scene,
+                ThrusterSpec::ideal(craft, Transform::IDENTITY, -1.0)
+            )
             .is_err()
     );
     assert!(
@@ -1120,7 +1174,10 @@ fn space_devices_reject_invalid_specs_and_commands() {
     let tid = w
         .devices
         .thrusters
-        .insert(&w.scene, ThrusterSpec::ideal(craft, Transform::IDENTITY, 10.0))
+        .insert(
+            &w.scene,
+            ThrusterSpec::ideal(craft, Transform::IDENTITY, 10.0),
+        )
         .unwrap();
     assert!(w.devices.thrusters.set_throttle(tid, f64::NAN).is_err());
     assert!(w.devices.thrusters.fire_pulse(tid, 1.0, -0.1).is_err());
@@ -1219,13 +1276,22 @@ fn space_devices_reject_invalid_specs_and_commands() {
             .is_err()
     );
     assert!(
-        OrbitalField::circular_lvlh(EARTH_MU, EARTH_EQUATORIAL_RADIUS + 400_000.0, Vec3::Y, Vec3::X, true)
-            .is_ok()
+        OrbitalField::circular_lvlh(
+            EARTH_MU,
+            EARTH_EQUATORIAL_RADIUS + 400_000.0,
+            Vec3::Y,
+            Vec3::X,
+            true
+        )
+        .is_ok()
     );
     assert!(OrbitalField::circular_lvlh(-1.0, 1000.0, Vec3::Y, Vec3::X, false).is_err());
 
     // ISS LEO helper + body exclusion
-    w.devices.orbital.set_field(OrbitalField::iss_leo()).unwrap();
+    w.devices
+        .orbital
+        .set_field(OrbitalField::iss_leo())
+        .unwrap();
     assert!(w.devices.orbital.active());
     w.devices.orbital.exclude_body(craft);
     w.step(DT).unwrap();
@@ -1332,7 +1398,12 @@ fn sgcmg_sri_steering_slews_spacecraft_and_avoids_singularity() {
         .unwrap();
     run(&mut w, 8.0);
 
-    let err = w.scene.body_pose(craft).unwrap().rotation.angle_between(target);
+    let err = w
+        .scene
+        .body_pose(craft)
+        .unwrap()
+        .rotation
+        .angle_between(target);
     assert!(err < 0.02, "SGCMG SRI failed to converge: err={err:.4} rad");
     for &id in &cmgs {
         let r = w.devices.reaction_wheels.reading(id).unwrap();
@@ -1392,7 +1463,10 @@ fn reaction_wheel_imbalance_exerts_analytic_omega_squared_jitter() {
         "dynamic jitter {:?} vs expected {expected_t}",
         r.jitter_torque
     );
-    assert!(r.jitter_force.z.abs() < 1e-9, "jitter must be orthogonal to spin axis");
+    assert!(
+        r.jitter_force.z.abs() < 1e-9,
+        "jitter must be orthogonal to spin axis"
+    );
 }
 
 #[test]
@@ -1498,7 +1572,10 @@ fn leo_faceted_drag_applies_analytic_force_and_torque() {
     );
     // Offset along +Y with -X force creates +Z aerodynamic pitching torque!
     let omega_z = w.scene.body_velocity(craft).unwrap().angular.z;
-    assert!(omega_z > 0.0, "expected +Z aero torque, got omega_z={omega_z}");
+    assert!(
+        omega_z > 0.0,
+        "expected +Z aero torque, got omega_z={omega_z}"
+    );
 }
 
 #[test]
@@ -1551,7 +1628,10 @@ fn magnetorquer_applies_m_cross_b_and_dumps_momentum_without_fuel() {
         let h_b = omega_b * 8.0;
         let b_b = q.conjugate() * b_world;
         let cmd = desaturation_dipole_body(h_b, b_b, 2.0, Vec3::splat(500.0));
-        w.devices.space_env.set_magnetorquer_dipole(mtb, cmd).unwrap();
+        w.devices
+            .space_env
+            .set_magnetorquer_dipole(mtb, cmd)
+            .unwrap();
         w.step(DT).unwrap();
     }
     let omega1 = w.scene.body_velocity(craft).unwrap().angular.x;
@@ -1609,12 +1689,19 @@ fn dettleff_plume_impingement_produces_normal_and_tangential_shear_on_angled_pan
             },
         )
         .unwrap();
-    w.devices.space_env.set_plume_impingement(true, 4.0).unwrap();
+    w.devices
+        .space_env
+        .set_plume_impingement(true, 4.0)
+        .unwrap();
     w.step(DT).unwrap();
 
     let r = w.devices.space_env.facet_reading(facet).unwrap();
     // Normal push has +X and -Y components; tangential shear adds +X and +Y -> net +X > 0!
-    assert!(r.plume_force.x > 1.0, "expected strong +X impingement, got {:?}", r.plume_force);
+    assert!(
+        r.plume_force.x > 1.0,
+        "expected strong +X impingement, got {:?}",
+        r.plume_force
+    );
     // Compare specular (sigma_t = 0) vs diffuse (sigma_t = 0.85): tangential shear should reduce |F_y|!
     let mut w_spec = RigidWorld::new().unwrap();
     w_spec.scene.set_gravity(Vec3::ZERO).unwrap();
@@ -1637,7 +1724,12 @@ fn dettleff_plume_impingement_produces_normal_and_tangential_shear_on_angled_pan
         )
         .unwrap();
     w_spec.devices.thrusters.set_throttle(n2, 1.0).unwrap();
-    let t2 = free_body(&mut w_spec, Vec3::new(2.0, 0.0, 0.0), 100.0, Vec3::splat(20.0));
+    let t2 = free_body(
+        &mut w_spec,
+        Vec3::new(2.0, 0.0, 0.0),
+        100.0,
+        Vec3::splat(20.0),
+    );
     let fac2 = w_spec
         .devices
         .space_env
@@ -1657,7 +1749,11 @@ fn dettleff_plume_impingement_produces_normal_and_tangential_shear_on_angled_pan
             },
         )
         .unwrap();
-    w_spec.devices.space_env.set_plume_impingement(true, 4.0).unwrap();
+    w_spec
+        .devices
+        .space_env
+        .set_plume_impingement(true, 4.0)
+        .unwrap();
     w_spec.step(DT).unwrap();
     let r_spec = w_spec.devices.space_env.facet_reading(fac2).unwrap();
     let n_hat = Vec3::new(-1.0, 1.0, 0.0).normalize();
@@ -1716,7 +1812,10 @@ fn microgravity_slosh_conserves_momentum_and_dissipates_energy() {
         let sr = w.devices.space_env.slosh_reading(tank).unwrap();
         max_disp = max_disp.max(sr.displacement_local.length());
     }
-    assert!(max_disp > 0.04, "slosh mass never excited: max_disp={max_disp}");
+    assert!(
+        max_disp > 0.04,
+        "slosh mass never excited: max_disp={max_disp}"
+    );
 
     let v_bus = w.scene.body_velocity(craft).unwrap().linear;
     let p_slosh = w.devices.space_env.slosh_momentum_world(tank).unwrap();
@@ -1772,8 +1871,11 @@ fn flexible_solar_array_csi_bending_mode_matches_analytical_frequency_and_conser
         .unwrap();
 
     // Apply a small flap impulse to the outer panel to excite the 0.30 Hz mode.
-    w.apply_body_impulse(panel, SpatialVector::new(Vec3::new(12.0, 0.0, 0.0), Vec3::ZERO))
-        .unwrap();
+    w.apply_body_impulse(
+        panel,
+        SpatialVector::new(Vec3::new(12.0, 0.0, 0.0), Vec3::ZERO),
+    )
+    .unwrap();
 
     let mut crossings = Vec::new();
     let mut prev_q = 0.0_f64;
@@ -1829,12 +1931,18 @@ fn thruster_pwm_and_pwpf_modulators_produce_discrete_pulses_matching_mean_demand
     let t_pwm = w
         .devices
         .thrusters
-        .insert(&w.scene, ThrusterSpec::ideal(b_pwm, Transform::IDENTITY, 100.0))
+        .insert(
+            &w.scene,
+            ThrusterSpec::ideal(b_pwm, Transform::IDENTITY, 100.0),
+        )
         .unwrap();
     let t_pwpf = w
         .devices
         .thrusters
-        .insert(&w.scene, ThrusterSpec::ideal(b_pwpf, Transform::IDENTITY, 100.0))
+        .insert(
+            &w.scene,
+            ThrusterSpec::ideal(b_pwpf, Transform::IDENTITY, 100.0),
+        )
         .unwrap();
 
     w.devices
@@ -1852,8 +1960,14 @@ fn thruster_pwm_and_pwpf_modulators_produce_discrete_pulses_matching_mean_demand
     for _ in 0..50 {
         w.step(0.01).unwrap();
     }
-    assert_eq!(w.devices.thrusters.reading(t_pwm).unwrap().impulse_total, 0.0);
-    assert_eq!(w.devices.thrusters.reading(t_pwpf).unwrap().impulse_total, 0.0);
+    assert_eq!(
+        w.devices.thrusters.reading(t_pwm).unwrap().impulse_total,
+        0.0
+    );
+    assert_eq!(
+        w.devices.thrusters.reading(t_pwpf).unwrap().impulse_total,
+        0.0
+    );
 
     // 2. Active duty 0.40 over 2.0 s -> expected impulse ≈ 80 N·s via discrete cycles!
     w.devices.thrusters.set_throttle(t_pwm, 0.40).unwrap();
@@ -1899,7 +2013,10 @@ fn space_imu_reads_zero_in_orbital_freefall_and_tracks_bias_and_thrust() {
     let thruster = w
         .devices
         .thrusters
-        .insert(&w.scene, ThrusterSpec::ideal(sat, Transform::IDENTITY, 50.0))
+        .insert(
+            &w.scene,
+            ThrusterSpec::ideal(sat, Transform::IDENTITY, 50.0),
+        )
         .unwrap();
 
     // Ideal zero-noise IMU first: verify Einstein equivalence principle (specific force = 0 in free-fall!).
@@ -1934,7 +2051,12 @@ fn space_imu_reads_zero_in_orbital_freefall_and_tracks_bias_and_thrust() {
     for _ in 0..10 {
         w.step(0.01).unwrap();
     }
-    let sf_freefall = w.devices.space_sensors.imu_reading(imu_ideal).unwrap().specific_force;
+    let sf_freefall = w
+        .devices
+        .space_sensors
+        .imu_reading(imu_ideal)
+        .unwrap()
+        .specific_force;
     assert!(
         sf_freefall.length() < 0.02,
         "free-fall orbital IMU must read ~0 specific force, got {sf_freefall:?}"
@@ -1945,7 +2067,12 @@ fn space_imu_reads_zero_in_orbital_freefall_and_tracks_bias_and_thrust() {
     for _ in 0..10 {
         w.step(0.01).unwrap();
     }
-    let sf_burn = w.devices.space_sensors.imu_reading(imu_ideal).unwrap().specific_force;
+    let sf_burn = w
+        .devices
+        .space_sensors
+        .imu_reading(imu_ideal)
+        .unwrap()
+        .specific_force;
     assert!(
         (sf_burn.x - 0.50).abs() < 0.02 && sf_burn.y.abs() < 0.02,
         "burning IMU specific force should equal F/m = 0.50 m/s², got {sf_burn:?}"
@@ -2020,18 +2147,22 @@ fn star_tracker_anisotropic_noise_latency_sun_and_rate_blinding() {
 
     // Slewing faster than 0.20 rad/s triggers rate blinding!
     w.scene
-        .set_body_velocity(sat, SpatialVector::new(Vec3::ZERO, Vec3::new(0.0, 0.35, 0.0)))
+        .set_body_velocity(
+            sat,
+            SpatialVector::new(Vec3::ZERO, Vec3::new(0.0, 0.35, 0.0)),
+        )
         .unwrap();
     for _ in 0..15 {
         w.step(0.01).unwrap();
     }
     let r_rate = w.devices.space_sensors.star_tracker_reading(st).unwrap();
-    assert!(r_rate.rate_blinded && !r_rate.valid, "expected rate blinding: {r_rate:?}");
+    assert!(
+        r_rate.rate_blinded && !r_rate.valid,
+        "expected rate blinding: {r_rate:?}"
+    );
 
     // Stop slewing and point boresight (+X) straight at Sun (+Z) -> Sun blinding!
-    w.scene
-        .set_body_velocity(sat, SpatialVector::ZERO)
-        .unwrap();
+    w.scene.set_body_velocity(sat, SpatialVector::ZERO).unwrap();
     w.scene
         .set_body_pose(
             sat,
@@ -2042,7 +2173,10 @@ fn star_tracker_anisotropic_noise_latency_sun_and_rate_blinding() {
         w.step(0.01).unwrap();
     }
     let r_sun = w.devices.space_sensors.star_tracker_reading(st).unwrap();
-    assert!(r_sun.sun_blinded && !r_sun.valid, "expected sun blinding: {r_sun:?}");
+    assert!(
+        r_sun.sun_blinded && !r_sun.valid,
+        "expected sun blinding: {r_sun:?}"
+    );
 }
 
 #[test]
@@ -2052,9 +2186,17 @@ fn rendezvous_lidar_and_navigation_filter_estimate_gyro_bias_and_relative_pose()
     w.scene.set_gravity(Vec3::ZERO).unwrap();
 
     let station = free_body(&mut w, Vec3::ZERO, 5_000.0, Vec3::splat(2_000.0));
-    let chaser = free_body(&mut w, Vec3::new(12.0, 0.5, -0.4), 1_000.0, Vec3::splat(400.0));
+    let chaser = free_body(
+        &mut w,
+        Vec3::new(12.0, 0.5, -0.4),
+        1_000.0,
+        Vec3::splat(400.0),
+    );
     w.scene
-        .set_body_velocity(chaser, SpatialVector::new(Vec3::new(-0.3, 0.0, 0.0), Vec3::ZERO))
+        .set_body_velocity(
+            chaser,
+            SpatialVector::new(Vec3::new(-0.3, 0.0, 0.0), Vec3::ZERO),
+        )
         .unwrap();
 
     // Mount LiDAR pointing along `-X` of chaser toward station at `(0, 0, 0)`.
@@ -2168,8 +2310,7 @@ fn zonal_harmonics_j2_j3_j4_match_potential_gradient_to_machine_precision() {
         for r_vec in probes {
             let a_analytic = zonal.perturbation_acceleration(EARTH_MU, r_vec, 1000.0);
             let fd4 = |axis: Vec3| {
-                (u_pert(r_vec - axis * (2.0 * eps))
-                    - 8.0 * u_pert(r_vec - axis * eps)
+                (u_pert(r_vec - axis * (2.0 * eps)) - 8.0 * u_pert(r_vec - axis * eps)
                     + 8.0 * u_pert(r_vec + axis * eps)
                     - u_pert(r_vec + axis * (2.0 * eps)))
                     / (12.0 * eps)
@@ -2210,9 +2351,14 @@ fn yamanaka_ankersen_and_eccentric_relative_match_nonlinear_inertial_and_rendezv
     };
     let n = circ.mean_motion();
     let t_q = 0.25 * circ.period_s();
-    let (p_ya, v_ya) =
-        YamanakaAnkersen::propagate(&circ, 0.0, t_q, Vec3::new(100.0, 0.0, 50.0), Vec3::new(0.0, -2.0 * n * 100.0, 0.0))
-            .unwrap();
+    let (p_ya, v_ya) = YamanakaAnkersen::propagate(
+        &circ,
+        0.0,
+        t_q,
+        Vec3::new(100.0, 0.0, 50.0),
+        Vec3::new(0.0, -2.0 * n * 100.0, 0.0),
+    )
+    .unwrap();
     // Closed 2:1 CW football orbit at quarter period: x = 0, y = -200 m, z = 0!
     assert!(
         (p_ya - Vec3::new(0.0, -200.0, 0.0)).length() < 1e-7,
@@ -2231,18 +2377,21 @@ fn yamanaka_ankersen_and_eccentric_relative_match_nonlinear_inertial_and_rendezv
     let v0_lvlh = Vec3::new(0.12, -0.35, -0.08);
     let t_prop = 0.65 * ecc_orbit.period_s();
 
-    let (p_ya_e, v_ya_e) =
-        YamanakaAnkersen::propagate(&ecc_orbit, ecc_orbit.initial_true_anomaly, t_prop, p0_lvlh, v0_lvlh)
-            .unwrap();
+    let (p_ya_e, v_ya_e) = YamanakaAnkersen::propagate(
+        &ecc_orbit,
+        ecc_orbit.initial_true_anomaly,
+        t_prop,
+        p0_lvlh,
+        v0_lvlh,
+    )
+    .unwrap();
 
     // Integrate exact nonlinear Chief + Deputy in `OrbitalField::EccentricRelative`!
     let mut w = RigidWorld::new().unwrap();
     w.scene.set_gravity(Vec3::ZERO).unwrap();
     w.devices
         .orbital
-        .set_field(
-            OrbitalField::eccentric_lvlh(ecc_orbit, Vec3::X, Vec3::Y, false, false).unwrap(),
-        )
+        .set_field(OrbitalField::eccentric_lvlh(ecc_orbit, Vec3::X, Vec3::Y, false, false).unwrap())
         .unwrap();
     let dep = free_body(&mut w, p0_lvlh, 100.0, Vec3::splat(20.0));
     w.scene
@@ -2336,10 +2485,18 @@ fn nrlmsise_exponential_atmosphere_tracks_altitude_solar_activity_and_perigee_dr
         let f = w
             .devices
             .space_env
-            .insert_facet(&w.scene, SurfaceFacetSpec::solar_panel(sat, Vec3::ZERO, Vec3::X, 20.0))
+            .insert_facet(
+                &w.scene,
+                SurfaceFacetSpec::solar_panel(sat, Vec3::ZERO, Vec3::X, 20.0),
+            )
             .unwrap();
         w.step(0.01).unwrap();
-        w.devices.space_env.facet_reading(f).unwrap().aero_force.length()
+        w.devices
+            .space_env
+            .facet_reading(f)
+            .unwrap()
+            .aero_force
+            .length()
     };
 
     let drag_perigee = measure_drag_at_nu(0.0);

@@ -3,7 +3,7 @@
 use molla_compute::Engine;
 use molla_core::WorldId;
 use molla_math::Vec3;
-use molla_sim::{TetMaterial, ModelBuilder, TetViscosity};
+use molla_sim::{ModelBuilder, TetMaterial, TetViscosity};
 use molla_solvers::fem_rigid::FemRigidConfig;
 use molla_solvers::fem_rigid_gpu::{
     FemRigidGpuScene, FemRigidGpuSystem, GlobalNewtonConfig, MaterialContactConfig,

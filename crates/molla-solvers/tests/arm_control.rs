@@ -13,7 +13,15 @@ use molla_solvers::{
 fn build_arms(n_worlds: usize) -> (Model, Vec<BodyId>) {
     let mut b = ModelBuilder::new();
     let lengths = [0.28, 0.30, 0.25, 0.25, 0.20, 0.16, 0.12];
-    let axes = [Vec3::Z, Vec3::Y, Vec3::Z, Vec3::Y, Vec3::Z, Vec3::Y, Vec3::Z];
+    let axes = [
+        Vec3::Z,
+        Vec3::Y,
+        Vec3::Z,
+        Vec3::Y,
+        Vec3::Z,
+        Vec3::Y,
+        Vec3::Z,
+    ];
     let mut ee_bodies = Vec::with_capacity(n_worlds);
     for w in 0..n_worlds {
         b.set_world_gravity(WorldId(w as u32), Vec3::new(0.0, 0.0, -9.81));
@@ -57,9 +65,14 @@ fn gravity_compensation_eliminates_horizontal_arm_sag_cpu() {
 
         let mut pd = ArmPdConfig::uniform(7, 15.0, 4.0, 200.0);
         pd.gravity_compensation = grav_comp;
-        let ctrl_arm =
-            ArmController::new_cpu(&model, vec![0], ee_bodies[0], BatchIkConfig::realtime_rl(), pd)
-                .unwrap();
+        let ctrl_arm = ArmController::new_cpu(
+            &model,
+            vec![0],
+            ee_bodies[0],
+            BatchIkConfig::realtime_rl(),
+            pd,
+        )
+        .unwrap();
         let mut control = model.control();
         ctrl_arm.configure_drives(&mut control).unwrap();
         ctrl_arm.set_joint_targets(&[0.0; 7], &mut control).unwrap();
@@ -103,9 +116,14 @@ fn stable_motor_feedback_does_not_double_count_gravity_feedforward() {
     eval_fk(&model, &mut s0).unwrap();
 
     let pd = ArmPdConfig::uniform(7, 15.0, 4.0, 200.0);
-    let ctrl_arm =
-        ArmController::new_cpu(&model, vec![0], ee_bodies[0], BatchIkConfig::realtime_rl(), pd)
-            .unwrap();
+    let ctrl_arm = ArmController::new_cpu(
+        &model,
+        vec![0],
+        ee_bodies[0],
+        BatchIkConfig::realtime_rl(),
+        pd,
+    )
+    .unwrap();
     let mut control = model.control();
     ctrl_arm.configure_drives(&mut control).unwrap();
     ctrl_arm.set_joint_targets(&[0.0; 7], &mut control).unwrap();
@@ -186,7 +204,11 @@ fn arm_controller_tracks_cartesian_pose_waypoints_under_gravity_cpu() {
 
     let ee_final = s0.body_q.host().unwrap()[ee_bodies[0].0 as usize];
     let pos_err = (ee_final.position - ee_goal.position).length();
-    let dot = ee_final.rotation.dot(ee_goal.rotation).abs().clamp(0.0, 1.0);
+    let dot = ee_final
+        .rotation
+        .dot(ee_goal.rotation)
+        .abs()
+        .clamp(0.0, 1.0);
     let rot_err = 2.0 * dot.acos();
     println!(
         "Cartesian tracking settled: pos_err={:.3} mm, rot_err={:.4} rad",
@@ -242,7 +264,9 @@ fn gpu_gravity_comp_and_arm_controller_16_arms() {
 
     let mut control = model.control();
     ctrl_arm.configure_drives(&mut control).unwrap();
-    ctrl_arm.set_joint_targets(&vec![0.0; n_arms * 7], &mut control).unwrap();
+    ctrl_arm
+        .set_joint_targets(&vec![0.0; n_arms * 7], &mut control)
+        .unwrap();
     control.upload_to_device(&device, &queue).unwrap();
 
     ctrl_arm

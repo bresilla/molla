@@ -50,7 +50,9 @@ pub fn summarize_contacts(
     let offsets = contacts.body_contact_offsets.host()?;
     let indices = contacts.body_contact_indices.host()?;
     if offsets.len() != body_count + 1 {
-        return Err(Error::Solver("contact summary: CSR does not match bodies".into()));
+        return Err(Error::Solver(
+            "contact summary: CSR does not match bodies".into(),
+        ));
     }
     let (normal, depth, point) = (
         contacts.normal.host()?,
@@ -64,7 +66,9 @@ pub fn summarize_contacts(
             let (c, is_b) = Contacts::decode_index(packed);
             let c = c as usize;
             if c >= count {
-                return Err(Error::Solver("contact summary: CSR index out of range".into()));
+                return Err(Error::Solver(
+                    "contact summary: CSR index out of range".into(),
+                ));
             }
             let n = normal[c];
             reading.max_depth = reading.max_depth.max(depth[c]);
@@ -91,8 +95,8 @@ pub fn contacts_from_samples(
 ) -> Result<(Contacts, Vec<Vec3>)> {
     let n = samples.len();
     let mut contacts = Contacts::with_capacity(n.max(1));
-    contacts.count = u32::try_from(n)
-        .map_err(|_| Error::Solver("contact table: too many contacts".into()))?;
+    contacts.count =
+        u32::try_from(n).map_err(|_| Error::Solver("contact table: too many contacts".into()))?;
     let slot = |b: Option<molla_core::BodyId>| -> Result<u32> {
         match b {
             None => Ok(STATIC_BODY),

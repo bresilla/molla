@@ -49,5 +49,7 @@ pub fn bark_thinness(radius: f64) -> f64 {
 
 /// Whole number of bark tiles wrapped around a circumference of radius `radius`.
 pub fn bark_wraps(radius: f64) -> f64 {
-    (std::f64::consts::TAU * radius / BARK_TILE_M).round().max(1.0)
+    (std::f64::consts::TAU * radius / BARK_TILE_M)
+        .round()
+        .max(1.0)
 }

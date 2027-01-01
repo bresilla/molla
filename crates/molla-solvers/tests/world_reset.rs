@@ -26,15 +26,13 @@ fn build_n_world_franka(n_worlds: usize) -> molla_sim::Model {
         let base_x = (w % 16) as Real * 2.0;
         let base_z = (w / 16) as Real * 2.0;
         for i in 0..7 {
-            let body = b.add_body(
-                BodyParams::new()
-                    .with_world(wid)
-                    .with_spatial_inertia(SpatialInertia {
-                        mass: 1.0,
-                        com: Vec3::new(0.0, 0.0, 0.05),
-                        inertia,
-                    }),
-            );
+            let body = b.add_body(BodyParams::new().with_world(wid).with_spatial_inertia(
+                SpatialInertia {
+                    mass: 1.0,
+                    com: Vec3::new(0.0, 0.0, 0.05),
+                    inertia,
+                },
+            ));
             let xp = if i == 0 {
                 Transform::from_translation(Vec3::new(base_x, 0.0, base_z))
             } else {
@@ -67,7 +65,9 @@ fn masked_world_reset_100_arms_cpu_preserves_unmasked_worlds_exactly() {
     let contacts = Contacts::with_capacity(0);
     let mut solver = FeatherstoneSolver::new_cpu();
     for _ in 0..10 {
-        solver.step(&model, &s0, &ctrl, &contacts, 1.0 / 120.0, &mut s1).unwrap();
+        solver
+            .step(&model, &s0, &ctrl, &contacts, 1.0 / 120.0, &mut s1)
+            .unwrap();
         std::mem::swap(&mut s0, &mut s1);
     }
 
@@ -80,7 +80,8 @@ fn masked_world_reset_100_arms_cpu_preserves_unmasked_worlds_exactly() {
     let mut custom_q = vec![0.0; model.joint_coord_total];
     for w in 0..n_worlds {
         for j in 0..7 {
-            custom_q[w * 7 + j] = 0.1 * ((w % 5) as Real + 1.0) * if j % 2 == 0 { 1.0 } else { -1.0 };
+            custom_q[w * 7 + j] =
+                0.1 * ((w % 5) as Real + 1.0) * if j % 2 == 0 { 1.0 } else { -1.0 };
         }
     }
     let zeros_qd = vec![0.0; model.joint_dof_total];
@@ -173,7 +174,8 @@ fn masked_world_reset_100_arms_gpu_preserves_unmasked_and_benchmarks_speed() {
     let mut custom_q = vec![0.0; model.joint_coord_total];
     for w in 0..n_worlds {
         for j in 0..7 {
-            custom_q[w * 7 + j] = 0.1 * ((w % 5) as Real + 1.0) * if j % 2 == 0 { 1.0 } else { -1.0 };
+            custom_q[w * 7 + j] =
+                0.1 * ((w % 5) as Real + 1.0) * if j % 2 == 0 { 1.0 } else { -1.0 };
         }
     }
     let zeros_qd = vec![0.0; model.joint_dof_total];
@@ -190,7 +192,10 @@ fn masked_world_reset_100_arms_gpu_preserves_unmasked_and_benchmarks_speed() {
     }
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     let avg_ms = (t0.elapsed().as_secs_f64() * 1e3) / 50.0;
-    eprintln!("GPU masked reset (50/100 7-DOF arms + FK): avg = {avg_ms:.3} ms ({:.0} Hz)", 1000.0 / avg_ms.max(1e-6));
+    eprintln!(
+        "GPU masked reset (50/100 7-DOF arms + FK): avg = {avg_ms:.3} ms ({:.0} Hz)",
+        1000.0 / avg_ms.max(1e-6)
+    );
 
     // Verify exact values on both masked and unmasked worlds.
     s0.joint_q.download(&device, &queue).unwrap();
@@ -209,8 +214,16 @@ fn masked_world_reset_100_arms_gpu_preserves_unmasked_and_benchmarks_speed() {
     for w in 0..n_worlds {
         if w % 2 == 0 {
             for j in 0..7 {
-                assert_eq!(after_q[w * 7 + j], before_q[w * 7 + j], "even world {w} q changed!");
-                assert_eq!(after_qd[w * 7 + j], before_qd[w * 7 + j], "even world {w} qd changed!");
+                assert_eq!(
+                    after_q[w * 7 + j],
+                    before_q[w * 7 + j],
+                    "even world {w} q changed!"
+                );
+                assert_eq!(
+                    after_qd[w * 7 + j],
+                    before_qd[w * 7 + j],
+                    "even world {w} qd changed!"
+                );
                 assert!(
                     (after_bq[w * 7 + j].position - before_bq[w * 7 + j].position).length() < 1e-6
                 );
@@ -220,7 +233,10 @@ fn masked_world_reset_100_arms_gpu_preserves_unmasked_and_benchmarks_speed() {
                 assert!((after_q[w * 7 + j] - custom_q[w * 7 + j]).abs() < 1e-5);
                 assert!(after_qd[w * 7 + j].abs() < 1e-6);
                 let pos_err = (after_bq[w * 7 + j].position - gt_bq[w * 7 + j].position).length();
-                assert!(pos_err < 1e-4, "GPU reset world {w} body {j} fk err={pos_err}");
+                assert!(
+                    pos_err < 1e-4,
+                    "GPU reset world {w} body {j} fk err={pos_err}"
+                );
             }
         }
     }

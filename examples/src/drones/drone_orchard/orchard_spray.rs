@@ -394,7 +394,11 @@ fn leaf_hit(from: Vec3, to: Vec3, leaf: &Particle, dt: f64) -> Option<Contact> {
         t,
         along,
         lateral,
-        side: if (from - center).dot(n) >= 0.0 { 1.0 } else { -1.0 },
+        side: if (from - center).dot(n) >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        },
     })
 }
 
@@ -616,8 +620,9 @@ mod tests {
 
     #[test]
     fn increased_pressure_preserves_the_full_route_liquid_budget() {
-        let litres =
-            flow_l_s() * super::super::ag_mission::DOSE_SECONDS * super::super::orchard_model::TREE_COUNT as f64;
+        let litres = flow_l_s()
+            * super::super::ag_mission::DOSE_SECONDS
+            * super::super::orchard_model::TREE_COUNT as f64;
         assert!((PRESSURE_RATIO - (exit_speed_m_s() / 3.5).powi(2)).abs() < 1e-12);
         assert!(
             (PRESSURE_RATIO - (flow_l_s() / (0.012 * NOZZLE_FLOW_RATIO)).powi(2)).abs() < 1e-12

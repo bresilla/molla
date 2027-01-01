@@ -300,7 +300,8 @@ fn mesh_inner(
     segments: usize,
 ) -> Vec<Triangle> {
     let segments = segments.clamp(3, 12);
-    let mut result = Vec::with_capacity(leaves.len() * if segments == 3 { 14 } else { 4 * segments + 2 });
+    let mut result =
+        Vec::with_capacity(leaves.len() * if segments == 3 { 14 } else { 4 * segments + 2 });
     for (index, ((leaf, p), a)) in leaves.iter().zip(particles).zip(strengths).enumerate() {
         let owner = wood.and_then(|model| model.fiber(leaf.owner));
         let Some(blade_surface) = surface(leaf, p, wood) else {
@@ -341,8 +342,8 @@ fn mesh_inner(
                 points = std::array::from_fn(|i| p.position + offsets[i]);
                 normals = [blade.frame.normal; 7];
                 let lateral = 0.5 * blade.width / blade.length;
-                coordinates = coordinates
-                    .map(|(t, x)| (t, if x == 0.0 { 0.0 } else { lateral.copysign(x) }));
+                coordinates =
+                    coordinates.map(|(t, x)| (t, if x == 0.0 { 0.0 } else { lateral.copysign(x) }));
             }
             let uv_coordinates = coordinates.map(|(t, x)| (t, x * MARGIN[1]));
             for i in 0..6 {

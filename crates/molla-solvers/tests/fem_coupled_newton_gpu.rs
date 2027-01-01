@@ -10,7 +10,7 @@ use molla_kernels::soft_rigid_solve::{
     SoftRigidSolveKernel, SoftRigidSolveSettings,
 };
 use molla_math::{Mat3, Vec3};
-use molla_sim::{TetMaterial, Model, ModelBuilder, TetViscosity};
+use molla_sim::{Model, ModelBuilder, TetMaterial, TetViscosity};
 use molla_solvers::VbdSolver;
 use wgpu::util::DeviceExt;
 

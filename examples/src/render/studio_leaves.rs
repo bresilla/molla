@@ -165,8 +165,15 @@ mod tests {
         for triangle in mesh.chunks(3).filter(|t| t[0][3] == 0.0) {
             let [a, b, c] = [triangle[0], triangle[1], triangle[2]];
             let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-            assert!(area * a[2] < 0.0, "upper faces wind with -area, lower with +area");
-            assert!(triangle.iter().all(|v| v[1].abs() <= 0.33 && (0.0..=1.0).contains(&v[0])));
+            assert!(
+                area * a[2] < 0.0,
+                "upper faces wind with -area, lower with +area"
+            );
+            assert!(
+                triangle
+                    .iter()
+                    .all(|v| v[1].abs() <= 0.33 && (0.0..=1.0).contains(&v[0]))
+            );
         }
         assert_eq!(mesh.iter().filter(|v| v[3] > 0.0).count(), 6);
     }

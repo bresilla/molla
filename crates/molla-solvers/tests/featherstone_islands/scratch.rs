@@ -98,8 +98,7 @@ fn heterogeneous_articulations_match_separate_worlds_through_wake_changes() {
                 let coords = model.joint_coord_offset.host().unwrap();
                 let dofs = model.joint_dof_offset.host().unwrap();
                 assert_eq!(
-                    &state.joint_q.host().unwrap()
-                        [coords[start] as usize..coords[end] as usize],
+                    &state.joint_q.host().unwrap()[coords[start] as usize..coords[end] as usize],
                     local.joint_q.host().unwrap()
                 );
                 assert_eq!(
