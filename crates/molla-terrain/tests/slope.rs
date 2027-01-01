@@ -231,6 +231,25 @@ fn closed_columns_neither_give_nor_take() {
     assert!(f.cover(f.column(13, 10).unwrap()) > 0.0);
 }
 
+/// A wheel holds soil back beside columns that nothing has changed. Once it is gone, the soil
+/// slips as if the wheel had never stood there.
+#[test]
+fn soil_that_waited_beside_closed_columns_slips_later() {
+    let slope = Slope {
+        angle: 0.5,
+        wall: 0.0,
+    };
+    let mut f = field(0.05, [21, 21], SAND);
+    let shut: Vec<Column> = (0..21).map(|k| f.column(12, k).unwrap()).collect();
+    f.add(f.column(10, 10).unwrap(), 6_000_000, 0).unwrap();
+    for _ in 0..200 {
+        f.settle(&slope, &shut, 5).unwrap();
+    }
+    assert!(steepest(&f)[0] > 40.0);
+    rest(&mut f, &slope);
+    assert!(steepest(&f)[0] < 0.5_f64.to_degrees() + 0.1);
+}
+
 #[test]
 fn pushing_shares_by_weight_and_keeps_the_rest() {
     let mut f = field(0.05, [30, 30], SAND);

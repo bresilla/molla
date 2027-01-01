@@ -197,12 +197,16 @@ impl Field {
         let steep = slope.angle.tan();
         let mut flows: Vec<Flow> = Vec::new();
         let mut leaving: Vec<(u32, u16, u32)> = Vec::new();
+        let mut waiting = Vec::new();
         for &(t, cell) in &work {
             let (t, c) = (t as usize, usize::from(cell));
             if self.tiles[t].closed.get(c) {
                 continue;
             }
-            let (parts, given) = self.leave(t, c, slope.wall, steep, &mut out.excess);
+            let (parts, given, held) = self.leave(t, c, slope.wall, steep, &mut out.excess);
+            if held {
+                waiting.push((t as u32, c));
+            }
             if given == 0 {
                 continue;
             }
@@ -228,7 +232,6 @@ impl Field {
                 }
             }
         }
-        let mut waiting = Vec::new();
         for t in std::mem::take(&mut self.restless) {
             let tile = &mut self.tiles[t as usize];
             tile.restless = false;
@@ -266,7 +269,8 @@ impl Field {
         Ok(())
     }
 
-    /// Units that a column gives to each neighbour in a round, and their sum.
+    /// Units that a column gives to each neighbour in a round, their sum, and whether it is
+    /// too steep toward a closed neighbour and has to be looked at again.
     fn leave(
         &self,
         t: usize,
@@ -274,7 +278,7 @@ impl Field {
         wall: Real,
         steep: Real,
         worst: &mut Real,
-    ) -> ([u32; 8], u32) {
+    ) -> ([u32; 8], u32, bool) {
         let tile = &self.tiles[t];
         let firm = tile.level[c] - tile.plastic[c];
         let surface = firm + self.cover_height(t, c);
@@ -286,19 +290,19 @@ impl Field {
         let [i, k] = self.steps_in(t, c);
         let mut want = [0u64; 8];
         let mut standing = [false; 8];
+        let mut held = false;
         for (n, d) in AROUND.into_iter().enumerate() {
             let Some([i, k]) = self.beside(i, k, d) else {
                 continue;
             };
             let (slot, cell) = self.place(i, k);
             let other = self.slots[slot];
+            let mut closed = false;
             let low = if other == u32::MAX {
                 self.given(Column((k * self.size[0] + i) as u32))
             } else {
                 let o = &self.tiles[other as usize];
-                if o.closed.get(cell) {
-                    continue;
-                }
+                closed = o.closed.get(cell);
                 o.level[cell] - o.plastic[cell] + self.cover_height(other as usize, cell)
             };
             standing[n] = firm > low && firm - low <= wall;
@@ -311,6 +315,10 @@ impl Field {
             let over = surface - base - steep * self.spacing * away;
             if over > 0.0 {
                 want[n] = (over * RATE / self.stack.loose[layer]) as u64;
+                if closed {
+                    held |= want[n] > 0;
+                    want[n] = 0;
+                }
                 if want[n] > 0 {
                     *worst = worst.max(over);
                 }
@@ -335,7 +343,7 @@ impl Field {
         };
         let edge = cut(true, cover);
         let open = cut(false, (all - edge).min(u64::from(u32::MAX) - edge));
-        (want.map(|w| w as u32), (edge + open) as u32)
+        (want.map(|w| w as u32), (edge + open) as u32, held)
     }
 
     /// Lays all flows of a round down. Flows onto one column are first added up per kind.
