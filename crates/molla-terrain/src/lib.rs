@@ -9,12 +9,14 @@
 //! calls [`Field::press`], then [`Field::push`] for the share that goes aside and
 //! [`Field::settle`] to let slopes slip that have become too steep.
 
+mod dig;
 mod field;
 mod ground;
 mod saved;
 mod slope;
 mod tile;
 
+pub use dig::Dug;
 pub use field::{ColumnLayer, Field, Footing, Ledger};
 pub use ground::{Ground, Layer, Surface};
 pub use slope::{Settled, Slope};
