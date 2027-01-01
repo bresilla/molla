@@ -58,8 +58,9 @@ pub struct WorkedConfig {
     /// share of the upright pressure, above which the block wakes. Later would be too late: a
     /// block at rest holds the pressure up as a solid, and wakes without it.
     pub push_share: f32,
-    /// Distance from the nearest tool, m, beyond which grains that slide or push wake no more
-    /// ground. It bounds the work, and the ground out there holds as if it were rigid.
+    /// Distance from the nearest tool, m, beyond which grains wake no more ground. It bounds the
+    /// work, and the ground out there holds as if it were rigid. With [`WorkedConfig::freeze`]
+    /// grains that come to lie on it become part of its columns.
     pub reach: f32,
     /// Turns slow soil that no tool is near back into columns without waiting for rest.
     pub freeze: Option<Freeze>,
@@ -634,6 +635,8 @@ impl Worked {
         });
         let in_reach = |k: &TileKey| reached.as_ref().is_none_or(|r| r.contains(k));
         let mut slow = BTreeSet::new();
+        // Grains that came to lie on columns out of reach.
+        let mut lying = Vec::new();
         for (key, a) in host.activity(&owners, look)? {
             if self.awake.contains_key(&key) {
                 if a.fast as f32 <= FAST_SHARE * a.grains as f32 {
@@ -643,7 +646,11 @@ impl Worked {
                 self.pending.extend(pushed.into_iter().filter(in_reach));
             }
             let Some(block) = self.awake.get_mut(&key) else {
-                if a.left > 0 {
+                if !in_reach(&key) {
+                    if self.config.freeze.is_some() && a.grains > 0 && a.fast == 0 {
+                        lying.push(key);
+                    }
+                } else if a.left > 0 {
                     self.pending.insert(key);
                 }
                 continue;
@@ -692,7 +699,9 @@ impl Worked {
         let rests = |k: &&TileKey| ready(k) || freezes(k);
         let resting: Vec<TileKey> = self.awake.keys().filter(rests).copied().collect();
         self.stale |= !resting.is_empty();
-        self.put_away(field, host, &owners, &resting, false)
+        self.put_away(field, host, &owners, &resting, false)?;
+        lying.retain(|k| !self.columns(*k).is_empty() && !self.awake.contains_key(k));
+        self.gather(field, host, &lying)
     }
 
     /// Turns all grains back into columns, whether they move or not. With `anew` even
@@ -722,13 +731,32 @@ impl Worked {
         }
         let home = |g: &Grain| self.block_of(f64::from(g.position.x), f64::from(g.position.z));
         let homes: BTreeSet<TileKey> = host.stresses()?.iter().map(home).collect();
-        let homes = homes.into_iter().filter(|k| !self.columns(*k).is_empty());
+        let homes: Vec<TileKey> = homes
+            .into_iter()
+            .filter(|k| !self.columns(*k).is_empty())
+            .collect();
+        self.gather(field, host, &homes)?;
+        self.set_border(field, host)
+    }
+
+    /// Lays the grains over the resting blocks `homes`, which are in order, onto their columns.
+    fn gather(
+        &mut self,
+        field: &mut Field,
+        host: &mut impl GrainHost,
+        homes: &[TileKey],
+    ) -> Result<()> {
+        if homes.is_empty() {
+            return Ok(());
+        }
+        let mut awake: Vec<TileKey> = self.awake.keys().chain(homes).copied().collect();
+        awake.sort_unstable();
         let owners = Owners {
             side: self.side(),
-            slack: 0.0,
-            awake: homes.collect(),
+            slack: 0.5 * self.config.cell,
+            awake,
         };
-        let taken = host.take(&owners, &owners.awake)?;
+        let taken = host.take(&owners, homes)?;
         for g in taken.iter().flatten() {
             let [x, z] = [g.position.x, g.position.z].map(f64::from);
             let c = field
@@ -737,7 +765,8 @@ impl Worked {
             field.add(c, self.grain_units, field.top_kind())?;
             self.moving -= 1;
         }
-        self.set_border(field, host)
+        self.stale = true;
+        Ok(())
     }
 
     fn put_away(

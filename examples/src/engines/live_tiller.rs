@@ -29,9 +29,9 @@ const STANDS: [[f64; 7]; 6] = [
     [3.0, -0.2, 0.5, 0.0, 10.5, -0.62, 0.34],
     [6.5, -1.6, 0.0, 0.0, 4.4, -0.55, 0.45],
     [11.0, -1.6, 0.0, 0.0, 4.4, -0.75, 0.45],
-    [14.5, -2.8, 0.0, 0.0, 6.4, -1.45, 0.42],
-    [17.5, -2.8, 0.0, 0.0, 6.4, -1.40, 0.42],
-    [20.0, -2.8, 0.0, 0.0, 7.5, -1.30, 0.40],
+    [14.5, -2.8, 0.55, 0.0, 7.2, -1.45, 0.40],
+    [17.5, -2.8, 0.55, 0.0, 7.2, -1.40, 0.40],
+    [20.0, -2.8, 0.55, 0.0, 8.0, -1.30, 0.38],
 ];
 const RAISED: f64 = 0.12;
 /// Way of the tractor before the tiller goes down, and over which it does, m.
@@ -136,7 +136,7 @@ fn rotor() -> SdfGrid {
 }
 
 fn deep() -> f64 {
-    set("TILLER_DEPTH", 0.15)
+    set("TILLER_DEPTH", 0.102)
 }
 
 /// Depth of the tips after the tractor has gone `way`, m.
@@ -328,7 +328,13 @@ impl LiveTiller {
         sheet.curve(power, &map, smooth(line), 4.0, palette::VIOLET);
         sheet.text(440, 825, "simulated time, s", palette::GRAPHITE);
         let words = format!("1 s takes {:.2} s", self.live.factor(1.0));
-        sheet.text(130, 890, &words, palette::GRAPHITE);
+        sheet.text(130, 842, &words, palette::GRAPHITE);
+        sheet.text(
+            130,
+            878,
+            "measured in a run without pictures",
+            palette::GRAPHITE,
+        );
         sheet.into_panel("Tiller on a field of columns")
     }
 
@@ -476,8 +482,11 @@ impl Scene for LiveTiller {
             yaw.cos() * pitch.cos(),
         );
         let grains: Vec<Particle> = self.live.sand.grains.clone();
-        let drawn = self.live.draw(canvas, &grains, eye);
-        drawn.and(self.draw_tiller(canvas)).ok();
+        canvas.ground(|canvas| self.live.draw_field(canvas, &grains));
+        canvas.hero(|canvas| {
+            let drawn = self.live.draw_tractor(canvas, eye);
+            drawn.and(self.draw_tiller(canvas)).ok();
+        });
         canvas.panel_with(|| self.panel());
         canvas.text(format!("{:4.1} km/h", 3.6 * self.live.speed()));
         canvas.text(format!("rotor  {:3.0} rpm", self.turning() * 60.0 / TAU));

@@ -224,6 +224,8 @@ pub struct Live {
     pub push: Vec3,
     /// Simulated time and wall time of every step.
     pub spent: Vec<(f64, f64, Spent)>,
+    /// Wall time for each second in every step of another run, s.
+    times: Vec<f64>,
 }
 
 impl Live {
@@ -339,6 +341,7 @@ impl Live {
             off: 0,
             push: Vec3::ZERO,
             spent: Vec::new(),
+            times: Vec::new(),
         };
         live.rest = live.hung()?;
         Ok(live)
@@ -513,8 +516,39 @@ impl Live {
             dt as f32,
         )?;
         tick(&mut spent.resting);
+        self.measured(dt, &mut spent)?;
         self.spent.push((self.time, dt, spent));
         self.book();
+        Ok(())
+    }
+
+    /// Wall time of the last steps for each simulated second. A film takes it from `LIVE_TIMES`, a
+    /// file that the same scene wrote to `LIVE_WRITE` in a run without pictures: drawing and
+    /// packing the film keep card and processor busy meanwhile.
+    fn measured(&mut self, dt: f64, spent: &mut Spent) -> Result<()> {
+        if let Some(path) = std::env::var_os("LIVE_WRITE") {
+            use std::io::Write;
+            let first = self.spent.is_empty();
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(!first)
+                .write(true)
+                .truncate(first)
+                .open(path)?;
+            writeln!(file, "{}", spent.all() / dt)?;
+        }
+        if let Some(path) = std::env::var_os("LIVE_TIMES") {
+            if self.times.is_empty() {
+                let lines = std::fs::read_to_string(path)?;
+                self.times = lines.lines().filter_map(|l| l.parse().ok()).collect();
+            }
+            let time = self.times.get(self.spent.len());
+            let all = dt * time.ok_or("LIVE_TIMES is shorter than the film")?;
+            *spent = Spent {
+                grains: all,
+                ..Spent::default()
+            };
+        }
         Ok(())
     }
 
@@ -615,7 +649,8 @@ impl Live {
         }
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, grains: &[Particle], eye: Vec3) -> Result<()> {
+    /// The field with `grains` in it.
+    pub fn draw_field(&self, canvas: &mut Canvas, grains: &[Particle]) {
         let (wall, half) = (0.05, 0.5 * COLUMNS[1] as f64 * WIDE);
         let (long, high) = (0.5 * length(), 0.5 * SURFACE);
         for (at, size) in [
@@ -640,6 +675,9 @@ impl Live {
             ..Default::default()
         };
         self.sand.draw_as(grains, canvas, view);
+    }
+
+    pub fn draw_tractor(&self, canvas: &mut Canvas, eye: Vec3) -> Result<()> {
         let pose = self.tractor.pose(&self.world);
         let spec = &self.tractor.spec;
         let base = Vec3::new(spec.com_ahead, spec.com_height, 0.0);

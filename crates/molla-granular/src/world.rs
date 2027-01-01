@@ -1008,6 +1008,23 @@ impl GranularWorld {
         self.body_loads.get(id.0).copied()
     }
 
+    /// Largest distance of a corner of a distance grid from the axis it turns about: a long rotor is
+    /// no faster at its ends.
+    fn farthest_from_axis(&self, c: &Collider) -> f32 {
+        let axis = Vec3::from(c.angular_velocity).normalize_or_zero();
+        let at = Collider {
+            position: [0.0; 3],
+            ..*c
+        };
+        at.bounds(&self.sdfs).map_or(0.0, |(low, high)| {
+            let corner = |n: usize| {
+                let pick = |a: usize| if n >> a & 1 == 0 { low[a] } else { high[a] };
+                axis.cross(Vec3::new(pick(0), pick(1), pick(2))).length()
+            };
+            (0..8).map(corner).fold(0.0, f32::max)
+        })
+    }
+
     /// Largest stable substep from the wave speed and the known boundary speeds.
     pub fn stable_substep(&self) -> f32 {
         let wave = self
@@ -1038,13 +1055,7 @@ impl GranularWorld {
                     radius,
                     half_height,
                 } => radius + half_height,
-                crate::ColliderShape::Grid { sdf } => {
-                    self.sdfs.get(sdf.0 as usize).map_or(0.0, |g| {
-                        let lo = Vec3::from(g.origin);
-                        let n = Vec3::new(g.dims[0] as f32, g.dims[1] as f32, g.dims[2] as f32);
-                        lo.abs().max((lo + n * g.cell).abs()).length()
-                    })
-                }
+                crate::ColliderShape::Grid { .. } => self.farthest_from_axis(c),
             };
             let v = Vec3::from(c.linear_velocity).length()
                 + Vec3::from(c.angular_velocity).length() * reach;
