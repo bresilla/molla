@@ -489,6 +489,9 @@ fn project_velocity(@builtin(global_invocation_id) gid: vec3<u32>) {
             r_other = p_other_now - (q_other_pos + quat_rotate(q_other_rot, com_other));
             v_other_pre = body_v_pred[other].xyz + cross(body_w_pred[other].xyz, r_other);
             v_other_post = body_v_post[other].xyz + cross(body_w_post[other].xyz, r_other);
+        } else if (other != STATIC_BODY) {
+            v_other_post = body_qd_in[other].linear.xyz;
+            if ((body_flags[other] & FLAG_FIXED) == 0u) { v_other_pre = v_other_post; }
         }
 
         var r_a = r_self;
