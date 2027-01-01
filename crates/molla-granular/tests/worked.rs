@@ -339,3 +339,28 @@ fn woken_ground_carries_a_plate_as_given_ground_does() {
     println!("600 N at {a:.2} mm in given ground, at {b:.2} mm in ground that was packed");
     assert!((woken / given - 1.0).abs() < 0.05, "{given} {woken}");
 }
+
+/// Soil that has crumbled takes its density from the grid, also right beside columns at rest.
+#[test]
+fn crumbled_soil_beside_columns_stands_still() {
+    let (mut w, mut sim) = worked(field([24, 12]), |_| {});
+    sim.materials[0] = GranularMaterial {
+        cohesion: 2000.0,
+        tensile_strength: 500.0,
+        tear_strain: Some(0.5),
+        loose_density: Some(0.8),
+        ..sim.materials[0]
+    };
+    w.wake(&mut sim, &[tool(0.6, 0.3)]).unwrap();
+    for p in &mut sim.particles {
+        p.plastic = 1.0;
+    }
+    let places: Vec<_> = sim.particles.iter().map(|p| p.x).collect();
+    for _ in 0..2000 {
+        sim.substep(DT, 0.0);
+    }
+    let ways = sim.particles.iter().zip(&places);
+    let way = ways.map(|(p, x)| p.x.distance(*x)).fold(0.0, f32::max);
+    println!("farthest way of a grain {:.4} cells", way / CELL);
+    assert!(way < w.config().still * CELL, "{} cells", way / CELL);
+}

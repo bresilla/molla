@@ -122,7 +122,7 @@ type Pressures = BTreeMap<(Column, i32), (Mat3, u32)>;
 /// Grains by column, as places from its middle.
 type Stacks = BTreeMap<Column, Vec<[f64; 3]>>;
 
-/// Cells of frozen ground kept beside and under the grains: the reach of a grid node.
+/// Cells of frozen ground kept under the grains: the reach of a grid node.
 const REACH: f32 = 1.5;
 
 pub struct Worked {
@@ -558,7 +558,7 @@ impl Worked {
             self.awake.insert(key, block);
             self.counts.woken += 1;
         }
-        self.set_border(host, &material)
+        self.set_border(host)
     }
 
     fn material(&self, host: &impl GrainHost) -> Result<GranularMaterial> {
@@ -663,7 +663,6 @@ impl Worked {
         if resting.is_empty() {
             return Ok(());
         }
-        let material = self.material(host)?;
         let taken = host.take(owners, resting)?;
         self.moving -= taken.iter().map(Vec::len).sum::<usize>();
         let mut stacks = BTreeMap::new();
@@ -682,7 +681,7 @@ impl Worked {
             self.counts.packed += 1;
         }
         self.pack(&stacks)?;
-        self.set_border(host, &material)
+        self.set_border(host)
     }
 
     fn is_untouched(&self, block: &Block, grains: &[Grain]) -> bool {
@@ -769,8 +768,8 @@ impl Worked {
         mean(0) + 0.5 * (mean(0) - mean(round))
     }
 
-    /// Hands the solver the columns at rest and the frozen grains beside and under the others.
-    fn set_border(&self, host: &mut impl GrainHost, material: &GranularMaterial) -> Result<()> {
+    /// Hands the solver the columns at rest and the frozen grains under the others.
+    fn set_border(&self, host: &mut impl GrainHost) -> Result<()> {
         if self.awake.is_empty() && host.moving() == 0 {
             return host.set_border(HeldGround::new([0.0; 2], self.config.cell, [0, 0]), &[]);
         }
@@ -797,51 +796,7 @@ impl Worked {
                 *top = self.field.surface(c) as f32;
             }
         }
-        let side = self.side();
-        let reach = f64::from(REACH * self.config.cell);
-        let ring: BTreeSet<TileKey> = self
-            .awake
-            .keys()
-            .flat_map(|k| around(*k))
-            .filter(|k| !self.awake.contains_key(k))
-            .collect();
-        let gap = |p: [f64; 2], k: TileKey| {
-            [k.x, k.z].into_iter().zip(p).all(|(k, v)| {
-                let from = f64::from(k) * side;
-                v >= from - reach && v <= from + side + reach
-            })
-        };
-        let columns: Vec<(TileKey, Column)> = ring
-            .iter()
-            .flat_map(|k| self.columns(*k).into_iter().map(move |c| (*k, c)))
-            .collect();
-        let rims: Vec<Vec<Grain>> = columns
-            .par_iter()
-            .map(|(key, c)| {
-                let beside: Vec<TileKey> = around(*key)
-                    .filter(|k| self.awake.contains_key(k))
-                    .collect();
-                let [x, z] = self.field.position(*c);
-                let half = 0.5 * wide;
-                let close = |k: &TileKey| {
-                    [-half, half]
-                        .iter()
-                        .any(|a| [-half, half].iter().any(|b| gap([x + a, z + b], *k)))
-                };
-                if !beside.iter().any(close) {
-                    return Vec::new();
-                }
-                let made = self.grains_of(*c, material);
-                let mut all = made.grains;
-                all.extend(made.footing);
-                all.retain(|g| {
-                    let p = [f64::from(g.position.x), f64::from(g.position.z)];
-                    beside.iter().any(|k| gap(p, *k))
-                });
-                all
-            })
-            .collect();
-        let mut edge = rims.concat();
+        let mut edge: Vec<Grain> = Vec::new();
         for block in self.awake.values() {
             edge.extend(&block.footing);
         }
