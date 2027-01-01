@@ -36,9 +36,8 @@ fn shares_on_card(v: Variation) -> Vec<[f32; 3]> {
         .collect();
     assert_eq!(world.spawn_particles(&grains).unwrap(), world.count);
     let source = format!(
-        "{}{}{LOOK}",
-        shader_prelude(world.native_atomics),
-        include_str!("../../shaders/granular.wgsl")
+        "{}{LOOK}",
+        shader::source(shader_prelude(world.native_atomics), false)
     );
     let module = world
         .device
