@@ -57,8 +57,9 @@ resist when a wheel crosses them, water.
 ## Grains where a tool works
 
 `Worked` in `molla_granular::ground` keeps a `Field` and turns only the blocks of columns near a
-tool into grains. A block that comes to rest is counted back into its columns. Wheels keep
-running on the field; a wheel on moving grains is not modelled.
+tool into grains. A block that comes to rest is counted back into its columns. The field
+stays with its owner, for example `SoilForces`, and is passed to every call of `Worked`. So wheels
+run on the same field. A wheel on soil that was dug out as grains is an error.
 
 - **Mass.** A grain weighs a whole number of units, and what does not fill a grain stays in the
   column. Columns and grains together keep every unit.
@@ -68,6 +69,10 @@ running on the field; a wheel on moving grains is not modelled.
   them sideways by more than the soil's own upright pressure. Without the last rule a block holds
   the pressure up as a solid and wakes without it: the push on a blade then drops by up to a tenth
   for some hundredths of a second.
+- **Crumbled soil.** A column remembers how much of its uppermost soil was dug, pushed aside or
+  crumbled. That part wakes without cohesion, also after it was pressed again. Ten times at rest
+  and awake left its push on a blade within 1 % and its height within 0.1 mm.
+- **Dug columns** take no soil from their neighbours until the grains are back.
 - **Solver.** It is known only by the trait `GrainHost`.
 
 A blade was drawn through a strip 3 m long and 20 cm wide between walls, with cells of 2.5 cm, on
@@ -114,6 +119,9 @@ comparison and no prediction.
 holds still and the same moment is drawn as soil. The panel compares the push with a second field
 that is grains everywhere. In the drawing as soil, columns at rest show the grains they would wake
 with.
+
+`wheel_then_blade` rolls a loaded wheel over a field; one metre behind it a blade cuts half of the
+rut. The panel shows one cut across the lane before, after the wheel and after the blade.
 
 `field_two_passes` drives a tracked tractor of 9 t over tilled soil and then into its own ruts
 again. The panel shows the calculated cut through both ruts. The roughness of the loose soil and
