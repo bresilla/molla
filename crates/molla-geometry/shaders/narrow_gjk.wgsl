@@ -36,9 +36,17 @@ fn resident_gjk(@builtin(global_invocation_id) gid: vec3<u32>) {
         overlap[i] = 6u;
         return;
     }
+    support_inflation = pair_skin(i).y;
+    circling_gap = pair_rounding(i);
+    search_rounds = u._pad1 >> 1u;
     gjk_pair(i);
     if (overlap[i] == 2u) {
-        atomicOr(&resident_status[0], FAULT_GJK);
+        if (!finite4(gjk_simplex[i * 12u])) {
+            atomicOr(&resident_status[0], FAULT_NONFINITE);
+            return;
+        }
+        overlap[i] = UNDECIDED;
+        atomicAdd(&resident_status[COUNT_UNDECIDED], 1u);
     }
     if (overlap[i] == 1u) {
         for (var k = 0u; k < 12u; k += 1u) {

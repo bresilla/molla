@@ -33,7 +33,6 @@
 > real 1–2 day scope; the WGSL side additionally needs a per-(contact,
 > side) accumulator buffer indexed by the body-contact CSR entry to stay
 > race-free under the per-body threading model.
-> | X2 (bottom of file) | Viewer scenes for the v3–v6 solver work — HELD with the maintainer's GUI split (see GUI_SPLIT.md) | held |
 
 A concrete inventory of work from the v3–v6 push, grouped by tier:
 
@@ -117,7 +116,7 @@ math already supports it.
 hopper/finger demos; multi-fiber bio-mechanics is the use case that
 actually needs this.
 
-**Would change my mind if** a viewer scene needs anisotropic muscles
+**Would change my mind if** a scene needs anisotropic muscles
 (typing-finger biomechanics, soft gripper with antagonist pairs).
 
 ### A3. SH GPU forward for diffuse/view split (Stage 44 v5)
@@ -518,11 +517,11 @@ the additive-CCD TOI kernel + α-reduction, and the Newton driver loop.
 5. Scale pass: pair compaction, warm-started PCG, Hessian reuse across
    Newton iterations where the constraint set is stable.
 
-**Oracles.** Phase 1: FD gradcheck (the `cloth_diff` recipe); analytic
+**Oracles.** Phase 1: FD gradcheck (`molla_autograd::gradcheck`); analytic
 sphere-drop rest depth → barrier gap ∈ (0, d̂); intersection scan after
 every test. Phase 3: the twisted-cloth-cylinder stress test (their
 `curriculum` scenes are Apache-2.0 — port the setups, compare
-qualitative outcomes). Performance target: real-time for viewer-scale
+qualitative outcomes). Performance target: real-time for interactive-scale
 scenes (10k–50k vertices) — we are NOT chasing their 180M-contact offline
 regime; we are chasing their *invariant* at our scale.
 
@@ -758,9 +757,34 @@ but was reactive, not systematic. A planned audit pass (1 day,
 read-only) is overdue. Expect 0–2 critical-math issues and 5–10 contract
 / doc issues, by historical base rate.
 
-### X2. Viewer scenes for the v3–v6 work
+### X2. Dual warm start of the exact rigid rows
 
-Scenes #94–#101 (`0076a36` through `40e9ed7`) cover the v1/v2 capabilities
-of Stages 39–46. The v3–v6 work (Stages 40 v4, 41 v4–v6, 43 v3–v4,
-44 v3–v4, 45 v3–v4, 47 v2–v4, 48 v3–v4, 49, 50, 51) has zero new viewer
-scenes. ~1 day of mechanical work, high marginal demo impact.
+**Status.** Parked until the contact manifolds carry stable feature ids.
+
+The proximal passes of `rigid_rows` start every step from `f = 0`, so a
+resting scene repeats the whole pass sequence each step (5 passes per
+solve on the draped chain of `runtime_row_rest` after the disk shrink,
+25 before it).
+
+**Needs.**
+- A key per contact point: collider pair plus manifold feature id.
+- A cache of each key's normal and two friction impulses from the last
+  step, kept like `ImpactCache`.
+- A map from keys to row offsets, built with the rows, that seeds
+  `previous` in `solve_exact` for matched rows and leaves new rows at 0.
+
+**Semantics.** Redundant rows keep the split closest to the last step's
+forces instead of the least `R`-weighted one from zero: history-dependent,
+still deterministic.
+
+**Expected gain.** A resting solve starts at the step-to-step change, so
+1-2 passes instead of 5.
+
+The primal warm start (seeding the presolve with each articulation's last
+rate change) was measured and dropped: about 3% fewer Newton iterations
+(38.3 to 37.3 per solve on the draped chain, 9.50 to 9.18 on the pyramid),
+since the presolve already finishes in 1-3 iterations and the passes still
+start from `f = 0`.
+
+Measurements: A2 report, "Phase 6: chain_stairs cost, contact energy,
+proximal passes".

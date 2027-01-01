@@ -10,6 +10,8 @@
 //! traversal with the existing `crate::kernels::lbvh` dispatcher and
 //! reuse the AABB array prepared here.
 
+use std::collections::HashMap;
+
 use molla_math::{Real, Vec3};
 use molla_sim::{Model, State};
 
@@ -55,7 +57,13 @@ pub struct SoftBvh {
     root: i32,
     /// Surface ownership per tri; same length as `tri_aabbs`.
     pub tri_to_surface: Vec<u32>,
+    /// Entries of `Model.soft_surface_edges` between corners 0 and 1, 1 and 2, and 2 and 0 of
+    /// each tri, [`NO_EDGE`] where none is listed; same length as `tri_aabbs`.
+    pub tri_edges: Vec<[u32; 3]>,
 }
+
+/// Mark in [`SoftBvh::tri_edges`] of a triangle side without a listed edge.
+pub const NO_EDGE: u32 = u32::MAX;
 
 impl SoftBvh {
     /// Build the BVH from the model's `soft_surfaces` registry.
@@ -70,6 +78,7 @@ impl SoftBvh {
         self.nodes.clear();
         self.tri_aabbs.clear();
         self.tri_to_surface.clear();
+        self.tri_edges.clear();
         self.root = -1;
 
         if model.soft_surfaces.is_empty() {
@@ -98,6 +107,19 @@ impl SoftBvh {
                 self.tri_to_surface.push(s_idx as u32);
             }
         }
+
+        let edges: HashMap<(u32, u32), u32> = model
+            .soft_surface_edges
+            .iter()
+            .zip(0..)
+            .map(|(e, i)| ((e[0].min(e[1]), e[0].max(e[1])), i))
+            .collect();
+        let edge = |a: u32, b: u32| edges.get(&(a.min(b), a.max(b))).copied().unwrap_or(NO_EDGE);
+        self.tri_edges.extend(
+            tris[..self.tri_aabbs.len()]
+                .iter()
+                .map(|t| [edge(t[0], t[1]), edge(t[1], t[2]), edge(t[2], t[0])]),
+        );
 
         if self.tri_aabbs.is_empty() {
             return;
@@ -148,6 +170,24 @@ impl SoftBvh {
             let a0 = tri_aabb(tri, q0);
             let a1 = tri_aabb(tri, q1);
             self.tri_aabbs[i] = aabb_union(a0, a1);
+        }
+        if self.root >= 0 {
+            self.refit_node(self.root);
+        }
+    }
+
+    /// Refits every triangle's box at `q`, grown by the largest `pad` of its corners.
+    pub fn refit_padded_arrays(&mut self, q: &[Vec3], pad: &[Real], tris: &[[u32; 3]]) {
+        if tris.len() != self.tri_aabbs.len() {
+            return;
+        }
+        for (i, tri) in tris.iter().enumerate() {
+            let grow = tri.iter().map(|&c| pad[c as usize]).fold(0.0, Real::max);
+            let a = tri_aabb(tri, q);
+            self.tri_aabbs[i] = Aabb {
+                min: a.min - Vec3::splat(grow),
+                max: a.max + Vec3::splat(grow),
+            };
         }
         if self.root >= 0 {
             self.refit_node(self.root);
@@ -420,4 +460,39 @@ fn aabb_overlap_inflated(a: &Aabb, b: &Aabb, margin: Real) -> bool {
         || b.min.y > a.max.y + margin
         || b.max.z < a.min.z - margin
         || b.min.z > a.max.z + margin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molla_core::WorldId;
+    use molla_sim::{ClothMaterial, ModelBuilder};
+
+    /// Every side of the triangles of two sheets names the listed edge between its two corners,
+    /// and every listed edge is named.
+    #[test]
+    fn tri_edges_name_the_edge_of_each_side() {
+        let mut b = ModelBuilder::new();
+        for (k, (nx, ny)) in [(4, 3), (3, 5)].into_iter().enumerate() {
+            let material = ClothMaterial::neo_hookean(1.0e6, 0.0, 1.6e-4, 0.1).unwrap();
+            let corner = Vec3::Y * (0.1 * k as Real);
+            let (across, along) = (Vec3::X * 0.06, Vec3::Z * 0.06);
+            b.add_cloth_sheet(corner, across, along, nx, ny, material, 0.004, WorldId(0))
+                .unwrap();
+        }
+        let model = b.build().unwrap();
+        let bvh = SoftBvh::build(&model, &model.state().unwrap());
+        let edges = &model.soft_surface_edges;
+        assert_eq!(bvh.tri_edges.len(), model.soft_surface_tris.len());
+        let mut named = vec![false; edges.len()];
+        for (t, sides) in model.soft_surface_tris.iter().zip(&bvh.tri_edges) {
+            for (side, &e) in sides.iter().enumerate() {
+                let (a, b) = (t[side], t[(side + 1) % 3]);
+                let edge = edges[e as usize];
+                assert!(edge == [a, b] || edge == [b, a], "{edge:?} for {a}, {b}");
+                named[e as usize] = true;
+            }
+        }
+        assert!(named.iter().all(|n| *n));
+    }
 }

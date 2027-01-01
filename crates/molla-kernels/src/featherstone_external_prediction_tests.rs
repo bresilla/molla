@@ -65,7 +65,7 @@ fn external_prediction_modes_preserve_all_state_words() {
         for state in &mut states {
             state.upload_to_device(device, queue).unwrap();
         }
-        let (offsets, rows) = kernel_configuration(&model);
+        let (offsets, rows) = kernel_configuration(&model).unwrap();
         let program = FeatherstoneProgram::with_rate_precision(
             device, 1, rows, false, false, false, passes, true,
         );
@@ -96,9 +96,7 @@ fn external_prediction_modes_preserve_all_state_words() {
                         &a[0],
                         &control,
                         &Contacts::with_capacity(0),
-                        0.0,
                         0.001,
-                        true,
                         true,
                         &mut b[0],
                         None

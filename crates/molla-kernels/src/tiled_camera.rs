@@ -23,18 +23,40 @@ use molla_storage::Buffer;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-struct RaysUniforms {
+pub(crate) struct RaysUniforms {
     width: u32,
     height: u32,
     camera_count: u32,
-    fov_y: f32,
-    aspect: f32,
+    lens: u32,
+    intrinsics: [f32; 4],
+    coefficients: [f32; 8],
     near: f32,
     lens_radius: f32,
     focal_distance: f32,
+    line_time: f32,
     aperture_offset: [f32; 2],
-    _pad0: f32,
-    _pad1: f32,
+    time: f32,
+    moving: u32,
+}
+
+impl From<crate::CameraRaysParams> for RaysUniforms {
+    fn from(p: crate::CameraRaysParams) -> Self {
+        Self {
+            width: p.width,
+            height: p.height,
+            camera_count: p.camera_count,
+            lens: p.lens,
+            intrinsics: p.intrinsics,
+            coefficients: p.coefficients,
+            near: p.near,
+            lens_radius: p.lens_radius,
+            focal_distance: p.focal_distance,
+            line_time: p.line_time,
+            aperture_offset: p.aperture_offset,
+            time: p.time,
+            moving: u32::from(p.moving),
+        }
+    }
 }
 
 const RAYS_WG_X: u32 = 8;
@@ -57,6 +79,7 @@ impl CameraRaysKernel {
                 storage_entry(0, true),
                 storage_entry(1, false),
                 storage_entry(2, false),
+                storage_entry(4, true),
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -90,11 +113,8 @@ impl CameraRaysKernel {
 
     /// Generate `(camera_count × height × width)` rays, written into
     /// `ray_origin` / `ray_direction` row-major (camera-major outer).
-    /// Pinhole when `lens_radius == 0`; otherwise thin-lens
-    /// depth-of-field with the caller-supplied aperture sample
-    /// `(aperture_offset_x, aperture_offset_y)` in `[-1, 1]²` on the
-    /// disc.
-    #[allow(clippy::too_many_arguments)]
+    /// Pinhole optics when `lens_radius == 0`; otherwise thin-lens depth of field with the
+    /// aperture sample `aperture_offset` in `[-1, 1]^2` on the disc. Cameras do not move.
     pub fn dispatch(
         &self,
         device: &wgpu::Device,
@@ -102,32 +122,15 @@ impl CameraRaysKernel {
         camera_pose: &Buffer<Transform>,
         ray_origin: &mut Buffer<Vec3>,
         ray_direction: &mut Buffer<Vec3>,
-        width: u32,
-        height: u32,
-        camera_count: u32,
-        fov_y: f32,
-        aspect: f32,
-        near: f32,
-        lens_radius: f32,
-        focal_distance: f32,
-        aperture_offset: [f32; 2],
+        params: crate::CameraRaysParams,
     ) -> Result<()> {
+        let (width, height, camera_count) = (params.width, params.height, params.camera_count);
         if camera_count == 0 || width == 0 || height == 0 {
             return Ok(());
         }
-
         let uniforms = RaysUniforms {
-            width,
-            height,
-            camera_count,
-            fov_y,
-            aspect,
-            near,
-            lens_radius,
-            focal_distance,
-            aperture_offset,
-            _pad0: 0.0,
-            _pad1: 0.0,
+            moving: 0,
+            ..RaysUniforms::from(params)
         };
         let uniform_buf = molla_core::gpu_create_buffer!(
             device,
@@ -147,6 +150,7 @@ impl CameraRaysKernel {
                 buffer_entry(0, camera_pose.device_buffer(), "camera_pose")?,
                 buffer_entry(1, ray_origin.device_buffer(), "ray_origin")?,
                 buffer_entry(2, ray_direction.device_buffer(), "ray_direction")?,
+                buffer_entry(4, camera_pose.device_buffer(), "camera_motion")?,
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: uniform_buf.as_entire_binding(),
@@ -445,6 +449,9 @@ fn storage_entries(count: u32, read_only: bool) -> Vec<wgpu::BindGroupLayoutEntr
 #[path = "camera_prepared.rs"]
 mod prepared;
 pub use prepared::{
-    CameraRaysBindings, CameraRaysParams, CameraShadeBindings, CameraShadeKernel,
-    CameraTraceBindings, CameraTraceParams,
+    CameraMotionBindings, CameraMotionKernel, CameraMotionParams, CameraNoiseBindings,
+    CameraNoiseKernel, CameraNoiseParams, CameraRaysBindings, CameraRaysParams,
+    CameraShadeBindings, CameraShadeKernel, CameraShadeLight, CameraShadeParams,
+    CameraShadowBindings, CameraShadowKernel, CameraShadowParams, CameraTraceBindings,
+    CameraTraceParams, MAX_SHADE_LIGHTS,
 };

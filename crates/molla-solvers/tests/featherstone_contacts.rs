@@ -16,6 +16,7 @@ fn material(ke: f64, kd: f64) -> ContactMaterial {
         friction_smoothing: 0.01,
         friction_combine: CoefficientCombineRule::Average,
         friction: None,
+        ..ContactMaterial::default()
     }
 }
 
@@ -251,7 +252,13 @@ fn supplied_contacts_are_not_accumulated_across_solver_substeps() {
                 &mut output,
             )
             .unwrap();
-        assert!((output.body_qd.host().unwrap()[0].linear.y - 0.1).abs() < 1e-12);
+        let h = 0.01 / n as f64;
+        let expected = (0..n).fold(0.0, |v, _| (v + h * 1000.0 * 0.01) / (1.0 + h * h * 1000.0));
+        let speed = output.body_qd.host().unwrap()[0].linear.y;
+        assert!(
+            (speed - expected).abs() < 1e-12,
+            "substeps={n} speed {speed} expected {expected}"
+        );
         assert_eq!(output.body_f.host().unwrap()[0], SpatialVector::ZERO);
     }
 }

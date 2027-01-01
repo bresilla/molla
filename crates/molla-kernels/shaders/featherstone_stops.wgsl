@@ -3,6 +3,11 @@ alias StopVectors = array<array<vec3<f32>, MAX_DOFS_PER_JOINT>, MAX_JOINTS_PER_A
 alias StopBlocks = array<array<f32, 36>, MAX_JOINTS_PER_ART>;
 alias StopCounts = array<u32, MAX_JOINTS_PER_ART>;
 alias StopParents = array<i32, MAX_JOINTS_PER_ART>;
+var<private> transient_pl: array<vec3<f32>, MAX_JOINTS_PER_ART>;
+var<private> transient_pa: array<vec3<f32>, MAX_JOINTS_PER_ART>;
+var<private> transient_al: array<vec3<f32>, MAX_JOINTS_PER_ART>;
+var<private> transient_aa: array<vec3<f32>, MAX_JOINTS_PER_ART>;
+var<private> transient_rhs: StopScalars;
 
 // Apply the cached articulated inverse mass to a generalized impulse.
 fn stop_mass_response(
@@ -14,7 +19,7 @@ fn stop_mass_response(
     inverse: ptr<function, StopBlocks>,
     force: ptr<function, StopScalars>,
 ) -> StopScalars {
-    if n==1u && root_response_paired {
+    if ISOLATED_ROOT_JOINTS && n==1u && root_response_paired {
         var result: StopScalars;
         fk_pair_rounding=true;
         for (var r=0u; r<(*counts)[0]; r++) {
@@ -28,50 +33,46 @@ fn stop_mass_response(
         fk_pair_rounding=false;
         return result;
     }
-    var pl: array<vec3<f32>, MAX_JOINTS_PER_ART>;
-    var pa: array<vec3<f32>, MAX_JOINTS_PER_ART>;
-    var rhs: StopScalars;
+    for (var k = 0u; k < n; k += 1u) { transient_pl[k] = vec3<f32>(0.0); transient_pa[k] = vec3<f32>(0.0); }
     for (var back = 0u; back < n; back += 1u) {
         let k = n - 1u - back;
         for (var d = 0u; d < (*counts)[k]; d += 1u) {
-            rhs[k][d] = (*force)[k][d] - dot((*sl)[k][d], pl[k]) - dot((*sa)[k][d], pa[k]);
+            transient_rhs[k][d] = (*force)[k][d] - dot((*sl)[k][d], transient_pl[k]) - dot((*sa)[k][d], transient_pa[k]);
         }
-        var propagated_l = pl[k];
-        var propagated_a = pa[k];
+        var propagated_l = transient_pl[k];
+        var propagated_a = transient_pa[k];
         for (var d = 0u; d < (*counts)[k]; d += 1u) {
             var scale = 0.0;
             for (var c = 0u; c < (*counts)[k]; c += 1u) {
-                scale += (*inverse)[k][d*6u+c] * rhs[k][c];
+                scale += (*inverse)[k][d*6u+c] * transient_rhs[k][c];
             }
             propagated_l += (*ul)[k][d] * scale;
             propagated_a += (*ua)[k][d] * scale;
         }
         let parent = (*parents)[k];
         if parent >= 0 {
-            pl[u32(parent)] += propagated_l;
-            pa[u32(parent)] += propagated_a;
+            transient_pl[u32(parent)] += propagated_l;
+            transient_pa[u32(parent)] += propagated_a;
         }
     }
-    var al: array<vec3<f32>, MAX_JOINTS_PER_ART>;
-    var aa: array<vec3<f32>, MAX_JOINTS_PER_ART>;
     var result: StopScalars;
     for (var k = 0u; k < n; k += 1u) {
         var parent_l = vec3<f32>(0.0);
         var parent_a = vec3<f32>(0.0);
         let parent = (*parents)[k];
         if parent >= 0 {
-            parent_l = al[u32(parent)];
-            parent_a = aa[u32(parent)];
+            parent_l = transient_al[u32(parent)];
+            parent_a = transient_aa[u32(parent)];
         }
-        al[k] = parent_l;
-        aa[k] = parent_a;
+        transient_al[k] = parent_l;
+        transient_aa[k] = parent_a;
         for (var d = 0u; d < (*counts)[k]; d += 1u) {
             for (var c = 0u; c < (*counts)[k]; c += 1u) {
-                let value = rhs[k][c] - dot((*ul)[k][c], parent_l) - dot((*ua)[k][c], parent_a);
+                let value = transient_rhs[k][c] - dot((*ul)[k][c], parent_l) - dot((*ua)[k][c], parent_a);
                 result[k][d] += (*inverse)[k][d*6u+c] * value;
             }
-            al[k] += (*sl)[k][d] * result[k][d];
-            aa[k] += (*sa)[k][d] * result[k][d];
+            transient_al[k] += (*sl)[k][d] * result[k][d];
+            transient_aa[k] += (*sa)[k][d] * result[k][d];
         }
     }
     return result;
@@ -86,7 +87,7 @@ fn react_scalar_stops(
     inverse: ptr<function, StopBlocks>,
     acceleration: ptr<function, StopScalars>,
 ) -> bool {
-    let advance = uniforms.dt * max(1.0 - uniforms.joint_damping * uniforms.dt, 0.0);
+    let advance = uniforms.dt;
     if advance == 0.0 { return true; }
     var parents: StopParents;
     var joints: array<u32, MAX_JOINTS_PER_ART>;

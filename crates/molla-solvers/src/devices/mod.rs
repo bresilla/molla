@@ -18,6 +18,7 @@ mod aero;
 mod belts;
 mod connectors;
 mod copter;
+mod fluids;
 mod motors;
 mod orbital;
 mod propellers;
@@ -25,15 +26,19 @@ mod reaction_wheels;
 mod rocket;
 mod rocket_aero;
 mod rocket_structure;
+mod rotor_air;
 mod sensors;
 mod space_env;
 mod spacecraft;
+mod springs;
 mod thrusters;
+mod vehicle_air;
 
 pub use aero::{AIR_DENSITY, Aero, DragId, DragReading, DragSpec};
 pub use belts::{BeltId, BeltReading, BeltSpec, Belts};
 pub use connectors::{ConnectorId, ConnectorKind, ConnectorReading, ConnectorSpec, Connectors};
 pub use copter::{CopterCommand, CopterId, CopterLimits, CopterReading, CopterSpec, Copters};
+pub use fluids::{FluidId, FluidReading, FluidShape, FluidSpec, Fluids};
 pub use motors::{MotorKey, MotorReading, MotorSpec, Motors};
 pub use orbital::{
     EARTH_EQUATORIAL_RADIUS, EARTH_J2, EARTH_J3, EARTH_J4, EARTH_MU, EccentricOrbit,
@@ -59,9 +64,10 @@ pub use rocket_structure::{
     BiquadNotchFilter, FlexBodyId, FlexBodyReading, FlexBodySpec, RocketStructure,
     free_free_beam_mode,
 };
+pub use rotor_air::RotorAir;
 pub use sensors::{
     ImuId, ImuReading, ImuSpec, LidarId, LidarReading, LidarSpec, NavigationFilter, SpaceSensors,
-    StarTrackerId, StarTrackerReading, StarTrackerSpec,
+    StarTrackerId, StarTrackerReading, StarTrackerSpec, WorldReadout,
 };
 pub use space_env::{
     EARTH_MAGNETIC_MU0_M_OVER_4PI, FacetId, FacetReading, FlexJointId, FlexJointReading,
@@ -74,8 +80,10 @@ pub use spacecraft::{
     SpacecraftCommand, SpacecraftControllers, SpacecraftId, SpacecraftLimits, SpacecraftReading,
     SpacecraftSpec,
 };
-pub use thrusters::{
-    ThrusterId, ThrusterModulation, ThrusterReading, ThrusterSpec, Thrusters,
+pub use springs::{BumpRubber, Coil, SpringId, SpringReading, SpringSpec, Springs};
+pub use thrusters::{ThrusterId, ThrusterModulation, ThrusterReading, ThrusterSpec, Thrusters};
+pub use vehicle_air::{
+    DOCTON_1996, VehicleAirId, VehicleAirReading, VehicleAirSpec, VehicleAirs, YawRow,
 };
 
 use std::collections::BTreeMap;
@@ -219,8 +227,16 @@ impl MotorController {
     pub fn velocity_within(&mut self, position: Real, dt: Real, stops: [Real; 2]) -> Option<Real> {
         let command = self.command;
         if let MotorCommand::Position(target) = command {
-            let below = if stops[0].is_nan() { target } else { target.max(stops[0]) };
-            self.command = MotorCommand::Position(if stops[1].is_nan() { below } else { below.min(stops[1]) });
+            let below = if stops[0].is_nan() {
+                target
+            } else {
+                target.max(stops[0])
+            };
+            self.command = MotorCommand::Position(if stops[1].is_nan() {
+                below
+            } else {
+                below.min(stops[1])
+            });
         }
         let velocity = self.velocity(position, dt);
         self.command = command;
@@ -240,10 +256,13 @@ impl MotorController {
 pub struct Devices {
     pub motors: Motors,
     pub propellers: Propellers,
+    pub springs: Springs,
     pub belts: Belts,
     pub connectors: Connectors,
     pub copters: Copters,
     pub aero: Aero,
+    pub vehicle_airs: VehicleAirs,
+    pub fluids: Fluids,
     pub thrusters: Thrusters,
     pub reaction_wheels: ReactionWheels,
     pub orbital: Orbital,
@@ -260,12 +279,19 @@ pub struct Devices {
 
 impl Devices {
     pub fn is_empty(&self) -> bool {
+        self.springs.is_empty() && self.only_springs()
+    }
+
+    /// No devices but springs.
+    pub(crate) fn only_springs(&self) -> bool {
         self.motors.is_empty()
             && self.propellers.is_empty()
             && self.belts.is_empty()
             && self.connectors.is_empty()
             && self.copters.is_empty()
             && !self.aero.active()
+            && !self.vehicle_airs.active()
+            && !self.fluids.active()
             && self.thrusters.is_empty()
             && self.reaction_wheels.is_empty()
             && !self.orbital.active()
@@ -280,7 +306,10 @@ impl Devices {
     /// Whether a device needs the per-substep force path this step.
     pub fn needs_forces(&self) -> bool {
         self.propellers.active()
+            || self.springs.active()
             || self.aero.active()
+            || self.vehicle_airs.active()
+            || self.fluids.active()
             || self.thrusters.active()
             || self.reaction_wheels.active()
             || self.orbital.active()
@@ -301,19 +330,18 @@ impl Devices {
         self.belts.before_step(scene, dt)?;
         self.copters.before_step(scene, &mut self.propellers, dt)?;
         self.propellers.before_step(dt);
-        self.spacecraft.before_step(
-            scene,
-            &mut self.thrusters,
-            &mut self.reaction_wheels,
-            dt,
-        )?;
+        self.springs.before_step();
+        self.spacecraft
+            .before_step(scene, &mut self.thrusters, &mut self.reaction_wheels, dt)?;
         self.thrusters.before_step(scene, dt)?;
         self.reaction_wheels.before_step();
         self.orbital.before_step();
         self.space_env.before_step(scene)?;
         self.rockets.before_step(scene, dt)?;
         self.rocket_aero.before_step(dt);
-        self.aero.before_step();
+        self.aero.before_step(dt);
+        self.vehicle_airs.before_step();
+        self.fluids.before_step();
         Ok(())
     }
 
@@ -328,8 +356,12 @@ impl Devices {
         weight: Real,
     ) -> Result<()> {
         let aero = &self.aero;
+        let wind = |body, point| aero.wind_at(body, point);
         self.propellers
-            .apply(scene, state, wrenches, weight, &|body| aero.wind_at(body))?;
+            .apply(scene, state, wrenches, weight, &wind)?;
+        self.vehicle_airs
+            .apply(scene, state, wrenches, weight, &wind)?;
+        self.fluids.apply(scene, state, wrenches, weight, &wind)?;
         self.aero.apply(scene, state, wrenches, weight)?;
         self.thrusters.apply(scene, state, wrenches, weight)?;
         self.reaction_wheels
@@ -358,6 +390,19 @@ impl Devices {
         )
     }
 
+    /// Adds the springs' forces for one substep of `sub_dt`.
+    pub(crate) fn apply_springs(
+        &mut self,
+        scene: &RigidScene,
+        response: &mut crate::articulated_response::ArticulatedResponse<'_>,
+        wrenches: &mut [SpatialVector],
+        sub_dt: Real,
+        weight: Real,
+    ) -> Result<()> {
+        self.springs
+            .apply(scene, response, wrenches, sub_dt, weight)
+    }
+
     /// Records one substep's loop-joint reactions with `weight`.
     pub fn record_reactions(
         &mut self,
@@ -380,7 +425,8 @@ impl Devices {
     pub fn after_step(&mut self, scene: &RigidScene, efforts: &[JointEffort]) -> Result<()> {
         self.motors.after_step(scene, efforts)?;
         self.space_env.after_step(scene, efforts)?;
-        self.space_sensors.after_step(
+        sensors::step_space_sensors(
+            &mut self.space_sensors,
             scene,
             &self.orbital,
             &self.space_env,
@@ -448,7 +494,10 @@ mod tests {
         c.set_command(MotorCommand::Velocity(-3.0));
         assert_eq!(c.velocity_within(0.0, 0.01, [0.0, 1.0]), Some(0.0));
         assert_eq!(c.velocity_within(0.5, 0.01, [0.0, 1.0]), Some(-3.0));
-        assert_eq!(c.velocity_within(0.5, 0.01, [f64::NAN, f64::NAN]), Some(-3.0));
+        assert_eq!(
+            c.velocity_within(0.5, 0.01, [f64::NAN, f64::NAN]),
+            Some(-3.0)
+        );
         assert_eq!(c.command, MotorCommand::Velocity(-3.0));
     }
 

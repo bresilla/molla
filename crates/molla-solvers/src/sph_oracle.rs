@@ -1,12 +1,14 @@
-//! Stage F1 — CPU oracle for the WCSPH GPU kernels.
+//! CPU reference for the WCSPH kernels in `shaders/sph.wgsl`.
 //!
-//! Pure `f64`, `wgpu`-free brute-force (`O(N²)`) SPH stepper that
-//! reproduces the exact math of `shaders/sph.wgsl`. It exists so the
-//! default `cargo test` lane can verify the WCSPH formulas, and so
-//! `tests/sph_gpu.rs` can check CPU/GPU parity. It is a reference, not
-//! a performant simulator — there is no neighbour grid.
+//! A brute-force `O(N²)` `f64` stepper with the same math as the GPU
+//! solver: cubic-spline WCSPH, Tait pressure, Monaghan viscosity, the
+//! granular Drucker-Prager stress, and Akinci rigid boundaries. It has
+//! no neighbour grid; it exists for parity tests and small checks.
 
-/// Cubic-spline kernel (Monaghan), 3D normalisation. Support is `q < 2`.
+use crate::math::{Transform, Vec3};
+use crate::sph_scene::{SphConfig, SphWrench};
+
+/// Cubic-spline kernel (Monaghan), 3-D normalisation, support `q < 2`.
 pub fn kernel_w(r: f64, h: f64) -> f64 {
     let q = r / h;
     let sigma = 1.0 / (std::f64::consts::PI * h * h * h);
@@ -39,34 +41,37 @@ pub fn kernel_grad_w(rvec: [f64; 3], r: f64, h: f64) -> [f64; 3] {
     [s * rvec[0], s * rvec[1], s * rvec[2]]
 }
 
-/// Tait equation of state, clamped to non-negative pressure.
+/// Tait equation of state on the density clamped to at least `rest_density`.
 pub fn tait_pressure(density: f64, rest_density: f64, b: f64, gamma: f64) -> f64 {
-    (b * ((density / rest_density).powf(gamma) - 1.0)).max(0.0)
+    (b * ((density.max(rest_density) / rest_density).powf(gamma) - 1.0)).max(0.0)
 }
 
-/// F4 — granular regularisation safety factor (mirrors `sph.wgsl`).
 const STRESS_STAB_K: f64 = 16.0;
 
 /// Brute-force `f64` WCSPH stepper mirroring `shaders/sph.wgsl`.
+///
+/// Particles `[0, n_fluid)` are fluid; the rest are boundary samples.
+/// For a boundary sample `density` holds its Akinci mass `psi`, and
+/// `force` the force it received in the last [`Self::step`].
 #[derive(Clone, Debug)]
 pub struct SphOracle {
-    /// Particle positions — fluid `[0, n_fluid)` then static boundary.
+    /// Particle positions: fluid, then boundary samples.
     pub pos: Vec<[f64; 3]>,
-    /// Particle velocities.
+    /// Particle velocities; boundary samples advect with theirs.
     pub vel: Vec<[f64; 3]>,
-    /// Number of fluid (moving) particles; particles at higher indices
-    /// are static boundary particles.
+    /// Number of fluid particles.
     pub n_fluid: usize,
-    /// Per-particle density (filled by [`Self::compute_density`]).
+    /// Fluid density, or boundary `psi`.
     pub density: Vec<f64>,
-    /// Per-particle pressure.
+    /// Fluid pressure (zero for boundary samples).
     pub pressure: Vec<f64>,
-    /// F4 — per-particle deviatoric stress `[xx,yy,zz,xy,xz,yz]`,
-    /// recomputed each step by [`Self::update_stress`].
+    /// Granular deviatoric stress `[xx, yy, zz, xy, xz, yz]`.
     pub stress: Vec<[f64; 6]>,
+    /// Force on each boundary sample from the last step.
+    pub force: Vec<[f64; 3]>,
     /// Smoothing length.
     pub h: f64,
-    /// Per-particle mass.
+    /// Fluid particle mass.
     pub mass: f64,
     /// Rest density.
     pub rest_density: f64,
@@ -76,6 +81,8 @@ pub struct SphOracle {
     pub gamma: f64,
     /// Monaghan artificial-viscosity coefficient.
     pub viscosity: f64,
+    /// Akinci boundary viscosity coefficient.
+    pub boundary_viscosity: f64,
     /// Gravity vector.
     pub gravity: [f64; 3],
     /// Domain box minimum corner.
@@ -84,11 +91,43 @@ pub struct SphOracle {
     pub domain_max: [f64; 3],
     /// Wall bounce coefficient.
     pub wall_restitution: f64,
-    /// Granular Coulomb friction coefficient (F4). `0` = ordinary fluid.
+    /// Granular Coulomb friction coefficient. `0` = ordinary fluid.
     pub friction: f64,
 }
 
+fn f64x3(p: [f32; 3]) -> [f64; 3] {
+    [p[0] as f64, p[1] as f64, p[2] as f64]
+}
+
 impl SphOracle {
+    /// Oracle with the parameters of `cfg`, the given fluid and static boundary samples at rest.
+    pub fn from_config(cfg: &SphConfig, fluid: &[[f64; 3]], boundary: &[[f64; 3]]) -> Self {
+        let n = fluid.len() + boundary.len();
+        let mut pos = fluid.to_vec();
+        pos.extend_from_slice(boundary);
+        Self {
+            pos,
+            vel: vec![[0.0; 3]; n],
+            n_fluid: fluid.len(),
+            density: vec![cfg.rest_density as f64; n],
+            pressure: vec![0.0; n],
+            stress: vec![[0.0; 6]; n],
+            force: vec![[0.0; 3]; n],
+            h: cfg.h as f64,
+            mass: cfg.particle_mass as f64,
+            rest_density: cfg.rest_density as f64,
+            stiffness_b: cfg.stiffness_b as f64,
+            gamma: cfg.gamma as f64,
+            viscosity: cfg.viscosity as f64,
+            boundary_viscosity: cfg.boundary_viscosity as f64,
+            gravity: f64x3(cfg.gravity),
+            domain_min: f64x3(cfg.domain_min),
+            domain_max: f64x3(cfg.domain_max),
+            wall_restitution: cfg.wall_restitution as f64,
+            friction: cfg.friction as f64,
+        }
+    }
+
     /// Number of particles.
     pub fn len(&self) -> usize {
         self.pos.len()
@@ -104,16 +143,26 @@ impl SphOracle {
         (self.stiffness_b * self.gamma / self.rest_density).sqrt()
     }
 
-    /// Recompute density + pressure for all particles (`O(N²)`).
+    /// Boundary `psi`, then fluid density and pressure.
     pub fn compute_density(&mut self) {
         let n = self.len();
-        self.density = vec![0.0; n];
+        self.density.resize(n, self.rest_density);
         self.pressure = vec![0.0; n];
-        for i in 0..n {
+        for b in self.n_fluid..n {
+            let sum: f64 = (self.n_fluid..n)
+                .map(|k| kernel_w(dist(self.pos[b], self.pos[k]), self.h))
+                .sum();
+            self.density[b] = self.rest_density / sum.max(1e-6);
+        }
+        for i in 0..self.n_fluid {
             let mut rho = 0.0;
             for j in 0..n {
-                let r = dist(self.pos[i], self.pos[j]);
-                rho += self.mass * kernel_w(r, self.h);
+                let w = kernel_w(dist(self.pos[i], self.pos[j]), self.h);
+                rho += if j < self.n_fluid {
+                    self.mass * w
+                } else {
+                    self.density[j] * w
+                };
             }
             rho = rho.max(1e-6);
             self.density[i] = rho;
@@ -121,33 +170,16 @@ impl SphOracle {
         }
     }
 
-    /// Per-particle acceleration. Fluid particles get gravity plus all
-    /// neighbours; boundary particles accumulate only fluid neighbours
-    /// (the fluid load FSI sums over a body). Mirrors `compute_forces`.
-    /// F4 — compute the per-particle deviatoric stress for the granular
-    /// rheology. Regularised perfectly-plastic Drucker-Prager:
-    /// `S = τ_y · D'/(‖D'‖ + reg)`, `τ_y = friction·pressure`, with a
-    /// dt-scaled `reg` pinning the sub-yield viscosity to the stable
-    /// ceiling. Mirrors the WGSL `compute_stress` kernel. `S` is aligned
-    /// with the strain rate, so `S:D' ≥ 0` — dissipative by construction.
+    /// Regularised Drucker-Prager deviatoric stress per fluid particle.
     pub fn update_stress(&mut self, dt: f64) {
         let n = self.len();
-        if self.stress.len() != n {
-            self.stress = vec![[0.0; 6]; n];
-        }
+        self.stress = vec![[0.0; 6]; n];
         if self.friction <= 0.0 {
-            for s in &mut self.stress {
-                *s = [0.0; 6];
-            }
             return;
         }
         for i in 0..self.n_fluid {
             let xi = self.pos[i];
             let vi = self.vel[i];
-            // Velocity gradient l[a][b] = ∂v_a/∂x_b, plus the SPH-smoothed
-            // (Shepard) pressure p_y = Σ V_j p_j W / Σ V_j W used to set
-            // the yield — the raw per-particle Tait pressure is too noisy
-            // for τ_y.
             let mut l = [[0.0_f64; 3]; 3];
             let voli = self.mass / self.density[i].max(1e-6);
             let w0 = kernel_w(0.0, self.h);
@@ -164,62 +196,81 @@ impl SphOracle {
                 }
                 let gw = kernel_grad_w(rvec, r, self.h);
                 let dv = sub(self.vel[j], vi);
-                let vol = self.mass / self.density[j].max(1e-6);
+                let vol = if j < self.n_fluid {
+                    let vol = self.mass / self.density[j].max(1e-6);
+                    let wj = kernel_w(r, self.h);
+                    psum += vol * self.pressure[j].max(0.0) * wj;
+                    wsum += vol * wj;
+                    vol
+                } else {
+                    self.density[j] / self.rest_density
+                };
                 for a in 0..3 {
                     for b in 0..3 {
                         l[a][b] += vol * dv[a] * gw[b];
                     }
                 }
-                let wj = kernel_w(r, self.h);
-                psum += vol * self.pressure[j].max(0.0) * wj;
-                wsum += vol * wj;
             }
-            let dxx = l[0][0];
-            let dyy = l[1][1];
-            let dzz = l[2][2];
+            let (dxx, dyy, dzz) = (l[0][0], l[1][1], l[2][2]);
             let dxy = 0.5 * (l[0][1] + l[1][0]);
             let dxz = 0.5 * (l[0][2] + l[2][0]);
             let dyz = 0.5 * (l[1][2] + l[2][1]);
             let tr = (dxx + dyy + dzz) / 3.0;
-            // Deviatoric strain rate D' = dev(sym(L)).
             let dprime = [dxx - tr, dyy - tr, dzz - tr, dxy, dxz, dyz];
             let dnorm = (dprime[0] * dprime[0]
                 + dprime[1] * dprime[1]
                 + dprime[2] * dprime[2]
                 + 2.0 * (dprime[3] * dprime[3] + dprime[4] * dprime[4] + dprime[5] * dprime[5]))
                 .sqrt();
-            // Drucker-Prager yield (from the smoothed pressure) and the
-            // dt-scaled regularisation.
             let p_yield = psum / wsum.max(1e-6);
             let tau_y = self.friction * p_yield.max(0.0);
             let reg = (tau_y * STRESS_STAB_K * dt / (2.0 * self.rest_density * self.h * self.h))
                 .max(1.0e-4);
-            // S = τ_y · D'/(‖D'‖+reg): magnitude ≤ τ_y, aligned with D'.
             let scale = tau_y / (dnorm + reg);
-            let mut s = [0.0_f64; 6];
-            for k in 0..6 {
-                s[k] = scale * dprime[k];
-            }
-            self.stress[i] = s;
+            self.stress[i] = dprime.map(|d| scale * d);
         }
     }
 
+    /// Acceleration of fluid particle `i` from boundary sample `b`.
+    fn boundary_accel(&self, i: usize, b: usize) -> [f64; 3] {
+        let rvec = sub(self.pos[i], self.pos[b]);
+        let r = norm(rvec);
+        if r >= 2.0 * self.h || r < 1e-7 {
+            return [0.0; 3];
+        }
+        let (rho_i, p_i, psi) = (self.density[i], self.pressure[i], self.density[b]);
+        let gw = kernel_grad_w(rvec, r, self.h);
+        let p_b = (p_i - rho_i * dot(self.gravity, rvec)).max(0.0);
+        let dp = p_i / (rho_i * rho_i) + p_b / (self.rest_density * self.rest_density);
+        let mut scale = -psi * dp;
+        let vr = dot(sub(self.vel[i], self.vel[b]), rvec);
+        if vr < 0.0 {
+            let nu = self.boundary_viscosity * self.h * self.sound_speed() / (2.0 * rho_i);
+            let pi_ib = -nu * vr / (dot(rvec, rvec) + 0.01 * self.h * self.h);
+            scale -= psi * pi_ib;
+        }
+        gw.map(|g| scale * g)
+    }
+
+    /// Fluid accelerations, and the reaction force on every boundary sample.
     pub fn compute_accels(&self) -> Vec<[f64; 3]> {
         let n = self.len();
         let c = self.sound_speed();
         let mut accel = vec![[0.0; 3]; n];
-        for i in 0..n {
-            let i_is_fluid = i < self.n_fluid;
-            let mut a = if i_is_fluid { self.gravity } else { [0.0; 3] };
-            let xi = self.pos[i];
-            let vi = self.vel[i];
-            let rho_i = self.density[i];
-            let p_i = self.pressure[i];
+        for i in 0..self.n_fluid {
+            let mut a = self.gravity;
+            let (xi, vi) = (self.pos[i], self.vel[i]);
+            let (rho_i, p_i) = (self.density[i], self.pressure[i]);
             for j in 0..n {
                 if j == i {
                     continue;
                 }
-                if !i_is_fluid && j >= self.n_fluid {
+                if j >= self.n_fluid {
+                    let ab = self.boundary_accel(i, j);
+                    for k in 0..3 {
+                        a[k] += ab[k];
+                        accel[j][k] -= self.mass * ab[k];
+                    }
                     continue;
                 }
                 let rvec = sub(xi, self.pos[j]);
@@ -227,46 +278,28 @@ impl SphOracle {
                 if r >= 2.0 * self.h || r < 1e-7 {
                     continue;
                 }
-                let rho_j = self.density[j];
-                let p_j = self.pressure[j];
+                let (rho_j, p_j) = (self.density[j], self.pressure[j]);
                 let gw = kernel_grad_w(rvec, r, self.h);
-                // Boundary particles mirror the fluid neighbour's
-                // pressure (Akinci-style) so a coupled body feels the
-                // true fluid pressure field — recovers buoyancy.
-                let pterm = if i_is_fluid {
-                    p_i / (rho_i * rho_i) + p_j / (rho_j * rho_j)
-                } else {
-                    2.0 * p_j / (rho_j * rho_j)
-                };
+                let pterm = p_i / (rho_i * rho_i) + p_j / (rho_j * rho_j);
                 for k in 0..3 {
                     a[k] -= self.mass * pterm * gw[k];
                 }
-                let vij = sub(vi, self.vel[j]);
-                let vr = dot(vij, rvec);
+                let vr = dot(sub(vi, self.vel[j]), rvec);
                 if vr < 0.0 {
                     let mu = self.h * vr / (dot(rvec, rvec) + 0.01 * self.h * self.h);
-                    let rho_bar = 0.5 * (rho_i + rho_j);
-                    let visc = -self.viscosity * c * mu / rho_bar;
+                    let visc = -self.viscosity * c * mu / (0.5 * (rho_i + rho_j));
                     for k in 0..3 {
                         a[k] -= self.mass * visc * gw[k];
                     }
                 }
-                // F4 — granular deviatoric stress force (mirrors sph.wgsl):
-                // a_i += Σ_j m_j (S_i/ρ_i² + S_j/ρ_j²)·∇W.
-                if i_is_fluid && self.friction > 0.0 {
+                if self.friction > 0.0 {
                     let wi = 1.0 / (rho_i * rho_i);
                     let wj = 1.0 / (rho_j * rho_j);
-                    let si = self.stress[i];
-                    let sj = self.stress[j];
-                    let mxx = si[0] * wi + sj[0] * wj;
-                    let myy = si[1] * wi + sj[1] * wj;
-                    let mzz = si[2] * wi + sj[2] * wj;
-                    let mxy = si[3] * wi + sj[3] * wj;
-                    let mxz = si[4] * wi + sj[4] * wj;
-                    let myz = si[5] * wi + sj[5] * wj;
-                    a[0] += self.mass * (mxx * gw[0] + mxy * gw[1] + mxz * gw[2]);
-                    a[1] += self.mass * (mxy * gw[0] + myy * gw[1] + myz * gw[2]);
-                    a[2] += self.mass * (mxz * gw[0] + myz * gw[1] + mzz * gw[2]);
+                    let (si, sj) = (self.stress[i], self.stress[j]);
+                    let m: [f64; 6] = std::array::from_fn(|k| si[k] * wi + sj[k] * wj);
+                    a[0] += self.mass * (m[0] * gw[0] + m[3] * gw[1] + m[4] * gw[2]);
+                    a[1] += self.mass * (m[3] * gw[0] + m[1] * gw[1] + m[5] * gw[2]);
+                    a[2] += self.mass * (m[4] * gw[0] + m[5] * gw[1] + m[2] * gw[2]);
                 }
             }
             accel[i] = a;
@@ -274,31 +307,25 @@ impl SphOracle {
         accel
     }
 
-    /// Integrate the fluid particles (`[0, n_fluid)`) by one step,
-    /// applying the domain-box clamp. The floor additionally applies
-    /// Coulomb basal friction for the granular preset — mirrors the
-    /// `integrate` kernel in `sph.wgsl`.
-    pub fn integrate_fluid(&mut self, accel: &[[f64; 3]], dt: f64) {
+    /// Symplectic Euler for the fluid with the domain clamp and granular
+    /// floor friction; boundary samples advect with their velocity.
+    pub fn integrate(&mut self, accel: &[[f64; 3]], dt: f64) {
         let e = self.wall_restitution;
-        for i in 0..self.n_fluid {
-            let mut v = [0.0_f64; 3];
-            let mut x = [0.0_f64; 3];
+        for b in self.n_fluid..self.len() {
             for k in 0..3 {
-                v[k] = self.vel[i][k] + accel[i][k] * dt;
-                x[k] = self.pos[i][k] + v[k] * dt;
+                self.pos[b][k] += self.vel[b][k] * dt;
             }
-            if x[0] < self.domain_min[0] {
-                x[0] = self.domain_min[0];
-                v[0] *= -e;
+        }
+        for i in 0..self.n_fluid {
+            let v: [f64; 3] = std::array::from_fn(|k| self.vel[i][k] + accel[i][k] * dt);
+            let x: [f64; 3] = std::array::from_fn(|k| self.pos[i][k] + v[k] * dt);
+            let (mut x, mut v) = (x, v);
+            for k in [0, 2] {
+                if x[k] < self.domain_min[k] || x[k] > self.domain_max[k] {
+                    x[k] = x[k].clamp(self.domain_min[k], self.domain_max[k]);
+                    v[k] *= -e;
+                }
             }
-            if x[0] > self.domain_max[0] {
-                x[0] = self.domain_max[0];
-                v[0] *= -e;
-            }
-            // Floor: reflect the normal velocity, then apply Coulomb
-            // basal friction so a granular pile cannot slide off the
-            // floor as a rigid block. The tangential cut is a bounded
-            // [0,1] factor → unconditionally stable.
             if x[1] < self.domain_min[1] {
                 let vy_in = v[1];
                 x[1] = self.domain_min[1];
@@ -317,20 +344,12 @@ impl SphOracle {
                 x[1] = self.domain_max[1];
                 v[1] *= -e;
             }
-            if x[2] < self.domain_min[2] {
-                x[2] = self.domain_min[2];
-                v[2] *= -e;
-            }
-            if x[2] > self.domain_max[2] {
-                x[2] = self.domain_max[2];
-                v[2] *= -e;
-            }
             self.vel[i] = v;
             self.pos[i] = x;
         }
     }
 
-    /// Advance one substep (density → forces → integrate the fluid).
+    /// One substep: density, stress, forces, integration.
     pub fn step(&mut self, dt: f64) {
         if self.is_empty() {
             return;
@@ -338,68 +357,94 @@ impl SphOracle {
         self.compute_density();
         self.update_stress(dt);
         let accel = self.compute_accels();
-        self.integrate_fluid(&accel, dt);
+        self.force = accel.clone();
+        self.integrate(&accel, dt);
     }
 }
 
-/// A linear rigid body coupled to [`SphFsiOracle`].
+/// A kinematic rigid body made of boundary samples, mirroring
+/// [`crate::sph_scene::SphRigidBody`].
 #[derive(Clone, Debug)]
 pub struct SphOracleBody {
-    /// Body mass.
-    pub mass: f64,
-    /// Centre-of-mass position.
-    pub com: [f64; 3],
-    /// Linear velocity.
-    pub vel: [f64; 3],
-    /// Sample-particle offsets relative to `com`.
-    pub offsets: Vec<[f64; 3]>,
-    /// Index of this body's first sample particle in `sph.pos`.
+    /// Sample positions in the body frame.
+    pub samples: Vec<Vec3>,
+    /// Body pose.
+    pub pose: Transform,
+    /// World centre of mass, the torque reference.
+    pub com: Vec3,
+    /// Linear velocity of the centre of mass.
+    pub linear_velocity: Vec3,
+    /// Angular velocity (world frame).
+    pub angular_velocity: Vec3,
+    /// Index of the first sample in the oracle particle arrays.
     pub start: usize,
 }
 
-/// CPU FSI oracle — an [`SphOracle`] plus linear rigid bodies. Mirrors
-/// `SphSimulation::step_fsi`.
+/// [`SphOracle`] with kinematic rigid bodies; mirrors `SphSimulation::step_fsi`.
 #[derive(Clone, Debug)]
 pub struct SphFsiOracle {
-    /// Underlying particle state (fluid then boundary; boundary holds
-    /// the body sample particles).
+    /// Particle state; body samples sit after the static boundary.
     pub sph: SphOracle,
-    /// Coupled rigid bodies.
+    /// Coupled bodies.
     pub bodies: Vec<SphOracleBody>,
 }
 
 impl SphFsiOracle {
-    /// Advance: write the body sample state into the particle arrays,
-    /// run one SPH step, then integrate the bodies from their summed
-    /// fluid load.
-    pub fn step_fsi(&mut self, dt: f64) {
-        for b in &self.bodies {
-            for (k, off) in b.offsets.iter().enumerate() {
-                let idx = b.start + k;
-                self.sph.pos[idx] = [b.com[0] + off[0], b.com[1] + off[1], b.com[2] + off[2]];
-                self.sph.vel[idx] = b.vel;
+    /// Oracle over `sph` with `bodies` appended as boundary samples.
+    pub fn new(mut sph: SphOracle, bodies: Vec<SphOracleBody>) -> Self {
+        let mut bodies = bodies;
+        for body in &mut bodies {
+            body.start = sph.len();
+            for _ in &body.samples {
+                sph.pos.push([0.0; 3]);
+                sph.vel.push([0.0; 3]);
             }
         }
-        self.sph.compute_density();
-        self.sph.update_stress(dt);
-        let accel = self.sph.compute_accels();
-        self.sph.integrate_fluid(&accel, dt);
-        let pm = self.sph.mass;
-        let g = self.sph.gravity;
-        for b in &mut self.bodies {
-            let mut f = [0.0f64; 3];
-            for k in 0..b.offsets.len() {
-                let a = accel[b.start + k];
-                for ax in 0..3 {
-                    f[ax] += pm * a[ax];
+        let n = sph.len();
+        sph.density.resize(n, sph.rest_density);
+        sph.pressure.resize(n, 0.0);
+        sph.stress.resize(n, [0.0; 6]);
+        sph.force.resize(n, [0.0; 3]);
+        Self { sph, bodies }
+    }
+
+    /// Place the body samples, run `substeps` steps, and return the mean
+    /// wrench on each body about its centre of mass.
+    pub fn step_fsi(&mut self, dt: f64, substeps: u32) -> Vec<SphWrench> {
+        let mut wrenches = vec![SphWrench::default(); self.bodies.len()];
+        for body in &self.bodies {
+            for (k, local) in body.samples.iter().enumerate() {
+                let p = body.pose.transform_point(*local);
+                let v = body.linear_velocity + body.angular_velocity.cross(p - body.com);
+                self.sph.pos[body.start + k] = p.to_array();
+                self.sph.vel[body.start + k] = v.to_array();
+            }
+        }
+        let anchors: Vec<Vec<Vec3>> = self
+            .bodies
+            .iter()
+            .map(|b| {
+                (0..b.samples.len())
+                    .map(|k| Vec3::from_array(self.sph.pos[b.start + k]))
+                    .collect()
+            })
+            .collect();
+        for _ in 0..substeps {
+            self.sph.step(dt);
+            for ((body, wrench), anchor) in self.bodies.iter().zip(&mut wrenches).zip(&anchors) {
+                for (k, x) in anchor.iter().enumerate() {
+                    let f = Vec3::from_array(self.sph.force[body.start + k]);
+                    wrench.force += f;
+                    wrench.torque += (*x - body.com).cross(f);
                 }
             }
-            for ax in 0..3 {
-                let acc = f[ax] / b.mass + g[ax];
-                b.vel[ax] += acc * dt;
-                b.com[ax] += b.vel[ax] * dt;
-            }
         }
+        let scale = 1.0 / substeps.max(1) as f64;
+        for wrench in &mut wrenches {
+            wrench.force *= scale;
+            wrench.torque *= scale;
+        }
+        wrenches
     }
 }
 
@@ -422,11 +467,39 @@ fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sph_scene::{box_tank_walls, surface_box};
+
+    fn water(h: f32) -> SphConfig {
+        SphConfig {
+            h,
+            particle_mass: 1000.0 * h * h * h,
+            stiffness_b: 5.0e4,
+            viscosity: 0.3,
+            domain_min: [-100.0; 3],
+            domain_max: [100.0; 3],
+            ..SphConfig::water()
+        }
+    }
+
+    fn lattice(min: [f64; 3], count: [i32; 3], spacing: f64) -> Vec<[f64; 3]> {
+        let mut out = Vec::new();
+        for ix in 0..count[0] {
+            for iy in 0..count[1] {
+                for iz in 0..count[2] {
+                    out.push([
+                        min[0] + ix as f64 * spacing,
+                        min[1] + iy as f64 * spacing,
+                        min[2] + iz as f64 * spacing,
+                    ]);
+                }
+            }
+        }
+        out
+    }
 
     #[test]
     fn kernel_peaks_at_origin_and_vanishes_past_support() {
         let h = 0.05;
-        assert!(kernel_w(0.0, h) > 0.0);
         assert!(kernel_w(0.0, h) > kernel_w(h, h));
         assert!(kernel_w(h, h) > kernel_w(1.9 * h, h));
         assert_eq!(kernel_w(2.0 * h, h), 0.0);
@@ -434,101 +507,66 @@ mod tests {
     }
 
     #[test]
-    fn kernel_gradient_points_inward_and_is_zero_at_origin() {
+    fn kernel_gradient_points_toward_the_neighbour() {
         let h = 0.05;
         assert_eq!(kernel_grad_w([0.0; 3], 0.0, h), [0.0; 3]);
-        // For rvec = x_i - x_j along +x, W decreases with r so the
-        // gradient points toward j (negative x).
-        let g = kernel_grad_w([h, 0.0, 0.0], h, h);
-        assert!(g[0] < 0.0);
+        assert!(kernel_grad_w([h, 0.0, 0.0], h, h)[0] < 0.0);
     }
 
     #[test]
-    fn tait_pressure_is_zero_at_rest_and_rises_under_compression() {
-        let p0 = tait_pressure(1000.0, 1000.0, 5.0e4, 7.0);
-        let p_hi = tait_pressure(1050.0, 1000.0, 5.0e4, 7.0);
-        assert!((p0).abs() < 1e-6);
-        assert!(p_hi > 0.0);
-        // Free-surface deficit clamps to zero, never negative.
+    fn tait_pressure_is_zero_at_or_below_rest_and_rises_under_compression() {
+        assert!(tait_pressure(1000.0, 1000.0, 5.0e4, 7.0).abs() < 1e-6);
+        assert!(tait_pressure(1050.0, 1000.0, 5.0e4, 7.0) > 0.0);
         assert_eq!(tait_pressure(900.0, 1000.0, 5.0e4, 7.0), 0.0);
     }
 
     #[test]
     fn packed_lattice_density_is_near_rest_density() {
-        // A cubic lattice at spacing h with mass = rho0 * h^3 should
-        // sample close to the rest density (kernel-consistency check).
         let h = 0.05;
-        let rho0 = 1000.0;
-        let mut pos = Vec::new();
-        for ix in 0..8 {
-            for iy in 0..8 {
-                for iz in 0..8 {
-                    pos.push([ix as f64 * h, iy as f64 * h, iz as f64 * h]);
-                }
-            }
-        }
-        let n = pos.len();
-        let mut oracle = SphOracle {
-            pos,
-            vel: vec![[0.0; 3]; n],
-            n_fluid: n,
-            density: vec![],
-            pressure: vec![],
-            stress: vec![],
-            h,
-            mass: rho0 * h * h * h,
-            rest_density: rho0,
-            stiffness_b: 5.0e4,
-            gamma: 7.0,
-            viscosity: 0.25,
-            gravity: [0.0, -9.81, 0.0],
-            domain_min: [-1.0; 3],
-            domain_max: [2.0; 3],
-            wall_restitution: 0.0,
-            friction: 0.0,
-        };
+        let mut oracle =
+            SphOracle::from_config(&water(h as f32), &lattice([0.0; 3], [8; 3], h), &[]);
         oracle.compute_density();
-        // Interior particle (well away from the lattice boundary).
-        let interior = 4 * 64 + 4 * 8 + 4;
-        let rho = oracle.density[interior];
+        let rho = oracle.density[4 * 64 + 4 * 8 + 4];
         assert!(
-            (rho - rho0).abs() / rho0 < 0.15,
-            "interior density {rho} not near rest {rho0}"
+            (rho - 1000.0).abs() / 1000.0 < 0.15,
+            "interior density {rho}"
         );
+    }
+
+    #[test]
+    fn boundary_density_does_not_depend_on_the_sampling_spacing() {
+        let h = 0.05;
+        let wall = |spacing: f64| {
+            let count = (0.6 / spacing).round() as i32 + 1;
+            lattice([-0.3, 0.0, -0.3], [count, 1, count], spacing)
+        };
+        for height in [0.3 * h, 0.7 * h, 1.2 * h] {
+            let contribution = |spacing: f64| {
+                let mut oracle = SphOracle::from_config(
+                    &water(h as f32),
+                    &[[0.013, height, 0.007]],
+                    &wall(spacing),
+                );
+                oracle.compute_density();
+                oracle.density[0] - oracle.mass * kernel_w(0.0, h)
+            };
+            let (coarse, fine) = (contribution(h), contribution(0.5 * h));
+            assert!(
+                (coarse / fine - 1.0).abs() < 0.05,
+                "wall density at {height}: {coarse:.1} (spacing h) vs {fine:.1} (spacing h/2)"
+            );
+        }
     }
 
     #[test]
     fn step_keeps_particles_finite_and_in_domain() {
         let h = 0.05;
-        let rho0 = 1000.0;
-        let mut pos = Vec::new();
-        for ix in 0..5 {
-            for iy in 0..5 {
-                for iz in 0..5 {
-                    pos.push([ix as f64 * h, 0.2 + iy as f64 * h, iz as f64 * h]);
-                }
-            }
-        }
-        let n = pos.len();
-        let mut oracle = SphOracle {
-            pos,
-            vel: vec![[0.0; 3]; n],
-            n_fluid: n,
-            density: vec![],
-            pressure: vec![],
-            stress: vec![],
-            h,
-            mass: rho0 * h * h * h,
-            rest_density: rho0,
-            stiffness_b: 5.0e4,
-            gamma: 7.0,
-            viscosity: 0.3,
-            gravity: [0.0, -9.81, 0.0],
+        let cfg = SphConfig {
             domain_min: [-1.0, 0.0, -1.0],
             domain_max: [1.0, 1.0, 1.0],
-            wall_restitution: 0.0,
-            friction: 0.0,
+            ..water(h as f32)
         };
+        let mut oracle = SphOracle::from_config(&cfg, &lattice([0.0, 0.2, 0.0], [5; 3], h), &[]);
         for _ in 0..200 {
             oracle.step(1.0e-4);
         }
@@ -544,213 +582,91 @@ mod tests {
     }
 
     #[test]
-    fn fluid_rests_on_a_boundary_floor() {
-        // A fluid block dropped onto a slab of static boundary
-        // particles must come to rest on it, not sink through. The
-        // domain clamp is parked far away so the boundary particles —
-        // not the clamp — are what hold the fluid up.
+    fn fluid_rests_in_a_tank_and_loads_it_with_its_weight() {
         let h = 0.05;
-        let rho0 = 1000.0;
-        let mut fluid = Vec::new();
-        for ix in 0..4 {
-            for iy in 0..4 {
-                for iz in 0..4 {
-                    fluid.push([ix as f64 * h, 0.22 + iy as f64 * h, iz as f64 * h]);
-                }
-            }
-        }
-        let n_fluid = fluid.len();
-        // Two boundary layers (y = 0.05, 0.10) spanning wider than the
-        // fluid footprint.
-        let mut pos = fluid;
-        for ix in -2..6 {
-            for iy in 0..2 {
-                for iz in -2..6 {
-                    pos.push([ix as f64 * h, 0.05 + iy as f64 * h, iz as f64 * h]);
-                }
-            }
-        }
-        let n = pos.len();
-        let mut oracle = SphOracle {
-            pos,
-            vel: vec![[0.0; 3]; n],
-            n_fluid,
-            density: vec![],
-            pressure: vec![],
-            stress: vec![],
-            h,
-            mass: rho0 * h * h * h,
-            rest_density: rho0,
-            stiffness_b: 5.0e4,
-            gamma: 7.0,
-            viscosity: 0.3,
-            gravity: [0.0, -9.81, 0.0],
-            domain_min: [-100.0; 3],
-            domain_max: [100.0; 3],
-            wall_restitution: 0.0,
-            friction: 0.0,
-        };
-        for _ in 0..400 {
+        let fluid = lattice([0.5 * h, 0.5 * h, 0.5 * h], [4, 4, 4], h);
+        let walls: Vec<[f64; 3]> = box_tank_walls([0.0; 3], [0.2, 0.3, 0.2], h as f32)
+            .iter()
+            .map(|p| f64x3(*p))
+            .collect();
+        let mut oracle = SphOracle::from_config(&water(h as f32), &fluid, &walls);
+        let mut load = 0.0;
+        let (settle, window) = (1000, 1000);
+        for step in 0..settle + window {
             oracle.step(5.0e-4);
+            if step >= settle {
+                let fy: f64 = oracle.force[oracle.n_fluid..].iter().map(|f| f[1]).sum();
+                load += fy / window as f64;
+            }
         }
-        for p in &oracle.pos[..n_fluid] {
-            assert!(p[1].is_finite(), "non-finite fluid particle");
-            assert!(
-                p[1] > 0.07,
-                "fluid sank through the boundary floor: y={}",
-                p[1]
-            );
+        for p in &oracle.pos[..oracle.n_fluid] {
+            let inside = (0..3).all(|k| p[k] > 0.0 && p[k] < 0.2 + if k == 1 { 0.1 } else { 0.0 });
+            assert!(inside, "fluid left the tank: {p:?}");
         }
-        // Boundary particles never moved (started at y ≤ 0.10).
-        for (i, p) in oracle.pos[n_fluid..].iter().enumerate() {
-            assert!(
-                p[1] <= 0.10 + 1e-9,
-                "boundary particle {i} moved: y={}",
-                p[1]
-            );
-        }
+        assert_eq!(
+            oracle.pos[oracle.n_fluid..],
+            walls[..],
+            "a static sample moved"
+        );
+        let weight = oracle.n_fluid as f64 * oracle.mass * -oracle.gravity[1];
+        println!(
+            "tank: walls carry {:.3} N of the fluid weight {weight:.3} N",
+            -load
+        );
+        assert!(
+            (load / -weight - 1.0).abs() < 0.03,
+            "walls carry {load:.3} N of the fluid weight {weight:.3} N"
+        );
     }
 
     #[test]
-    fn submerged_body_feels_upward_fluid_force() {
-        // A body submerged in a fluid pool must feel a net upward fluid
-        // load — it falls markedly slower than free-fall (F3 FSI
-        // coupling, CPU oracle). The GPU FSI tests cover a body that
-        // fully rises; the small wall-less CPU scene only resolves the
-        // direction of the coupling force, not its full magnitude.
+    fn a_kinematic_body_receives_the_reaction_of_the_fluid() {
         let h = 0.05;
-        let rho0 = 1000.0;
-        let box_com = [0.0, 0.15, 0.0];
-        let mut offsets = Vec::new();
-        for ix in -1..=1 {
-            for iy in -1..=1 {
-                for iz in -1..=1 {
-                    offsets.push([ix as f64 * h, iy as f64 * h, iz as f64 * h]);
-                }
-            }
-        }
-        // A deep fluid pool resting on the domain floor, confined to
-        // its footprint and surrounding the box (box volume excluded).
-        let mut fluid = Vec::new();
-        for ix in -2..=2 {
-            for iy in 0..=8 {
-                for iz in -2..=2 {
-                    let p = [ix as f64 * h, iy as f64 * h, iz as f64 * h];
-                    let in_box = (p[0] - box_com[0]).abs() < 1.5 * h
-                        && (p[1] - box_com[1]).abs() < 1.5 * h
-                        && (p[2] - box_com[2]).abs() < 1.5 * h;
-                    if !in_box {
-                        fluid.push(p);
-                    }
-                }
-            }
-        }
-        let n_fluid = fluid.len();
-        let mut pos = fluid;
-        for off in &offsets {
-            pos.push([
-                box_com[0] + off[0],
-                box_com[1] + off[1],
-                box_com[2] + off[2],
-            ]);
-        }
-        let n = pos.len();
-        let sph = SphOracle {
-            pos,
-            vel: vec![[0.0; 3]; n],
-            n_fluid,
-            density: vec![],
-            pressure: vec![],
-            stress: vec![],
-            h,
-            mass: rho0 * h * h * h,
-            rest_density: rho0,
-            stiffness_b: 5.0e4,
-            gamma: 7.0,
-            viscosity: 0.3,
-            gravity: [0.0, -9.81, 0.0],
-            // Tight domain — the clamp confines the pool to its
-            // footprint so it stays a deep pool that submerges the box.
-            domain_min: [-0.12, 0.0, -0.12],
-            domain_max: [0.12, 0.6, 0.12],
-            wall_restitution: 0.0,
-            friction: 0.0,
+        let fluid = lattice([-0.1, 0.1, -0.1], [5, 3, 5], h);
+        let sph = SphOracle::from_config(&water(h as f32), &fluid, &[]);
+        let plate = surface_box(Vec3::new(0.2, 0.0, 0.2), h);
+        let body = SphOracleBody {
+            samples: plate,
+            pose: Transform::from_translation(Vec3::new(0.0, 0.05, 0.0)),
+            com: Vec3::new(0.0, 0.05, 0.0),
+            linear_velocity: Vec3::ZERO,
+            angular_velocity: Vec3::ZERO,
+            start: 0,
         };
-        // A very light body (~60 kg/m³, styrofoam-like). The simple
-        // sample-based coupling under-estimates buoyancy magnitude on
-        // a small wall-less CPU scene, so a low body density is used
-        // here for a clear rise; the GPU FSI tests cover a denser box.
-        let box_mass = 0.06;
-        let mut fsi = SphFsiOracle {
-            sph,
-            bodies: vec![SphOracleBody {
-                mass: box_mass,
-                com: box_com,
-                vel: [0.0; 3],
-                offsets,
-                start: n_fluid,
-            }],
-        };
-        let y0 = fsi.bodies[0].com[1];
-        for _ in 0..450 {
-            fsi.step_fsi(2.0e-4);
+        let mut fsi = SphFsiOracle::new(sph, vec![body]);
+        let mut total = Vec3::ZERO;
+        for _ in 0..60 {
+            let w = fsi.step_fsi(2.5e-4, 10)[0];
+            total += w.force;
         }
-        let y1 = fsi.bodies[0].com[1];
-        assert!(y1.is_finite(), "box com non-finite");
-        // Free-fall reference (no fluid force) over the same schedule.
-        let mut ff_y = y0;
-        let mut ff_v = 0.0;
-        for _ in 0..450 {
-            ff_v += -9.81 * 2.0e-4;
-            ff_y += ff_v * 2.0e-4;
-        }
+        let fluid_momentum: f64 = fsi.sph.vel[..fsi.sph.n_fluid]
+            .iter()
+            .map(|v| v[1] * fsi.sph.mass)
+            .sum();
+        let gravity_impulse =
+            fsi.sph.gravity[1] * fsi.sph.n_fluid as f64 * fsi.sph.mass * 600.0 * 2.5e-4;
+        let plate_impulse = total.y * 10.0 * 2.5e-4;
+        assert!(total.y < 0.0, "the fluid must push the plate down");
         assert!(
-            y1 > ff_y + 0.015,
-            "submerged body felt no upward fluid force: y1={y1} free_fall={ff_y}"
+            (fluid_momentum - (gravity_impulse - plate_impulse)).abs()
+                < 1e-9 * gravity_impulse.abs().max(1.0),
+            "momentum: fluid {fluid_momentum} vs gravity {gravity_impulse} - plate {plate_impulse}"
         );
     }
 
     #[test]
     fn granular_stress_obeys_drucker_prager_yield() {
-        // F4 — verify the regularised perfectly-plastic Drucker-Prager
-        // constitutive law: a compressed granular block under simple
-        // shear develops a deviatoric stress that (a) is bounded by the
-        // yield τ_y = friction·pressure, (b) is aligned with the strain
-        // rate so it dissipates rather than pumps energy, and (c) grows
-        // monotonically toward the yield surface as the shear rate
-        // rises. A frictionless run develops no shear stress at all.
         let h = 0.05;
-        let rho0 = 1000.0;
-        // Packed tighter than h so the density exceeds rho0 and there
-        // is a real confining pressure.
-        let sp = 0.95 * h;
-        let mut pos = Vec::new();
-        for ix in 0..5 {
-            for iy in 0..5 {
-                for iz in 0..5 {
-                    pos.push([ix as f64 * sp, iy as f64 * sp, iz as f64 * sp]);
-                }
-            }
-        }
+        let pos = lattice([0.0; 3], [5; 3], 0.95 * h);
         let n = pos.len();
-        let make = |friction: f64| SphOracle {
-            pos: pos.clone(),
-            vel: vec![[0.0; 3]; n],
-            n_fluid: n,
-            density: vec![],
-            pressure: vec![],
-            stress: vec![],
-            h,
-            mass: rho0 * h * h * h,
-            rest_density: rho0,
-            stiffness_b: 5.0e4,
-            gamma: 7.0,
-            viscosity: 0.25,
-            gravity: [0.0, 0.0, 0.0],
-            domain_min: [-10.0; 3],
-            domain_max: [10.0; 3],
-            wall_restitution: 0.0,
-            friction,
+        let make = |friction: f32| {
+            let cfg = SphConfig {
+                gravity: [0.0; 3],
+                viscosity: 0.25,
+                friction,
+                ..water(h as f32)
+            };
+            SphOracle::from_config(&cfg, &pos, &[])
         };
         let interior = 2 * 25 + 2 * 5 + 2;
         let snorm = |s: [f64; 6]| {
@@ -760,8 +676,7 @@ mod tests {
                 + 2.0 * (s[3] * s[3] + s[4] * s[4] + s[5] * s[5]))
                 .sqrt()
         };
-        // ‖S‖ for a granular block under a simple shear vx = shear·y.
-        let sheared_stress = |friction: f64, shear: f64| -> ([f64; 6], f64) {
+        let sheared_stress = |friction: f32, shear: f64| -> ([f64; 6], f64) {
             let mut sand = make(friction);
             sand.compute_density();
             for i in 0..n {
@@ -770,7 +685,6 @@ mod tests {
             sand.update_stress(2.0e-4);
             (sand.stress[interior], sand.pressure[interior])
         };
-
         let (s_lo, p) = sheared_stress(0.6, 50.0);
         let (s_hi, _) = sheared_stress(0.6, 500.0);
         assert!(
@@ -778,31 +692,23 @@ mod tests {
             "compressed block carries no confining pressure: p={p}"
         );
         let tau_y = 0.6 * p;
-        let lo = snorm(s_lo);
-        let hi = snorm(s_hi);
-        // (a) Bounded by the Drucker-Prager yield at both rates.
+        let (lo, hi) = (snorm(s_lo), snorm(s_hi));
         assert!(
             lo <= tau_y * 1.001 && hi <= tau_y * 1.001,
-            "deviatoric stress exceeds the yield τ_y={tau_y}: lo={lo} hi={hi}"
+            "deviatoric stress exceeds the yield {tau_y}: lo={lo} hi={hi}"
         );
-        // (b) Dissipative — Sxy shares the sign of the imposed shear.
         assert!(
             s_lo[3] > 0.0 && s_hi[3] > 0.0,
-            "shear stress opposes neither rate (not dissipative): {} {}",
-            s_lo[3],
-            s_hi[3]
+            "shear stress is not dissipative"
         );
-        // (c) Monotone toward the yield surface as the shear rate rises.
         assert!(
             hi > lo && hi > 0.6 * tau_y && lo > 0.0,
-            "stress is not monotone toward the yield: lo={lo} hi={hi} τ_y={tau_y}"
+            "stress is not monotone toward the yield: lo={lo} hi={hi} tau_y={tau_y}"
         );
-
-        // Frictionless material carries no shear stress regardless.
         let (water_s, _) = sheared_stress(0.0, 500.0);
         assert_eq!(
             water_s, [0.0; 6],
-            "frictionless material should carry no granular shear stress"
+            "frictionless material carries no shear stress"
         );
     }
 }

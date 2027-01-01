@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use molla_core::{Error, Result};
+use molla_core::{Error, Pack, Result, Unpack};
 use molla_math::{Mat3, Real, SpatialVector};
 use molla_sim::runtime::{
     BodyActivationStamp, BodyHandle, BodyKind, ColliderHandle, RigidScene, SceneStamp,
@@ -8,6 +8,8 @@ use molla_sim::runtime::{
 use molla_sim::{Contacts, ShapeFlags, State};
 
 use super::RigidWorld;
+use super::saved::Order;
+use super::settling::{Loads, Settling, by_body, gather, watched};
 use crate::rigid_islands::RigidIslands;
 use crate::wheel_forces::{WheelForces, WheelSample};
 
@@ -20,6 +22,7 @@ struct SleepingGroup {
     wheel_geometry: std::sync::Arc<crate::wheel_forces::SleepWheelGeometry>,
     geometry_stamp: SceneStamp,
     contacts: BTreeSet<[ColliderHandle; 2]>,
+    rest: Loads,
 }
 
 impl SleepingGroup {
@@ -94,6 +97,42 @@ impl SleepingGroups {
                 self.owners.remove(&body);
             }
         }
+    }
+
+    /// Set the callback loads a group rests on.
+    pub(super) fn rest_on(&mut self, owner: BodyHandle, rest: Loads) {
+        if let Some(group) = self.groups.get_mut(&owner) {
+            group.rest = rest;
+        }
+    }
+
+    fn rest_of(&self, bodies: &[BodyHandle]) -> Loads {
+        bodies
+            .iter()
+            .filter_map(|body| {
+                let group = self.groups.get(self.owners.get(body)?)?;
+                group.rest.get(body).map(|&load| (*body, load))
+            })
+            .collect()
+    }
+
+    /// Wake the groups whose callback loads have left the ones they rest on.
+    pub(super) fn wake_disturbed(
+        &mut self,
+        scene: &RigidScene,
+        settling: &Settling,
+        now: &Loads,
+    ) -> Result<()> {
+        let mut woken = Vec::new();
+        for (&owner, group) in &self.groups {
+            if settling.disturbed(scene, &group.bodies, &group.rest, now)? {
+                woken.push(owner);
+            }
+        }
+        for owner in woken {
+            self.wake(owner);
+        }
+        Ok(())
     }
 
     pub(super) fn selection(
@@ -264,6 +303,7 @@ impl RigidWorld {
                     wheel_geometry: geometries[&owner].clone(),
                     geometry_stamp: self.scene.stamp(),
                     contacts,
+                    rest: self.settling.applied_to(&group.bodies),
                 },
             );
             for &body in &group.bodies {
@@ -298,8 +338,12 @@ impl RigidWorld {
                 if island.bodies.iter().any(|body| affected.contains(body))
                     && island.bodies.iter().all(|&body| self.is_sleeping(body))
                 {
-                    self.settling
-                        .retain_sleep_eligibility(&self.scene, &self.wheels, island);
+                    self.settling.retain_sleep_eligibility(
+                        &self.scene,
+                        &self.wheels,
+                        island,
+                        self.sleeping.rest_of(&island.bodies),
+                    );
                 }
             }
         }
@@ -313,6 +357,7 @@ impl RigidWorld {
         &mut self,
         dt: Real,
         mut excluded: impl FnMut(Option<BodyHandle>, Option<BodyHandle>) -> bool,
+        mut forces: impl FnMut(&RigidScene, &State, Real, &mut [SpatialVector]) -> Result<()>,
     ) -> Result<()> {
         self.contact_revision = None;
         self.wheels.invalidate();
@@ -382,15 +427,18 @@ impl RigidWorld {
         let excluded = std::cell::RefCell::new(&mut excluded);
         let mut graph_cache: Option<(Vec<[Option<BodyHandle>; 2]>, RigidIslands)> = None;
         let wheels = &mut self.wheels;
-        let devices = &mut self.devices;
+        let devices = std::cell::RefCell::new(&mut self.devices);
         let weight = 1.0 / self.solver.substeps.max(1) as Real;
         let mut substep = 0usize;
+        let settling = &self.settling;
+        let mut loads = Vec::new();
         let mut next = scene.model().state()?;
         let mut readings = super::ConstraintReadings::default();
         let capture = self.reaction_readout;
         let mut reaction_frame = crate::joint_reactions::ReactionFrame::default();
         let mut reaction_substep = 0usize;
         let compliant = std::cell::RefCell::new(Vec::new());
+        let loop_rows = std::cell::RefCell::new(Vec::new());
         let bounds = self.bounds.prepare(scene);
         let common = crate::mixed_constraints::needed(scene)?;
         let contact_impacts = self.solver.contact_impacts;
@@ -410,6 +458,8 @@ impl RigidWorld {
                 )
             },
             |state, contacts, sub_dt, wrenches, mass_seed| {
+                gather(scene, state, sub_dt, &mut loads, &mut forces)?;
+                sleeping.wake_disturbed(scene, settling, &by_body(scene, &loads))?;
                 let mut edges = connections.clone();
                 let present = contact_edges(scene, contacts, &handles, &mut edges, &mut sleeping)?;
                 let changed: Vec<_> = sleeping
@@ -458,6 +508,8 @@ impl RigidWorld {
                     |a, b| excluded.borrow_mut()(a, b),
                     Some(&selected),
                 )?;
+                let mut rows = loop_rows.borrow_mut();
+                rows.clear();
                 let reactions = if any_awake {
                     crate::loop_forces::apply_selected(
                         scene,
@@ -465,16 +517,25 @@ impl RigidWorld {
                         &mut response,
                         sub_dt,
                         wrenches,
+                        &mut rows,
                         Some(&selected),
                     )?
                 } else {
                     Vec::new()
                 };
-                devices.record_reactions(&reactions, weight, substep == 0);
+                drop(rows);
+                devices
+                    .borrow_mut()
+                    .record_reactions(&reactions, weight, substep == 0);
                 if capture {
                     *compliant.borrow_mut() = reactions;
                 }
                 substep += 1;
+                for ((wrench, &load), &awake) in wrenches.iter_mut().zip(&loads).zip(&selected) {
+                    if awake && load != SpatialVector::ZERO {
+                        *wrench = *wrench + load;
+                    }
+                }
                 if contact_impacts {
                     impacts.borrow_mut().prepare(scene, state, contacts)?;
                 }
@@ -484,37 +545,27 @@ impl RigidWorld {
             Some(&bounds),
             common,
             |solver, input, output, sub_dt, selected, mass_seed| {
-                let resting = impacts
-                    .borrow_mut()
-                    .resting_selection(scene, Some(selected))?;
-                let mut next_readings = if common {
-                    solver.correct_mixed_cpu(
-                        scene,
-                        input,
-                        output,
-                        sub_dt,
-                        Some(&resting),
-                        Some(mass_seed),
-                    )?
-                } else {
-                    crate::distance_constraints::apply_selected(
-                        scene,
-                        solver,
-                        input,
-                        output,
-                        sub_dt,
-                        Some(&resting),
-                    )?
-                };
-                let position_reference = solver.correct_impact_cpu(
+                let anchor = solver
+                    .anchors_momentum()
+                    .then(|| crate::rigid_momentum::anchor(scene.model(), output, Some(selected)))
+                    .transpose()?;
+                let (mut next_readings, position_reference) = solver.correct_substep_cpu(
                     &mut impacts.borrow_mut(),
                     scene,
                     input,
                     output,
                     sub_dt,
-                    &mut next_readings,
+                    mass_seed,
+                    common,
                     Some(selected),
+                    &loop_rows.borrow(),
                 )?;
+                // Devices record the continued loop rows' reactions.
+                if !next_readings.loops.is_empty() {
+                    devices
+                        .borrow_mut()
+                        .record_reactions(&next_readings.loops, weight, false);
+                }
                 if capture {
                     for sample in crate::joint_reactions::sample_cpu(
                         scene,
@@ -531,7 +582,7 @@ impl RigidWorld {
                     }
                     reaction_substep += 1;
                 }
-                if solver.momentum_transport {
+                if solver.transports_momentum() {
                     crate::rigid_momentum::transport(
                         scene.model(),
                         input,
@@ -539,7 +590,11 @@ impl RigidWorld {
                         sub_dt,
                         position_reference.as_ref(),
                         Some(selected),
+                        solver.staged_trace(),
+                        solver.refinement(),
                     )?;
+                } else if let Some(anchor) = &anchor {
+                    anchor.restore(scene.model(), input, output)?;
                 }
                 crate::distance_constraints::refresh_readings(scene, output, &mut next_readings)?;
                 readings.accumulate(next_readings, weight, dt);
@@ -549,6 +604,8 @@ impl RigidWorld {
         self.scene.commit_step(next)?;
         self.impacts = impacts.into_inner();
         self.impacts.record_published(&self.scene);
+        self.row_stats = self.solver.take_row_stats();
+        self.row_stats.absorb(readings.rows);
         self.distance_readings = readings.distance;
         self.cone_readings = readings.cones;
         self.distance_stamp = Some(self.scene.dynamics_stamp());
@@ -557,6 +614,7 @@ impl RigidWorld {
         }
         sleeping.acknowledge(&self.scene);
         self.sleeping = sleeping;
+        self.settling.set_applied(by_body(&self.scene, &loads));
         self.wheels.publish(&self.scene, wheel_step);
         self.contacts_current();
         Ok(())
@@ -656,4 +714,62 @@ fn damping(
 
 fn invalid(message: &str) -> Error {
     Error::Solver(message.into())
+}
+
+impl SleepingGroups {
+    /// The groups that sleep now, and what they rest on.
+    pub(super) fn save(
+        &self,
+        scene: &RigidScene,
+        wheels: &WheelForces,
+        order: &Order,
+        pack: &mut Pack,
+    ) {
+        let groups: Vec<_> = self
+            .groups
+            .values()
+            .filter(|group| group.valid(scene, wheels))
+            .collect();
+        pack.whole(groups.len() as u64);
+        for group in groups {
+            order.put_bodies(pack, group.bodies.iter());
+            order.put_bodies(pack, group.watched.keys());
+            order.put_pairs(pack, &group.contacts);
+            order.put_loads(pack, &group.rest);
+        }
+    }
+
+    /// Let the groups of [`Self::save`] sleep in `scene`.
+    pub(super) fn restore(
+        &mut self,
+        scene: &RigidScene,
+        wheels: &WheelForces,
+        order: &Order,
+        unpack: &mut Unpack<'_>,
+    ) -> Result<()> {
+        self.clear();
+        for _ in 0..unpack.whole()? {
+            let bodies = order.bodies(unpack)?;
+            let owner = *bodies
+                .first()
+                .ok_or_else(|| invalid("saved sleeping group without bodies"))?;
+            for &body in &bodies {
+                self.owners.insert(body, owner);
+            }
+            self.groups.insert(
+                owner,
+                SleepingGroup {
+                    watched: watched(scene, order.bodies(unpack)?),
+                    wheels: wheels.activation_stamp(),
+                    wheel_samples: Vec::new(),
+                    wheel_geometry: std::sync::Arc::new(wheels.sleep_geometry(scene, &bodies)?),
+                    geometry_stamp: scene.stamp(),
+                    contacts: order.pairs(unpack)?,
+                    rest: order.loads(unpack)?,
+                    bodies,
+                },
+            );
+        }
+        Ok(())
+    }
 }

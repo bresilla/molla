@@ -8,7 +8,7 @@
 
 use molla_compute::Engine;
 use molla_math::{Quat, Real, Transform, Vec3};
-use molla_sensors::{CameraChannels, TiledCamera, TiledCameraConfig};
+use molla_sensors::{CameraChannels, CameraLight, CameraLights, TiledCamera, TiledCameraConfig};
 use molla_sim::{BodyParams, Model, ModelBuilder, State};
 
 fn setup(model: Model) -> Option<(Engine, Model, State)> {
@@ -31,12 +31,20 @@ fn tiny_config() -> TiledCameraConfig {
         height: 17,
         fov_y_radians: 60f32.to_radians(),
         channels: CameraChannels::ALL,
+        depth: Default::default(),
         ambient: Vec3::new(0.1, 0.1, 0.1),
-        light_dir: Vec3::new(0.0, -1.0, 0.0).normalize(),
-        light_color: Vec3::new(0.8, 0.8, 0.8),
+        lights: CameraLights::one(CameraLight::directional(
+            Vec3::new(0.0, -1.0, 0.0).normalize(),
+            Vec3::new(0.8, 0.8, 0.8),
+        )),
         max_distance: 100.0,
         near: 0.05,
         optics: Default::default(),
+        intrinsics: None,
+        lens: Default::default(),
+        view_mask: u32::MAX,
+        noise: Default::default(),
+        shutter: Default::default(),
     }
 }
 

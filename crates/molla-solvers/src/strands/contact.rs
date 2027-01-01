@@ -12,6 +12,18 @@ struct Point {
     anchors: [Vec3; 2],
     lambda: Real,
     approach: Real,
+    /// Taken into the common solve of this step.
+    picked: bool,
+    /// Gap below which the point is closed: zero, or the overlap that was there before the step.
+    floor: Real,
+}
+
+/// A point between two fibers for the common solve of joints and contacts.
+pub(super) struct Closing {
+    pub fibers: [usize; 2],
+    pub row: ConstraintRow,
+    pub lambda: Real,
+    at: [usize; 3],
 }
 
 struct Pair {
@@ -117,6 +129,8 @@ impl Contacts {
                                         * (p.b - b.motion.pose.position),
                                 ],
                                 lambda: 0.0,
+                                picked: false,
+                                floor: 0.0,
                                 approach: (b.motion.linear_velocity
                                     + b.motion.angular_velocity.cross(p.b - b.center())
                                     - a.motion.linear_velocity
@@ -165,6 +179,102 @@ impl Contacts {
             }
         }
         Ok(())
+    }
+
+    /// Lets pieces that overlapped before the step, as `start` shows them, stay as deep as they were. A joint
+    /// that tears leaves its two pieces slightly inside each other, and pushing them apart at once would
+    /// give them energy that nobody put in.
+    pub fn keep_overlaps(&mut self, start: &StrandModel) {
+        for &(i, j) in self.groups.iter().flatten() {
+            let Some(pair) = &mut self.pairs[pair_index(i, j)] else {
+                continue;
+            };
+            let (a, b) = (&start.fibers[i.min(j)], &start.fibers[i.max(j)]);
+            for point in &mut pair.points {
+                point.floor = row(pair.normal, point, a, b).value.min(0.0);
+            }
+        }
+    }
+
+    /// How deep two pieces are inside each other at most (m).
+    pub fn overlap(&self, model: &StrandModel) -> Real {
+        let mut most: Real = 0.0;
+        for &(i, j) in self.groups.iter().flatten() {
+            let Some(pair) = &self.pairs[pair_index(i, j)] else {
+                continue;
+            };
+            let (a, b) = (&model.fibers[i.min(j)], &model.fibers[i.max(j)]);
+            for point in &pair.points {
+                most = most.max(-row(pair.normal, point, a, b).value);
+            }
+        }
+        most
+    }
+
+    /// Points that press, or that the way `delta` (six numbers per fiber: way and turn) would close. A
+    /// point that was picked once in a step stays picked.
+    pub fn closing(&mut self, model: &StrandModel, delta: &[Real]) -> Vec<Closing> {
+        let mut out = Vec::new();
+        for (group, list) in self.groups.iter().enumerate() {
+            for (place, &(i, j)) in list.iter().enumerate() {
+                let Some(pair) = &mut self.pairs[pair_index(i, j)] else {
+                    continue;
+                };
+                let fibers = [i.min(j), i.max(j)];
+                let (a, b) = (&model.fibers[fibers[0]], &model.fibers[fibers[1]]);
+                for (index, point) in pair.points.iter_mut().enumerate() {
+                    let mut row = row(pair.normal, point, a, b);
+                    row.value -= point.floor;
+                    let mut gap = row.value;
+                    for (side, &fiber) in fibers.iter().enumerate() {
+                        let [way, turn] = [0, 3].map(|k| {
+                            let at = 6 * fiber + k;
+                            Vec3::new(delta[at], delta[at + 1], delta[at + 2])
+                        });
+                        gap += row.linear[side].dot(way) + row.angular[side].dot(turn);
+                    }
+                    point.picked |= gap < 0.0;
+                    if point.picked {
+                        out.push(Closing {
+                            fibers,
+                            row,
+                            lambda: point.lambda,
+                            at: [group, place, index],
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Takes over the whole load of a point that [`Self::closing`] gave.
+    pub fn load(&mut self, closing: &Closing, lambda: Real) {
+        let [group, place, index] = closing.at;
+        let (i, j) = self.groups[group][place];
+        if let Some(pair) = &mut self.pairs[pair_index(i, j)] {
+            pair.points[index].lambda = lambda;
+        }
+    }
+
+    /// Work of the pushes between fibers on their motion in a step of `dt` (J).
+    pub fn work(&self, model: &StrandModel, dt: Real) -> Real {
+        let mut sum = 0.0;
+        for &(i, j) in self.groups.iter().flatten() {
+            let Some(pair) = &self.pairs[pair_index(i, j)] else {
+                continue;
+            };
+            let (a, b) = (&model.fibers[i.min(j)], &model.fibers[i.max(j)]);
+            for point in &pair.points {
+                let r = row(pair.normal, point, a, b);
+                let rate = r.linear[0].dot(a.motion.linear_velocity)
+                    + r.linear[1].dot(b.motion.linear_velocity)
+                    + r.angular[0].dot(a.motion.angular_velocity)
+                    + r.angular[1].dot(b.motion.angular_velocity);
+                sum += point.lambda / dt * rate;
+            }
+        }
+        sum
     }
 
     pub fn velocities(

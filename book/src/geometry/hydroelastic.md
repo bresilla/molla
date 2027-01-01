@@ -12,7 +12,7 @@ Drake's **hydroelastic contact model** (Elandt, Drumwright,
 Sherman & Kuchenbecker 2019) replaces the point contact with a
 **distributed pressure field over the intersection volume** of
 the two bodies. molla ships a soft-on-rigid implementation at
-Stage 22.1 (`crates/molla/src/geometry/hydroelastic.rs`), with a
+Stage 22.1 (`crates/molla-geometry/src/hydroelastic.rs`), with a
 GPU port (Stage 41 v2 sub-4) in `shaders/hydroelastic.wgsl`. The
 Stage 39D polish adds wrench-preserving reduction
 (`reduce_with_anchor`) and bucket aggregation

@@ -1,29 +1,17 @@
 # Crate boundaries
 
-molla is being modularized by functionality. The current workspace has the
-foundation crates `molla-core`, `molla-math`, `molla-storage`, runtime-only
-`molla-compute`, tiled compute primitive crate `molla-compute-primitives`,
-data-model crate `molla-sim`, host optimizer crate `molla-optim`, the first
-`molla-actuators` slice, the first `molla-kernels` slices, the first
-`molla-sensors` slice, the first `molla-geometry` slice, the first
-`molla-solvers` slice, the first `molla-autograd` slice, the first
-`molla-fem` slice, and the wheeled-vehicle crate `molla-vehicle`
-extracted; `molla` remains the public facade plus
-remaining engine modules; `bin/molla_viewer` is the binary-only Bevy
-application.
+molla is split into crates by functionality, not by CPU versus GPU. The
+umbrella crate `molla` holds no code: it re-exports each member crate under a
+short module name and adds `molla::prelude`. `examples/` is a
+separate example package that depends on the member crates directly.
 
 ```
-            ┌────────────────────┐
-            │   molla_viewer     │   Bevy 0.18 application
-            │  bin/molla_viewer  │
-            └─────────┬──────────┘
-                      │ depends on
-                      ▼
-            ┌────────────────────┐
-            │       molla        │   public facade + engine modules
-            └─────────┬──────────┘
-                      │ re-exports
-                      ▼
+            ┌────────────────────┐        ┌────────────────────┐
+            │       molla        │        │   molla-examples   │
+            │ re-exports+prelude │        │ examples/          │
+            └─────────┬──────────┘        └─────────┬──────────┘
+                      │                             │
+                      ▼                             ▼
             ┌──────────────────────────────────────────┐
             │ molla-core · molla-math · molla-storage │
             │ molla-compute · molla-compute-primitives │
@@ -36,63 +24,53 @@ application.
             │ molla-autograd                          │
             │ molla-fem                               │
             │ molla-vehicle                           │
+            │ molla-wind                              │
             └──────────────────────────────────────────┘
 ```
 
 ## The rules
 
-1. **Library crates know nothing about Bevy, ROS, JSON, YAML, or external asset
-   formats.** The main `molla` facade/engine only knows about simulation data,
-   solvers, kernels, and physics modules it owns.
-2. **`bin/molla_viewer` is allowed to depend on Bevy + bevy_egui +
-   bevy_frost + bevy_glacial + mimalloc.** That is the full
-   surface; the viewer binary package is the only place those dependencies
-   live.
-3. **No importer/exporter or external solver-wrapper crates.** Procedural model
-   construction is the supported surface; physics modules own physics data and
-   kernels only.
-4. **Optional native dependencies are behind Cargo features.** See
-   [features.md](./features.md). The features gate compilation of
-   whole modules so a clean `cargo build` on a stock Rust toolchain
-   succeeds without SuiteSparse / LAPACKE installed.
-5. **There is no Python in the build graph.** The `xtra/` trees are read-only
+1. **Library crates know nothing about renderers, ROS, JSON, YAML, or asset
+   formats.** They own simulation data, solvers, kernels and physics modules.
+2. **No importer/exporter, model-file reader, language binding or external
+   solver-wrapper crates.** Applications build scenes through the API.
+3. **Optional native dependencies are behind Cargo features.** See
+   [features.md](./features.md).
+4. **There is no Python in the build graph.** The `xtra/` trees are read-only
    references and are *not* workspace members.
 
-## Modularization direction
+## What each crate holds
 
-The accepted direction is functional crate boundaries, not CPU-vs-GPU splits.
-`crates/` is for reusable libraries, `bin/` is for runnable applications, and
-`crates/molla` remains the public facade that preserves `molla::prelude::*`.
+| Crate | `molla::` path | Contents |
+|---|---|---|
+| `molla-core` | `core` | typed ids (`BodyId`, `JointId`, `ShapeId`, ...), `Error`, `Result` |
+| `molla-math` | `math` | `f64` host math (`Vec3`, `Quat`, `Mat3`, `Transform`, spatial algebra), dense and sparse solvers, coloring |
+| `molla-storage` | `storage` | `Buffer<T>`: host data with an optional `f32` device mirror |
+| `molla-compute` | `compute` | `Engine` / `Backend` wgpu runtime |
+| `molla-compute-primitives` | `compute_primitives` | tiled matmul, block Cholesky, convolution, stream compaction, radix sort |
+| `molla-sim` | `sim` | `Model`, `State`, `Control`, `Contacts`, `ModelBuilder`, and `sim::runtime` (`RigidSceneBuilder`, `RigidScene`, handles) |
+| `molla-optim` | `optim` | Adam, SGD, L-BFGS, Levenberg-Marquardt, iLQR |
+| `molla-actuators` | `actuators` | PD/PID, neural MLP/LSTM controllers, delay, clamping, Hill muscle |
+| `molla-kernels` | `kernels` | shared WGSL kernels and their Rust dispatchers |
+| `molla-sensors` | `sensors` | GPU raycast, LiDAR, tiled camera, IMU, contact and frame sensors; CPU touch, GPS, compass, inertial unit, radio |
+| `molla-geometry` | `geometry` | shapes, broad and narrow phase, GJK/EPA/MPR, BVHs, hulls, SDFs, hydroelastic contact, CPU raycasts |
+| `molla-solvers` | `solvers` | `RigidWorld`, the `Solver` family, devices, wheels and tracks, IK, arm control, MPM, SPH, strands, airflow |
+| `molla-autograd` | `autograd` | CPU tape and hand-written adjoints |
+| `molla-fem` | `fem` | the FEM stack and its GPU kernels |
+| `molla-vehicle` | `vehicle` | terrain, tyre models, suspension, powertrain, the 3-DOF vehicle, real-tyre FEM; see [the molla-vehicle chapter](../vehicle/overview.md) |
+| `molla-wind` | `wind` | one wind field for a whole scene: mean profile, turbulence, travelling gusts, and its WGSL twin; see [Wind](../solvers/wind.md) |
 
-Current extraction status:
-
-- `molla-core` — done.
-- `molla-math` — done.
-- `molla-storage` — done.
-- `molla-compute` — done for `Engine`/`Backend` runtime only.
-- `molla-compute-primitives` — done for tiled matmul, block-Cholesky, convolution/filtering, stream compaction, and MC-GP helpers.
-- `molla-sim` — done.
-- `molla-optim` — done for host Adam/SGD.
-- `molla-actuators` — done for host muscle, PD/PID, neural MLP/LSTM, delay, clamping, and actuator pipeline.
-- `molla-kernels` — started for dense3, robust-loss, optim, scan, Dahl friction, contact reduction, GPU hydroelastic anchor reduction, sensor dispatch wrappers, actuator/clamping/muscle dispatch wrappers, rigid-body solver kernels (integrate bodies, CRBA, RNEA, Jacobian, XPBD, Featherstone), VBD/soft-contact kernels, implicit-MPM, FFT, sparse-grid kernels, Gaussian splat raytrace kernels, and Featherstone adjoint dispatchers. Radix sort now lives in `molla-compute-primitives`; geometry GJK/EPA/MPR, mesh-BVH raycast, and LBVH now live in `molla-geometry`.
-- `molla-sensors` — done for raycast, tiled camera, IMU, contact aggregation, frame transforms, and CPU raycast adjoint/oracle.
-- `molla-geometry` — started for AABB, spatial hash, broad-phase BVH/LBVH, mesh BVH, tet AABB helpers, convex support functions, convex hull authoring, world-frame shape helpers, QEM mesh decimation, dense mesh SDF baking, sparse volume/SDF storage, marching cubes, CPU/GPU narrow-phase dispatch, GJK/EPA/MPR convex queries, Gaussian splat math, hydroelastic contact, soft BVH/VT CCD, CPU contact reduction, and contact warm-start/matching extras.
-- `molla-solvers` — started for the shared `Solver` trait, CPU/GPU semi-implicit rigid-body integration, CPU/GPU XPBD, CPU/GPU VBD, CPU/GPU Featherstone, implicit MPM CPU driver, explicit GPU MPM driver, VBD soft-contact helpers, inverse kinematics, CPU-only CRBA mass matrices, recursive Newton-Euler inverse dynamics, geometric Jacobians, and optional `autograd` integration for Featherstone tape helpers.
-- `molla-autograd` — started for CPU tape, differentiable arm helper, Featherstone trace/adjoint helpers, XPBD distance adjoints, and differentiable CPU MPM forward/adjoint code.
-- `molla-fem` — extracted for the FEM module tree, FEM-specific GPU kernels, the 2-D Stam stable-fluid solver, and facade-flipped behind `molla::fem::*`.
-- `molla-vehicle` — wheeled-vehicle simulation: terrain models (flat / heightfield / SDF / trimesh / Bekker-deformable / DEM-granular), tire models (rigid, TmSimple, Pac89-shape, real brush, tetra tire FEM under `real_tire/`), suspension, powertrain (engine / auto-shifting transmission / driveline / Ackermann steering), the 3-DOF `Vehicle` chassis, and the differentiable `sysid` friction-identification demo. Deliberately dependency-free; exposed through the facade as `molla::vehicle::*`. See [the molla-vehicle chapter](../vehicle/overview.md).
-
-## Workspace exclusions
+## Workspace members
 
 ```toml
 [workspace]
 resolver = "2"
 members = [
+    "examples",
     "crates/molla-core",
     "crates/molla-math",
     "crates/molla-storage",
     "crates/molla-compute",
-    "crates/molla-compute-primitives",
     "crates/molla-sim",
     "crates/molla-optim",
     "crates/molla-actuators",
@@ -102,32 +80,19 @@ members = [
     "crates/molla-solvers",
     "crates/molla-autograd",
     "crates/molla-fem",
+    "crates/molla-compute-primitives",
     "crates/molla-vehicle",
     "crates/molla",
-    "bin/molla_viewer",
 ]
 exclude = ["xtra"]
 ```
 
-The `exclude = ["xtra"]` line is what stops `cargo build` from ever
-descending into the Newton / Warp reference trees. They are
-read-only references kept side-by-side in the repository for
-convenience.
+`exclude = ["xtra"]` keeps cargo out of the read-only reference trees.
 
-## Dependency rules for outside users
+## Depending on molla
 
-If you depend on `molla` from another crate:
-
-- **Default features include `gpu`** — your build will pull `wgpu`
-  + `pollster`. Use `default-features = false` to skip those if you
-  only want the CPU paths.
-- **`russell` is off by default** and reserves the direct-solver surface for
-  optional sparse-linear-algebra experiments. The current implementation stays
-  pure Rust in the nix dev shell.
-- **The `prelude` is stable.** Anything outside `prelude` may move
-  between minor releases until 0.1.0.
-
-The crate is on `0.0.1` at present; no SemVer guarantees yet. The
-PLAN's quality bar is that every shipped feature has a trajectory or
-unit test, an example, a bench, and CPU/GPU parity — that is the
-unofficial release criterion.
+- **Default features include `gpu`**: the build pulls `wgpu`. Use
+  `default-features = false` for the CPU paths only.
+- **`russell` is off by default** and enables the pure-Rust dense direct
+  solver in `molla::fem`.
+- The crate is at `0.0.1`; there are no SemVer guarantees yet.

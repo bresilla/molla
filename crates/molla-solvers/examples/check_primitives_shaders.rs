@@ -40,6 +40,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 include_str!("../../molla-kernels/shaders/euler_bound_precision.wgsl"),
                 include_str!("../../molla-kernels/shaders/featherstone_mixed_stops.wgsl"),
                 include_str!("../../molla-kernels/shaders/cone_geometry.wgsl"),
+                include_str!("../../molla-kernels/shaders/featherstone_rates.wgsl"),
+                include_str!("../../molla-kernels/shaders/featherstone_body_rates.wgsl"),
             ),
         ),
         (
@@ -62,10 +64,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "scalar_publication",
             include_str!("../shaders/scalar_joint_publication.wgsl"),
         ),
-        ("coulomb_disk", include_str!("../shaders/coulomb_disk.wgsl")),
+        (
+            "coulomb_disk",
+            concat!(
+                include_str!("../../molla-kernels/shaders/rounding_barrier.wgsl"),
+                include_str!("../shaders/coulomb_disk.wgsl"),
+            ),
+        ),
         (
             "contact_response",
-            include_str!("../shaders/contact_response.wgsl"),
+            concat!(
+                include_str!("../../molla-kernels/shaders/rounding_barrier.wgsl"),
+                include_str!("../shaders/contact_response.wgsl"),
+            ),
+        ),
+        (
+            "quaternion_fk",
+            concat!(
+                include_str!("../../molla-kernels/shaders/rounding_barrier.wgsl"),
+                include_str!("../../molla-kernels/shaders/quaternion_precision.wgsl"),
+                include_str!("../../molla-kernels/shaders/quaternion_fk.wgsl"),
+            ),
+        ),
+        (
+            "contact_islands",
+            include_str!("../shaders/contact_islands.wgsl"),
+        ),
+        (
+            "normal_contact",
+            include_str!("../shaders/normal_contact.wgsl"),
         ),
         (
             "floating_momentum",

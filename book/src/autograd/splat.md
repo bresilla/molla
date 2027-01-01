@@ -8,7 +8,7 @@ It is the only fully GPU-resident differentiable path in molla today
 and the one that drove the per-splat atomic-CAS scatter idiom now
 reused by the FEM and contact pipelines.
 
-Source: `crates/molla/src/sensors/` (Rust orchestrators reuse the
+Source: `crates/molla-sensors/src/` (Rust orchestrators reuse the
 camera sensor scaffolding) and the WGSL shaders:
 
 | Stage | Shader                                          | Purpose                          |

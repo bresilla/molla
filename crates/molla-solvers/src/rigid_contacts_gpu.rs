@@ -1,11 +1,12 @@
 use super::precision::RuntimePrecision;
 use crate::FeatherstoneSolver;
+use crate::contact_islands_gpu::CONTACT_NORMAL_SLOT;
 use crate::contact_publication_gpu::{ContactPublicationBinding, ResidentContactPublication};
 use crate::contact_response_gpu::{
     ContactResponseConfig, ContactResponseState, ImpactPositionConfig, ImpactResponseConfig,
     ResidentContactResponse, ResidentImpactPositionResponse, ResidentImpactResponse,
 };
-use crate::coulomb_disk_gpu::{CoulombDiskConfig, CoulombDiskSolution};
+use crate::coulomb_disk_gpu::{CoulombDiskConfig, CoulombDiskSolution, FrictionPolishCounts};
 use crate::distance_gpu::{DistanceGpu, ScalarJointPublication};
 use crate::impact_constraints_gpu::{ImpactGpuConfig, ImpactGpuSolution};
 use crate::impact_episodes_gpu::{
@@ -17,12 +18,15 @@ use crate::penalty_contact::{ContactForce, FrictionRegime};
 use molla_compute::Engine;
 use molla_core::{BodyId, Error, Result, ShapeId};
 use molla_geometry::{
-    LbvhBroadPhase, RESIDENT_MANIFOLD_POINTS, ResidentCollisionOptions, ResidentNarrowPhase,
-    ResidentShapeBounds,
+    ContactSearchCounts, LbvhBroadPhase, RESIDENT_MANIFOLD_POINTS, ResidentCollisionOptions,
+    ResidentNarrowPhase, ResidentShapeBounds,
 };
 use molla_math::{Real, Vec3};
 use molla_sim::State;
 use molla_sim::runtime::RigidScene;
+
+/// Velocity tolerance of the runtime friction-disk solve.
+const FRICTION_TOLERANCE: f32 = 2e-3;
 
 /// Retained broad-phase pair and per-island contact-response capacities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +74,7 @@ pub(super) struct RuntimeContacts {
     capacity_pairs: u32,
     body_count: usize,
     width: usize,
+    friction_width: usize,
     pub(super) precision: Option<RuntimePrecision>,
 }
 
@@ -116,7 +121,7 @@ impl RuntimeContacts {
         let limit = device.limits().max_storage_buffer_binding_size;
         let gram_bytes = u64::from(capacity.contacts_per_island)
             .checked_mul(u64::from(capacity.contacts_per_island))
-            .and_then(|n| n.checked_mul(16))
+            .and_then(|n| n.checked_mul(64))
             .and_then(|n| n.checked_mul(model.articulation_count.max(1) as u64));
         if capacity.contacts_per_island == 0
             || u64::from(rows) * 128 > limit
@@ -206,7 +211,7 @@ impl RuntimeContacts {
             velocities: s.body_qd.device_buffer().unwrap_or(&empty),
             external_forces: &external,
         });
-        let normal = ResidentNormalContacts::new_with_options(
+        let normal = ResidentNormalContacts::new_with_track_owners(
             device,
             model,
             &normal_states,
@@ -218,7 +223,6 @@ impl RuntimeContacts {
             narrow.status_buffer(),
             capacity.pairs,
             track_shape_owners,
-            solver.regularized_friction,
         )?;
         let dt = storage(device, "runtime contact step size", 4);
         let response_states = [0, 1].map(|side| ContactResponseState {
@@ -229,11 +233,17 @@ impl RuntimeContacts {
             .ok()
             .and_then(|n| n.checked_add(scalar_count))
             .ok_or_else(|| Error::Gpu("contact island count overflow".into()))?;
+        let scalar_blocks = distance.as_ref().map_or(Ok(0), |distance| {
+            distance.contact_scalar_capacity(capacity.contacts_per_island)
+        })?;
         let width = capacity
             .contacts_per_island
-            .checked_add(distance.as_ref().map_or(Ok(0), |distance| {
-                distance.contact_scalar_capacity(capacity.contacts_per_island)
-            })?)
+            .checked_add(scalar_blocks)
+            .ok_or_else(|| Error::Gpu("joint/contact block count overflow".into()))?;
+        let friction_width = capacity
+            .contacts_per_island
+            .checked_mul(2)
+            .and_then(|n| n.checked_add(scalar_blocks))
             .ok_or_else(|| Error::Gpu("joint/contact block count overflow".into()))?;
         let mut previous_layout = previous.map(|p| p.episode_layout.clone());
         if detachment && let Some(layout) = &mut previous_layout {
@@ -264,7 +274,7 @@ impl RuntimeContacts {
                     .checked_mul(2)
                     .and_then(u32::checked_next_power_of_two)
                     .ok_or_else(|| Error::Gpu("impact episode capacity overflow".into()))?,
-                approach_speed: 1e-4,
+                approach_speed: crate::rigid_impact::IMPACT_ONSET_SPEED as f32,
                 normal_similarity: 0.95,
             },
         )?;
@@ -309,7 +319,7 @@ impl RuntimeContacts {
             &[],
             scalar,
             Some(solver.gpu_velocity_delta_buffer().unwrap()),
-            impact.islands().articulation_islands_buffer(),
+            &impact,
             capacity.contacts_per_island,
             &dt,
             narrow.status_buffer(),
@@ -317,9 +327,9 @@ impl RuntimeContacts {
                 row_capacity: rows,
                 disks: CoulombDiskConfig {
                     island_capacity: islands,
-                    contacts_per_island: width,
+                    contacts_per_island: friction_width,
                     max_iterations: 128,
-                    velocity_tolerance: 2e-3,
+                    velocity_tolerance: FRICTION_TOLERANCE,
                 },
             },
         )?;
@@ -334,7 +344,7 @@ impl RuntimeContacts {
                 dofs: model.joint_dof_total as u32,
             },
         )?;
-        let position = ResidentImpactPositionResponse::new(
+        let position = ResidentImpactPositionResponse::after_impact(
             engine,
             model,
             &states.each_ref(),
@@ -342,6 +352,7 @@ impl RuntimeContacts {
             &[],
             distance.as_ref().and_then(|d| d.scalar_position_buffers()),
             episodes.onset_buffer(),
+            &impact,
             narrow.status_buffer(),
             ImpactPositionConfig {
                 row_capacity: rows,
@@ -414,12 +425,13 @@ impl RuntimeContacts {
             )?)
         };
         let slots = u64::from(islands) * u64::from(width);
+        let friction_slots = u64::from(islands) * u64::from(friction_width);
         let mut offsets = [0; 9];
         for (i, bytes) in [
             u64::from(rows) * 128,
             u64::from(rows) * 16,
-            slots * 32,
-            slots * 4,
+            friction_slots * 32,
+            friction_slots * 4,
             u64::from(islands) * 4,
             slots * 48,
             slots * 4,
@@ -463,6 +475,7 @@ impl RuntimeContacts {
                 capacity_pairs: capacity.pairs,
                 body_count: model.body_count,
                 width: width as usize,
+                friction_width: friction_width as usize,
                 precision,
             },
             distance,
@@ -803,6 +816,7 @@ impl RuntimeContacts {
         step: usize,
         copy_contacts: bool,
     ) -> Result<()> {
+        self.response.encode_publish(encoder, side)?;
         if let Some(publication) = &self.scalar_publication {
             publication.encode(encoder);
         }
@@ -924,6 +938,15 @@ impl RuntimeContacts {
         self.episode_checkpoint = false;
     }
 
+    pub(super) fn friction_polish(&self, engine: &Engine) -> Result<FrictionPolishCounts> {
+        read_words(engine, self.response.disks().polish_count_buffer()).map(<[u32; 5]>::into)
+    }
+
+    /// Contact searches that ended early, summed over the substeps.
+    pub(super) fn contact_searches(&self, engine: &Engine) -> Result<ContactSearchCounts> {
+        read_words::<4>(engine, self.narrow.status_buffer()).map(Into::into)
+    }
+
     pub(super) fn fault_diagnostics(&self, engine: &Engine) -> Result<String> {
         let device = engine.device().unwrap();
         let sources = [
@@ -1009,9 +1032,8 @@ impl RuntimeContacts {
         engine: &Engine,
         substeps: usize,
         dt: Real,
-        completion: Option<&super::soil_completion::CompletionDeadline<'_>>,
     ) -> Result<Vec<ContactForce>> {
-        super::map_read_with_completion(engine.device().unwrap(), &self.readback, completion)?;
+        super::map_read(engine.device().unwrap(), &self.readback)?;
         let mapped = molla_core::gpu_readback!(self.readback.slice(..));
         let result = self.decode(&mapped[..self.readback_bytes(substeps) as usize], dt);
         drop(mapped);
@@ -1044,31 +1066,48 @@ impl RuntimeContacts {
             let mut regimes = vec![(FrictionRegime::Inactive, 0.0); rows.len()];
             for (island, chunk) in section(4).chunks_exact(4).enumerate() {
                 let count = bytemuck::pod_read_unaligned::<u32>(chunk) as usize;
-                if count > self.width {
+                if count > self.friction_width {
                     return Err(invalid());
                 }
-                for slot in island * self.width..island * self.width + count {
-                    let row = indices[slot] as usize;
+                let first = island * self.friction_width;
+                for slot in first..first + count {
+                    let packed = indices[slot];
+                    let row = packed as usize;
                     if row >= rows.len()
                         && row < rows.len() + self.scalar_count
                         && matches!(solutions[slot].regime, 4..=6)
                     {
                         continue;
                     }
+                    if packed & CONTACT_NORMAL_SLOT != 0 {
+                        let disk = slot + 1;
+                        if disk >= first + count
+                            || indices[disk] != packed & !CONTACT_NORMAL_SLOT
+                            || solutions[slot].regime != 7
+                        {
+                            return Err(invalid());
+                        }
+                        continue;
+                    }
                     let Some(normal) = rows.get(row) else {
                         return Err(invalid());
                     };
+                    let applied = impulses[row][3];
+                    let dynamic = applied.is_sign_negative();
+                    let slip = solutions[slot].slip[0].hypot(solutions[slot].slip[1]);
                     let regime = match solutions[slot].regime {
+                        0 if normal.coefficients[0] == 0.0 => FrictionRegime::Inactive,
                         2 => FrictionRegime::Sticking,
                         3 => FrictionRegime::Sliding,
+                        0 if dynamic && slip > FRICTION_TOLERANCE => FrictionRegime::Sliding,
+                        0 => FrictionRegime::Sticking,
                         _ => return Err(invalid()),
                     };
-                    let load = normal.normal_force[3] as Real * (dt as f32) as Real;
-                    let cap = solutions[slot].applied_cap as Real;
-                    let static_gap = (cap - normal.coefficients[0] as Real * load).abs();
-                    let dynamic_gap = (cap - normal.coefficients[1] as Real * load).abs();
-                    let coefficient =
-                        normal.coefficients[usize::from(dynamic_gap < static_gap)] as Real;
+                    let coefficient = if matches!(regime, FrictionRegime::Inactive) {
+                        0.0
+                    } else {
+                        applied.abs() as Real
+                    };
                     regimes[row] = (regime, coefficient);
                 }
             }
@@ -1160,9 +1199,39 @@ impl RuntimeContacts {
                     normal_impulse: normal_force * dt,
                     force_on_b: force,
                     acted: force.length_squared() > 0.0,
+                    law_owned: false,
                 });
             }
         }
         Ok(result)
     }
+}
+
+/// The first `N` words of a device buffer, read back while the caller waits.
+fn read_words<const N: usize>(engine: &Engine, source: &wgpu::Buffer) -> Result<[u32; N]> {
+    let device = engine
+        .device()
+        .ok_or_else(|| Error::Gpu("missing GPU device".into()))?;
+    let bytes = 4 * N as u64;
+    let readback = molla_core::gpu_create_buffer!(
+        device,
+        &wgpu::BufferDescriptor {
+            label: Some("runtime contact counts"),
+            size: bytes,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        }
+    );
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(source, 0, &readback, 0, bytes);
+    engine
+        .queue()
+        .ok_or_else(|| Error::Gpu("missing GPU queue".into()))?
+        .submit([encoder.finish()]);
+    super::map_read(device, &readback)?;
+    let mut words = [0; N];
+    bytemuck::cast_slice_mut(&mut words)
+        .copy_from_slice(&molla_core::gpu_readback!(readback.slice(..)));
+    readback.unmap();
+    Ok(words)
 }

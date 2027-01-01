@@ -77,8 +77,8 @@
 //! // 4. Feed the manifold into the integrator + Dahl friction kernel.
 //! ```
 //!
-//! See `crates/molla/shaders/hydroelastic.wgsl` for the GPU
-//! counterpart (used by [`HydroelasticKernel`] when the `gpu`
+//! See `crates/molla-geometry/shaders/hydroelastic.wgsl` for the GPU
+//! counterpart (used by `HydroelasticKernel` when the `gpu`
 //! feature is on).
 
 use molla_math::{Real, Transform, Vec3};
@@ -937,14 +937,34 @@ mod gpu {
         rigid_rot_col2: [f32; 4],
     }
 
+    #[repr(C)]
+    #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+    struct AnchorUniforms {
+        sample_count: u32,
+        _pad: [u32; 3],
+    }
+
     const WORKGROUP_SIZE: u32 = 64;
+    /// Anchor output: centroid, anchor and force-summary rows, one
+    /// `vec4<f32>` each.
+    const ANCHOR_OUT_BYTES: u64 = 3 * 16;
+    /// Workgroup memory of `reduce_to_anchor`: four 256-entry `vec3<f32>` arrays and
+    /// two 256-entry scalar arrays.
+    const ANCHOR_WORKGROUP_BYTES: u32 = (4 * 16 + 2 * 4) * 256;
 
     /// One hydroelastic-contact GPU dispatch. Owns the persistent
     /// per-sample output buffers (contact normal + pressure + area)
-    /// so a downstream Dahl friction kernel can directly bind them.
+    /// so a downstream Dahl friction kernel can directly bind them,
+    /// plus the anchor-reduction pass that collapses them into an
+    /// [`AnchorReducedContact`].
     pub struct HydroelasticKernel {
         pipeline: wgpu::ComputePipeline,
         layout: wgpu::BindGroupLayout,
+        anchor_pipeline: wgpu::ComputePipeline,
+        anchor_layout: wgpu::BindGroupLayout,
+        /// Placeholder for `@group(0)`, which `reduce_to_anchor` does not use.
+        anchor_group0: wgpu::BindGroup,
+        anchor_out: wgpu::Buffer,
         pub contact_normal: Buffer<Vec3>,
         pub contact_point: Buffer<Vec3>,
         pub contact_normal_force: Buffer<Real>,
@@ -953,7 +973,12 @@ mod gpu {
     }
 
     impl HydroelasticKernel {
-        pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, sample_count: u32) -> Self {
+        pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, sample_count: u32) -> Result<Self> {
+            molla_core::require_workgroup_storage(
+                "hydroelastic anchor reduction",
+                ANCHOR_WORKGROUP_BYTES,
+                device.limits().max_compute_workgroup_storage_size,
+            )?;
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("molla::hydroelastic"),
                 source: wgpu::ShaderSource::Wgsl(
@@ -1007,6 +1032,58 @@ mod gpu {
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 cache: None,
             });
+
+            let mut anchor_entries = vec![entries[0]];
+            for i in 1u32..=4 {
+                anchor_entries.push(wgpu::BindGroupLayoutEntry {
+                    binding: i,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                });
+            }
+            let anchor_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("molla::hydroelastic anchor layout"),
+                entries: &anchor_entries,
+            });
+            let empty_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("molla::hydroelastic anchor group0 layout"),
+                entries: &[],
+            });
+            let anchor_group0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("molla::hydroelastic anchor group0"),
+                layout: &empty_layout,
+                entries: &[],
+            });
+            let anchor_pipeline_layout =
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("molla::hydroelastic anchor pipeline layout"),
+                    bind_group_layouts: &[Some(&empty_layout), Some(&anchor_layout)],
+                    immediate_size: 0,
+                });
+            let anchor_pipeline =
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("molla::hydroelastic reduce_to_anchor"),
+                    layout: Some(&anchor_pipeline_layout),
+                    module: &shader,
+                    entry_point: Some("reduce_to_anchor"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    cache: None,
+                });
+            let anchor_out = molla_core::gpu_create_buffer!(
+                device,
+                &wgpu::BufferDescriptor {
+                    label: Some("molla::hydroelastic anchor out"),
+                    size: ANCHOR_OUT_BYTES,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                }
+            );
+
             let cn = sample_count.max(1) as usize;
             let mut contact_normal =
                 Buffer::from_vec(vec![Vec3::ZERO; cn], BufferUsage::StorageReadWrite);
@@ -1044,15 +1121,19 @@ mod gpu {
             contact_friction_mu
                 .upload(queue)
                 .expect("hydroelastic: contact_friction_mu upload");
-            Self {
+            Ok(Self {
                 pipeline,
                 layout,
+                anchor_pipeline,
+                anchor_layout,
+                anchor_group0,
+                anchor_out,
                 contact_normal,
                 contact_point,
                 contact_normal_force,
                 contact_friction_mu,
                 sample_count,
-            }
+            })
         }
 
         pub fn sample_count(&self) -> u32 {
@@ -1238,6 +1319,149 @@ mod gpu {
             self.contact_point.mark_device_dirty();
             self.contact_normal_force.mark_device_dirty();
             Ok(())
+        }
+
+        /// Reduce the per-sample contacts written by [`Self::dispatch`]
+        /// into a centroid + center-of-pressure pair on the GPU and read
+        /// it back. GPU counterpart of [`reduce_with_anchor`]: returns
+        /// `Ok(None)` when the patch carries no net force.
+        pub fn reduce_to_anchor(
+            &self,
+            device: &wgpu::Device,
+            queue: &wgpu::Queue,
+        ) -> Result<Option<AnchorReducedContact>> {
+            let u = AnchorUniforms {
+                sample_count: self.sample_count,
+                _pad: [0; 3],
+            };
+            let uniform_buf = molla_core::gpu_create_buffer!(
+                device,
+                &wgpu::BufferDescriptor {
+                    label: Some("molla::hydroelastic anchor uniforms"),
+                    size: core::mem::size_of::<AnchorUniforms>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }
+            );
+            molla_core::gpu_write_buffer!(queue, &uniform_buf, 0, bytemuck::bytes_of(&u));
+
+            let p_buf = self
+                .contact_point
+                .device_buffer()
+                .ok_or_else(|| Error::Gpu("hydroelastic: contact_point missing".into()))?;
+            let n_buf = self
+                .contact_normal
+                .device_buffer()
+                .ok_or_else(|| Error::Gpu("hydroelastic: contact_normal missing".into()))?;
+            let f_buf = self
+                .contact_normal_force
+                .device_buffer()
+                .ok_or_else(|| Error::Gpu("hydroelastic: contact_normal_force missing".into()))?;
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("molla::hydroelastic anchor bg"),
+                layout: &self.anchor_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: p_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: n_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: f_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: self.anchor_out.as_entire_binding(),
+                    },
+                ],
+            });
+
+            let staging = molla_core::gpu_create_buffer!(
+                device,
+                &wgpu::BufferDescriptor {
+                    label: Some("molla::hydroelastic anchor readback"),
+                    size: ANCHOR_OUT_BYTES,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                }
+            );
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("molla::hydroelastic anchor encoder"),
+            });
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("molla::hydroelastic anchor"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.anchor_pipeline);
+                pass.set_bind_group(0, &self.anchor_group0, &[]);
+                pass.set_bind_group(1, &bg, &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            encoder.copy_buffer_to_buffer(&self.anchor_out, 0, &staging, 0, ANCHOR_OUT_BYTES);
+            queue.submit(std::iter::once(encoder.finish()));
+
+            let slice = staging.slice(..);
+            let (tx, rx) = std::sync::mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .map_err(|e| Error::Gpu(format!("hydroelastic anchor readback poll: {e:?}")))?;
+            match rx.recv() {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    return Err(Error::Gpu(format!(
+                        "hydroelastic anchor readback map: {e:?}"
+                    )));
+                }
+                Err(e) => {
+                    return Err(Error::Gpu(format!(
+                        "hydroelastic anchor readback chan: {e:?}"
+                    )));
+                }
+            }
+            let mut w = [0.0_f32; 12];
+            {
+                let data = molla_core::gpu_readback!(slice);
+                w.copy_from_slice(bytemuck::cast_slice::<u8, f32>(&data));
+            }
+            staging.unmap();
+
+            let row = |i: usize| {
+                (
+                    Vec3::new(w[4 * i] as Real, w[4 * i + 1] as Real, w[4 * i + 2] as Real),
+                    w[4 * i + 3] as Real,
+                )
+            };
+            let (centroid, f_c) = row(0);
+            let (anchor, f_a) = row(1);
+            let (force_dir, total) = row(2);
+            if total <= 1.0e-20 || force_dir.length_squared() <= 1.0e-24 {
+                return Ok(None);
+            }
+            let normal = force_dir.normalize();
+            Ok(Some(AnchorReducedContact {
+                centroid: PatchSample {
+                    point: centroid,
+                    normal,
+                    force_magnitude: f_c,
+                },
+                anchor: PatchSample {
+                    point: anchor,
+                    normal,
+                    force_magnitude: f_a,
+                },
+            }))
         }
     }
 }

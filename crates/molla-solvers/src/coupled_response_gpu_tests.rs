@@ -119,11 +119,14 @@ fn retained_predictor_increment_survives_rounded_rates_in_mixed_response() {
         queue,
         bytemuck::cast_slice(&[increment, 0., 0., 0., 0., 0.]),
     );
+    // k dt^2 = m: the implicit normal impulse k x dt / 2 = 0.02 m caps friction at 0.002 m.
     let normal_row = NormalContactRow {
+        point_depth: [0., 0., 0., 4e-4],
         normal_force: [0., 0., 1., 2.],
         coefficients: [0.125, 0.1, 0., 1.],
         endpoints: [0, 1, u32::MAX, 0],
         relative_velocity: [0., 0.01, 0., 0.],
+        penalty: [1e4, 0., 0., 0.],
         ..Default::default()
     };
     let normal = input(device, queue, bytemuck::bytes_of(&normal_row));
@@ -164,7 +167,7 @@ fn retained_predictor_increment_survives_rounded_rates_in_mixed_response() {
             row_capacity: 1,
             disks: CoulombDiskConfig {
                 island_capacity: 1,
-                contacts_per_island: 2,
+                contacts_per_island: 3,
                 max_iterations: 8192,
                 velocity_tolerance: 1e-7,
             },
@@ -184,6 +187,7 @@ fn retained_predictor_increment_survives_rounded_rates_in_mixed_response() {
         assert!((correction[0] + increment).abs() < 1e-7, "{correction:?}");
         assert_eq!(rates[0], base);
         assert!((rates[1] + if contact { 0.002 } else { 0. }).abs() < 1e-7);
+        assert!((rates[2] - if contact { 0.02 } else { 0. }).abs() < 1e-7);
     }
     molla_core::gpu_write_buffer!(queue, &delta, 0, bytemuck::bytes_of(&f32::NAN));
     let data = capture(&engine, &response, &status);
@@ -331,6 +335,7 @@ fn disk_impulse_residue_survives_mass_response_and_rate_cancellation() {
             coefficients: [0.5, 0.3, 0., 1.],
             endpoints: [0, 1, u32::MAX, 0],
             relative_velocity: [0., -base, 0., 0.],
+            penalty: [1e4, 0., 0., 0.],
             ..Default::default()
         }),
     );
@@ -351,32 +356,36 @@ fn disk_impulse_residue_survives_mass_response_and_rate_cancellation() {
             row_capacity: 1,
             disks: CoulombDiskConfig {
                 island_capacity: 1,
-                contacts_per_island: 1,
+                contacts_per_island: 2,
                 max_iterations: 4096,
                 velocity_tolerance: 1e-7,
             },
         },
     )
     .unwrap();
+    // An empty normal slot, then the disk slot carrying the primary impulse.
     let primary = input(
         device,
         queue,
-        bytemuck::bytes_of(&CoulombDiskSolution {
-            impulse: [base, 0.],
-            ..Default::default()
-        }),
+        bytemuck::cast_slice(&[
+            CoulombDiskSolution::default(),
+            CoulombDiskSolution {
+                impulse: [base, 0.],
+                ..Default::default()
+            },
+        ]),
     );
     for low in [-2.4414063e-5_f32, 2.4414063e-5] {
         assert_eq!(base + low, base);
-        let residues = input(device, queue, bytemuck::cast_slice(&[low, 0.]));
+        let residues = input(device, queue, bytemuck::cast_slice(&[0., 0., low, 0.]));
         let data = capture_then(&engine, &response, &status, &[], |encoder| {
-            encoder.copy_buffer_to_buffer(&primary, 0, response.disks().solution_buffer(), 0, 32);
+            encoder.copy_buffer_to_buffer(&primary, 0, response.disks().solution_buffer(), 0, 64);
             encoder.copy_buffer_to_buffer(
                 &residues,
                 0,
                 response.disks().solution_buffer(),
                 response.disks().impulse_residue_offset(),
-                8,
+                16,
             );
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&response.core.pipelines[3]);
@@ -390,6 +399,9 @@ fn disk_impulse_residue_survives_mass_response_and_rate_cancellation() {
         println!("disk mass response primary={base} residue={low} rates={rates:?}");
     }
 }
+
+/// Island slots of a [`Fixture`]: the contact's normal and disk slots and three scalar rows.
+const FIXTURE_SLOTS: usize = 6;
 
 struct Fixture {
     engine: std::sync::Arc<Engine>,
@@ -457,11 +469,14 @@ impl Fixture {
         let normal = input(
             device,
             queue,
+            // k dt^2 = m: the implicit normal impulse k x dt / 2 = 0.02 m caps friction at 0.002 m.
             bytemuck::bytes_of(&NormalContactRow {
+                point_depth: [0., 0., 0., 4e-4],
                 normal_force: [0., 0., 1., 2. * scale],
                 coefficients: [0.125, 0.1, 0., f32::from(contact)],
                 endpoints: [0, 1, u32::MAX, 0],
                 relative_velocity: [0., 0.01 * sign, 0., 0.],
+                penalty: [1e4 * scale, 0., 0., 0.],
                 ..Default::default()
             }),
         );
@@ -511,7 +526,7 @@ impl Fixture {
                 row_capacity: 1,
                 disks: CoulombDiskConfig {
                     island_capacity: 3,
-                    contacts_per_island: 4,
+                    contacts_per_island: FIXTURE_SLOTS as u32,
                     max_iterations: 8192,
                     velocity_tolerance: 1e-7,
                 },
@@ -538,7 +553,7 @@ impl Fixture {
 #[test]
 #[ignore = "requires GPU; run via make test-primitives-coupled-response-gpu"]
 fn bounded_feedback_response_preserves_contact_capacity_and_physical_mass_response() {
-    use crate::coupled_constraints::{Domain, solve};
+    use crate::rigid_rows::{Domain, solve_gram};
     let engine = std::sync::Arc::new(Engine::new_gpu().unwrap());
     for scale in [0.01_f32, 1., 100.] {
         for cross in [false, true] {
@@ -570,7 +585,7 @@ fn bounded_feedback_response_preserves_contact_capacity_and_physical_mass_respon
                         let mut augmented = physical;
                         augmented[8] += rows[0].velocity[1] as f64;
                         let radius = if contact { 0.002 * scale as f64 } else { 0. };
-                        let expected = solve(
+                        let expected = solve_gram(
                             &augmented,
                             &[0.01, 0., free as f64],
                             &[
@@ -584,6 +599,7 @@ fn bounded_feedback_response_preserves_contact_capacity_and_physical_mass_respon
                                     upper: rows[0].velocity[3] as f64,
                                 },
                             ],
+                            &[0.0; 3],
                         )
                         .unwrap()
                         .impulses;
@@ -599,7 +615,7 @@ fn bounded_feedback_response_preserves_contact_capacity_and_physical_mass_respon
                         let expected_rates = [
                             (-expected[1] - if cross { 0. } else { expected[2] }) / scale as f64,
                             0.01 + (expected[0] + expected[2]) / scale as f64,
-                            0.,
+                            if contact { 0.02 } else { 0. },
                         ];
                         for k in 0..3 {
                             assert!(
@@ -631,8 +647,10 @@ fn bounded_feedback_response_preserves_contact_capacity_and_physical_mass_respon
                             .map(bytemuck::pod_read_unaligned)
                             .collect();
                         let [island, block] = slots[1];
-                        let diagonal =
-                            island as usize * 64 + (2 * block) as usize * 8 + (2 * block) as usize;
+                        let lanes = 2 * FIXTURE_SLOTS;
+                        let diagonal = island as usize * lanes * lanes
+                            + (2 * block) as usize * lanes
+                            + (2 * block) as usize;
                         assert!((gram[diagonal] as f64 * scale as f64 - 2.).abs() < 1e-6);
                     }
                 }
@@ -673,6 +691,7 @@ fn common_articulated_response_matches_mixed_analytic_solution() {
                 3 => ([0., 0.004, 0.], -0.004, [0., -0.002, 0.]),
                 _ => ([0.005, 0.005, 0.], -0.005, [0.; 3]),
             };
+            let expected = [expected[0], expected[1], if contact { 0.02 } else { 0. }];
             for k in 0..3 {
                 assert!(
                     (rates[k] - expected[k]).abs() < 3e-7,
@@ -689,7 +708,8 @@ fn common_articulated_response_matches_mixed_analytic_solution() {
             assert_eq!(scalar[2].regime, 4);
             assert_eq!(scalar[2].impulse, [0.; 2]);
             if contact {
-                assert!((gram[2] * scale - 1.).abs() < 1e-6);
+                // First tangent of the disk slot against the first scalar row.
+                assert!((gram[2 * 2 * FIXTURE_SLOTS + 4] * scale - 1.).abs() < 1e-6);
             }
             let islands = bytemuck::pod_read_unaligned::<u32>(&data[6]);
             assert_eq!(islands, if cross { 2 } else { 3 });
@@ -857,12 +877,14 @@ fn device_generated_distance_rows_share_contact_response_without_double_predicti
         let normal = input(
             device,
             queue,
+            // k dt^2 = m: the implicit normal impulse k x dt / 2 = 0.02 m caps friction at 0.002 m.
             bytemuck::bytes_of(&NormalContactRow {
-                point_depth: [-1., 1., 0., 0.],
+                point_depth: [-1., 1., 0., 4e-4],
                 normal_force: [0., 0., 1., 2.],
                 coefficients: [0.125, 0.1, 0., 1.],
                 endpoints: [0, 1, u32::MAX, 0],
                 relative_velocity: [0., 0.01, 0., 0.],
+                penalty: [1e4, 0., 0., 0.],
                 ..Default::default()
             }),
         );
@@ -883,7 +905,7 @@ fn device_generated_distance_rows_share_contact_response_without_double_predicti
                 row_capacity: 1,
                 disks: CoulombDiskConfig {
                     island_capacity: 2,
-                    contacts_per_island: 4,
+                    contacts_per_island: 5,
                     max_iterations: 8192,
                     velocity_tolerance: 1e-7,
                 },
@@ -927,7 +949,8 @@ fn device_generated_distance_rows_share_contact_response_without_double_predicti
             let impulse = if case == 0 { -1. } else { 1. } * 0.004 * 2.0_f32.sqrt();
             assert!((scalar.impulse[0] - impulse).abs() < 3e-7);
         }
-        assert!(rates[2..].iter().all(|v| v.abs() < 1e-7));
+        assert!((rates[2] - 0.02).abs() < 1e-7, "rates={rates:?}");
+        assert!(rates[3..].iter().all(|v| v.abs() < 1e-7));
         let force = if case == 1 { [0.; 3] } else { [0.4, -0.4, 0.] };
         let published = floats(&data[8]);
         let mean = floats(&data[9]);
@@ -1039,12 +1062,14 @@ fn device_generated_locked_cone_rows_share_off_center_contact_response() {
     let normal = input(
         device,
         queue,
+        // The locked joint leaves the normal only its softness: impulse k x dt = 0.02.
         bytemuck::bytes_of(&NormalContactRow {
-            point_depth: [1., 0., 0., 0.],
+            point_depth: [1., 0., 0., 2e-4],
             normal_force: [1., 0., 0., 2.],
             coefficients: [0.125, 0.1, 0., 1.],
             endpoints: [0, 1, u32::MAX, 0],
             relative_velocity: [0., 0., -0.01, 0.],
+            penalty: [1e4, 0., 0., 0.],
             ..Default::default()
         }),
     );
@@ -1065,7 +1090,7 @@ fn device_generated_locked_cone_rows_share_off_center_contact_response() {
             row_capacity: 1,
             disks: CoulombDiskConfig {
                 island_capacity: 2,
-                contacts_per_island: 4,
+                contacts_per_island: 5,
                 max_iterations: 8192,
                 velocity_tolerance: 1e-7,
             },
@@ -1203,6 +1228,7 @@ fn device_generated_scalar_stop_couples_distance_and_contact_rows() {
             normal_force: [0., 1., 0., 2.],
             coefficients: [0.125, 0.1, 0., 1.],
             endpoints: [0, 1, u32::MAX, b as u32],
+            penalty: [1e4, 0., 0., 0.],
             ..Default::default()
         }),
     );
@@ -1223,7 +1249,7 @@ fn device_generated_scalar_stop_couples_distance_and_contact_rows() {
             row_capacity: 1,
             disks: CoulombDiskConfig {
                 island_capacity: 2,
-                contacts_per_island: 4,
+                contacts_per_island: 5,
                 max_iterations: 8192,
                 velocity_tolerance: 1e-7,
             },

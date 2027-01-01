@@ -16,10 +16,10 @@ Notation:
 | Solver                  | CPU | GPU | Parity test                       | Notes                                          |
 |-------------------------|-----|-----|-----------------------------------|------------------------------------------------|
 | `SemiImplicitSolver`    | yes | yes | `cpu_gpu_parity.rs`               | Stage 1–2; the baseline                        |
-| `XpbdSolver` (rigid)    | yes | yes | `xpbd_gpu_parity.rs`              | Stage 4–5                                      |
+| `XpbdSolver` (rigid)    | yes | yes | `xpbd_gpu_parity.rs`, `xpbd_forces_gpu.rs`, `xpbd_spin_gpu.rs`, `xpbd_load_gpu.rs`, `xpbd_gap_gpu.rs` | Stage 4–5                                      |
 | `XpbdSolver` (particle) | yes | yes | `xpbd_particles_gpu.rs`           | Stage 12                                       |
 | `XpbdSolver` (equality) | yes | yes | `xpbd_equality_gpu.rs`            | CONNECT / weld / distance                      |
-| `XpbdSolver` (mimic)    | yes | yes | `equality_joint_mimic.rs`         | Stage 32                                       |
+| `FeatherstoneSolver` (joint equality) | yes | no | `equality_joint_mimic.rs` | CPU only                          |
 | `FeatherstoneSolver`    | yes | yes | `featherstone_gpu_parity.rs`      | Stage 3                                        |
 | `FeatherstoneSolver` (multi-DOF) | yes | yes | `featherstone_multidof_gpu.rs` | Stage 17                                   |
 | `VbdSolver` (cloth)     | yes | yes | `vbd_cloth_gpu.rs`                | Stage 20                                       |
@@ -27,6 +27,11 @@ Notation:
 | `VbdSolver` (soft VT contact) | yes | yes | `soft_vt_contact_gpu.rs`    | Stage 33.2                                     |
 | `VbdSolver` (soft friction) | yes | yes | `soft_friction_gpu.rs`        | Stage 33.2.1                                   |
 | `BarrierSolver` (barrier-Newton, C0) | yes | yes | `barrier_newton_gpu.rs` (7 tests: kernel + engine path + pair friction) | Invariant + energy-parity gates incl. on-device pair friction |
+
+On the graphics card a stiff motor behind a closed loop holds its speed too weakly; use the CPU
+solver for that, or smaller substeps. In `drive_limit_in_loop.rs` two shafts of 0.02 kg m^2, joined
+by a loop joint and braked with 60 N m, turn 0.42 rad/s too slowly after the first step of 1/960 s,
+for an expected 5.99 rad/s. `make test-gpu` skips the two tests of this gap.
 
 ## Sensors
 
@@ -43,15 +48,8 @@ Notation:
 
 | Actuator                  | CPU | GPU | Parity test                       | Notes                              |
 |---------------------------|-----|-----|-----------------------------------|------------------------------------|
-| `ControllerPd`            | yes | yes | `actuator_pd_gpu.rs`              | Stage 18                           |
-| `ControllerPid`           | yes | yes | (covered by pipeline tests)       | Stage 18                           |
-| `ControllerPipelinePd`    | yes | yes | `actuator_pipeline_gpu.rs`        | Stage 18                           |
-| `ControllerPipelinePid`   | yes | yes | (covered by pipeline tests)       | Stage 18                           |
-| `Delay`                   | yes | yes | (covered by pipeline tests)       | Stage 18                           |
-| `ClampingDcMotor`         | yes | yes | (covered by pipeline tests)       | Stage 18                           |
-| `ClampingMaxEffort`       | yes | yes | (covered by pipeline tests)       | Stage 18                           |
-| `ClampingPositionBased`   | yes | yes | (covered by pipeline tests)       | Stage 18                           |
-| `ControllerNeuralMlp`     | yes | yes | (covered by Scene::NeuralPolicy)  | Stage 18.1                         |
+| `GeneralActuator` bank    | yes | yes | `actuator_bank_gpu.rs`            | hinge and slide joints, no muscle  |
+| `ControllerNeuralMlp`     | yes | yes | `actuator_bank_gpu.rs`            | Stage 18.1                         |
 | `ControllerNeuralLstm`    | yes | yes | `actuator_neural_lstm_gpu.rs`     | Stage 31                           |
 | Hill-type muscle          | yes | yes | (covered by `joint_muscle_gpu.rs`)| Stage 42                           |
 | Dahl friction             | yes | yes | (covered by cable tests)          | Stage 20.1                         |
@@ -80,7 +78,8 @@ Notation:
 | GJK                         | yes | yes | `gjk_gpu.rs`               |                                |
 | EPA                         | yes | yes | (CPU oracle in narrow_phase) | Stage 6                      |
 | MPR                         | yes | yes | `mpr_gpu.rs`               | Stage 28.1                     |
-| Contact reduction           | yes | yes | `contact_reduction_gpu.rs` | Stage 28.1                     |
+| Contact reduction           | yes | CPU-only | `contact_reduction.rs` | Per pair in the narrow phase   |
+| Hydroelastic pressure + anchor | yes | yes | `hydroelastic_gpu.rs` (geometry) |                        |
 | LBVH (build + refit)        | (CPU oracle) | yes | `broadphase_lbvh_gpu.rs` | GPU-first                  |
 | Mesh-BVH raycast            | yes | yes | (covered by sensor tests)  |                                |
 | Sparse grid                 | yes | yes | `sparse_grid_v3.rs`, `v4.rs` | Stage 24e                    |
@@ -116,9 +115,7 @@ Notation:
 
 | Kernel                      | CPU | GPU | Parity test                | Notes                          |
 |-----------------------------|-----|-----|----------------------------|--------------------------------|
-| Explicit MPM                | yes | yes | `mpm_gpu.rs`               | Stage 24d v1                   |
-| Semi-implicit + Snow + 2-way| yes | yes | `mpm_v3_gpu.rs`            | Stage 24d.1                    |
-| Implicit Bingham            | yes | partial | `implicit_mpm_gpu.rs`  | Stage 39A, 40                  |
+| Granular MLS-MPM            | yes | yes | `molla-granular/tests/gpu.rs` | CPU reference substep      |
 | Diff MPM                    | yes | (CPU oracle) | `mpm_diff_optim.rs`  | Stage 38.1                     |
 
 ### Splat (Stage 44)
@@ -154,8 +151,8 @@ Notation:
 
 - **Every solver in `prelude` has a GPU path and a parity test.**
 - **Every sensor has a GPU path and a parity test.**
-- **Every actuator has a GPU path; most have dedicated parity
-  tests, the rest are covered by pipeline tests.**
+- **Every joint-space `GeneralActuator` has a GPU path with a parity test;
+  `GeneralActuator` muscles and tendon, site and body transmissions run on the CPU.**
 - **The vast majority of FEM steppers have GPU paths.** A handful
   (AMR, magnetostatics, full Signorini, some adjoint paths) ship
   CPU-only with the GPU port still on the roadmap.

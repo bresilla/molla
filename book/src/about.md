@@ -22,8 +22,7 @@ are not copied. Specifically:
 - [NVIDIA Warp](https://github.com/NVIDIA/warp) provides the compute
   primitives reference — raycast, FFT, marching cubes, sparse-grid
   insert/lookup, tile primitives (matmul, cholesky, convolution,
-  stream-compaction, MCGP). ~30 viewer scenes are direct ports of
-  `warp/examples/*.py`.
+  stream-compaction, MCGP).
 
 Both are Apache-2.0. molla itself is MIT-licensed (see `LICENSE` at
 the repository root).
@@ -32,8 +31,6 @@ the repository root).
 
 - The Rust `wgpu` team for a Vulkan / Metal / DX12 / WebGPU runtime
   that just works.
-- The Bevy maintainers for an ECS that the viewer rides on without
-  fighting it.
 - The `glam` team — host `f64` math + device `f32` math from the
   same type names is a small thing that saved a lot of churn.
 
@@ -62,9 +59,10 @@ substantial change, please:
      `tests/` and `benches/` directories, gated by `#[ignore]` /
      `#[cfg(feature = "gpu")]` and `required-features = ["gpu"]`
      where appropriate.
-   - Use `crates/molla` tests/benches only for facade compatibility
-     or top-level product coverage.
-   - If the feature has a user-visible behaviour: a viewer scene.
+   - Use `crates/molla` tests/benches only for top-level coverage that
+     goes through the `molla::prelude`.
+   - Every feature gets an example in `examples/src/<topic>/` with verify checks
+     and a video (see [Examples](./examples/overview.md)).
 
 ## License
 

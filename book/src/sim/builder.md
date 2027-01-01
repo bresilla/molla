@@ -2,7 +2,7 @@
 
 `ModelBuilder` is the **ergonomic authoring surface** for [`Model`](./model.md).
 It accumulates bodies, shapes, joints, particles, springs, cables,
-tetrahedra, equality constraints, mimics, and muscles in host-side
+tetrahedra, equality constraints and muscles in host-side
 `Vec<T>` buffers, then `build()` consumes the builder and emits a
 fully-baked `Model` with all CSR offsets, graph colourings, and BVHs
 computed.
@@ -155,7 +155,6 @@ pub fn set_joint_limits(&mut self, joint: JointId,
 pub fn set_joint_friction(&mut self, joint, friction: &[Real]) -> Result<()>;
 pub fn set_joint_effort_limit(&mut self, joint, effort: &[Real]) -> Result<()>;
 pub fn set_joint_velocity_limit(&mut self, joint, vel: &[Real]) -> Result<()>;
-pub fn set_joint_target_ke(&mut self, joint, ke: &[Real]) -> Result<()>;
 pub fn set_joint_enabled(&mut self, joint, enabled: bool) -> Result<()>;
 ```
 
@@ -191,27 +190,44 @@ soft XPBD pass.
 ## Cloth + tet meshes
 
 ```rust,ignore
+// Spring cloth (XPBD or VBD)
 pub fn add_cloth_grid(&mut self, ...) -> ClothGridResult;
 pub fn add_cloth_grid_with_bending(&mut self, ...) -> ClothGridResult;
 pub fn add_triangle(&mut self, v0: u32, v1: u32, v2: u32) -> usize;
 
-pub fn add_tet_mesh(&mut self, particles: &[u32], tets: &[[u32; 4]],
-    material: MaterialNeoHookean) -> Result<TetMeshId>;
+// Finite-element cloth (VBD): membranes, plate bending hinges, optional strain cap
+pub fn add_cloth_mesh(&mut self, vertices: &[Vec3], triangles: &[[u32; 3]],
+    material: ClothMaterial, particle_radius: Real, world: WorldId) -> Result<ClothMeshId>;
+pub fn add_cloth_sheet(&mut self, origin: Vec3, u_axis: Vec3, v_axis: Vec3,
+    nx: u32, ny: u32, material: ClothMaterial, particle_radius: Real,
+    world: WorldId) -> Result<ClothGrid>;
 
-pub fn add_tet_mesh_per_material(&mut self, particles, tets,
-    materials: &[MaterialNeoHookean],
-    material_idx: &[u32]) -> Result<TetMeshId>;
+pub fn add_tet_mesh(&mut self, tets: &[[u32; 4]], youngs_modulus: Real,
+    poisson_ratio: Real, rest_volume: Option<&[Real]>) -> Result<TetMeshId>;
+pub fn add_tet_mesh_with_material(&mut self, tets: &[[u32; 4]],
+    material: TetMaterial, rest_volume: Option<&[Real]>) -> Result<TetMeshId>;
+pub fn add_tet_mesh_per_material(&mut self, tets: &[[u32; 4]],
+    materials: &[TetMaterial], material_idx: &[u32],
+    rest_volume: Option<&[Real]>) -> Result<TetMeshId>;
 
 pub fn set_tet_mesh_self_collision(&mut self, id: TetMeshId, enable: bool);
 pub fn set_tet_mesh_friction(&mut self, mesh: TetMeshId, mu: Real);
 pub fn set_tet_mesh_restitution(&mut self, mesh: TetMeshId, e: Real);
 ```
 
-`MaterialNeoHookean` carries Young's modulus, Poisson ratio, and the
-plasticity knobs (yield stress, hardening, kinematic hardening — see
-[VBD plasticity](../solvers/vbd.md#plasticity)).
+`ClothMaterial::neo_hookean(E, nu, thickness, areal_density)` builds a Stable
+Neo-Hookean membrane with plate bending rigidity `E t^3 / (12 (1 - nu^2))`;
+`with_bending(D)` overrides the rigidity and `with_max_stretch(s)` caps every edge at
+`(1 + s)` times its rest length. `TetMaterial` holds an elastic model from
+`molla_math::constitutive` (`neo_hookean(E, nu)` by default), optional von Mises
+plasticity (`with_plasticity`) and viscosity (`with_viscosity`) — see
+[VBD plasticity](../solvers/vbd.md#plasticity).
 
-## Equality, mimic, muscle
+A soft restitution above zero costs time on the GPU: every contact pair is then
+visited one after another in every substep, see
+[Restitution](../solvers/vbd.md#fabric-caps-air-and-self-contact).
+
+## Equality, muscle
 
 ```rust,ignore
 // Equality (CONNECT = 3-constraint pin, WELD = 6-constraint rigid weld)
@@ -220,13 +236,9 @@ pub fn add_equality_connect(&mut self, body_a, body_b, anchor_a, anchor_b,
 pub fn add_equality_weld(&mut self, body_a, body_b, anchor_a, anchor_b,
     relative_rotation: Quat, world: WorldId) -> usize;
 
-// Joint mimic via 4th-order polynomial (Stage 32)
-pub fn add_equality_joint_mimic(&mut self, driver: JointId, driven: JointId,
-    poly: [Real; 5], world: WorldId) -> usize;
-
-// Linear mimic (q_a = c0 + c1·q_b) — simpler API
-pub fn add_mimic_constraint(&mut self, joint_a: JointId, joint_b: JointId,
-    c0: Real, c1: Real, world: WorldId) -> usize;
+// JOINT: q[driven] = c0 + c1·q[driver] + … + c4·q[driver]⁴
+pub fn add_equality_joint(&mut self, driven: JointId, driver: JointId,
+    polycoef: [Real; 5]) -> Result<usize>;
 
 // Hill-type muscle attached to a CABLE joint's linear DoF (Stage 42)
 pub fn add_muscle(&mut self, joint: JointId,

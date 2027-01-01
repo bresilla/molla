@@ -6,14 +6,13 @@ that drives a chain of revolutes handles a 3-DoF ball or a 6-DoF D6,
 with the motion subspace `S` growing to 3 or 6 columns and the per-
 joint `D = Sᵀ I^A S` matrix becoming 3×3 or 6×6.
 
-Stage 17 introduced multi-DoF Featherstone; Stage 17.1 added the
-rigorous dense Cholesky `D`-solve for non-diagonal inertia (Free joints
-with COM offsets) and the velocity-level Lagrange multiplier for the
-distance constraint. Both are toggleable per-solver:
+Each multi-DoF joint solves its `D` block by dense Cholesky, which keeps
+the coupling of non-diagonal inertia (Free joints with COM offsets). The
+distance constraint uses a velocity-level Lagrange multiplier, toggleable
+per solver:
 
 ```rust,ignore
 let solver = FeatherstoneSolver::new_cpu()
-    .with_rigorous_d_solve(true)         // dense Cholesky on D
     .with_rigorous_distance(true);       // multiplier (vs hard clamp)
 ```
 
@@ -48,6 +47,28 @@ drift bounded.
 mean **per-axis angle limits** in the joint-local frame, applied as
 projective clamps after the integration step. Set them via
 `set_joint_limits(joint, [lo_x, lo_y, lo_z], [hi_x, hi_y, hi_z])`.
+
+**Fast spins**: a step turns the joint by the Cayley rotation of its
+end rate, `2·atan(|ω|·dt/2)`, which stays under half a turn however
+fast the joint spins. A spin whose rate covers more than half a turn
+per step, `|ω|·dt > π`, is beyond what one step resolves. When such a
+step ends on a rotation the limits also allow through another Euler
+chart, the stop does not fire and the joint passes its limit. With
+`x` and `y` free and `z` limited to `±0.3`, for example, a rotation of
+`π − 0.3` about `z` also reads as `(π, π, −0.3)`, so at `dt = 0.01` a
+spin about `z` above `1323` rad/s passes the limit. Every such step at
+a joint with angular limits is counted in `RowSolveStats::aliased`
+(`RigidWorld::row_stats()`). Keep `|ω|·dt` under `π`, with smaller
+steps or more substeps, wherever the limits must hold.
+
+**Scaled stops**: a stop solve that still misses the limits, or ends
+with more kinetic energy than the rates it started from, gives way to
+a feasible scaling of those rates. Each such step is counted in
+`RowSolveStats::scaled_stops`, and in `drastic_stop_scalings` when the
+scaling keeps less than a thousandth of the rates. Rates that would
+turn a limited joint more than `2/ε` in one step, where the Cayley
+rotation lies within one ulp of a half turn, are an error instead: a
+diverging integrator reaches them, and no scaling of them is a step.
 
 **Use case**: humanoid shoulders, hips, wrists; closed-chain robotic
 fingers. The Stage-17 humanoid demo uses Ball joints throughout the
@@ -136,30 +157,19 @@ effective `D` matrix regardless of how many axes are locked. The
 dedicated Revolute / Prismatic types remain in the API for clarity, but
 mechanically D6 covers them.
 
-## Reduced-coordinate dynamics — what changed at Stage 17
+## Reduced-coordinate dynamics
 
-In Stage 17 the Featherstone backward pass was generalised from a
-1-DoF rank-1 deflation to a **per-DoF column rank-1 deflation**:
+The Featherstone backward pass handles a joint with `n` DoFs as one
+block:
 
 ```text
-For each DoF column S_k of the joint:
-    U_k  = I^A · S_k
-    D_k  = S_kᵀ · U_k                  (scalar)
-    I^A := I^A − U_k U_kᵀ / D_k       (deflation)
+U   = I^A · S                          (6 × n)
+D   = Sᵀ · U                           (n × n)
+I^a = I^A − U · D⁻¹ · Uᵀ               (dense Cholesky on D)
 ```
 
-After processing all DoFs of a joint, `I^A` is propagated to the
-parent. The forward pass then solves per-DoF
-`q̈_k = (u_k − U_kᵀ · a_p) / D_k`.
-
-This sequential rank-1 path is exact when `D = Sᵀ I^A S` is **diagonal**,
-which is the case for Ball, Revolute, decoupled Free (no COM offset),
-and D6 with axis-aligned locks. For asymmetric Free joints — where
-the COM offset couples linear and angular DoFs — the off-diagonal
-entries of `D` matter; the Stage 17.1 `with_rigorous_d_solve(true)`
-path builds the full `D` matrix and solves `D · q̈ = u_τ` via dense
-Cholesky.
-
-The two paths agree to roundoff on diagonal-`D` joints (Ball,
-Revolute, Prismatic, Fixed, Distance with aligned anchors); they
-differ only when `D` is non-diagonal.
+After processing a joint, `I^a` is propagated to the parent. The
+forward pass solves `D · q̈ = u − Uᵀ · a_p` with the same factor. A
+single-DoF joint reduces to the scalar rank-1 update. Keeping the full
+`D` block preserves the off-diagonal entries that couple linear and
+angular DoFs, such as a Free joint with a COM offset.

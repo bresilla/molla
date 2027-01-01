@@ -1,6 +1,6 @@
 # Storage abstractions
 
-`crates/molla/src/storage/` defines `Buffer<T>` — a homogeneous array
+`crates/molla-storage/src/` defines `Buffer<T>` — a homogeneous array
 that mirrors itself across host and device memory. Both halves are
 functional under the `gpu` feature; without it only the host half
 exists, so all tests against the math + sim layer can drive the
@@ -34,7 +34,7 @@ Implementations cover every math type that ever lives in a buffer:
 | `u32`            | `u32`                    | 4            |
 | `i32`            | `i32`                    | 4            |
 
-The `Gpu` mirrors live in `crates/molla/src/math/gpu.rs`. `GpuMat3`
+The `Gpu` mirrors live in `crates/molla-math/src/gpu.rs`. `GpuMat3`
 stores three `vec4`-padded columns to match WGSL's `mat3x3<f32>`
 column alignment of 16. `GpuTransform` and `GpuSpatialVector` each
 hold two padded `vec3`s. The `gpu_struct_sizes_match_wgsl_expectations`
@@ -124,6 +124,8 @@ otherwise be invisible until the next CPU/GPU parity test failed.
     pub fn upload(&mut self, queue: &wgpu::Queue) -> Result<()>;
     pub fn download(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<()>;
     pub fn device_buffer(&self) -> Option<&wgpu::Buffer>;
+    pub fn device_buffer_current(&self) -> Result<&wgpu::Buffer>;
+    pub fn device_buffer_or<'a>(&'a self, empty: &'a wgpu::Buffer) -> Result<&'a wgpu::Buffer>;
 }
 ```
 
@@ -135,6 +137,15 @@ otherwise be invisible until the next CPU/GPU parity test failed.
 - `download` issues a staging-buffer round-trip with `MAP_READ`,
   `pollster::block_on`s the map fence, then converts `f32 → f64` back
   into the host vec. Marks state `InSync`.
+- `device_buffer_current` is an error while the device copy is stale. An array
+  without elements never has a device copy, so it is an error there too.
+- `device_buffer_or` returns the given stand-in for an array without elements
+  and is `device_buffer_current` for every other array. The camera, the ray
+  kernel, the Jacobian and the mass matrix bind their optional arrays this way:
+  a world without shapes or bodies and a robot with only fixed joints are valid
+  input. `empty_arrays_gpu` tests both sides. The callers in the actuator
+  networks, splats, finite elements and marching cubes were only skimmed for
+  empty arrays, not checked one by one.
 
 `download` blocks the calling thread. It's the simplest possible
 implementation — there's no async API in molla today; persistent-buffer
@@ -160,7 +171,7 @@ conversion-aware comparison.
 ## Test coverage
 
 The buffer module ships a small test set in
-`crates/molla/src/storage/buffer.rs` that pins the round-trip
+`crates/molla-storage/src/buffer.rs` that pins the round-trip
 behaviour without needing a GPU. End-to-end GPU tests run against
 specific kernel pipelines (`fem_gpu_parity`, `sparse_gpu_parity`,
 `mpm_gpu_parity`) and exercise the upload/download path indirectly.

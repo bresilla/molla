@@ -29,14 +29,12 @@ pub struct PreparedGeneralizedPrediction {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
     dt: f32,
-    damping: f32,
 }
 
-fn source(dofs: u32, dt: f32, damping: f32) -> String {
+fn source(dofs: u32, dt: f32) -> String {
     include_str!("../shaders/generalized_rate_prediction.wgsl")
         .replace("__DOFS__", &dofs.to_string())
         .replace("__STEP__", &dt.to_bits().to_string())
-        .replace("__DAMPING__", &damping.to_bits().to_string())
 }
 
 fn active_source(text: String) -> String {
@@ -72,7 +70,7 @@ impl PreparedGeneralizedPrediction {
         Ok((192 * bodies + 12 * dofs * dofs + 24 * bodies * dofs + 16 * dofs + 8) as u64)
     }
 
-    /// Retains bindings for a fixed positive f32 timestep and nonnegative damping.
+    /// Retains bindings for a fixed positive f32 timestep.
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -81,11 +79,10 @@ impl PreparedGeneralizedPrediction {
         drive: &wgpu::Buffer,
         outputs: GeneralizedPredictionOutputs<'_>,
         dt: f64,
-        damping: f32,
         budget: u64,
     ) -> Result<Self> {
         Self::build(
-            device, queue, model, inputs, drive, outputs, dt, damping, budget, None,
+            device, queue, model, inputs, drive, outputs, dt, budget, None,
         )
     }
 
@@ -98,7 +95,6 @@ impl PreparedGeneralizedPrediction {
         drive: &wgpu::Buffer,
         outputs: GeneralizedPredictionOutputs<'_>,
         dt: f64,
-        damping: f32,
         budget: u64,
         active: &wgpu::Buffer,
     ) -> Result<Self> {
@@ -110,7 +106,6 @@ impl PreparedGeneralizedPrediction {
             drive,
             outputs,
             dt,
-            damping,
             budget,
             Some(active),
         )
@@ -124,7 +119,6 @@ impl PreparedGeneralizedPrediction {
         drive: &wgpu::Buffer,
         outputs: GeneralizedPredictionOutputs<'_>,
         dt: f64,
-        damping: f32,
         budget: u64,
         active: Option<&wgpu::Buffer>,
     ) -> Result<Self> {
@@ -134,12 +128,7 @@ impl PreparedGeneralizedPrediction {
         let dt = dt as f32;
         let d = model.joint_dof_total as u64;
         validate_rates(model)?;
-        if !dt.is_finite()
-            || dt <= 0.0
-            || !damping.is_finite()
-            || damping < 0.0
-            || budget < required
-        {
+        if !dt.is_finite() || dt <= 0.0 || budget < required {
             return Err(invalid());
         }
         let out = [
@@ -236,7 +225,7 @@ impl PreparedGeneralizedPrediction {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let mut text = source(d as u32, dt, damping);
+        let mut text = source(d as u32, dt);
         if active.is_some() {
             text = active_source(text);
         }
@@ -276,7 +265,6 @@ impl PreparedGeneralizedPrediction {
             pipeline,
             group,
             dt,
-            damping,
         })
     }
 
@@ -301,13 +289,10 @@ impl PreparedGeneralizedPrediction {
         self.dt
     }
 
-    pub fn validate_model(&self, model: &Model, dt: f64, damping: f32) -> Result<()> {
+    pub fn validate_model(&self, model: &Model, dt: f64) -> Result<()> {
         validate_rates(model)?;
-        if (dt as f32).to_bits() != self.dt.to_bits() || damping.to_bits() != self.damping.to_bits()
-        {
-            return Err(Error::Gpu(
-                "prepared prediction timestep or damping changed".into(),
-            ));
+        if (dt as f32).to_bits() != self.dt.to_bits() {
+            return Err(Error::Gpu("prepared prediction timestep changed".into()));
         }
         self.operator.validate_model(model)
     }

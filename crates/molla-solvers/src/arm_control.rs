@@ -116,7 +116,8 @@ impl GpuGravityComp {
     ) -> Result<()> {
         if !self.contiguous_dofs {
             return Err(Error::Gpu(
-                "GpuGravityComp::dispatch_into_control requires contiguous articulation DOFs".into(),
+                "GpuGravityComp::dispatch_into_control requires contiguous articulation DOFs"
+                    .into(),
             ));
         }
         let tau_buf = control.joint_force.device_buffer().ok_or_else(|| {
@@ -127,12 +128,7 @@ impl GpuGravityComp {
     }
 
     /// Dispatch RNEA (`qdd = 0`) and read all bias torques back to host.
-    pub fn compute_host(
-        &self,
-        engine: &Engine,
-        model: &Model,
-        state: &State,
-    ) -> Result<Vec<Real>> {
+    pub fn compute_host(&self, engine: &Engine, model: &Model, state: &State) -> Result<Vec<Real>> {
         self.kernel
             .dispatch(engine, model, state, &self.zero_qdd_buf, &self.tau_scratch)?;
         let raw = self.kernel.read_back(engine, &self.tau_scratch)?;
@@ -405,7 +401,10 @@ fn articulation_dof_span(model: &Model, articulation: usize) -> Result<(usize, u
                 model.articulation_count
             )));
         }
-        (starts[articulation] as usize, starts[articulation + 1] as usize)
+        (
+            starts[articulation] as usize,
+            starts[articulation + 1] as usize,
+        )
     };
     let offsets = model.joint_dof_offset.host()?;
     Ok((offsets[j_begin] as usize, offsets[j_end] as usize))

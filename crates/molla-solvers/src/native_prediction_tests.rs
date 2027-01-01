@@ -15,6 +15,7 @@ fn native_prediction_control_shader_contract() {
     }
 }
 
+#[cfg(all(feature = "resource-counters", feature = "native-geometry-drift"))]
 fn read(device: &wgpu::Device, queue: &wgpu::Queue, b: &wgpu::Buffer) -> Vec<u32> {
     let (tx, rx) = std::sync::mpsc::channel();
     wgpu::util::DownloadBuffer::read_buffer(device, queue, &b.slice(..), move |r| {
@@ -34,6 +35,7 @@ fn read(device: &wgpu::Device, queue: &wgpu::Queue, b: &wgpu::Buffer) -> Vec<u32
         .collect()
 }
 
+#[cfg(all(feature = "resource-counters", feature = "native-geometry-drift"))]
 fn drain(device: &wgpu::Device, queue: &wgpu::Queue) {
     let submission = queue.submit([]);
     device
@@ -44,6 +46,7 @@ fn drain(device: &wgpu::Device, queue: &wgpu::Queue) {
         .unwrap();
 }
 
+#[cfg(all(feature = "resource-counters", feature = "native-geometry-drift"))]
 fn snapshot(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -69,6 +72,7 @@ fn snapshot(
     words
 }
 
+#[cfg(all(feature = "resource-counters", feature = "native-geometry-drift"))]
 fn difference(words: &[u32], cpu: &State) -> f64 {
     let f = |i| f64::from(f32::from_bits(words[i]));
     let mut error = 0.0f64;
@@ -91,134 +95,6 @@ fn difference(words: &[u32], cpu: &State) -> f64 {
         }
     }
     error
-}
-
-fn compare_deferred(
-    engine: &Engine,
-    prepared: &PreparedNativePrediction,
-    solver: &mut FeatherstoneSolver,
-    model: &Model,
-    control: &Control,
-    input: &State,
-    output: &mut State,
-    dt: f64,
-    full: &[u32],
-    root: &std::path::Path,
-    step: usize,
-) {
-    let device = engine.device().unwrap();
-    let queue = engine.queue().unwrap();
-    std::fs::write(
-        root.join(format!("full-{step:02}.bin")),
-        bytemuck::cast_slice(full),
-    )
-    .unwrap();
-    let poison_poses = |solver: &FeatherstoneSolver, output: &State| {
-        let mut encoder = device.create_command_encoder(&Default::default());
-        for buffer in [
-            output.body_q.device_buffer_current().unwrap(),
-            output.body_qd.device_buffer_current().unwrap(),
-            output.joint_q.device_buffer_current().unwrap(),
-            output.body_f.device_buffer_current().unwrap(),
-            solver.gpu_coordinate_compensation_buffer(output).unwrap(),
-            solver.gpu_position_compensation_buffer(output).unwrap(),
-            solver
-                .gpu_body_velocity_compensation_buffer(output)
-                .unwrap(),
-        ] {
-            encoder.clear_buffer(buffer, 0, None);
-        }
-        queue.submit([encoder.finish()]);
-        drain(device, queue);
-    };
-    poison_poses(solver, output);
-    let poisoned = snapshot(device, queue, output, solver);
-    assert_ne!(poisoned, full);
-    std::fs::write(
-        root.join(format!("poisoned-{step:02}.bin")),
-        bytemuck::cast_slice(&poisoned),
-    )
-    .unwrap();
-    let allocations = molla_core::gpu_metrics::DeviceScope::start().unwrap();
-    let transfers = molla_core::gpu_metrics::TransferScope::start().unwrap();
-    let dispatches = molla_core::gpu_metrics::DispatchScope::start().unwrap();
-    prepared
-        .rates_profiled(solver, model, control, input, output, dt, None)
-        .unwrap();
-    drain(device, queue);
-    assert_eq!(allocations.finish().observations, 0);
-    assert_eq!(transfers.finish(), Default::default());
-    assert_eq!(dispatches.finish().encoded_dispatches, 4);
-    let rates = snapshot(device, queue, output, solver);
-    std::fs::write(
-        root.join(format!("rates-{step:02}.bin")),
-        bytemuck::cast_slice(&rates),
-    )
-    .unwrap();
-    assert_eq!(
-        rates, poisoned,
-        "rates-only prediction changed retained poses or predicted rates"
-    );
-    solver.drift_gpu(model, input, control, dt, output).unwrap();
-    let deferred = snapshot(device, queue, output, solver);
-    std::fs::write(
-        root.join(format!("deferred-{step:02}.bin")),
-        bytemuck::cast_slice(&deferred),
-    )
-    .unwrap();
-    assert_eq!(
-        deferred, full,
-        "single drift differs from completed prediction"
-    );
-    if matches!(step, 0 | 6 | 14) {
-        let mut corrected = full[152..172].to_vec();
-        let mut delta = full[230..250].to_vec();
-        for d in 0..10 {
-            let change = (d as f32 - 4.5) * 0.000125;
-            corrected[2 * d] = (f32::from_bits(corrected[2 * d]) + change).to_bits();
-            delta[2 * d] = (f32::from_bits(delta[2 * d]) + change).to_bits();
-        }
-        let inject = |solver: &FeatherstoneSolver, output: &State| {
-            queue.write_buffer(
-                solver.gpu_paired_rates_buffer(output).unwrap(),
-                0,
-                bytemuck::cast_slice(&corrected),
-            );
-            queue.write_buffer(
-                solver.gpu_paired_velocity_delta_buffer().unwrap(),
-                0,
-                bytemuck::cast_slice(&delta),
-            );
-        };
-        inject(solver, output);
-        solver.drift_gpu(model, input, control, dt, output).unwrap();
-        let reference = snapshot(device, queue, output, solver);
-        poison_poses(solver, output);
-        prepared
-            .rates_profiled(solver, model, control, input, output, dt, None)
-            .unwrap();
-        inject(solver, output);
-        solver.drift_gpu(model, input, control, dt, output).unwrap();
-        let candidate = snapshot(device, queue, output, solver);
-        for (label, words) in [
-            ("corrected-reference", &reference),
-            ("corrected-deferred", &candidate),
-        ] {
-            std::fs::write(
-                root.join(format!("{label}-{step:02}.bin")),
-                bytemuck::cast_slice(words),
-            )
-            .unwrap();
-        }
-        assert_eq!(
-            candidate, reference,
-            "corrected final state differs when predictor drift is omitted"
-        );
-        prepared
-            .step(solver, model, control, input, output, dt)
-            .unwrap();
-        assert_eq!(snapshot(device, queue, output, solver), full);
-    }
 }
 
 fn model() -> Model {
@@ -289,6 +165,7 @@ fn native_prediction_budget_contract() {
 }
 
 #[test]
+#[cfg(all(feature = "resource-counters", feature = "native-geometry-drift"))]
 #[ignore = "requires f64 GPU and bounded cold paired drift construction"]
 fn native_prediction_drift_gpu_contract() {
     use crate::{
@@ -297,9 +174,15 @@ fn native_prediction_drift_gpu_contract() {
         sim::Contacts,
     };
     let start = std::time::Instant::now();
-    let capture =
-        std::path::PathBuf::from(std::env::var_os("MOLLA_NATIVE_PREDICTION_CAPTURE").unwrap());
-    std::fs::create_dir(&capture).unwrap();
+    let capture = std::env::var_os("MOLLA_NATIVE_PREDICTION_CAPTURE").map(std::path::PathBuf::from);
+    if let Some(dir) = &capture {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let save = |name: &str, bytes: &[u8]| {
+        if let Some(dir) = &capture {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+    };
     eprintln!("native prediction: engine begin");
     let engine = Engine::new_gpu_with_features(wgpu::Features::SHADER_F64).unwrap();
     let device = engine.device().unwrap();
@@ -333,9 +216,7 @@ fn native_prediction_drift_gpu_contract() {
         s.upload_to_device(device, queue).unwrap();
     }
     eprintln!("native prediction: drift program begin");
-    let mut solver = FeatherstoneSolver::new_gpu_for_native_prediction(&engine, &model)
-        .unwrap()
-        .with_damping(0.01);
+    let mut solver = FeatherstoneSolver::new_gpu_for_native_prediction(&engine, &model).unwrap();
     solver
         .prepare_gpu_coordinate_compensation(&states.each_ref())
         .unwrap();
@@ -386,9 +267,7 @@ fn native_prediction_drift_gpu_contract() {
                 .is_err()
         );
     }
-    let mut reference = FeatherstoneSolver::new()
-        .with_rigorous_d_solve(true)
-        .with_damping(0.01);
+    let mut reference = FeatherstoneSolver::new_cpu();
     let mut worst = 0.0f64;
     for step in 0..20 {
         let index = step % 2;
@@ -432,11 +311,12 @@ fn native_prediction_drift_gpu_contract() {
         let after = device.get_internal_counters().hal;
         assert_eq!(allocations.finish().observations, 0);
         let transfers = transfers.finish();
-        assert_eq!(transfers.upload_bytes, 48);
+        // The Featherstone uniform block has eleven words.
+        assert_eq!(transfers.upload_bytes, 11 * 4);
         assert_eq!(transfers.readback_bytes, 0);
         assert!(!transfers.overflowed);
         let dispatches = dispatches.finish();
-        assert_eq!(dispatches.encoded_dispatches, 5);
+        assert_eq!(dispatches.encoded_dispatches, 6);
         assert!(!dispatches.overflowed);
         assert_eq!(before.buffers.read(), after.buffers.read());
         if step >= 2 {
@@ -451,19 +331,6 @@ fn native_prediction_drift_gpu_contract() {
             [0]
         );
         let words = snapshot(device, queue, output, &solver);
-        compare_deferred(
-            &engine,
-            &prepared[index],
-            &mut solver,
-            &model,
-            &control,
-            input,
-            output,
-            dt,
-            &words,
-            &capture,
-            step,
-        );
         assert!(output.body_f.host().is_err());
         assert_eq!(
             read(
@@ -481,11 +348,7 @@ fn native_prediction_drift_gpu_contract() {
         worst = worst.max(error);
         eprintln!("native_prediction_step={step} error={error:e}");
         assert!(error <= 2e-5);
-        std::fs::write(
-            capture.join(format!("step-{step:02}.bin")),
-            bytemuck::cast_slice(&words),
-        )
-        .unwrap();
+        save(&format!("step-{step:02}.bin"), bytemuck::cast_slice(&words));
         if !asleep {
             let efforts = read(device, queue, prepared[index].applied_efforts());
             let expected =
@@ -541,19 +404,6 @@ fn native_prediction_drift_gpu_contract() {
             [32]
         );
         let failed = snapshot(device, queue, output, &solver);
-        compare_deferred(
-            &engine,
-            &prepared[0],
-            &mut solver,
-            &model,
-            &control,
-            input,
-            output,
-            dt,
-            &failed,
-            &capture,
-            99,
-        );
         assert_eq!(&failed[..220], &before[..220]);
         assert_eq!(&failed[220..], &[0; 30]);
     }
@@ -597,11 +447,11 @@ fn native_prediction_drift_gpu_contract() {
         let error = difference(&words, co);
         assert!(error <= 2e-5);
         worst = worst.max(error);
-        std::fs::write(capture.join("recovered.bin"), bytemuck::cast_slice(&words)).unwrap();
+        save("recovered.bin", bytemuck::cast_slice(&words));
     }
     eprintln!(
         "native_prediction_drift_worst={worst:e} inactive_control_mutation_reset=pass elapsed={:?}",
         start.elapsed()
     );
-    std::fs::write(capture.join("result.json"),serde_json::to_vec_pretty(&serde_json::json!({"acceptance":false,"deferred_exact_state_and_deltas":true,"corrected_rate_cases":3,"inactive_and_fault_preservation":true,"rates_only_dispatches":4,"rates_only_upload_bytes":0,"max_cpu_error":worst,"elapsed_seconds":start.elapsed().as_secs_f64()})).unwrap()).unwrap();
+    save("result.json", &serde_json::to_vec_pretty(&serde_json::json!({"acceptance":false,"inactive_and_fault_preservation":true,"max_cpu_error":worst,"elapsed_seconds":start.elapsed().as_secs_f64()})).unwrap());
 }

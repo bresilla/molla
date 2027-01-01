@@ -24,7 +24,8 @@ struct Uniforms {
     max_distance: f32,
     shape_id: u32,
     body_id: i32,
-    _pad: [u32; 3],
+    world: i32,
+    _pad: [u32; 2],
 }
 
 /// Flat-buffer layout of one BVH node — matches the WGSL `BvhNode`:
@@ -388,7 +389,8 @@ impl MeshBvhRaycastKernel {
         }
     }
 
-    /// Encode one instance with metric hit distances and range clipping.
+    /// Encode one instance with metric hit distances and range clipping. An instance of
+    /// `world` >= 0 is invisible to rays whose origin w holds another world plus one.
     /// Submit before reusing its uniform for different parameters.
     #[allow(clippy::too_many_arguments)]
     pub fn encode_prepared(
@@ -401,6 +403,7 @@ impl MeshBvhRaycastKernel {
         max_distance: f32,
         shape_id: u32,
         body_id: i32,
+        world: i32,
     ) {
         if ray_count == 0 {
             return;
@@ -415,7 +418,8 @@ impl MeshBvhRaycastKernel {
                 max_distance,
                 shape_id,
                 body_id,
-                _pad: [0; 3],
+                world,
+                _pad: [0; 2],
             }),
         );
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -608,7 +612,8 @@ impl MeshBvhRaycastKernel {
             max_distance,
             shape_id,
             body_id,
-            _pad: [0; 3],
+            world: -1,
+            _pad: [0; 2],
         };
         let uniform_buf = molla_core::gpu_create_buffer!(
             device,

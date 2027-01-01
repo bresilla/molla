@@ -17,6 +17,8 @@ pub(crate) struct SceneGeometry {
     pub plane_count: u32,
     pub finite_count: u32,
     pub device_bytes: u64,
+    /// Atlas word offset of each mesh's vertex UVs, two words per vertex.
+    pub uv_offsets: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -26,6 +28,7 @@ struct MeshRange {
     indices: u32,
     vertices: u32,
     node_count: u32,
+    uvs: u32,
 }
 
 fn words(count: usize, stride: usize) -> Result<usize> {
@@ -67,7 +70,7 @@ fn checked_payload(
 
 fn mesh_words(vertices: usize, triangles: usize) -> Result<usize> {
     let node_words = words(MeshBvhGpu::node_count_for_mesh(triangles)?, 12)?;
-    words(vertices, 4)?
+    words(vertices, 6)?
         .checked_add(words(triangles, 4)?)
         .and_then(|n| n.checked_add(node_words))
         .ok_or_else(|| Error::Build("scene mesh payload size overflow".into()))
@@ -169,7 +172,13 @@ impl SceneGeometry {
         )
     }
 
-    pub fn new(device: &wgpu::Device, model: &Model, budget: u64) -> Result<Self> {
+    /// `uvs[m]` holds one UV per vertex of mesh `m`, or nothing for zeros.
+    pub fn new(
+        device: &wgpu::Device,
+        model: &Model,
+        budget: u64,
+        uvs: &[Vec<[f32; 2]>],
+    ) -> Result<Self> {
         let kinds = model.shape_geom_kind.host()?;
         let plane_count = kinds.iter().filter(|&&k| k == 1).count();
         let plane_offset = words(model.shape_count, SHAPE_WORDS)?;
@@ -220,12 +229,19 @@ impl SceneGeometry {
                 let v = v.as_vec3();
                 packed.extend([v.x.to_bits(), v.y.to_bits(), v.z.to_bits(), 0]);
             }
+            let uv_start = packed.len() as u32;
+            let given = uvs.get(ranges.len()).map_or(&[][..], Vec::as_slice);
+            for k in 0..mesh.vertices.len() {
+                let uv = given.get(k).copied().unwrap_or([0.0; 2]);
+                packed.extend([uv[0].to_bits(), uv[1].to_bits()]);
+            }
             ranges.push(MeshRange {
                 nodes,
                 order,
                 indices,
                 vertices,
                 node_count: tree.nodes.len() as u32,
+                uvs: uv_start,
             });
         }
         debug_assert_eq!(packed.len(), mesh_words);
@@ -240,6 +256,7 @@ impl SceneGeometry {
             let offset = i * SHAPE_WORDS;
             shapes[offset] = kinds[i];
             shapes[offset + 1] = bodies[i] as u32;
+            shapes[offset + 2] = crate::ray_query::shape_world(model, i) as u32;
             let v = data[i].as_vec3();
             shapes[offset + 4..offset + 8].copy_from_slice(&[
                 v.x.to_bits(),
@@ -251,12 +268,13 @@ impl SceneGeometry {
             shapes[offset + 8..offset + 16].copy_from_slice(bytemuck::cast_slice(&[pose]));
             if let ShapeGeometry::TriMesh { mesh_id } = model.shape_geometry[i] {
                 let r = ranges[mesh_id as usize];
-                shapes[offset + 16..offset + 21].copy_from_slice(&[
+                shapes[offset + 16..offset + 22].copy_from_slice(&[
                     r.nodes,
                     r.order,
                     r.indices,
                     r.vertices,
                     r.node_count,
+                    r.uvs,
                 ]);
             }
             if kinds[i] == 1 {
@@ -270,7 +288,7 @@ impl SceneGeometry {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
                 contents: bytemuck::cast_slice(data),
-                usage: wgpu::BufferUsages::STORAGE,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             })
         };
         Ok(Self {
@@ -280,6 +298,7 @@ impl SceneGeometry {
             plane_count: plane_count as u32,
             finite_count,
             device_bytes,
+            uv_offsets: ranges.iter().map(|r| r.uvs).collect(),
         })
     }
 }
@@ -345,7 +364,7 @@ mod tests {
             geometry.shapes.size() + geometry.meshes.size()
         );
         assert_eq!(geometry.shapes.size(), 66 * 96 + 4);
-        assert_eq!(geometry.meshes.size(), 48 + 4 + 12 + 3 * 16);
+        assert_eq!(geometry.meshes.size(), 48 + 4 + 12 + 3 * 16 + 3 * 8);
         assert_eq!(geometry.plane_offset, 66 * 24);
         assert_eq!(geometry.plane_count, 1);
         let exact = crate::SensorScene::from_model_with_query_budget(

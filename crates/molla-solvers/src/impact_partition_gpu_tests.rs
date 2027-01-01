@@ -114,10 +114,12 @@ fn partitioned_response(bounded: bool) {
             r
         })
         .collect();
+    // k dt^2 = m: the friction row's implicit normal impulse is (k x / (k dt)) / 2 = 10 dt.
+    rows[2].point_depth[3] = 0.002;
+    rows[2].penalty = [1e4, 0., 0., 0.];
     let mut increment = vec![0f32; model.joint_dof_total];
     increment[1] = -0.125;
     increment[6] = 0.125;
-    increment[7] = 0.1;
     increment[12] = 0.125;
     let predicted: Vec<f32> = state
         .joint_qd
@@ -158,6 +160,7 @@ fn partitioned_response(bounded: bool) {
     )
     .unwrap();
     expected.joint_qd.host_mut().unwrap()[6] -= 0.05;
+    expected.joint_qd.host_mut().unwrap()[7] += 0.1;
     expected.joint_qd.host_mut().unwrap()[12] = if bounded { 0.3 + 0.125 - 0.04 } else { 0. };
     let scalar_rows = [
         ScalarConstraintRow {
@@ -186,8 +189,9 @@ fn partitioned_response(bounded: bool) {
     for state in &mut reaction_states {
         state.upload_to_device(device, queue).unwrap();
     }
+    // The increment over dt: a prediction holds no contact springs.
     let external_values = [
-        [0f32, -32.5, 0., 0., 3., 0., 0., 0.],
+        [0f32, -12.5, 0., 0., 0., 0., 0., 0.],
         [12.5, 0., 0., 0., 0., 0., 0., 0.],
         [12.5, 0., 0., 0., 0., 0., 0., 0.],
     ];
@@ -248,7 +252,7 @@ fn partitioned_response(bounded: bool) {
             &[],
             scalar_input,
             retained,
-            impact.islands().articulation_islands_buffer(),
+            &impact,
             1,
             &dt,
             &status,
@@ -315,6 +319,7 @@ fn partitioned_response(bounded: bool) {
                 |encoder| {
                     impact.encode(encoder, 0).unwrap();
                     friction.encode(encoder, 0).unwrap();
+                    friction.encode_publish(encoder, 0).unwrap();
                     merge.encode(encoder);
                     reactions.encode(encoder, 0);
                 },
@@ -379,12 +384,14 @@ fn partitioned_response(bounded: bool) {
                     contact_impulses[r * 4 + 1] as f64,
                     contact_impulses[r * 4 + 2] as f64,
                 );
+                // A group that the impact solved carries no spring force; its estimate is dropped.
+                let spring = if body == 0 { 0. } else { 1. };
                 let normal_force = Vec3::new(
                     source.force_on_b[0] as f64,
                     source.force_on_b[1] as f64,
                     source.force_on_b[2] as f64,
                 );
-                let applied = normal_force + impulse / 0.01f32 as f64;
+                let applied = normal_force * spring + impulse / 0.01f32 as f64;
                 let point = Vec3::new(
                     source.point_depth[0] as f64,
                     source.point_depth[1] as f64,
@@ -568,7 +575,9 @@ fn partitioned_response(bounded: bool) {
 #[test]
 #[ignore = "requires GPU"]
 fn partition_masks_preserve_joint_only_islands_and_reject_split_graphs() {
-    use crate::contact_islands_gpu::{CONTACT_ISLAND_FAULT_CAPACITY, CONTACT_ISLAND_FAULT_INPUT};
+    use crate::contact_islands_gpu::{
+        CONTACT_ISLAND_FAULT_CAPACITY, CONTACT_ISLAND_FAULT_INPUT, CONTACT_NORMAL_SLOT,
+    };
     use crate::normal_contact_gpu::NormalContactRow;
     let engine = Engine::new_gpu().unwrap();
     let device = engine.device().unwrap();
@@ -611,7 +620,7 @@ fn partition_masks_preserve_joint_only_islands_and_reject_split_graphs() {
         articulation_count: 3,
         row_capacity: 5,
         island_capacity: 2,
-        contacts_per_island: 2,
+        contacts_per_island: 3,
     };
     let islands = ResidentContactIslands::with_excluded_impacts(
         &engine,
@@ -648,8 +657,11 @@ fn partition_masks_preserve_joint_only_islands_and_reject_split_graphs() {
     let output = capture();
     assert_eq!(words(&output[0]), [0]);
     assert_eq!(words(&output[1]), [2]);
-    assert_eq!(words(&output[2]), [2, 1]);
-    assert_eq!(words(&output[3]), [3, 6, 7, u32::MAX]);
+    assert_eq!(words(&output[2]), [3, 1]);
+    assert_eq!(
+        words(&output[3]),
+        [3 | CONTACT_NORMAL_SLOT, 3, 6, 7, u32::MAX, u32::MAX]
+    );
     assert_eq!(&words(&output[4])[..3], &[u32::MAX, u32::MAX, 0]);
     for index in [0, 1, 2, 4, 5] {
         assert_eq!(&words(&output[5])[index * 2..index * 2 + 2], &[u32::MAX; 2]);

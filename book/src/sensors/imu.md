@@ -203,10 +203,10 @@ Submit before updating a reused parameter buffer; different `dt` values in one
 pending batch need separate prepared bindings. The public `encode` path manages
 leased output bindings and commits history only on successful batch submission.
 
-Viewer example 06 uses this path with bounded asynchronous collection, simulation
-timestamps and reset invalidation. It does not sample repeated paused states;
-after backpressure its finite-difference interval spans the time since the last
-submitted snapshot. See [viewer integration and acceptance status](viewer.md).
+For a CPU IMU stepped inside `RigidWorld`, use
+`molla::solvers::devices::{ImuSpec, ImuReading}` through
+`world.devices.space_sensors.insert_imu`; `examples/step_scene.rs` in
+`crates/molla` reads one on a resting box and a pendulum bob.
 
 ## Cross-references
 

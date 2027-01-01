@@ -185,6 +185,7 @@ fn rigid_ball_rests_on_cloth_trampoline() {
 #[test]
 fn ball_cloth_impact_conserves_momentum() {
     let mut b = ModelBuilder::new();
+    b.set_world_gravity(WorldId(0), Vec3::ZERO);
     let n = 7u32;
     let size = 0.3_f64;
     b.add_cloth_grid(
@@ -222,7 +223,6 @@ fn ball_cloth_impact_conserves_momentum() {
     let control = model.control();
     let contacts = Contacts::with_capacity(4);
     let mut solver = BarrierSolver::new();
-    solver.params.gravity = Vec3::ZERO;
 
     let cloth_mass = 0.02;
     let p_total = |st: &molla_sim::State| -> Vec3 {
@@ -299,10 +299,7 @@ fn domino_chain_topples_through_model_path() {
     let control = model.control();
     let contacts = Contacts::with_capacity(4);
     let mut solver = BarrierSolver::new();
-    // Dominoes NEED floor friction: a frictionless tipped domino
-    // slides backward off its pivot instead of falling onto its
-    // neighbour (observed: domino 0 flat, domino 1 untouched).
-    solver.params.friction_mu = 0.5;
+    // Floor friction comes from the shapes' default coefficient, 0.5.
     solver.params.friction_mu_s_scale = 1.2;
 
     let h: Real = 1.0 / 240.0;

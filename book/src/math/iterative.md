@@ -1,6 +1,6 @@
 # Iterative solvers
 
-`crates/molla/src/math/iterative.rs` ships **closure-driven**
+`crates/molla-math/src/iterative.rs` ships **closure-driven**
 Krylov-subspace solvers — CG, Preconditioned CG, and BiCGSTAB. They
 complement the trait-driven solvers in
 [`BsrMatrix`](./bsr_cpu.md#iterative-solvers) (`cg`, `bicgstab`,

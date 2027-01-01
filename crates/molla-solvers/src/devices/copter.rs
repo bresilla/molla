@@ -43,12 +43,23 @@ pub enum CopterCommand {
         heading: Vec3,
     },
     /// Roll (right side down) and pitch (nose down) in rad, yaw rate and
-    /// climb rate.
+    /// climb rate. Nothing holds the height: wind, drag or a payload that
+    /// change the lift leave a climb rate off `climb`, and in wind the copter
+    /// can sink all the way to the ground.
     Attitude {
         roll: Real,
         pitch: Real,
         yaw_rate: Real,
         climb: Real,
+    },
+    /// Roll, pitch and yaw rate as in [`Self::Attitude`], and the height of the
+    /// body's origin over the world origin (m), held as by a barometer. The
+    /// place is not held.
+    AttitudeHeight {
+        roll: Real,
+        pitch: Real,
+        yaw_rate: Real,
+        height: Real,
     },
 }
 
@@ -288,6 +299,14 @@ impl Copters {
                 yaw_rate,
                 climb,
             } => [roll, pitch, yaw_rate, climb].iter().all(|v| v.is_finite()),
+            CopterCommand::AttitudeHeight {
+                roll,
+                pitch,
+                yaw_rate,
+                height,
+            } => [roll, pitch, yaw_rate, height]
+                .iter()
+                .all(|v| v.is_finite()),
         };
         if !finite {
             return Err(Error::Build("copter command must be finite".into()));
@@ -323,7 +342,7 @@ impl Copters {
             let measured_force = rotors
                 .iter()
                 .filter_map(|r| propellers.reading(r.id))
-                .map(|r| r.world_force)
+                .map(|r| r.world_force - r.air_force)
                 .sum();
             let speeds = control(scene, copter, &rotors, measured_force, dt)?;
             for (rotor, omega) in rotors.iter().zip(speeds) {
@@ -362,7 +381,7 @@ fn control(
     let pose = scene.body_pose(spec.body)?;
     let velocity = scene.body_velocity(spec.body)?;
     let mass = scene.body_mass_properties(spec.body)?;
-    let gravity = scene.gravity();
+    let gravity = scene.body_gravity(spec.body)?;
     let g = gravity.length();
     let up = if g > 0.0 { -gravity / g } else { Vec3::Z };
     let rotation: Quat = pose.rotation * spec.frame.rotation;
@@ -395,6 +414,17 @@ fn control(
         saturated: false,
     };
 
+    // Attitude and thrust for a climb rate with an acceleration to cancel.
+    let tilted = |roll: Real, pitch: Real, climb: Real, disturbance: Real| {
+        let tilt = |a: Real| a.clamp(-limits.max_tilt, limits.max_tilt);
+        let level = Mat3::from_cols(heading, left, up);
+        let desired =
+            level * Mat3::from_rotation_y(tilt(pitch)) * Mat3::from_rotation_x(tilt(roll));
+        let climb = climb.clamp(-limits.max_climb, limits.max_climb);
+        let vertical = g + (climb - v.dot(up)) * limits.velocity_gain - disturbance;
+        let lift = fz.dot(up).max(0.2);
+        (desired, mass.mass * vertical.max(0.0) / lift)
+    };
     let (desired, thrust, yaw_rate) = match copter.command {
         CopterCommand::Off => {
             copter.last = None;
@@ -457,14 +487,18 @@ fn control(
             yaw_rate,
             climb,
         } => {
-            let tilt = |a: Real| a.clamp(-limits.max_tilt, limits.max_tilt);
-            let level = Mat3::from_cols(heading, left, up);
-            let desired =
-                level * Mat3::from_rotation_y(tilt(pitch)) * Mat3::from_rotation_x(tilt(roll));
-            let climb = climb.clamp(-limits.max_climb, limits.max_climb);
-            let vertical = g + (climb - v.dot(up)) * limits.velocity_gain;
-            let lift = fz.dot(up).max(0.2);
-            (desired, mass.mass * vertical.max(0.0) / lift, yaw_rate)
+            let (desired, thrust) = tilted(roll, pitch, climb, 0.0);
+            (desired, thrust, yaw_rate)
+        }
+        CopterCommand::AttitudeHeight {
+            roll,
+            pitch,
+            yaw_rate,
+            height,
+        } => {
+            let climb = (height - pose.position.dot(up)) * limits.position_gain;
+            let (desired, thrust) = tilted(roll, pitch, climb, copter.disturbance.dot(up));
+            (desired, thrust, yaw_rate)
         }
     };
 

@@ -1,0 +1,42 @@
+[package]
+name = "molla-granular"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "GPU granular media (sand, soil, gravel, grain) for molla: MLS-MPM with Drucker-Prager or Mohr-Coulomb plasticity."
+
+[lints]
+workspace = true
+
+[features]
+default = ["gpu"]
+gpu = [
+    "dep:wgpu",
+    "dep:pollster",
+    "molla-core/gpu",
+    "molla-compute/gpu",
+    "molla-compute-primitives/gpu",
+]
+
+[dependencies]
+bytemuck = { version = "1.18", features = ["derive"] }
+glam = { version = "0.30", features = ["bytemuck"] }
+molla-core = { path = "../molla-core", default-features = false }
+molla-compute = { path = "../molla-compute", default-features = false }
+molla-compute-primitives = { path = "../molla-compute-primitives", default-features = false }
+pollster = { version = "0.4", optional = true }
+rayon = "1.10"
+tracing = "0.1"
+wgpu = { version = "30", optional = true, default-features = false, features = [
+    "wgsl",
+    "vulkan",
+    "metal",
+    "dx12",
+    "std",
+] }
+
+[[example]]
+name = "sand_bench"
+required-features = ["gpu"]

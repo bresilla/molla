@@ -1,13 +1,13 @@
 //! CPU contact episodes and instantaneous impact correction.
 
+use crate::rigid_world::saved::{Order, put_vec, vec};
 use crate::{
+    contact_drift::{self, Touch},
     distance_constraints::{self, ConstraintReadings, DistanceBound},
     penalty_contact::{ContactForce, FrictionRegime},
-    rigid_impulse::{
-        ImpactConstraint, ImpactContact, ImpactDrive, ImpactRow, apply_impact_with_drives,
-    },
+    rigid_impulse::{ImpactConstraint, ImpactContact, ImpactDrive, ImpactRow, apply_moving_impact},
 };
-use molla_core::{BodyId, Error, Result, ShapeId};
+use molla_core::{BodyId, Error, Pack, Result, ShapeId, Unpack};
 use molla_math::{Real, SpatialVector, Transform, Vec3};
 use molla_sim::runtime::{BodyHandle, ColliderHandle, RigidScene, SceneStamp};
 use molla_sim::{BodyFlags, Contacts, JointTargetMode, ShapeFlags, State, eval_body_velocities};
@@ -15,7 +15,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Approach speed (m/s) below which a new contact settles as a resting one
 /// instead of starting an impact, as PhysX's bounce threshold.
-const IMPACT_ONSET_SPEED: Real = 0.2;
+pub(crate) const IMPACT_ONSET_SPEED: Real = 0.2;
+/// Distance, as a fraction of a collider's half diagonal, within which a contact point in its
+/// body's frame is the one seen at the substep before.
+const SAME_POINT: Real = 0.1;
 
 #[derive(Clone, Default)]
 pub(crate) struct PublishedImpactState(BTreeMap<BodyHandle, (Transform, SpatialVector)>);
@@ -72,6 +75,8 @@ struct Identity {
 struct Episode {
     identity: Identity,
     normal: Vec3,
+    /// Each touching point of the last substep in the frame of every moving body of the pair.
+    points: Vec<Vec<Vec3>>,
 }
 
 #[derive(Clone)]
@@ -90,6 +95,24 @@ pub(crate) struct ImpactCache {
     active: BTreeSet<usize>,
     selection: Vec<bool>,
     published: PublishedImpactState,
+    stalled: bool,
+}
+
+/// What two colliders are now: their shapes and places, and the bodies they sit on.
+fn identity(scene: &RigidScene, key: [ColliderHandle; 2]) -> Identity {
+    let colliders = key.map(|id| scene.collider(id).unwrap());
+    Identity {
+        stamps: key.map(|id| scene.collider_stamp(id).unwrap()),
+        bodies: std::array::from_fn(|side| {
+            colliders[side].parent.map(|body| {
+                (
+                    scene.body_contact_episode_stamp(body).unwrap(),
+                    scene.body_state_stamp(body).unwrap(),
+                )
+            })
+        }),
+        poses: colliders.map(|c| c.pose),
+    }
 }
 
 fn normal_speed(scene: &RigidScene, state: &State, contact: &ImpactContact) -> Result<Real> {
@@ -143,10 +166,12 @@ fn drives(scene: &RigidScene, arts: &[usize], span: Real) -> Result<Vec<ImpactDr
             if !impedance.is_finite() || impedance <= 0. {
                 continue;
             }
+            let cap = caps.get(dof).copied().unwrap_or(Real::INFINITY) * span;
             drives.push(ImpactDrive {
                 dof,
                 impedance,
-                cap: caps.get(dof).copied().unwrap_or(Real::INFINITY) * span,
+                bias: 0.,
+                bounds: [-cap, cap],
             });
         }
     }
@@ -154,6 +179,50 @@ fn drives(scene: &RigidScene, arts: &[usize], span: Real) -> Result<Vec<ImpactDr
 }
 
 impl ImpactCache {
+    /// Pairs that touch and the points where they do.
+    pub(crate) fn save(&self, order: &Order, pack: &mut Pack) {
+        pack.whole(self.episodes.len() as u64);
+        for (key, episode) in &self.episodes {
+            key.iter().for_each(|&c| order.put_collider(pack, c));
+            put_vec(pack, episode.normal);
+            pack.whole(episode.points.len() as u64);
+            for point in &episode.points {
+                pack.whole(point.len() as u64);
+                point.iter().for_each(|&p| put_vec(pack, p));
+            }
+        }
+    }
+
+    /// Take the pairs of [`Self::save`] as touching in `scene`, whose state is already the saved one.
+    pub(crate) fn restore(
+        &mut self,
+        scene: &RigidScene,
+        order: &Order,
+        unpack: &mut Unpack<'_>,
+    ) -> Result<()> {
+        *self = Self::default();
+        for _ in 0..unpack.whole()? {
+            let key = [order.collider(unpack)?, order.collider(unpack)?];
+            let normal = vec(unpack)?;
+            let mut points = Vec::new();
+            for _ in 0..unpack.whole()? {
+                let frames = unpack.whole()?;
+                points.push((0..frames).map(|_| vec(unpack)).collect::<Result<_>>()?);
+            }
+            let identity = identity(scene, key);
+            self.episodes.insert(
+                key,
+                Episode {
+                    identity,
+                    normal,
+                    points,
+                },
+            );
+        }
+        self.published.record(scene);
+        Ok(())
+    }
+
     pub(crate) fn record_published(&mut self, scene: &RigidScene) {
         self.published.record(scene);
     }
@@ -178,36 +247,48 @@ impl ImpactCache {
     pub(crate) fn selection(&self) -> &[bool] {
         &self.selection
     }
+    /// Whether the last [`Self::apply`] left its impact unsolved because the
+    /// response did not converge.
+    pub(crate) fn stalled(&self) -> bool {
+        self.stalled
+    }
+    /// Position rows of the active contacts and selected articulations: the
+    /// new contacts first, each to open by its depth, then the touching ones,
+    /// which may open but not deepen.
     pub(crate) fn position_rows(
         &self,
         scene: &RigidScene,
         state: &State,
         selected: Option<&[bool]>,
     ) -> Result<Vec<ImpactConstraint>> {
+        let centres = scene.model().body_com.host()?;
         let mut rows = Vec::new();
-        for &id in &self.active {
-            let sample = &self.samples[id];
-            if !sample.new || sample.depth <= 0. {
-                continue;
-            }
-            let mut row = ImpactRow {
-                velocity_bias: -sample.depth,
-                ..Default::default()
-            };
-            for side in 0..2 {
-                if let Some(body) = sample.contact.bodies[side] {
+        for opening in [true, false] {
+            for &id in &self.active {
+                let sample = &self.samples[id];
+                if opening != (sample.new && sample.depth > 0.) {
+                    continue;
+                }
+                let mut row = ImpactRow {
+                    velocity_bias: if opening { -sample.depth } else { 0. },
+                    ..Default::default()
+                };
+                for side in 0..2 {
+                    let Some(body) = sample.contact.bodies[side] else {
+                        continue;
+                    };
                     let pose = state.body_q.host()?[body.index()];
                     let arm = sample.contact.point
-                        - (pose.position
-                            + pose.rotation * scene.model().body_com.host()?[body.index()]);
+                        - (pose.position + pose.rotation * centres[body.index()]);
                     let normal = sample.contact.normal * if side == 0 { -1. } else { 1. };
                     row.ends
                         .push((body, SpatialVector::new(normal, arm.cross(normal))));
                 }
+                rows.push(ImpactConstraint::Nonnegative(row));
             }
-            rows.push(ImpactConstraint::Nonnegative(row));
         }
-        let (groups, _) = distance_constraints::prepare(scene, state, 1., Some(&self.selection))?;
+        let (groups, _) =
+            distance_constraints::prepare(scene, state, None, 1., Some(&self.selection))?;
         let mut scalars: Vec<_> = groups.into_values().flatten().collect();
         let arts: Vec<_> = (0..scene.model().articulation_count)
             .filter(|&a| self.selection[a] && selected.is_none_or(|s| s[a]))
@@ -276,6 +357,8 @@ impl ImpactCache {
         {
             return Err(Error::Solver("invalid impact contact arrays".into()));
         }
+        contacts.impacting.clear();
+        contacts.impacting.resize(count, false);
         let shape_flags = model.shape_flags.host()?;
         let body_flags = model.body_flags.host()?;
         let mut groups = BTreeMap::<[ColliderHandle; 2], Vec<Sample>>::new();
@@ -289,6 +372,7 @@ impl ImpactCache {
                 return Err(Error::Solver("invalid impact collider index".into()));
             }
             if depth < 0.
+                || contacts.law_force.get(i).is_some_and(Option::is_some)
                 || shapes.iter().any(|&s| {
                     s == u32::MAX
                         || shape_flags[s as usize] & ShapeFlags::SENSOR != 0
@@ -358,18 +442,7 @@ impl ImpactCache {
         self.episodes.retain(|key, _| present.contains(key));
         for (key, mut samples) in groups {
             let colliders = key.map(|id| scene.collider(id).unwrap());
-            let identity = Identity {
-                stamps: key.map(|id| scene.collider_stamp(id).unwrap()),
-                bodies: std::array::from_fn(|side| {
-                    colliders[side].parent.map(|body| {
-                        (
-                            scene.body_contact_episode_stamp(body).unwrap(),
-                            scene.body_state_stamp(body).unwrap(),
-                        )
-                    })
-                }),
-                poses: colliders.map(|c| c.pose),
-            };
+            let identity = identity(scene, key);
             if let Some(previous) = self.episodes.get_mut(&key) {
                 for side in 0..2 {
                     if let Some(body) = colliders[side].parent
@@ -386,22 +459,72 @@ impl ImpactCache {
                 .episodes
                 .get(&key)
                 .filter(|e| e.identity == identity && e.normal.dot(normal) > 0.95);
-            let onset = old.is_none()
-                && samples
-                    .iter()
-                    .map(|s| normal_speed(scene, state, &s.contact))
-                    .collect::<Result<Vec<_>>>()?
-                    .iter()
-                    .any(|&v| v < -IMPACT_ONSET_SPEED);
-            let offset = if onset {
+            let mut frames = Vec::new();
+            for side in 0..2 {
+                if let Some(body) = colliders[side].parent.and_then(|b| scene.body_index(b))
+                    && body_flags[body.index()] & BodyFlags::IMMOVABLE == 0
+                {
+                    frames.push((state.body_q.host()?[body.index()], key[side]));
+                }
+            }
+            let points: Vec<Vec<Vec3>> = samples
+                .iter()
+                .map(|s| {
+                    frames
+                        .iter()
+                        .map(|(pose, _)| pose.inverse_transform_point(s.contact.point))
+                        .collect()
+                })
+                .collect();
+            let closing = samples
+                .iter()
+                .map(|s| Ok(normal_speed(scene, state, &s.contact)? < -IMPACT_ONSET_SPEED))
+                .collect::<Result<Vec<_>>>()?;
+            // A pair that starts touching meets its impact at all its points at once; a touching
+            // pair meets one at each point it did not touch before.
+            let fresh: Vec<bool> = match old {
+                None => vec![closing.iter().any(|&c| c); samples.len()],
+                Some(_) if !closing.iter().any(|&c| c) => vec![false; samples.len()],
+                Some(old) => {
+                    let mut reach = Vec::with_capacity(frames.len());
+                    for (_, collider) in &frames {
+                        let size =
+                            molla_geometry::collider_query::collider_local_aabb(scene, *collider)?;
+                        reach.push(SAME_POINT * 0.5 * (size.max - size.min).length());
+                    }
+                    points
+                        .iter()
+                        .zip(&closing)
+                        .map(|(point, &closing)| {
+                            closing
+                                && !old.points.iter().any(|seen| {
+                                    seen.iter()
+                                        .zip(point)
+                                        .zip(&reach)
+                                        .all(|((a, b), reach)| (*a - *b).length() <= *reach)
+                                })
+                        })
+                        .collect()
+                }
+            };
+            let offset = if old.is_none() && fresh.iter().any(|&f| f) {
                 samples.iter().map(|s| s.depth).fold(0., Real::max)
             } else {
                 0.
             };
-            self.episodes.insert(key, Episode { identity, normal });
-            for sample in &mut samples {
-                sample.new = onset;
-                contacts.depth.host_mut()?[sample.row] = (sample.depth - offset).max(0.);
+            self.episodes.insert(
+                key,
+                Episode {
+                    identity,
+                    normal,
+                    points,
+                },
+            );
+            for (sample, fresh) in samples.iter_mut().zip(fresh) {
+                sample.new = fresh;
+                let own = if fresh { sample.depth } else { 0. };
+                contacts.depth.host_mut()?[sample.row] = (sample.depth - offset.max(own)).max(0.);
+                contacts.impacting[sample.row] = fresh;
             }
             self.samples.extend(samples);
         }
@@ -453,8 +576,6 @@ impl ImpactCache {
             .collect())
     }
 
-    /// `frictionless` leaves an impact's tangential part to the regularized
-    /// contact friction: only its normal is arrested.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply(
         &mut self,
@@ -462,11 +583,12 @@ impl ImpactCache {
         input: &State,
         output: &mut State,
         dt: Real,
-        frictionless: bool,
         forces: &mut [ContactForce],
         readings: &mut ConstraintReadings,
+        efforts: &mut [crate::featherstone::JointEffort],
         selected: Option<&[bool]>,
     ) -> Result<bool> {
+        self.stalled = false;
         for sample in &self.samples {
             if let Some(force) = forces.get_mut(sample.row) {
                 force.penetration = sample.depth;
@@ -488,27 +610,43 @@ impl ImpactCache {
             }
         }
         eval_body_velocities(model, &mut state)?;
+        // The surfaces move on by their change of velocity over the substep at held joint rates.
+        let touches: Vec<_> = self
+            .samples
+            .iter()
+            .enumerate()
+            .map(|(id, sample)| {
+                self.active.contains(&id).then(|| Touch {
+                    colliders: forces
+                        .get(sample.row)
+                        .map_or([None; 2], |f| f.colliders.map(|s| s.map(|s| s.index()))),
+                    bodies: sample.contact.bodies.map(|body| body.map(|b| b.index())),
+                    point: sample.contact.point,
+                    normal: sample.contact.normal,
+                })
+            })
+            .collect();
+        let held = contact_drift::surfaces(model, input, &touches)?;
         let mut constraints = Vec::new();
         let mut ids = Vec::new();
+        let mut changes = Vec::new();
         for (id, sample) in self.samples.iter().enumerate() {
             if !self.active.contains(&id) {
                 continue;
             }
-            if normal_speed(scene, &state, &sample.contact)? > 0. {
-                continue;
-            }
             let mut contact = sample.contact;
+            let [first, second] = held[id].map(|[own, shared]| {
+                (shared + contact.normal * (own - shared).dot(contact.normal)) * dt
+            });
             if !sample.new {
                 contact.restitution = 0.;
             }
-            if frictionless {
-                (contact.static_friction, contact.dynamic_friction) = (0., 0.);
-            }
             constraints.push(ImpactConstraint::Contact(contact));
             ids.push(id);
+            changes.push(second - first);
         }
         let (groups, initial) =
-            distance_constraints::prepare(scene, input, dt, Some(&self.selection))?;
+            distance_constraints::prepare(scene, input, None, dt, Some(&self.selection))?;
         readings.distance.extend(initial.distance);
         readings.cones.extend(initial.cones);
         readings.rigid.extend(initial.rigid);
@@ -539,19 +677,49 @@ impl ImpactCache {
                 ImpactConstraint::Nonnegative(row)
             });
         }
-        let drives = drives(scene, &arts, dt)?;
-        let result = match apply_impact_with_drives(model, &mut state, &constraints, &drives) {
-            Ok(result) => result,
-            // An impact the solver cannot settle is left to the contact springs.
-            Err(Error::Solver(message)) if message.contains("did not converge") => {
-                return Ok(false);
-            }
-            Err(e) => {
-                return Err(Error::Solver(format!(
-                    "runtime impact velocity response: {e}"
-                )));
-            }
-        };
+        // The solved drives and brakes of the impacting articulations meet it with their laws.
+        let before = state.joint_qd.host()?.to_vec();
+        let offsets = model.joint_dof_offset.host()?;
+        let starts = model.articulation_start.host()?;
+        let couplings: Vec<_> = arts
+            .iter()
+            .flat_map(|&art| {
+                let dofs = offsets[starts[art] as usize] as usize
+                    ..offsets[starts[art + 1] as usize] as usize;
+                crate::joint_drives::couplings(
+                    efforts,
+                    dofs,
+                    &before,
+                    dt,
+                    &crate::joint_drives::Pins::new(),
+                )
+            })
+            .collect();
+        let drives: Vec<_> = couplings
+            .iter()
+            .map(|row| ImpactDrive {
+                dof: row.dof,
+                impedance: 1. / row.softness,
+                bias: -(row.offset + before[row.dof]),
+                bounds: row.bounds,
+            })
+            .collect();
+        let (result, impulses) =
+            match apply_moving_impact(model, &mut state, &constraints, &drives, &changes) {
+                Ok(result) => result,
+                // An impact the solver cannot settle is left to the resting rows.
+                Err(Error::Solver(message)) if message.contains("did not converge") => {
+                    self.stalled = true;
+                    return Ok(false);
+                }
+                Err(e) => {
+                    return Err(Error::Solver(format!(
+                        "runtime impact velocity response: {e}"
+                    )));
+                }
+            };
+        let coupled: Vec<_> = couplings.into_iter().zip(impulses).collect();
+        crate::joint_drives::absorb(efforts, &coupled, dt);
         for (block, &id) in ids.iter().enumerate() {
             let sample = &self.samples[id];
             let impulse = result.contact_impulses[block].unwrap();
@@ -569,7 +737,7 @@ impl ImpactCache {
             } else {
                 force.static_friction
             };
-            let mut relative = Vec3::ZERO;
+            let mut relative = changes[block];
             for side in 0..2 {
                 let sign = if side == 0 { -1. } else { 1. };
                 relative += sample.contact.surface_velocity[side] * sign;
@@ -635,3 +803,6 @@ impl ImpactCache {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod tests;

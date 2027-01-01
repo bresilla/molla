@@ -19,8 +19,9 @@ fn parallel_patch_matches_serial_and_preserves_material_state() {
     let device = engine.device().unwrap();
     let queue = engine.queue().unwrap();
     let source = format!(
-        "{}\n{}\n{}\n@compute @workgroup_size(1) fn serial_patch() {{ if patch_input[191] != 0.0 {{ patch_solve_impl(); }} }}",
+        "{}\n{}\n{}\n{}\n@compute @workgroup_size(1) fn serial_patch() {{ if patch_input[191] != 0.0 {{ patch_solve_impl(); }} }}",
         include_str!("../../molla-kernels/shaders/tet_viscosity.wgsl"),
+        include_str!("../../molla-kernels/shaders/soft_vt_geometry.wgsl"),
         include_str!("../../molla-kernels/shaders/vbd_cloth.wgsl"),
         include_str!("../../molla-kernels/shaders/fem_contact_patch.wgsl"),
     ).replace("const LOCAL_MATERIAL_TRIAL: bool = false;", "const LOCAL_MATERIAL_TRIAL: bool = true;");

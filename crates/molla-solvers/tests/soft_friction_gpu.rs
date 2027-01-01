@@ -7,11 +7,17 @@
 
 #![cfg(feature = "gpu")]
 
+#[path = "common/soft_brake.rs"]
+mod soft_brake;
+
 use molla_compute::Engine;
 use molla_core::WorldId;
-use molla_math::{Real, Vec3};
-use molla_sim::{Contacts, MaterialNeoHookean, Model, ModelBuilder, State};
+use molla_math::{GRAVITY, Real, Vec3};
+use molla_sim::{ClothMeshId, Contacts, Model, ModelBuilder, State, TetMaterial};
 use molla_solvers::{Solver, VbdSolver};
+
+/// Soft pair contact margin of the block tests.
+const MARGIN: Real = 0.01;
 
 /// Six-tet decomposition of a unit-cell cube (sharing the cube
 /// diagonal `(0, 7)`). Same convention as `tests/soft_friction.rs` on
@@ -96,7 +102,7 @@ fn build_block_on_cloth(
             }
         }
     }
-    let materials = vec![MaterialNeoHookean::elastic(1.0e6, 0.3)];
+    let materials = vec![TetMaterial::neo_hookean(1.0e6, 0.3).unwrap()];
     let mat_idx: Vec<u32> = vec![0; tets.len()];
     let tet_id = b
         .add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)
@@ -153,8 +159,7 @@ fn run_gpu_steps(
         .unwrap()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(0.01);
     let control = model.control();
     let contacts = Contacts::with_capacity(8);
     let dt: Real = 1.0 / 240.0;
@@ -173,8 +178,7 @@ fn run_cpu_steps(model: &Model, n_steps: usize) -> Vec<Vec3> {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(0.01);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     let control = model.control();
@@ -198,7 +202,7 @@ fn run_cpu_steps(model: &Model, n_steps: usize) -> Vec<Vec3> {
 fn gpu_coulomb_stick_below_threshold() {
     let mu: Real = 0.5;
     let alpha: Real = 0.02;
-    let drop_height: Real = 0.001;
+    let drop_height: Real = MARGIN + 0.001;
     let (mut b, _cloth_first, cube_first, n_cube_verts) =
         build_block_on_cloth(mu, 0.0, drop_height);
     b.set_world_gravity(WorldId(0), Vec3::new(alpha * 9.81, -9.81, 0.0));
@@ -212,8 +216,7 @@ fn gpu_coulomb_stick_below_threshold() {
         .unwrap()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(MARGIN);
     let mut s_a = s_a;
     let mut s_b = s_b;
     let control = model.control();
@@ -259,7 +262,7 @@ fn gpu_coulomb_stick_below_threshold() {
 fn gpu_coulomb_slip_above_threshold() {
     let mu: Real = 0.5;
     let alpha: Real = 1.5;
-    let drop_height: Real = 0.001;
+    let drop_height: Real = MARGIN + 0.001;
     let (mut b, _cloth_first, cube_first, n_cube_verts) =
         build_block_on_cloth(mu, 0.0, drop_height);
     b.set_world_gravity(WorldId(0), Vec3::new(alpha * 9.81, -9.81, 0.0));
@@ -273,8 +276,7 @@ fn gpu_coulomb_slip_above_threshold() {
         .unwrap()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(MARGIN);
     let mut s_a = s_a;
     let mut s_b = s_b;
     let control = model.control();
@@ -360,157 +362,195 @@ fn gpu_friction_matches_cpu_oracle() {
     );
 }
 
-/// Mirror of the viewer `Scene::SoftBrake` build — soft tet block on
-/// a kinematic ramp tilted at 25° with μ = 1.0 on both surfaces. The
-/// CPU pipeline does NOT fully arrest the slide here (Stage 33.5
-/// position-form Coulomb friction undershoots the gravity-driven X
-/// velocity build-up); the GPU port should reproduce the same creep
-/// to within parity tolerance. See the matching CPU oracle in
-/// `tests/soft_friction.rs::cpu_soft_brake_high_mu_creeps` for the
-/// reference behavior.
-///
-/// This test asserts:
-///   1. The GPU SoftBrake scene runs without crashing / NaN.
-///   2. The block creeps within the SAME 1.5–4.0 m window as the CPU
-///      oracle (i.e. the GPU friction is engaged and roughly matches
-///      CPU magnitudes; it isn't silently zero-friction).
-///
-/// A future Stage 33.2.2 / Stage 33.5.1 friction-strength bump
-/// (impulse-form normal-force estimate instead of `μ · g · dt` per
-/// substep) would tighten the bound to 5 mm.
-#[test]
-#[ignore = "needs a real wgpu adapter — run via make test-gpu P=molla-solvers T=soft_friction_gpu"]
-fn gpu_soft_brake_matches_cpu() {
-    let mut b = ModelBuilder::new();
-    b.set_linear_damping(0.05);
-
-    // 25° tilt — viewer SoftBrake setting.
-    let ramp_tilt: Real = 25.0_f64.to_radians();
-    b.set_world_gravity(
-        WorldId(0),
-        Vec3::new(9.81 * ramp_tilt.sin(), -9.81 * ramp_tilt.cos(), 0.0),
-    );
-
-    // Ramp: thick (1.5 × 0.10 × 0.6) kinematic tet slab at y = 1.0.
-    let ramp_lo = Vec3::new(-0.75, 1.0, -0.30);
-    let ramp_hi = Vec3::new(0.75, 1.10, 0.30);
-    let mut ramp_verts: Vec<u32> = Vec::with_capacity(8);
-    for &z in &[ramp_lo.z, ramp_hi.z] {
-        for &y in &[ramp_lo.y, ramp_hi.y] {
-            for &x in &[ramp_lo.x, ramp_hi.x] {
-                let id = b.add_particle(Vec3::new(x, y, z), 0.0, 0.02, WorldId(0));
-                ramp_verts.push(id);
-            }
-        }
-    }
-    let rv: [u32; 8] = ramp_verts.as_slice().try_into().unwrap();
-    let ramp_tets = cube_to_six_tets(rv);
-    let ramp_id = b
-        .add_tet_mesh(&ramp_tets, 1.0e6, 0.3, None)
-        .expect("ramp tet block");
-    // High μ — well above tan(25°).
-    b.set_tet_mesh_friction(ramp_id, 1.0);
-
-    // Block: 3×3×3 tet jelly cube above the ramp.
-    let bnx: u32 = 3;
-    let bdx: Real = 0.10;
-    let block_origin = Vec3::new(-0.50, 1.10 + 0.005, -bdx * (bnx as Real - 1.0) * 0.5);
-    let block_first = 8u32;
-    for kk in 0..bnx {
-        for jj in 0..bnx {
-            for ii in 0..bnx {
-                let p =
-                    block_origin + Vec3::new(ii as Real * bdx, jj as Real * bdx, kk as Real * bdx);
-                b.add_particle(p, 0.05, bdx * 0.5, WorldId(0));
-            }
-        }
-    }
-    let v_at_b = |i: u32, j: u32, k: u32| -> u32 { block_first + (k * bnx + j) * bnx + i };
-    let mut block_tets: Vec<[u32; 4]> = Vec::new();
-    for kk in 0..bnx - 1 {
-        for jj in 0..bnx - 1 {
-            for ii in 0..bnx - 1 {
-                let corners = [
-                    v_at_b(ii, jj, kk),
-                    v_at_b(ii + 1, jj, kk),
-                    v_at_b(ii, jj + 1, kk),
-                    v_at_b(ii + 1, jj + 1, kk),
-                    v_at_b(ii, jj, kk + 1),
-                    v_at_b(ii + 1, jj, kk + 1),
-                    v_at_b(ii, jj + 1, kk + 1),
-                    v_at_b(ii + 1, jj + 1, kk + 1),
-                ];
-                block_tets.extend_from_slice(&cube_to_six_tets(corners));
-            }
-        }
-    }
-    let materials = vec![MaterialNeoHookean::elastic(1.0e6, 0.3)];
-    let mat_idx: Vec<u32> = vec![0; block_tets.len()];
-    let block_id = b
-        .add_tet_mesh_per_material(&block_tets, &materials, &mat_idx, None)
-        .expect("block tet mesh");
-    b.set_tet_mesh_friction(block_id, 1.0);
-
-    let block_n_verts = bnx * bnx * bnx;
-    let model_in = b.build().unwrap();
-
-    let (engine, model, s_a, s_b) = setup_gpu(model_in).expect("GPU adapter required");
+/// [`soft_brake::drift`] on the GPU of a block that starts `gap` above the ramp.
+fn gpu_brake_drift(gap: Real) -> Real {
+    let (engine, model, mut a, mut b) = setup_gpu(soft_brake::model(gap)).expect("GPU adapter");
     let device = engine.device().unwrap().clone();
     let queue = engine.queue().unwrap().clone();
+    let mut solver = soft_brake::configure(VbdSolver::new_gpu(&engine, &model).unwrap(), 8);
+    let (control, contacts) = (model.control(), Contacts::with_capacity(8));
+    soft_brake::drift(|steps| {
+        for _ in 0..steps {
+            let dt = soft_brake::DT;
+            Solver::step(&mut solver, &model, &a, &control, &contacts, dt, &mut b).unwrap();
+            std::mem::swap(&mut a, &mut b);
+        }
+        a.particle_q.download(&device, &queue).unwrap();
+        a.particle_q.host().unwrap().to_vec()
+    })
+}
 
-    let mut solver = VbdSolver::new_gpu(&engine, &model)
-        .unwrap()
-        .with_iterations(8)
-        .with_contact_stiffness(2.0e5)
-        .with_vt_contact_margin(0.02)
-        .with_vt_contact_sweeps(10);
-    let mut s_a = s_a;
-    let mut s_b = s_b;
-    let control = model.control();
-    let contacts = Contacts::with_capacity(8);
-    let dt: Real = 1.0 / 240.0;
-
-    // Settle phase: 60 steps before measurement so the block lands
-    // on the ramp with friction engaged.
-    for _ in 0..60 {
-        Solver::step(&mut solver, &model, &s_a, &control, &contacts, dt, &mut s_b).unwrap();
-        std::mem::swap(&mut s_a, &mut s_b);
-    }
-    s_a.particle_q.download(&device, &queue).unwrap();
-    let q_settle = s_a.particle_q.host().unwrap().to_vec();
-    let (cx0, cz0) = cube_center_xz(&q_settle, block_first, block_n_verts);
-
-    // Measurement phase: 1 s of sim time. With μ = 1.0 ≫ tan(25°)
-    // the block must stick: lateral drift along the slope direction
-    // (X) stays below 5 mm.
-    for _ in 0..240 {
-        Solver::step(&mut solver, &model, &s_a, &control, &contacts, dt, &mut s_b).unwrap();
-        std::mem::swap(&mut s_a, &mut s_b);
-    }
-    s_a.particle_q.download(&device, &queue).unwrap();
-    let q_final = s_a.particle_q.host().unwrap().to_vec();
-    let (cx, cz) = cube_center_xz(&q_final, block_first, block_n_verts);
-    let dx = cx - cx0;
-    let dz = cz - cz0;
-    let drift = (dx * dx + dz * dz).sqrt();
-    eprintln!(
-        "GPU SoftBrake (μ=1.0) drift after 1 s: {drift:.4} m, \
-         start=({cx0:.4}, {cz0:.4}), final=({cx:.4}, {cz:.4})"
+/// Block on a 25° ramp with μ = 1 on both surfaces, above tan 25° = 0.47: it holds, creeping
+/// no more than 5 mm over one second.
+#[test]
+#[ignore = "needs a real wgpu adapter — run via make test-gpu P=molla-solvers T=soft_friction_gpu"]
+fn gpu_soft_block_holds_on_a_high_friction_ramp() {
+    let drift = gpu_brake_drift(soft_brake::OUTSIDE);
+    eprintln!("GPU soft brake: drift {drift:.5} m");
+    assert!(
+        drift < 5.0e-3,
+        "block slides {drift} m on a ramp it should hold"
     );
-    // No NaNs.
-    for (i, p) in q_final.iter().enumerate() {
+}
+
+/// The same block started 15 mm inside the contact margin is thrown off the ramp and lands as
+/// far down as on the CPU, to 50 mm.
+#[test]
+#[ignore = "needs a real wgpu adapter — run via make test-gpu P=molla-solvers T=soft_friction_gpu"]
+fn gpu_soft_block_started_inside_the_margin_lands_where_the_cpu_puts_it() {
+    let gpu = gpu_brake_drift(soft_brake::INSIDE);
+    let cpu = soft_brake::cpu_drift(soft_brake::INSIDE, 8);
+    eprintln!("soft brake started inside the margin: GPU {gpu:.4} m, CPU {cpu:.4} m");
+    assert!((gpu - cpu).abs() < 0.05, "GPU {gpu} m, CPU {cpu} m");
+}
+
+/// Restitution of the slab and the sheet in the rebound tests.
+const REBOUND_E: Real = 0.8;
+/// Top face of the pinned slab under the rebound sheet.
+const SLAB_TOP: Real = 1.0;
+/// Height of the released sheet above the slab.
+const SHEET_DROP: Real = 0.1;
+/// Contact margin of the rebound tests.
+const REBOUND_MARGIN: Real = 0.01;
+
+/// A pinned tet slab with a flat 7×7 cloth sheet held `SHEET_DROP` above it, with the
+/// restitutions given; returns the model and the sheet's first particle and count.
+fn sheet_over_slab(slab_e: Real, sheet_e: Real) -> (Model, u32, u32) {
+    let mut b = ModelBuilder::new();
+    b.set_linear_damping(0.0);
+    let lo = Vec3::new(-0.25, SLAB_TOP - 0.05, -0.25);
+    let hi = Vec3::new(0.25, SLAB_TOP, 0.25);
+    let mut corners = Vec::with_capacity(8);
+    for z in [lo.z, hi.z] {
+        for y in [lo.y, hi.y] {
+            for x in [lo.x, hi.x] {
+                corners.push(b.add_particle(Vec3::new(x, y, z), 0.0, 0.02, WorldId(0)));
+            }
+        }
+    }
+    let slab = b
+        .add_tet_mesh(
+            &cube_to_six_tets(corners.try_into().unwrap()),
+            1.0e6,
+            0.3,
+            None,
+        )
+        .unwrap();
+    b.set_tet_mesh_restitution(slab, slab_e);
+    let n = 7;
+    let (first, _, _) = b.add_cloth_grid(
+        Vec3::new(-0.15, SLAB_TOP + SHEET_DROP, -0.15),
+        Vec3::new(0.3, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 0.3),
+        n,
+        n,
+        0.01,
+        0.005,
+        1.0e-6,
+        0.05,
+        WorldId(0),
+    );
+    b.set_cloth_restitution(ClothMeshId(0), sheet_e);
+    (b.build().unwrap(), first, n * n)
+}
+
+/// Rise of the first rebound apex over the fall, both measured from the lowest point of the
+/// sheet's mean height `y`.
+fn rebound_ratio(y: &[Real]) -> Real {
+    let bottom = (1..y.len() - 1)
+        .find(|&i| y[i] < y[i - 1] && y[i] <= y[i + 1])
+        .expect("sheet never landed");
+    let apex = (bottom + 1..y.len() - 1)
+        .find(|&i| y[i] >= y[i - 1] && y[i] > y[i + 1])
+        .expect("sheet never rebounded");
+    (y[apex] - y[bottom]) / (SLAB_TOP + SHEET_DROP - y[bottom])
+}
+
+/// Bound on `|ratio - e²|` at step `dt` for the fall `d` to the margin at speed `v`: implicit
+/// Euler lowers the landing `v²` by `g v dt` and the rise by `e v dt / 2`, and the impact step
+/// starts up to `v dt` above the lowest point.
+fn rebound_bound(dt: Real) -> Real {
+    let fall = SHEET_DROP - REBOUND_MARGIN;
+    let speed = (2.0 * GRAVITY * fall).sqrt();
+    (1.5 * REBOUND_E * REBOUND_E + 0.5 * REBOUND_E) * speed * dt / fall
+}
+
+/// GPU port of `flat_sheet_rebounds_to_e_squared_of_its_fall`: the sheet rises to `e²` of its
+/// fall within `rebound_bound` at 1/240 s and 1/960 s steps.
+#[test]
+#[ignore = "needs a real wgpu adapter — run via make test-gpu P=molla-solvers T=soft_friction_gpu"]
+fn gpu_flat_sheet_rebounds_to_e_squared_of_its_fall() {
+    for dt in [1.0 / 240.0, 1.0 / 960.0] {
+        let (model, first, count) = sheet_over_slab(REBOUND_E, REBOUND_E);
+        let (engine, model, mut a, mut b) = setup_gpu(model).expect("GPU adapter required");
+        let device = engine.device().unwrap().clone();
+        let queue = engine.queue().unwrap().clone();
+        let mut solver = VbdSolver::new_gpu(&engine, &model)
+            .unwrap()
+            .with_iterations(8)
+            .with_contact_stiffness(1.0e5)
+            .with_vt_contact_margin(REBOUND_MARGIN);
+        let (control, contacts) = (model.control(), Contacts::with_capacity(8));
+        let mut heights = Vec::new();
+        for _ in 0..(0.6 / dt) as usize {
+            solver
+                .step(&model, &a, &control, &contacts, dt, &mut b)
+                .unwrap();
+            std::mem::swap(&mut a, &mut b);
+            a.particle_q.download(&device, &queue).unwrap();
+            let q = a.particle_q.host().unwrap();
+            heights.push(
+                (first..first + count)
+                    .map(|i| q[i as usize].y)
+                    .sum::<Real>()
+                    / Real::from(count),
+            );
+        }
+        let (ratio, e2) = (rebound_ratio(&heights), REBOUND_E * REBOUND_E);
+        eprintln!(
+            "GPU dt {dt:.5}: rebound {ratio:.4}, e² {e2:.4}, bound {:.4}",
+            rebound_bound(dt)
+        );
         assert!(
-            p.x.is_finite() && p.y.is_finite() && p.z.is_finite(),
-            "GPU SoftBrake particle {i} non-finite: {p:?}"
+            (ratio - e2).abs() < rebound_bound(dt),
+            "dt {dt}: rebound {ratio}, e² {e2}"
         );
     }
-    // Match the CPU reference window (1.5–4.0 m). The GPU result
-    // should land in the same range — friction is engaged and
-    // qualitatively matches CPU. See the test docstring for why a
-    // tight stick assertion isn't possible until Stage 33.5.1.
-    assert!(
-        (1.5..=4.0).contains(&drift),
-        "GPU SoftBrake creep is outside the CPU-reference 1.5–4.0 m window: \
-         drift={drift} m"
-    );
+}
+
+/// A sheet without restitution lands bit for bit alike on a slab with restitution, whose model
+/// runs the restitution pass, and on one without, whose model skips it.
+#[test]
+#[ignore = "needs a real wgpu adapter — run via make test-gpu P=molla-solvers T=soft_friction_gpu"]
+fn gpu_landing_without_restitution_is_the_same_without_the_pass() {
+    let run = |slab_e: Real| {
+        let (model, _, _) = sheet_over_slab(slab_e, 0.0);
+        let (engine, model, mut a, mut b) = setup_gpu(model).expect("GPU adapter required");
+        let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+        let mut solver = VbdSolver::new_gpu(&engine, &model)
+            .unwrap()
+            .with_iterations(8)
+            .with_contact_stiffness(1.0e5)
+            .with_vt_contact_margin(REBOUND_MARGIN);
+        let (control, contacts) = (model.control(), Contacts::with_capacity(8));
+        let mut touching = 0;
+        for _ in 0..60 {
+            solver
+                .step(&model, &a, &control, &contacts, 1.0 / 240.0, &mut b)
+                .unwrap();
+            touching += solver.last_vt_contact_count;
+            std::mem::swap(&mut a, &mut b);
+        }
+        a.particle_q.download(device, queue).unwrap();
+        a.particle_qd.download(device, queue).unwrap();
+        let bits: Vec<_> = [&a.particle_q, &a.particle_qd]
+            .iter()
+            .flat_map(|field| field.host().unwrap().iter())
+            .flat_map(|v| v.to_array().map(Real::to_bits))
+            .collect();
+        (bits, touching)
+    };
+    let (with_pass, touching) = run(REBOUND_E);
+    assert!(touching > 0, "the sheet never lands");
+    assert!(with_pass == run(0.0).0, "the skipped pass changes the step");
 }

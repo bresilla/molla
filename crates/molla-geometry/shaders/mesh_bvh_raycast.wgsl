@@ -1,5 +1,7 @@
 // Local-space BVH traversal with rigid instance poses and world-space normals.
-// Mesh upload validates tree depth against the per-ray stack capacity.
+// Mesh upload validates tree depth against the per-ray stack capacity. Rays whose origin w
+// carries world + 1 skip an instance of another world; `world` -1 or w zero sees all. Rays
+// whose direction w carries body + 1 skip an instance of that body.
 
 struct BvhNode {
     aabb_min: vec4<f32>,   // .xyz = min; .w = is_leaf (as f32 0 or 1)
@@ -13,7 +15,7 @@ struct Uniforms {
     max_distance: f32,
     shape_id:     u32,
     body_id:      i32,
-    _pad0:        u32,
+    world:        i32,
     _pad1:        u32,
     _pad2:        u32,
 };
@@ -82,6 +84,10 @@ fn raycast_mesh(@builtin(global_invocation_id) gid: vec3<u32>) {
     hit_normal[i] = vec4<f32>(0.0);
 
     if (u.node_count == 0u) { return; }
+    let ray_world = i32(ray_origin[i].w) - 1;
+    if (ray_world >= 0 && u.world >= 0 && ray_world != u.world) { return; }
+    let exclude = i32(ray_direction[i].w) - 1;
+    if (exclude >= 0 && u.body_id == exclude) { return; }
 
     let direction = ray_scaled_direction(ray_direction[i].xyz);
     let metric_scale = length(direction);

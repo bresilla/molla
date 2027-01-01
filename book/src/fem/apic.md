@@ -136,7 +136,7 @@ locate_tet  →  reset_grid  →  p2g  →  grid_update
 
 The locate kernel is the only one with `O(P · T)` cost; for the
 contract-test sizes (≤ 200 particles, ≤ 500 tets) it's fine. A
-follow-up version with a tet-BVH (`crates/molla/src/geometry/tet_bvh.rs`)
+follow-up version with a tet-BVH (`crates/molla-geometry/src/tet_bvh.rs`)
 would drop locate to `O(P · log T)` without changing the public API.
 
 The Stage 41 v2 sub-3 measurement on the falling-particles fixture
@@ -157,10 +157,8 @@ particle count rises.
 
 ## Cross-references
 
-- [APIC compute](../compute/apic.md) (when documented) — the raw
-  particle-grid transfer primitive that the FEM hybrid wraps.
-- [MPM solvers](../solvers/mpm.md) (when documented) — the pure-MPM
-  variant for the Stokes-free case.
+- [Granular media](../solvers/granular.md) — the GPU MLS-MPM solver
+  for sand, soil and grain; the FEM hybrid keeps its own transfer.
 - [Stokes / NS](./stokes_ns.md) — the planned full pressure-Poisson
   replacement for the viscous-smoothing placeholder.
 - [Mesh](./mesh.md) — `FemMesh` is what `ApicHybrid` owns.

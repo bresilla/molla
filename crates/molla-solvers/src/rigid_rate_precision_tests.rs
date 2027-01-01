@@ -151,6 +151,7 @@ fn paired_rate_mapping_honors_signed_zero_edits_and_body_provenance() {
     );
 }
 
+#[cfg(feature = "resource-counters")]
 fn buffer(engine: &Engine, words: &[u32]) -> wgpu::Buffer {
     use wgpu::util::DeviceExt;
     engine
@@ -165,6 +166,7 @@ fn buffer(engine: &Engine, words: &[u32]) -> wgpu::Buffer {
         })
 }
 
+#[cfg(feature = "resource-counters")]
 fn words(engine: &Engine, source: &wgpu::Buffer) -> Vec<u32> {
     let device = engine.device().unwrap();
     let staging = device.create_buffer(&wgpu::BufferDescriptor {
@@ -189,11 +191,18 @@ fn words(engine: &Engine, source: &wgpu::Buffer) -> Vec<u32> {
     rx.recv_timeout(std::time::Duration::from_secs(5))
         .unwrap()
         .unwrap();
-    let result = bytemuck::cast_slice(&staging.slice(..).get_mapped_range().expect("mapped GPU buffer range")).to_vec();
+    let result = bytemuck::cast_slice(
+        &staging
+            .slice(..)
+            .get_mapped_range()
+            .expect("mapped GPU buffer range"),
+    )
+    .to_vec();
     staging.unmap();
     result
 }
 
+#[cfg(feature = "resource-counters")]
 fn owner(engine: &Engine, state: &State) -> RuntimeRates {
     let buffers = || {
         [
@@ -210,6 +219,7 @@ fn owner(engine: &Engine, state: &State) -> RuntimeRates {
     .unwrap()
 }
 
+#[cfg(feature = "resource-counters")]
 fn prepare(engine: &Engine, owner: &RuntimeRates, layout: &Layout, state: &State, side: usize) {
     let transfers = owner.plan(layout, state).unwrap();
     let mut encoder = engine
@@ -223,6 +233,7 @@ fn prepare(engine: &Engine, owner: &RuntimeRates, layout: &Layout, state: &State
 }
 
 #[test]
+#[cfg(feature = "resource-counters")]
 #[ignore = "requires real GPU"]
 fn paired_runtime_rates_retain_edit_remap_and_rollback_on_device() {
     let engine = Engine::new_gpu().unwrap();

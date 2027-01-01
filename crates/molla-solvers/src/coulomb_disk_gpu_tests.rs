@@ -35,6 +35,7 @@ fn read(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Vec<u8> {
 #[ignore = "requires GPU; run via make test-primitives-friction-gpu"]
 fn rounded_disk_boundary_gap_matches_f64() {
     let engine = Engine::new_gpu().unwrap();
+    let software = engine.adapter_info().unwrap().is_software;
     let device = engine.device().unwrap();
     let queue = engine.queue().unwrap();
     let mut cases = Vec::new();
@@ -54,7 +55,8 @@ fn rounded_disk_boundary_gap_matches_f64() {
         }
     }
     let source = format!(
-        "{}\n{}",
+        "{}{}\n{}",
+        include_str!("../../molla-kernels/shaders/rounding_barrier.wgsl"),
         include_str!("../shaders/coulomb_disk.wgsl"),
         r#"
 @compute @workgroup_size(1)
@@ -77,7 +79,15 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
         cache: None,
     });
     let data = input(device, queue, bytemuck::cast_slice(&cases));
-    let scratch = storage(device, "disk gap scratch", cases.len() as u64 * 4);
+    let params = molla_core::gpu_create_buffer!(
+        device,
+        &wgpu::BufferDescriptor {
+            label: Some("disk gap params"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM,
+            mapped_at_creation: false,
+        }
+    );
     let output = storage(device, "disk gap output", cases.len() as u64 * 32);
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("disk gap probe"),
@@ -88,12 +98,12 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
                 resource: data.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
-                binding: 6,
-                resource: scratch.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
                 binding: 7,
                 resource: output.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: params.as_entire_binding(),
             },
         ],
     });
@@ -113,13 +123,17 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
         let got = bytemuck::pod_read_unaligned::<f32>(&frame[..4]) as f64;
         let [x, y, radius, _] = data.map(f64::from);
         let expected = (radius * radius - x * x - y * y) / (radius * radius);
+        let unit = (f32::EPSILON / 2.0) as f64;
+        let unfused = unit * (radius * radius + x * x + y * y) / (radius * radius)
+            + 3.0 * unit * expected.abs();
+        let limit = if software { 1e-13 + unfused } else { 1e-13 };
         peak = peak.max((got - expected).abs());
         assert!(
-            (got - expected).abs() < 1e-13,
-            "case={i} input={data:?} got={got:e} expected={expected:e}"
+            (got - expected).abs() < limit,
+            "case={i} input={data:?} got={got:e} expected={expected:e} limit={limit:e}"
         );
     }
-    eprintln!("disk boundary squared-gap peak error={peak:e}");
+    eprintln!("disk boundary squared-gap peak error={peak:e} software={software}");
 }
 
 #[derive(Clone)]
@@ -244,40 +258,21 @@ fn oracle(f: &Fixture) -> (Vec<f64>, Vec<f64>, Vec<bool>) {
     let n = count * 2;
     let gram: Vec<_> = f.gram.iter().map(|&x| x as f64).collect();
     let free: Vec<_> = f.free.iter().map(|&x| x as f64).collect();
-    let mut moving: Vec<_> = f
+    let domains: Vec<_> = f
         .contacts
         .iter()
-        .map(|c| (c.initial_velocity[0] as f64).hypot(c.initial_velocity[1] as f64) > 1e-4)
+        .map(|c| crate::rigid_rows::Domain::Disk {
+            static_cap: c.static_cap as f64,
+            dynamic_cap: c.dynamic_cap as f64,
+            moving: (c.initial_velocity[0] as f64).hypot(c.initial_velocity[1] as f64) > 1e-4,
+        })
         .collect();
-    for _ in 0..=count {
-        let caps: Vec<_> = f
-            .contacts
-            .iter()
-            .zip(&moving)
-            .map(|(c, &m)| {
-                if m {
-                    c.dynamic_cap as f64
-                } else {
-                    c.static_cap as f64
-                }
-            })
-            .collect();
-        let (impulse, _) = crate::contact_friction::disks(&gram, &free, &caps).unwrap();
-        let slip: Vec<_> = (0..n)
-            .map(|i| free[i] + (0..n).map(|j| gram[i * n + j] * impulse[j]).sum::<f64>())
-            .collect();
-        let mut changed = false;
-        for c in 0..count {
-            if !moving[c] && slip[2 * c].hypot(slip[2 * c + 1]) > 1e-4 {
-                moving[c] = true;
-                changed = true;
-            }
-        }
-        if !changed {
-            return (impulse, slip, moving);
-        }
-    }
-    panic!("CPU reference regime transition did not converge");
+    let solution = crate::rigid_rows::solve_gram(&gram, &free, &domains, &vec![0.0; n]).unwrap();
+    let impulse = solution.impulses;
+    let slip: Vec<_> = (0..n)
+        .map(|i| free[i] + (0..n).map(|j| gram[i * n + j] * impulse[j]).sum::<f64>())
+        .collect();
+    (impulse, slip, solution.dynamic)
 }
 
 struct Sequence {
@@ -940,7 +935,7 @@ fn coupled_disk_gpu_matches_cpu_and_retires_batched_island_slots() {
         device, &gram, &free, &contacts, &counts, &count, &status, config,
     )
     .unwrap();
-    assert_eq!(solver.resource_counts(), [4, 1, 1]);
+    assert_eq!(solver.resource_counts(), [5, 1, 1]);
     let bytes_per_frame = 4 + fixtures.len() as u64 * width as u64 * 32;
     let output = staging(device, bytes_per_frame * 3);
     let diagnostics = staging(device, fixtures.len() as u64 * 16);

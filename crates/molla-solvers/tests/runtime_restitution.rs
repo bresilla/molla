@@ -75,15 +75,21 @@ fn resting_exact_touch_retains_the_episode_for_penalty_support() {
     assert!((world.scene.body_velocity(body).unwrap().linear.y + 0.01).abs() < 1e-12);
     assert!((world.scene.body_pose(body).unwrap().position.y - 0.49999).abs() < 1e-12);
     world.step(0.001).unwrap();
-    assert!((world.scene.body_velocity(body).unwrap().linear.y + 0.0199).abs() < 1e-12);
-    assert!((world.scene.body_pose(body).unwrap().position.y - 0.4999701).abs() < 1e-12);
+    let (k, h, g) = (1e4, 0.001, 10.);
+    let depth = g * h * h;
+    let support = h * (k * depth + k * h * 2. * g * h) / (1. + k * h * h);
+    let rate = support - 2. * g * h;
+    assert!((world.scene.body_velocity(body).unwrap().linear.y - rate).abs() < 1e-12);
+    assert!(
+        (world.scene.body_pose(body).unwrap().position.y - (0.5 - depth + rate * h)).abs() < 1e-12
+    );
     let impulse: f64 = world
         .contact_pairs()
         .iter()
         .flat_map(|pair| &pair.points)
         .map(|point| point.normal_impulse)
         .sum();
-    assert!((impulse - 0.0001).abs() < 1e-12);
+    assert!((impulse - support).abs() < 1e-12);
 }
 
 #[test]
@@ -203,6 +209,55 @@ fn passive_oblique_runtime_impacts_do_not_increase_kinetic_energy() {
                 assert!(
                     (impulse - 1. - coefficient).abs() < 1e-8,
                     "impulse={impulse}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn round_shapes_spinning_about_their_axis_bounce_like_still_ones() {
+    const SPINS: [(f64, f64); 4] = [(0., 0.), (5., 0.), (5., 0.5), (5., 1.)];
+    let half_height = 0.4;
+    let radius = 0.5;
+    for geometry in [
+        ColliderGeometry::Ball { radius },
+        ColliderGeometry::Capsule {
+            half_height,
+            radius,
+        },
+        ColliderGeometry::Cylinder {
+            half_height,
+            radius,
+        },
+    ] {
+        for substeps in [1, 4, 16] {
+            for (spin, coefficient) in SPINS {
+                let (mut world, body, _) = fixture(coefficient);
+                world.solver.substeps = substeps;
+                let shape = world.scene.body_colliders(body).next().unwrap();
+                let mut desc = world.scene.collider(shape).unwrap().clone();
+                desc.geometry = geometry.clone();
+                desc.pose =
+                    Transform::from_rotation(Quat::from_rotation_z(std::f64::consts::FRAC_PI_2));
+                world.scene.replace_collider(shape, desc).unwrap();
+                world
+                    .scene
+                    .set_body_velocity(body, SpatialVector::new(-Vec3::Y, Vec3::X * spin))
+                    .unwrap();
+                let mut impulse = 0.;
+                for _ in 0..16 {
+                    world.step(1. / 120.).unwrap();
+                    impulse += world
+                        .contact_pairs()
+                        .iter()
+                        .flat_map(|pair| &pair.points)
+                        .map(|point| point.normal_impulse)
+                        .sum::<f64>();
+                }
+                assert!(
+                    (impulse - 1. - coefficient).abs() < 1e-8,
+                    "{geometry:?}, spin={spin}, substeps={substeps}, e={coefficient}, impulse={impulse}"
                 );
             }
         }
@@ -465,15 +520,26 @@ fn breaking_a_support_preserves_an_existing_contact_episode() {
         );
         let mut positions = [-0.1, 0.4998];
         let mut velocities = [0., 0.];
+        let (k, h): (f64, f64) = (1e4, 0.001);
         for step in 0..4 {
-            let depth = f64::max(positions[0] + 0.6 - positions[1], 0.);
-            let force = 1e4 * depth;
-            velocities[1] += (-10. + force) * 0.001;
+            let depth = positions[0] + 0.6 - positions[1];
+            let inverse = if step == 0 { 1. } else { 1. + 1. / 3. };
+            velocities[1] -= 10. * h;
             if step != 0 {
-                velocities[0] += (-10. - force / 3.) * 0.001;
+                velocities[0] -= 10. * h;
+            }
+            let approach = velocities[1] - velocities[0];
+            let impulse = if depth > 0. {
+                (h * k * (depth - h * approach) / (1. + h * h * k * inverse)).max(0.)
+            } else {
+                0.
+            };
+            velocities[1] += impulse;
+            if step != 0 {
+                velocities[0] -= impulse / 3.;
             }
             for side in 0..2 {
-                positions[side] += velocities[side] * 0.001;
+                positions[side] += velocities[side] * h;
             }
         }
         for (side, body) in [ground, falling].into_iter().enumerate() {

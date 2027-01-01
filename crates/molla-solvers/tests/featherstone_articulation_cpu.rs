@@ -14,7 +14,6 @@ const LINKS: usize = 3;
 
 fn build_chain_batch() -> Model {
     let mut b = ModelBuilder::new();
-    b.set_angular_damping(0.05);
     for chain in 0..CHAINS {
         b.begin_articulation();
         let base_x = (chain as Real - (CHAINS as Real - 1.0) * 0.5) * 0.8;
@@ -70,7 +69,6 @@ fn configure_targets(control: &mut Control) -> Vec<Real> {
 
 fn build_quadruped_like_tree() -> Model {
     let mut b = ModelBuilder::new();
-    b.set_angular_damping(0.05);
     b.begin_articulation();
 
     let root_pos = Vec3::new(0.0, 1.2, 0.0);
@@ -157,8 +155,6 @@ fn build_quadruped_like_tree() -> Model {
 
 fn build_contact_quadruped_like_tree(floor_fixture: bool) -> Model {
     let mut b = ModelBuilder::new();
-    b.set_linear_damping(0.05);
-    b.set_angular_damping(0.08);
     if floor_fixture {
         b.set_default_friction(0.7).unwrap();
     }
@@ -260,7 +256,6 @@ fn build_contact_quadruped_like_tree(floor_fixture: bool) -> Model {
 
 fn build_humanoid_like_tree() -> Model {
     let mut b = ModelBuilder::new();
-    b.set_angular_damping(0.06);
     b.begin_articulation();
 
     let root_pos = Vec3::new(0.0, 1.35, 0.0);
@@ -408,7 +403,7 @@ fn many_procedural_chains_pd_drive_stays_finite_and_moves_to_targets() {
     let mut control = model.control();
     let targets = configure_targets(&mut control);
     let contacts = Contacts::with_capacity(0);
-    let mut solver = FeatherstoneSolver::new_cpu().with_damping(0.1);
+    let mut solver = FeatherstoneSolver::new_cpu();
     let initial_q = s_a.joint_q.host().unwrap().to_vec();
     let dt: Real = 0.005;
     for _ in 0..1000 {
@@ -469,7 +464,7 @@ fn procedural_quadruped_tree_pd_targets_stay_finite_and_converge() {
         control.joint_target_kd.host_mut().unwrap()[i] = 18.0;
     }
     let contacts = Contacts::with_capacity(0);
-    let mut solver = FeatherstoneSolver::new_cpu().with_damping(0.1);
+    let mut solver = FeatherstoneSolver::new_cpu();
     let initial_q = s_a.joint_q.host().unwrap().to_vec();
     let dt: Real = 0.004;
     for _ in 0..900 {
@@ -540,7 +535,7 @@ fn connected_overlap_quadruped_holds_hips_inside_static_friction_budget() {
     }
     let mut contacts = Contacts::with_capacity(256);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = FeatherstoneSolver::new_cpu().with_damping(0.12);
+    let mut solver = FeatherstoneSolver::new_cpu();
     let mut max_hip_motion: Real = 0.0;
     for frame in 0..800 {
         pipeline.collide(&model, &input, &mut contacts).unwrap();
@@ -557,7 +552,9 @@ fn connected_overlap_quadruped_holds_hips_inside_static_friction_budget() {
                 .iter()
                 .filter(|c| c.bodies[0] == Some(BodyId::from_index(0)))
                 .collect();
-            assert_eq!(hip_contacts.len(), 4);
+            // Each upper leg lies along the root's side face: two points per hip.
+            assert_eq!(hip_contacts.len(), 8);
+            let mut budgets = std::collections::BTreeMap::new();
             for contact in hip_contacts {
                 assert!((contact.normal_force - 6500.0).abs() < 65.0);
                 assert_eq!(contact.static_friction, 0.5);
@@ -566,13 +563,16 @@ fn connected_overlap_quadruped_holds_hips_inside_static_friction_budget() {
                     contact.friction_regime,
                     molla_solvers::penalty_contact::FrictionRegime::Sticking
                 );
-                let budget =
+                *budgets.entry(contact.bodies[1]).or_insert(0.0) +=
                     (1.15 - contact.point.y).abs() * contact.static_friction * contact.normal_force;
-                assert!(budget > 10.0 * 120.0 * 0.18, "hip torque budget={budget}");
                 assert!(
                     contact.tangent_impulse.length()
                         <= contact.static_friction * contact.normal_impulse
                 );
+            }
+            assert_eq!(budgets.len(), 4);
+            for budget in budgets.values() {
+                assert!(*budget > 10.0 * 120.0 * 0.18, "hip torque budget={budget}");
             }
         }
         for i in [0, 2, 4, 6] {
@@ -623,7 +623,7 @@ fn procedural_quadruped_tree_survives_floor_contacts_while_controlled() {
 
     let mut contacts = Contacts::with_capacity(256);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = FeatherstoneSolver::new_cpu().with_damping(0.12);
+    let mut solver = FeatherstoneSolver::new_cpu();
     let initial_q = s_a.joint_q.host().unwrap().to_vec();
     let dt: Real = 0.003;
     let mut max_contacts = 0_u32;
@@ -718,7 +718,7 @@ fn procedural_humanoid_like_tree_pd_targets_stay_finite_and_branch_separated() {
     }
 
     let contacts = Contacts::with_capacity(0);
-    let mut solver = FeatherstoneSolver::new_cpu().with_damping(0.12);
+    let mut solver = FeatherstoneSolver::new_cpu();
     let initial_q = s_a.joint_q.host().unwrap().to_vec();
     let dt: Real = 0.004;
     for _ in 0..900 {

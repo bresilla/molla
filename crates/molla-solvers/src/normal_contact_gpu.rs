@@ -1,4 +1,4 @@
-//! Retained normal-contact COM wrenches and material/slip rows for device manifolds.
+//! Retained normal-contact material/slip rows and external COM wrenches for device manifolds.
 
 use molla_core::{Error, Result};
 use molla_geometry::RESIDENT_MANIFOLD_POINTS;
@@ -15,6 +15,9 @@ pub struct ContactStateBuffers<'a> {
 }
 
 /// One 128-byte row per manifold slot; forces are normal-only, in world coordinates.
+/// Prepared rows carry the explicit spring-damper estimate `k x + c max(-v_n, 0)`,
+/// which selects loaded rows; a contact response publishes its solved normal force
+/// over it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct NormalContactRow {
@@ -31,7 +34,8 @@ pub struct NormalContactRow {
     pub penalty: [f32; 4],
 }
 
-/// Prepared normal forces; no tangential impulse or restitution impulse is applied.
+/// Prepared normal rows; no force is applied here: normal, tangential and
+/// restitution impulses come from the contact and impact responses.
 /// Rebuild after model/material edits or any bound buffer replacement.
 pub struct ResidentNormalContacts {
     pipelines: [wgpu::ComputePipeline; 3],
@@ -89,37 +93,6 @@ impl ResidentNormalContacts {
         status: &wgpu::Buffer,
         capacity: u32,
         track_shape_owners: &[u32],
-    ) -> Result<Self> {
-        Self::new_with_options(
-            device,
-            model,
-            states,
-            pair_a,
-            pair_b,
-            pair_count,
-            manifold_counts,
-            manifold_points,
-            status,
-            capacity,
-            track_shape_owners,
-            false,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new_with_options(
-        device: &wgpu::Device,
-        model: &Model,
-        states: &[ContactStateBuffers<'_>],
-        pair_a: &wgpu::Buffer,
-        pair_b: &wgpu::Buffer,
-        pair_count: &wgpu::Buffer,
-        manifold_counts: &wgpu::Buffer,
-        manifold_points: &wgpu::Buffer,
-        status: &wgpu::Buffer,
-        capacity: u32,
-        track_shape_owners: &[u32],
-        regularized_friction: bool,
     ) -> Result<Self> {
         let limits = device.limits();
         let row_count = capacity
@@ -189,7 +162,7 @@ impl ResidentNormalContacts {
                 model.body_count as u32,
                 model.shape_count as u32,
                 RESIDENT_MANIFOLD_POINTS,
-                u32::from(regularized_friction),
+                0,
                 0,
                 0,
                 0,
@@ -285,7 +258,7 @@ impl ResidentNormalContacts {
         self.encode_phases(encoder, state, 0..2)
     }
 
-    /// Gather the current row forces after preparation and any onset suppression.
+    /// Publish the selected state's external wrenches into the force buffer.
     pub fn encode_forces(&self, encoder: &mut wgpu::CommandEncoder, state: usize) -> Result<()> {
         self.encode_phases(encoder, state, 2..3)
     }
@@ -324,7 +297,7 @@ impl ResidentNormalContacts {
     pub fn row_buffer(&self) -> &wgpu::Buffer {
         &self.rows
     }
-    /// World COM wrenches, including the selected state's external force buffer.
+    /// World COM wrenches of the selected state's external force buffer.
     pub fn force_buffer(&self) -> &wgpu::Buffer {
         &self.forces
     }

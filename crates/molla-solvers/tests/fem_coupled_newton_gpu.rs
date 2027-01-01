@@ -10,7 +10,7 @@ use molla_kernels::soft_rigid_solve::{
     SoftRigidSolveKernel, SoftRigidSolveSettings,
 };
 use molla_math::{Mat3, Vec3};
-use molla_sim::{MaterialNeoHookean, Model, ModelBuilder, TetViscosity};
+use molla_sim::{TetMaterial, Model, ModelBuilder, TetViscosity};
 use molla_solvers::VbdSolver;
 use wgpu::util::DeviceExt;
 
@@ -61,7 +61,7 @@ fn material_residual(model: &Model, velocity: [Vec3; 4], target: Vec3, h: f64) -
     let viscous =
         2.0 * f32_value(viscosity.shear) * (strain - Mat3::IDENTITY * (trace(strain) / 3.0))
             + f32_value(viscosity.bulk) * trace(strain) * Mat3::IDENTITY;
-    let stress = mu * (f - cof) + (lambda + mu) * (f.determinant() - 1.0) * cof + f * viscous / h;
+    let stress = mu * (f - cof) + lambda * (f.determinant() - 1.0) * cof + f * viscous / h;
     let volume = f32_value(model.tet_rest_volume.host().unwrap()[0]);
     std::array::from_fn(|i| {
         let gradient = if i == 0 {
@@ -110,7 +110,7 @@ fn coupled_fem_contact_newton_preserves_momentum_and_transfers_torque() {
         for point in [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z] {
             builder.add_particle(Vec3::new(0.0, 0.2, 0.0) + point * 0.2, 1.0, 0.0, WorldId(0));
         }
-        let mut material = MaterialNeoHookean::elastic(8000.0, 0.3);
+        let mut material = TetMaterial::neo_hookean(8000.0, 0.3).unwrap();
         material.viscosity = TetViscosity {
             shear: 20.0,
             bulk: 40.0,

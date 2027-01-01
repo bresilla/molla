@@ -114,7 +114,7 @@ impl RigidWorld {
                 custom_forces || !self.tracks.is_empty() || self.devices.needs_forces();
             for substep in 0..substeps {
                 if !force_driven && self.sleeping.any_valid(&self.scene, &self.wheels) {
-                    self.step_sleeping(sub_dt, &mut excluded)?;
+                    self.step_sleeping(sub_dt, &mut excluded, |_, _, _, _| Ok(()))?;
                 } else {
                     self.step_with_forces_core(
                         sub_dt,

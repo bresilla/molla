@@ -149,7 +149,10 @@ ray/output memory budgets.
 | Heightfield | Full local triangulation at snapshot compilation |
 | ConvexHull | Triangulated once at snapshot compilation; degenerate (fewer than four non-coplanar points) hulls are unsupported |
 | RoundCylinder | Approximated by its dilated cylinder (`half_height + border_radius`, `radius + border_radius`); the rounded rim is not modelled |
-| SDF | Unsupported; rejected by default |
+| SDF (analytic torus, sphere, helical thread) | Zero level set meshed once by marching cubes, 48 cells along the longest axis |
+| Soft surfaces (cloth, tet-mesh boundaries) | Triangles over live `State::particle_q`, see [deformables](#deformables) |
+| Particles outside soft surfaces | Spheres of `particle_radius` at live `State::particle_q` |
+| Granular grains and other particle buffers | Spheres of one radius per [particle cloud](#particle-clouds) |
 
 Heightfields preserve the simulation grid's X-max/Z-min to X-min/Z-max diagonal,
 origin and separate X/Z cell sizes. The one-time conversion creates `nx * nz`
@@ -167,6 +170,175 @@ To inspect a partially supported scene, explicitly choose
 `scene.unsupported_shapes()` for original shape indices and unsupported kinds.
 Those omitted shapes cannot occlude rays. A miss in such a scene is not proof of
 free space. `Reject` is the default so omission is not silently enabled.
+
+### Deformables
+
+Every owned-scene query (raycaster, cameras, LiDAR) also traces the model's
+particle-driven geometry against the `State` it is given:
+
+- each `Model::soft_surfaces` entry (cloth tessellations and tet-mesh boundary
+  triangles from `soft_surface_tris`) as triangles over `State::particle_q`;
+- every particle outside a soft surface's vertex range with a positive
+  `particle_radius` as a sphere.
+
+`scene.deformable_shapes()` returns their shape ids, which follow the model
+shapes: soft surface `k` reports `first_surface + k` and all free particles share
+`particles`. `shape_id_count()` is the model shape count plus these ids;
+`set_shape_colors` takes one color per id (deformables start at
+`DEFORMABLE_COLOR`), and cameras and LiDAR intensity use them like shape colors.
+`resolve_body` returns `BodyId::NONE` for a deformable id.
+
+Positions are read from the device copy of `particle_q` on every query, so
+moving cloth, soft bodies and particles needs no scene rebuild; the state's
+particle count must match the model the scene was compiled from. Primitives are
+bounded in chunks of 32 consecutive triangles or spheres and chunks in groups of
+32; the bounds are recomputed from live positions on the first aperture sample
+of each query, then every ray tests the groups, the chunks inside crossed groups
+and the primitives inside crossed chunks. A deformable hit replaces the traced
+rigid hit only when strictly nearer, and rays with an invalid scene pose stay
+invalid. Legacy raw-model queries do not see deformables.
+
+`scene_deformable_gpu` checks ray distances, ids and normals on cloth from above
+and below, tet-cube faces, particle spheres, a rigid box hiding the cube, live
+moves of the cloth and a particle without a rebuild, per-pixel camera depth,
+segmentation and albedo of every id, and LiDAR intensity from a cloth color.
+
+### Particle clouds
+
+Particles that live outside `Model`, such as the grains of a `molla-granular`
+world, are traced as particle clouds: spheres of one radius at the first `count`
+`vec4<f32>` positions (xyz, w ignored) of a storage buffer on the scene's device.
+`SensorSceneOptions::particle_clouds` reserves slots when the scene is compiled.
+Each slot has one shape id after the deformable ids
+(`scene.particle_cloud_shape(slot)`), included in `shape_id_count()`, the
+colors and `resolve_body` like a deformable id.
+
+```rust
+let options = SensorSceneOptions { particle_clouds: 1, ..Default::default() };
+let mut scene = SensorScene::from_model(&engine, &model, options)?;
+// after every granular step: the buffer is swapped when grains are re-sorted
+scene.set_particle_cloud(0, Some(ParticleCloud {
+    positions: world.position_buffer().clone(),
+    count: world.particle_count(),
+    radius: 0.5 * world.config().particle_spacing(),
+    world: -1,
+}))?;
+```
+
+The scene reads the buffer when a query is encoded, so the cloud must be set
+again whenever its buffer or count changes; `None` stops tracing the slot. Cloud
+bounds use the same 32-wide chunks and groups as the deformable layer, are
+recomputed on every query, and the bounds scratch grows with the buffer. Slots
+and their clouds survive `replace_model`. Sphere hits use the ray-sphere form of
+Haines et al., *Ray Tracing Gems* ch. 7, `r^2 - |oc - (oc.d) d|^2`, which keeps
+millimetre grains accurate in single precision from metres away.
+
+`scene_particle_cloud_gpu` checks analytic hits, ids and normals of two clouds
+around a rigid box, the count limit, buffer swaps, in-place writes and bounds growth
+without a scene rebuild, clouds kept across `replace_model`, and granular sand read back from a
+`GranularWorld` against a double-precision trace: every camera pixel and every
+ray from 8 m away agree in id and distance (1e-5 and 2e-5 m).
+
+## Worlds
+
+Many worlds can overlap at one origin, as in Newton and Isaac Lab: every ray
+cast has a world, and the rule is the one collision uses
+(`broad_phase::pair_passes_filters`).
+
+- A shape belongs to its body's world (`Model::body_world`).
+- Static shapes and bodies of world -1 are shared.
+- Deformable triangles and particle spheres take `Model::particle_world`.
+- A particle cloud takes `ParticleCloud::world`.
+
+A ray of world `w` sees world `w` and shared shapes. A ray of world -1 sees
+everything, which is the default for every query.
+
+| Caller | World |
+|---|---|
+| `Raycaster::cast_scene_in`, `dispatch_scene_in`, `encode_scene_in`, `cast_in`, `dispatch_in` | `filters[i].world` per ray; an empty slice is every world |
+| `TiledCamera::set_camera_world`, `CameraSpec::world` | per camera, in one batched dispatch |
+| `LidarScan::with_world` | per scan, in one batched dispatch |
+| `RayQuery::cast_filtered(.., RayFilter)` | per call, on the GPU `SceneRays` or the CPU `RigidRays` |
+| `RayQuery::cast_each(.., &[RayFilter])` | per ray |
+| `DistanceSpec`, `LightSpec` | `world`, or the `mount` body's world by default |
+| rig rangefinder | its mount body's world, skipping the mount body (`RayFilter::mounted`) |
+
+Sensors take their world from the mount body with `body_world(model, body)`.
+The host helpers `shape_world`, `world_sees`, `shape_in_world` and
+`collider_filter` apply the same rule on the CPU, so CPU and GPU casts agree.
+The runtime `RigidScene` holds world 0 only, so a CPU reference for many worlds
+is one scene per world.
+
+On the device, the ray world travels in ray origin `w` as `world + 1`, so ray
+writers that leave `w = 0` see every world. Shape records keep the shape world.
+The scene trace, deformable overlay, primitive and mesh kernels skip candidates
+of another world. Worlds share one instance hierarchy, so a ray still visits the
+bounds of overlapping worlds and skips their shapes at the leaves.
+
+`sensor_world_filter_gpu` places three worlds at one origin over a shared
+ground and pillar: rigid shapes in each world, a mesh and a particle cloud in
+world 1, free particles in world 2 and a cloth in world 0. Against a CPU cast of
+a scene holding only that world, these agree hit for hit within 2e-4 m:
+
+- rays on the scene and model paths, per world and mixed in one batch;
+- eight cameras of four worlds in one dispatch;
+- four LiDAR scans of four worlds in one batch.
+
+World -1 also matches the world-free query bit for bit.
+
+## Excluded bodies and sensor masks
+
+A ray can skip every shape of one body, as MuJoCo's `mj_ray` does with
+`bodyexclude`: a rangefinder or LiDAR mounted inside a robot's link does not
+see that link. A `RayFilter { exclude, world }` per ray carries both the world
+and the excluded body.
+
+| Caller | Excluded body |
+|---|---|
+| `Raycaster::cast_scene_in` and the other `_in` queries | `filters[i].exclude` per ray, on the scene and model paths |
+| `RayQuery::cast_filtered`, `cast_each` on the GPU `SceneRays` | per call or per ray, as on the CPU `RigidRays` |
+| `LidarScan::with_exclude` | per scan, in one batched dispatch |
+| rig rangefinder | its mount body (`RayFilter::mounted`) |
+
+On the device the excluded body travels in ray direction `w` as `body + 1`, so
+ray writers that leave `w = 0` exclude nothing. Bodies up to
+`MAX_RAY_EXCLUDE` (2^24 - 2) are carried exactly. The scene trace compares the
+shape record's body, the primitive kernel `Model::shape_body` and the mesh
+kernel the instance body. Deformables belong to no body and are never excluded.
+
+Every shape id also has a 32-bit sensor mask, all bits set by default and again
+after `replace_model`. A query hits a shape only when its view mask shares a
+bit with the shape's mask, like Newton's per-shape visibility flags and
+MuJoCo's geom groups:
+
+```rust,ignore
+let mut masks = vec![0b01; scene.shape_id_count()];
+masks[robot_shell as usize] = 0b10;
+scene.set_shape_sensor_masks(&engine, &masks)?;
+camera_config.view_mask = 0b01; // cameras skip the shell
+lidar_batch.set_view_mask(0b11)?; // LiDAR sees it
+```
+
+Masks follow `set_shape_colors` order: model shapes, deformable ids, then
+particle-cloud ids. The view mask is per query: `Raycaster::set_view_mask`,
+`LidarBatch::set_view_mask` for every scan of the batch, and
+`TiledCameraConfig::view_mask` for the image and its shadow rays, so a shape a
+camera cannot see casts no shadow in it either. A view mask must have a bit set.
+Model queries without a scene see every shape.
+
+`sensor_visibility_gpu` checks this against closed forms. A mesh box and a box
+on two bodies sit ahead of the eye, static walls close both directions, and a
+cloth and a particle cloud hang behind. Ray hits on the scene and model paths
+match slab, plane and sphere intersections of the remaining solids within
+2e-4 m:
+
+- excluding either body, per ray and mixed in one batch;
+- for five view masks, with and without an excluded body;
+- for three LiDAR scans that each exclude a different body, under two view masks.
+
+Camera shape, depth and HDR pixels follow the same intersections under a tilted
+shadowing sun. With the near box masked out, the box behind it is lit where the
+hidden box would shadow it.
 
 ## Legacy model queries
 
@@ -322,6 +494,22 @@ later queries remain correct and already leased results remain unchanged. Backpr
 and empty queries do not advance it. The standalone `SceneAcceleration` diagnostic API
 does not reorder: its borrowed CPU topology remains valid. Only the private query-owned
 hierarchy uses GPU leaf permutations, which are not exposed through that diagnostic view.
+
+`Raycaster::count_scene_tests` returns the boxes and shapes that each ray is tested against, a measure of
+query cost that does not depend on what else the device is doing. In the `raycast_storm` example (3164 solids
+on rings that turn at different speeds, 12 s, two queries per frame; ignored test `tests_per_ray_over_time`)
+the mean boxes per ray are:
+
+| Hierarchy | start | 6 s | 12 s | mean |
+|---|---|---|---|---|
+| initial tree, refit only | 47.9 | 69.2 | 87.3 | 69.6 |
+| reordered once, then refit | 67.8 | 100.2 | 148.4 | 104.6 |
+| reordered every 64 queries (default) | 67.8 | 74.7 | 77.7 | 74.7 |
+| reordered every query | 67.8 | 73.7 | 79.3 | 75.1 |
+| above 125 % of the best cost | 67.8 | 78.8 | 75.5 | 85.1 |
+
+The default keeps the cost steady, and reordering more often gains nothing here. The initial median tree is
+better than a fresh Morton order, so the first reorder costs more boxes than it saves.
 
 ### GPU quality-triggered rebuilding
 
@@ -537,7 +725,7 @@ pipeline startup and poor spatial partitions remain optimization targets. The fi
 completed; 2.7273 ms collected); the final collection interval is wide and includes
 a high-severity outlier. The preliminary shader preceded the overflow-safe traversal
 range margin. No causal attribution or application-wide speedup follows from that
-run-to-run difference. Full performance-matrix and viewer acceptance remain open.
+run-to-run difference. Full performance-matrix acceptance remains open.
 
 ### Periodic rebuild measurements
 

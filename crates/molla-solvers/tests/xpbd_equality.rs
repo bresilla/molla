@@ -47,7 +47,7 @@ fn connect_pins_two_bodies_under_gravity() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(0);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
 
     for _ in 0..1000 {
         pipeline.collide(&model, &s_a, &mut contacts).unwrap();
@@ -108,7 +108,7 @@ fn humanoid_ball_joint_swings_under_gravity() {
     s_a.body_qd.host_mut().unwrap()[1] = SpatialVector::new(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0));
     let control = model.control();
     let contacts = Contacts::with_capacity(0);
-    let mut solver = XpbdSolver::new().with_iterations(16);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(16);
 
     let dt = 0.002;
     let mut min_x = Real::INFINITY;
@@ -184,7 +184,7 @@ fn weld_keeps_orientation_aligned() {
     let mut s_b = model.state().unwrap();
     let control = model.control();
     let contacts = Contacts::with_capacity(0);
-    let mut solver = XpbdSolver::new().with_iterations(20);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(20);
 
     for _ in 0..200 {
         solver
@@ -274,7 +274,7 @@ fn four_bar_closed_loop_keeps_pivots_bounded_under_gravity() {
         SpatialVector::new(Vec3::ZERO, Vec3::new(0.0, 0.0, 0.9));
     let control = model.control();
     let contacts = Contacts::with_capacity(0);
-    let mut solver = XpbdSolver::new().with_iterations(24);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(24);
     let dt = 0.002;
     let mut max_err: Real = 0.0;
     let mut min_top_y: Real = Real::INFINITY;
@@ -414,7 +414,7 @@ fn double_four_bar_shared_link_keeps_multi_loop_closure_bounded() {
         SpatialVector::new(Vec3::ZERO, Vec3::new(0.0, 0.0, -0.65));
     let control = model.control();
     let contacts = Contacts::with_capacity(0);
-    let mut solver = XpbdSolver::new().with_iterations(28);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(28);
     let dt: Real = 0.002;
     let mut max_err: Real = 0.0;
     let mut max_speed: Real = 0.0;
@@ -535,7 +535,7 @@ fn equality_connect_preserves_restitution_bounce_velocity() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(256);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
     let dt: Real = 1.0 / 240.0;
     let mut max_contacts = 0_u32;
     for _ in 0..30 {

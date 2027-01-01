@@ -82,9 +82,10 @@ fn gravity_break_preserves_first_boundary_across_queued_substeps_and_continues_f
             assert_eq!(world.gpu_diagnostics().unwrap().completed_frames, 1);
             assert_eq!(world.gpu_diagnostics().unwrap().last_substeps, n);
             if capture {
+                let mean = world.joint_reaction(joint).unwrap().child.linear.y;
                 assert!(
-                    (world.joint_reaction(joint).unwrap().child.linear.y - 20.0 / n as f64).abs()
-                        < 1e-5
+                    (mean - 20.0 / n as f64).abs() < 1e-5,
+                    "mean reaction {mean} N over {n} substeps"
                 );
                 assert_eq!(world.joint_reaction_samples().unwrap().len(), 1);
             } else {
@@ -448,8 +449,7 @@ fn tree_and_loop_joint_kinds_detach_at_the_same_support_load() {
 #[ignore = "requires GPU through make test-gpu"]
 fn gpu_actuator_devices_step_and_trigger_automatic_joint_breakage() {
     use molla_solvers::devices::{
-        MotorCommand, MotorLimits, MotorSpec, ReactionWheelCommand, ReactionWheelSpec,
-        ThrusterSpec,
+        MotorCommand, MotorLimits, MotorSpec, ReactionWheelCommand, ReactionWheelSpec, ThrusterSpec,
     };
 
     let engine = hardware_engine::engine();
@@ -494,7 +494,10 @@ fn gpu_actuator_devices_step_and_trigger_automatic_joint_breakage() {
         let thruster = world
             .devices
             .thrusters
-            .insert(&world.scene, ThrusterSpec::ideal(a, Transform::IDENTITY, 15.0))
+            .insert(
+                &world.scene,
+                ThrusterSpec::ideal(a, Transform::IDENTITY, 15.0),
+            )
             .unwrap();
         world.devices.thrusters.set_throttle(thruster, 1.0).unwrap();
         world
@@ -577,6 +580,7 @@ fn gpu_native_prediction_recompiles_when_substep_changes() {
         .device()
         .is_none_or(|d| !d.features().contains(wgpu::Features::SHADER_F64))
     {
+        eprintln!("skipping: the adapter lacks SHADER_F64");
         return;
     }
     let mut scene = RigidScene::new().unwrap();
@@ -615,4 +619,113 @@ fn gpu_native_prediction_recompiles_when_substep_changes() {
             .length()
             < 1e-4
     );
+}
+
+/// Another joint breaks in the first of four substeps. The distance joint carries 2 kg at
+/// 10 m/s2 and the locked cone 3 N m through the whole frame; both report the frame's mean.
+#[test]
+#[ignore = "requires GPU through make test-gpu"]
+fn distance_and_cone_readings_cover_the_whole_frame_of_a_break() {
+    let build = || {
+        let mut scene = RigidScene::new().unwrap();
+        scene.set_gravity(-Vec3::Y * 10.0).unwrap();
+        let (_, breaking) = fixed(&mut scene);
+        scene
+            .set_joint_break_limits(
+                breaking,
+                JointBreakLimits {
+                    force: Some(20.0),
+                    torque: None,
+                },
+            )
+            .unwrap();
+        let anchor = Vec3::X * 5.0;
+        let child = scene
+            .insert_body(BodyDesc {
+                params: molla_sim::BodyParams::new().with_position(anchor - Vec3::Y),
+                additional_mass: Some(MassProperties {
+                    mass: 2.0,
+                    local_com: Vec3::ZERO,
+                    inertia: Mat3::IDENTITY,
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let hanging = scene
+            .insert_joint(JointDesc {
+                parent: None,
+                child,
+                kind: JointType::Distance,
+                axis: Vec3::X,
+                frame_parent: Transform::from_translation(anchor),
+                frame_child: Transform::IDENTITY,
+            })
+            .unwrap();
+        scene
+            .set_distance_limits(
+                hanging,
+                molla_sim::runtime::DistanceLimits {
+                    min: None,
+                    max: Some(1.0),
+                },
+            )
+            .unwrap();
+        let anchor = Vec3::X * -5.0;
+        let held = scene
+            .insert_body(BodyDesc {
+                params: molla_sim::BodyParams::new().with_position(anchor),
+                additional_mass: Some(MassProperties {
+                    mass: 2.0,
+                    local_com: Vec3::ZERO,
+                    inertia: Mat3::IDENTITY,
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let cone = scene
+            .insert_joint(JointDesc {
+                parent: None,
+                child: held,
+                kind: JointType::Ball,
+                axis: Vec3::X,
+                frame_parent: Transform::from_translation(anchor),
+                frame_child: Transform::IDENTITY,
+            })
+            .unwrap();
+        scene
+            .set_cone_limits(
+                cone,
+                molla_sim::runtime::SphericalConeLimits {
+                    angle0: Some(0.0),
+                    angle1: Some(0.0),
+                },
+            )
+            .unwrap();
+        scene
+            .add_body_wrench(held, SpatialVector::new(Vec3::ZERO, Vec3::Y * 3.0))
+            .unwrap();
+        (scene, breaking, hanging, cone)
+    };
+    let mut forces = Vec::new();
+    let mut torques = Vec::new();
+    for gpu in [false, true] {
+        let (scene, breaking, hanging, cone) = build();
+        let mut world = if gpu {
+            RigidWorld::from_scene_gpu(scene, hardware_engine::engine()).unwrap()
+        } else {
+            RigidWorld::from_scene(scene).unwrap()
+        };
+        world.solver.substeps = 4;
+        world.step(0.04).unwrap();
+        assert!(world.scene.joint_broken(breaking).unwrap());
+        assert_eq!(world.joint_break_events()[0].sample.substep, 0);
+        forces.push(world.distance_reading(hanging).unwrap().force);
+        torques.push(world.cone_reading(cone).unwrap().torque);
+    }
+    eprintln!("CPU and GPU: distance forces {forces:?}, cone torques {torques:?}");
+    assert!((forces[0].length() - 20.0).abs() < 1e-3, "{forces:?}");
+    assert!((forces[1] - forces[0]).length() < 1e-3, "{forces:?}");
+    for torque in torques {
+        assert!((torque + Vec3::Y * 3.0).length() < 1e-3, "{torque:?}");
+    }
 }

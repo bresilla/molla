@@ -11,13 +11,18 @@ pub use annotation::{
 
 #[cfg(feature = "gpu")]
 pub mod camera_batch;
+pub mod camera_light;
+pub use camera_light::{
+    CameraLight, CameraLights, LightKind, MAX_CAMERA_LIGHTS, SHADOW_BIAS, ShadowRay,
+};
+pub mod camera_model;
 #[cfg(feature = "gpu")]
 pub use camera_batch::{
     CameraBatch, CameraBatchFrame, CameraBatchLimits, CameraBatchOutputPool, CameraBatchStamp,
     CameraBatchStats, CameraImage, CameraImageLayout, CameraSpec, EncodedCameraBatch,
 };
+pub use camera_model::{CameraModel, Intrinsics, Lens};
 
-#[cfg(feature = "gpu")]
 pub mod camera_post;
 #[cfg(feature = "gpu")]
 pub mod cloud_export;
@@ -34,29 +39,43 @@ pub use cloud_grid::{
 pub mod cloud_processing;
 #[cfg(feature = "gpu")]
 pub mod contact;
+pub mod contact_summary;
+pub use contact_summary::{BodyContactReading, contacts_from_samples, summarize_contacts};
 #[cfg(feature = "gpu")]
 pub mod dataset;
+pub mod echo;
 pub mod environment;
+pub mod noise;
+pub use noise::{Noise, SensorRng, Timing};
+pub mod ray_query;
+pub use ray_query::{
+    MAX_RAY_EXCLUDE, MAX_RAY_WORLD, NearestHit, RayFilter, RayQuery, RigidRays, body_world,
+    collider_filter, shape_in_world, shape_world, world_sees,
+};
+pub mod rig;
+pub mod space;
 pub use environment::{
     CompassReading, GeoReference, Geodetic, Gps, GpsReading, InertialReading, WorldFrame, compass,
     inertial_unit,
 };
+pub mod radar;
+pub use rig::{
+    Actuator, Camera, ContactData, ContactMatch, ContactReduce, ContactSample, FrameRef, GeomSet,
+    Mount, PhysicsFrame, Sensor, SensorId, SensorKind, SensorRig, Zone,
+};
 pub mod radio;
 pub use radio::{ALL_CHANNELS, Delivery, RadioEndpoint, RadioKind, RadioMedium};
-#[cfg(feature = "gpu")]
 pub mod ray_sensors;
-#[cfg(feature = "gpu")]
+pub mod sonar;
 pub use molla_geometry::raycast_cpu::CpuRaycaster;
-#[cfg(feature = "gpu")]
 pub use ray_sensors::{
-    DistanceKind, DistanceReading, DistanceSensors, DistanceSpec, JointReading, LightEnvironment,
-    LightReading, LightSensors, LightSource, NearestHit, RadarDetection, RadarSpec, RadarTarget,
-    Radars, RayQuery, RigidRays, SceneRays, cone_rays, joint_reading, lookup, range_finder,
+    DistanceKind, DistanceReading, DistanceSensors, DistanceSpec, LightEnvironment, LightReading,
+    LightSensors, LightSource, LightSpec, cone_rays, lookup,
 };
+#[cfg(feature = "gpu")]
+pub use ray_sensors::{SceneRays, range_finder};
 pub mod recognition;
 pub use recognition::{RecognizedObject, recognize};
-pub mod touch;
-pub use touch::{ContactForceSample, TouchKind, TouchReading, TouchSensor};
 #[cfg(feature = "gpu")]
 pub mod frame_transform;
 #[cfg(feature = "gpu")]
@@ -76,14 +95,15 @@ pub use image_processing::{
 };
 #[cfg(feature = "gpu")]
 pub mod device_results;
-#[cfg(feature = "gpu")]
 pub mod lidar;
-#[cfg(feature = "gpu")]
-pub mod lidar_batch;
+pub use lidar::{
+    AerialScanMetadata, Beam, Firing, HostScan, LidarDropout, LidarPattern, LidarScan, OusterModel,
+    PulseLayout, RangeNoise, ReturnFlags, ScanMetadata, ScanMotion, cast_host,
+};
 #[cfg(feature = "gpu")]
 pub mod lidar_storage;
 #[cfg(feature = "gpu")]
-pub use lidar_storage::{LidarBatchLimits, LidarBatchStorage, LidarLayoutLimits};
+pub use lidar_storage::{LidarBatchLimits, LidarBatchStorage};
 #[cfg(feature = "gpu")]
 pub mod pointcloud;
 #[cfg(feature = "gpu")]
@@ -95,6 +115,10 @@ pub mod readback;
 pub mod scene;
 #[cfg(feature = "gpu")]
 pub mod scene_acceleration;
+#[cfg(feature = "gpu")]
+mod scene_deformable;
+#[cfg(feature = "gpu")]
+pub use scene_deformable::{DeformableShapes, ParticleCloud};
 #[cfg(feature = "gpu")]
 mod scene_geometry;
 #[cfg(feature = "gpu")]
@@ -113,6 +137,13 @@ pub use scene_acceleration::{
 #[cfg(feature = "gpu")]
 pub use scene_rebuild::{SceneRebuildPolicy, SceneRebuildStorage};
 pub mod scheduler;
+pub mod texture;
+pub use texture::{
+    LidarReflectivity, ShapeTexture, Texture, TextureFilter, TexturePixels, TextureSampler,
+    TextureWrap, luminance, primitive_uv, triangle_uv,
+};
+pub mod weather;
+pub use weather::{LaserOptics, LaserReturn, Polarization, Weather, WeatherLaser};
 #[cfg(feature = "gpu")]
 pub mod sensor_storage;
 #[cfg(feature = "gpu")]
@@ -134,20 +165,27 @@ pub use device_results::{
     SensorFramePoolConfig, SensorFramePoolStats, SensorSubmission,
 };
 #[cfg(feature = "gpu")]
+pub mod camera_motion;
+#[cfg(feature = "gpu")]
+pub use camera_motion::{MotionVector, WORLD_BODY_ID};
+pub mod camera_noise;
+pub use camera_noise::CameraNoise;
+pub mod camera_shutter;
+pub use camera_shutter::CameraShutter;
+#[cfg(feature = "gpu")]
 pub mod camera_storage;
 #[cfg(feature = "gpu")]
 pub mod tiled_camera;
 #[cfg(feature = "gpu")]
 pub use camera_storage::{CameraStorageUsage, TiledCameraLimits};
 
-#[cfg(feature = "gpu")]
 pub use camera_post::{
     apply_brightness_contrast, apply_exposure, apply_gamma, apply_gamma_srgb, apply_gray_world_wb,
     apply_reinhard_tone_map, apply_reinhard_white_point, apply_saturation, apply_srgb_to_linear,
     apply_white_patch_wb, linear_to_srgb, pack_rgba8, srgb_to_linear, unpack_rgba8,
 };
 #[cfg(feature = "gpu")]
-pub use contact::{BodyContactReading, ContactDeviceReadings, ContactSensor};
+pub use contact::{ContactDeviceReadings, ContactSensor};
 #[cfg(feature = "gpu")]
 pub use dataset::{AnnotationFrame, BoundingBox2D, Dataset, MISS_SHAPE_ID};
 #[cfg(feature = "gpu")]
@@ -155,11 +193,9 @@ pub use frame_transform::{FrameDeviceReadings, FrameReading, FrameTarget, FrameT
 #[cfg(feature = "gpu")]
 pub use imu::{EncodedImuSample, ImuDeviceReadings, ImuMount, ImuReading, ImuSensor};
 #[cfg(feature = "gpu")]
-pub use lidar::{AerialLidar, AerialScan, AerialScanMetadata, Lidar, Scan, ScanMetadata};
-#[cfg(feature = "gpu")]
-pub use lidar_batch::{
-    EncodedLidarBatch, LidarBatch, LidarBatchStats, LidarDeviceBatch, LidarPattern, LidarScan,
-    LidarScanRange,
+pub use lidar::device::{
+    EncodedLidarBatch, LIDAR_CHANNELS, Lidar, LidarBatch, LidarBatchStats, LidarDeviceBatch,
+    LidarScanRange, Scan,
 };
 #[cfg(feature = "gpu")]
 pub use pointcloud::{
@@ -182,9 +218,9 @@ pub use raycast_adjoint::{
 };
 #[cfg(feature = "gpu")]
 pub use scene::{
-    INVALID_SCENE_DISTANCE, INVALID_SCENE_INDEX, INVALID_SCENE_SHAPE_ID, SceneIdentitySnapshot,
-    SceneStamp, SensorBodyHandle, SensorScene, SensorSceneOptions, SensorSceneRemap,
-    SensorShapeHandle, UnsupportedGeometryPolicy, UnsupportedShape,
+    DEFORMABLE_COLOR, INVALID_SCENE_DISTANCE, INVALID_SCENE_INDEX, INVALID_SCENE_SHAPE_ID,
+    SceneIdentitySnapshot, SceneStamp, SensorBodyHandle, SensorScene, SensorSceneOptions,
+    SensorSceneRemap, SensorShapeHandle, UnsupportedGeometryPolicy, UnsupportedShape,
 };
 pub use scheduler::{ScheduledSample, SensorSchedule, SensorScheduler};
 #[cfg(feature = "gpu")]
@@ -194,6 +230,6 @@ pub use snapshot::{
 };
 #[cfg(feature = "gpu")]
 pub use tiled_camera::{
-    CameraChannels, CameraDispatchStats, EncodedCamera, PhysicalOptics, TiledCamera,
-    TiledCameraConfig,
+    Box3D, CameraChannels, CameraDepth, CameraDispatchStats, EncodedCamera, PhysicalOptics,
+    PixelBox, ShapeBoxes, TiledCamera, TiledCameraConfig,
 };

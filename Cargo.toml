@@ -1,9 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
-    "bin/molla_cables",
+    "examples",
     "crates/molla-core",
     "crates/molla-math",
+    "crates/molla-wind",
     "crates/molla-storage",
     "crates/molla-compute",
     "crates/molla-sim",
@@ -16,7 +17,12 @@ members = [
     "crates/molla-autograd",
     "crates/molla-fem",
     "crates/molla-compute-primitives",
+    "crates/molla-combustion",
+    "crates/molla-fuelcell",
+    "crates/molla-electric",
     "crates/molla-vehicle",
+    "crates/molla-granular",
+    "crates/molla-gas",
     "crates/molla",
 ]
 exclude = ["xtra"]
@@ -50,3 +56,4 @@ needless_range_loop = "allow"
 # (clamp panics on NaN bounds; max/min chains propagate) — unsafe to
 # bulk-apply across FP physics code paths.
 manual_clamp = "allow"
+neg_cmp_op_on_partial_ord = "allow"

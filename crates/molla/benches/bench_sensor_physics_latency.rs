@@ -15,8 +15,8 @@ mod timing;
 use molla_compute::Engine;
 use molla_math::{Real, Vec3};
 use molla_sensors::{
-    CameraChannels, CloudGridCell, CloudGridDiagnostics, CloudPoint, LidarBatch, LidarPattern,
-    LidarScan, PhysicalOptics, ScanMetadata, SensorCommandBatch, SensorFrame, SensorFramePool,
+    CameraChannels, CloudGridCell, CloudGridDiagnostics, CloudPoint, LidarBatch, LidarScan,
+    PhysicalOptics, ScanMetadata, SensorCommandBatch, SensorFrame, SensorFramePool,
     SensorFramePoolConfig, SensorScene, TiledCamera, TiledCameraConfig, TiledCameraLimits,
     readback::{ReadbackConfig, ReadbackRing, ReadbackSource, ReadbackStamp},
 };
@@ -102,9 +102,9 @@ impl Workload {
         let scans = (0..mounts)
             .map(|i| {
                 let art = i as usize * case.articulations / mounts as usize;
-                LidarScan {
-                    sensor_id: i as u64,
-                    pattern: LidarPattern::Terrestrial(ScanMetadata {
+                LidarScan::grid(
+                    i as u64,
+                    ScanMetadata {
                         forward: Vec3::NEG_Y,
                         up: Vec3::Z,
                         theta_range: (1.2, 1.9),
@@ -119,8 +119,8 @@ impl Workload {
                             rows,
                             columns,
                         )
-                    }),
-                }
+                    },
+                )
             })
             .collect();
         let lidar = LidarBatch::new(engine, mounts as usize, rays).unwrap();

@@ -61,6 +61,7 @@ pub struct JacobianKernel {
     layout_arts: wgpu::BindGroupLayout,
     layout_uniforms: wgpu::BindGroupLayout,
     art_offsets_buf: wgpu::Buffer,
+    dummy_buf: wgpu::Buffer,
     /// Cumulative DOF per articulation (length = articulation_count + 1).
     pub dof_offsets: Vec<u32>,
 }
@@ -194,6 +195,16 @@ impl JacobianKernel {
             bytemuck::cast_slice(&art_offsets)
         );
 
+        let dummy_buf = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::jacobian dummy"),
+                size: 16,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }
+        );
+
         Ok(Self {
             pipeline,
             layout_model,
@@ -201,6 +212,7 @@ impl JacobianKernel {
             layout_arts,
             layout_uniforms,
             art_offsets_buf,
+            dummy_buf,
             dof_offsets,
         })
     }
@@ -358,8 +370,14 @@ impl JacobianKernel {
                 buffer_entry(7, model.joint_reversed.device_buffer())?,
                 buffer_entry(8, model.joint_motion_flags.device_buffer())?,
                 buffer_entry(9, model.body_flags.device_buffer())?,
-                buffer_entry(10, model.joint_limit_lower.device_buffer())?,
-                buffer_entry(11, model.joint_limit_upper.device_buffer())?,
+                buffer_entry(
+                    10,
+                    Some(model.joint_limit_lower.device_buffer_or(&self.dummy_buf)?),
+                )?,
+                buffer_entry(
+                    11,
+                    Some(model.joint_limit_upper.device_buffer_or(&self.dummy_buf)?),
+                )?,
             ],
         });
 

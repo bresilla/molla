@@ -22,55 +22,6 @@ pub struct AirCoupling<'a> {
 fn pack(v: Vec3) -> [f32; 4] {
     [v.x as f32, v.y as f32, v.z as f32, 0.0]
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[ignore = "requires a GPU; kernel timing diagnostic"]
-    fn profile_air_kernels() {
-        let engine = Engine::new_gpu().unwrap();
-        let grid = super::super::Grid::new([64, 32, 48], 0.15, Vec3::new(-4.8, 0.0, -3.6)).unwrap();
-        let mut air = GpuAir::new(&engine, &AirState::new(AirConfig::new(grid)).unwrap()).unwrap();
-        air.step(&engine, 1.0 / 60.0, &AirForces::new(grid))
-            .unwrap();
-        air.snapshot(&engine).unwrap();
-        for (entry, name) in ["advect", "divergence", "red", "black", "project", "sample"]
-            .iter()
-            .enumerate()
-        {
-            let start = std::time::Instant::now();
-            let mut commands = air.owner.create_command_encoder(&Default::default());
-            {
-                let mut pass = commands.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some(name),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&air.program.pipelines[entry]);
-                pass.set_bind_group(0, &air.bindings, &[]);
-                for _ in 0..20 {
-                    match entry {
-                        2 | 3 => pass.dispatch_workgroups(4, 8, 12),
-                        5 => pass.dispatch_workgroups(32, 1, 1),
-                        _ => pass.dispatch_workgroups(9, 9, 13),
-                    }
-                }
-            }
-            engine.queue().unwrap().submit([commands.finish()]);
-            air.owner
-                .poll(wgpu::PollType::Wait {
-                    submission_index: None,
-                    timeout: Some(std::time::Duration::from_secs(30)),
-                })
-                .unwrap();
-            println!(
-                "air kernel {name}: {:.3} ms per dispatch",
-                start.elapsed().as_secs_f64() * 1000.0 / 20.0
-            );
-        }
-    }
-}
 fn finite(values: &[f32]) -> Result<()> {
     if values.iter().any(|v| !v.is_finite()) {
         return Err(invalid("GPU float range exceeded"));
@@ -84,7 +35,7 @@ struct Program {
 }
 
 impl Program {
-    fn new(device: &wgpu::Device) -> Result<Self> {
+    fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Result<Self> {
         let entries: Vec<_> = (0..9)
             .map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
@@ -138,7 +89,7 @@ impl Program {
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             })
         })
         .collect();
@@ -170,7 +121,7 @@ impl GpuAir {
         finite(bytemuck::cast_slice(&packed))?;
         engine.checked_gpu_setup(|device| {
             let limits = device.limits();
-            if n * 16 > limits.max_storage_buffer_binding_size as u64
+            if n * 16 > limits.max_storage_buffer_binding_size
                 || n * 20 > limits.max_buffer_size
                 || n.div_ceil(128) > limits.max_compute_workgroups_per_dimension as u64
             {
@@ -335,7 +286,9 @@ impl GpuAir {
     /// the whole air mass by the change in background wind.
     pub fn set_background(&mut self, ambient: Vec3, gust_strength: f64) -> Result<()> {
         if !ambient.is_finite() || !gust_strength.is_finite() || gust_strength < 0.0 {
-            return Err(invalid("background wind must be finite with non-negative gusts"));
+            return Err(invalid(
+                "background wind must be finite with non-negative gusts",
+            ));
         }
         self.drive += ambient - self.config.ambient;
         self.config.ambient = ambient;
@@ -390,8 +343,7 @@ impl GpuAir {
         let lanes: Vec<i32> = bytemuck::cast_slice(&molla_core::gpu_readback!(slice)).to_vec();
         self.boundary_staging.unmap();
         let vector = |k: usize| {
-            Vec3::new(lanes[k] as f64, lanes[k + 1] as f64, lanes[k + 2] as f64)
-                * REACTION_QUANTUM
+            Vec3::new(lanes[k] as f64, lanes[k + 1] as f64, lanes[k + 2] as f64) * REACTION_QUANTUM
         };
         Ok((vector(0), vector(4)))
     }
@@ -456,11 +408,18 @@ impl GpuAir {
         }
         let dense = spans.iter().map(|r| r.len()).sum::<usize>() > forces.values.len() / 2;
         if dense {
-            spans = vec![0..forces.values.len()];
+            spans.clear();
+            spans.push(0..forces.values.len());
         }
         let packed: Vec<Vec<[f32; 4]>> = spans
             .iter()
-            .map(|span| forces.values[span.clone()].iter().copied().map(pack).collect())
+            .map(|span| {
+                forces.values[span.clone()]
+                    .iter()
+                    .copied()
+                    .map(pack)
+                    .collect()
+            })
             .collect();
         for values in &packed {
             finite(bytemuck::cast_slice(values))?;
@@ -643,5 +602,54 @@ impl GpuAir {
             valid?;
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a GPU; kernel timing diagnostic"]
+    fn profile_air_kernels() {
+        let engine = Engine::new_gpu().unwrap();
+        let grid = super::super::Grid::new([64, 32, 48], 0.15, Vec3::new(-4.8, 0.0, -3.6)).unwrap();
+        let mut air = GpuAir::new(&engine, &AirState::new(AirConfig::new(grid)).unwrap()).unwrap();
+        air.step(&engine, 1.0 / 60.0, &AirForces::new(grid))
+            .unwrap();
+        air.snapshot(&engine).unwrap();
+        for (entry, name) in ["advect", "divergence", "red", "black", "project", "sample"]
+            .iter()
+            .enumerate()
+        {
+            let start = std::time::Instant::now();
+            let mut commands = air.owner.create_command_encoder(&Default::default());
+            {
+                let mut pass = commands.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some(name),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&air.program.pipelines[entry]);
+                pass.set_bind_group(0, &air.bindings, &[]);
+                for _ in 0..20 {
+                    match entry {
+                        2 | 3 => pass.dispatch_workgroups(4, 8, 12),
+                        5 => pass.dispatch_workgroups(32, 1, 1),
+                        _ => pass.dispatch_workgroups(9, 9, 13),
+                    }
+                }
+            }
+            engine.queue().unwrap().submit([commands.finish()]);
+            air.owner
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(std::time::Duration::from_secs(30)),
+                })
+                .unwrap();
+            println!(
+                "air kernel {name}: {:.3} ms per dispatch",
+                start.elapsed().as_secs_f64() * 1000.0 / 20.0
+            );
+        }
     }
 }

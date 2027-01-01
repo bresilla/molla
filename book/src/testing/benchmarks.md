@@ -19,12 +19,13 @@ read the output.
 
 ## Running
 
-The Makefile exposes three convenience targets:
+`make bench` runs `$(RUN_WITH) cargo bench $(BENCH_ARGS)`; `RUN_WITH` is
+`nixVulkan` unless a NixOS Vulkan ICD is detected:
 
 ```bash
-make bench-cpu              # CPU step bench
-make bench-gpu              # GPU step bench (needs wgpu adapter)
-make bench-featherstone     # CPU-vs-GPU Featherstone in one criterion group
+make bench BENCH_ARGS='-p molla --bench step_cpu'                                    # CPU step bench
+make bench BENCH_ARGS='-p molla --features gpu --bench step_gpu'                     # GPU step bench (needs wgpu adapter)
+make bench BENCH_ARGS='-p molla-solvers --features gpu --bench featherstone_cpu_vs_gpu' # CPU-vs-GPU Featherstone criterion groups
 ```
 
 To run a specific bench:
@@ -89,8 +90,6 @@ verifies it.
 
 | Bench                  | Measures                                         |
 |------------------------|--------------------------------------------------|
-| `bench_mpm_explicit`   | Stage 24d v1 explicit MPM                        |
-| `bench_mpm_implicit`   | Stage 39A implicit Bingham MPM                   |
 | `bench_mpm_diff`       | Stage 38.1 differentiable-MPM forward + backward |
 
 ### Stage G — soft contact (Stage 33 family)
@@ -137,7 +136,6 @@ verifies it.
 
 | Bench                       | Measures                                          |
 |-----------------------------|---------------------------------------------------|
-| `bench_autograd_featherstone` | Featherstone reverse adjoint cost              |
 | `bench_autograd_tape`       | Tape replay forward + backward                    |
 
 ### Stage M — sparse grid

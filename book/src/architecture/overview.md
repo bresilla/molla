@@ -1,19 +1,19 @@
 # Architecture overview
 
 `molla` is structured as a stack of layers, each of which depends only
-on the ones below it. The same engine binary can run wholly on the
-CPU, wholly on the GPU, or on a mix of both, and the layering makes
-that toggle a single line of code instead of an architectural surgery.
+on the ones below it. Solvers that have a GPU path choose CPU or GPU at
+construction (`new_cpu` / `new_gpu(&engine)`).
 
 ## The layered design
 
 ```
                 ┌─────────────────────────────────────────┐
-                │  adapters    molla_viewer (Bevy ECS)    │
+                │  rigid runtime  RigidSceneBuilder ·     │
+                │              RigidScene · RigidWorld    │
                 ├─────────────────────────────────────────┤
                 │  solvers     SemiImplicit · XPBD ·      │
                 │              Featherstone · VBD · MPM · │
-                │              FEM steppers               │
+                │              Barrier · FEM steppers     │
                 ├─────────────────────────────────────────┤
                 │  sim         Model · State · Control ·  │
                 │              Contacts · ModelBuilder    │
@@ -81,8 +81,8 @@ GPU dispatchers are split by ownership instead of by CPU/GPU:
    example GJK/EPA/MPR, LBVH, and mesh-BVH raycast live in
    `crates/molla-geometry/`, FEM GPU kernels live in `crates/molla-fem/`, and
    tiled/radix primitives live in `crates/molla-compute-primitives/`.
-3. `crates/molla/src/kernels/` is now a compatibility surface for
-   `molla::kernels::*`, not the source of ownership.
+3. `molla::kernels` is `molla-kernels` re-exported; the umbrella crate holds
+   no code of its own.
 
 Each dispatcher still follows the same pattern: a WGSL source file, a Rust type
 that owns the `wgpu::ComputePipeline` and bind-group layouts, and CPU/oracle
@@ -107,50 +107,43 @@ API used by procedural scene/test builders.
 
 ### `solvers` — the step functions
 
-Each solver implements the [`Solver`] trait: given `&Model`,
-`&State`, `&Control`, `&Contacts`, `dt`, write the next `State`.
-Solver kinds in `prelude`:
+Each solver in the `Solver` family implements one trait: given `&Model`,
+`&State`, `&Control`, `&Contacts`, `dt`, write the next `State`
+(`SemiImplicitSolver`, `XpbdSolver`, `FeatherstoneSolver`, `VbdSolver`,
+`BarrierSolver`). They differ in which parts of the model they read; the
+[solvers overview](../solvers/overview.md) lists what each one honours.
+FEM steppers live in `fem`, MPM in `solvers::mpm`.
 
-- `SemiImplicitSolver` — unconstrained Euler, the baseline (Stage 1).
-- `XpbdSolver` — position-based constraints, particles + rigid + cloth.
-- `FeatherstoneSolver` — reduced-coordinate articulated rigid (ABA).
-- `VbdSolver` — Vertex Block Descent for cloth + cable + tets +
-  jelly.
-There is no FEM solver in this list — FEM steppers live in `fem` and
-are wired into specific scenes via state structs.
+### Rigid runtime
 
-### Adapters
+`molla::sim::runtime::RigidSceneBuilder` authors bodies, colliders and
+joints behind stable handles and compiles them into a `RigidScene` (a
+`Model` plus its `State` and `Control`). `molla::solvers::rigid_world::RigidWorld`
+owns a scene and steps it: collision, the CPU Featherstone solver with
+contacts, wheels, tracks and devices, plus contact, joint-reaction and
+sensor readouts. This is the engine applications use for rigid and
+articulated scenes.
 
-The Bevy adapter is the `molla_viewer` crate. The engine roadmap is
-physics-only: no importer/exporter, MJCF/USD/URDF/Gmsh path, or external FFI
-solver wrapper is part of the supported architecture.
+### No adapters
 
-## The CPU↔GPU rule
+molla is physics only: no renderer, no importer or exporter, no model file
+readers and no language bindings. Applications build scenes through the API;
+`examples/` is a separate example package.
 
-This is the architecture's most load-bearing convention:
-
-> Every solver, sensor, actuator, FEM stepper, and primitive kernel
-> can step on either CPU or GPU, and the choice is a runtime
-> `Backend` toggle — not a compile-time feature.
-
-Concretely:
+## CPU and GPU paths
 
 - The `gpu` Cargo feature gates the *availability* of the GPU path
-  (it pulls in `wgpu` + `pollster`). With `gpu` off, the CPU paths
-  still compile and run.
-- With `gpu` on, every `XxxSolver::new_cpu()` / `new_gpu(&engine)`
-  pair gives the user a runtime choice.
+  (it pulls in `wgpu`). With `gpu` off, the CPU paths still compile and
+  run.
+- With `gpu` on, solvers that have both paths offer `new_cpu()` and
+  `new_gpu(&engine)`; the choice is made at construction. Some paths
+  exist on one side only (`GranularWorld` and `SphSimulation` are GPU-only;
+  GPU Featherstone as a `Solver` rejects any contact).
 - Parity tests live with the crate that owns the functionality
   (`crates/molla-solvers/tests/*_gpu.rs`,
-  `crates/molla-kernels/tests/*_gpu.rs`, etc.) unless they are
-  facade/product compatibility coverage in `crates/molla/tests/`.
-  They take the same input, run both backends, and assert that the
-  trajectories agree to within the documented tolerance (1e-4 for
-  f32-narrowing, 1e-3 for adjoint-vs-FD checks).
-
-The viewer's UI has a `[CPU] / [GPU]` radio button — flipping it
-rebuilds the active solver from scratch and continues simulating. No
-restart, no recompile.
+  `crates/molla-kernels/tests/*_gpu.rs`, etc.). They take the same input,
+  run both backends, and assert agreement within each test's tolerance.
+  Most are `#[ignore]`d and run only through the Makefile GPU lanes.
 
 See [`design_rules.md`](./design_rules.md) for the full convention
 list, including why we picked BSR `B=1` everywhere, why we use the

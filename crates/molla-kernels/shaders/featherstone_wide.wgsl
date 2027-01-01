@@ -18,10 +18,8 @@ struct Mat3Cols {
 
 struct Uniforms {
     dt:                      f32,
-    joint_damping:           f32,
     joint_count:             u32,
     articulation_count:      u32,
-    rigorous_d_solve:        u32,
     rigorous_distance:       u32,
     drift_only:              u32,
     stable_motor_feedback:   u32,
@@ -709,6 +707,15 @@ fn wide_mass_response(j_begin: u32, n: u32) {
     }
 }
 
+// Per articulation behind the feedback blocks: solves of the speed motors together, those that
+// ran out of sweeps, and the largest speed error one ended with.
+fn count_motor_solve(art: u32, settled: bool, error: f32) {
+    let slot = uniforms.joint_count * SCRATCH_STRIDE + uniforms.articulation_count * ART_FB_STRIDE + 4u * art;
+    wide_scratch[slot] += 1.0;
+    if (!settled) { wide_scratch[slot + 1u] += 1.0; }
+    wide_scratch[slot + 2u] = max(wide_scratch[slot + 2u], error);
+}
+
 fn wide_apply_all_feedback(art: u32, j_begin: u32, n: u32) -> bool {
     let fb_base = select(uniforms.joint_count * SCRATCH_STRIDE + art * ART_FB_STRIDE, WG_MAX_JOINTS * SCRATCH_STRIDE, use_workgroup_scratch);
     let fb_mat = fb_base + FB_OFF_MAT;
@@ -846,6 +853,7 @@ fn wide_apply_all_feedback(art: u32, j_begin: u32, n: u32) -> bool {
                         sc_set(fb_mat + r * probe_count + r, diag);
                     }
                     // Box-constrained Projected Gauss-Seidel on the strictly SPD velocity matrix.
+                    var settled = false;
                     for (var iter = 0u; iter < 64u; iter = iter + 1u) {
                         var max_diff = 0.0;
                         var max_mag = 1.0;
@@ -866,8 +874,22 @@ fn wide_apply_all_feedback(art: u32, j_begin: u32, n: u32) -> bool {
                             max_diff = max(max_diff, abs(new_x - old_x));
                             max_mag = max(max_mag, abs(new_x));
                         }
-                        if (max_diff <= 1e-6 * max_mag) { break; }
+                        if (max_diff <= 1e-6 * max_mag) { settled = true; break; }
                     }
+                    var error = 0.0;
+                    for (var r = 0u; r < probe_count; r = r + 1u) {
+                        let lim = sc_get(fb_lim + r);
+                        if (lim == 0.0) { continue; }
+                        let trq = sc_get(fb_trq + r);
+                        var left = sc_get(fb_rhs + r);
+                        for (var c = 0u; c < probe_count; c = c + 1u) {
+                            left -= sc_get(fb_mat + r * probe_count + c) * sc_get(fb_trq + c);
+                        }
+                        if (trq == lim) { left = min(left, 0.0); }
+                        if (trq == -lim) { left = max(left, 0.0); }
+                        error = max(error, abs(left));
+                    }
+                    count_motor_solve(art, settled, error);
                     for (var r = 0u; r < probe_count; r = r + 1u) {
                         let trq = sc_get(fb_trq + r);
                         if (!(abs(trq) <= 3.402823e38)) { return false; }
@@ -1019,7 +1041,6 @@ fn featherstone_step(
         if (!moved) { return; }
     }
 
-    let rigorous = uniforms.rigorous_d_solve == 1u;
 
     if (uniforms.drift_only == 0u) {
         // ── Pass 1: FK + body kinematics + motion subspace + spatial inertia ──
@@ -1246,14 +1267,9 @@ fn featherstone_step(
                 }
                 let s_l = load_col(base, OFF_SLIN, d);
                 let s_a = load_col(base, OFF_SANG, d);
-                let u_pair = smat6_mul_sv(i_curr, s_l, s_a);
-                var u_l = u_pair.lin;
-                var u_a = u_pair.ang;
-                if (rigorous && n_dof > 1u) {
-                    let u_rig = smat6_mul_sv(i_orig, s_l, s_a);
-                    u_l = u_rig.lin;
-                    u_a = u_rig.ang;
-                }
+                let u_pair = smat6_mul_sv(i_orig, s_l, s_a);
+                let u_l = u_pair.lin;
+                let u_a = u_pair.ang;
                 let dval = dot(s_l, u_l) + dot(s_a, u_a) + joint_armature[dof + d];
                 let d_i = select(0.0, 1.0 / dval, abs(dval) > 1e-12);
                 store_col(base, OFF_ULIN, d, u_l);
@@ -1265,9 +1281,7 @@ fn featherstone_step(
                 let qd_now = joint_qd[dof_g];
                 let mode = joint_target_mode[dof_g];
                 if (joint_brake[dof_g] < 0.0 || !(joint_brake[dof_g] <= 3.402823e38)
-                    || (!rigorous && joint_brake[dof_g] != 0.0)
-                    || joint_motor_model[dof_g] > 1u
-                    || (!rigorous && joint_motor_model[dof_g] == 1u && mode >= TARGET_POS && mode <= TARGET_PV)) {
+                    || joint_motor_model[dof_g] > 1u) {
                     atomicOr(&stop_status, 32u);
                     return;
                 }
@@ -1299,12 +1313,12 @@ fn featherstone_step(
                 let tau_app = clamp_or_passthrough(tau_raw, joint_effort_limit[dof_g]);
                 sc_set(base + OFF_UTAU + d, tau_app - (dot(s_l, p_l) + dot(s_a, p_a)));
 
-                if (!rigorous || n_dof == 1u) {
+                if (n_dof == 1u) {
                     i_curr = smat6_sub_outer(i_curr, u_l, u_a, u_l * d_i, u_a * d_i);
                 }
             }
 
-            if (rigorous && supported && n_dof > 1u) {
+            if (supported && n_dof > 1u) {
                 for (var idx = 0u; idx < 36u; idx = idx + 1u) { wg_fac[idx] = 0.0; }
                 var positive = true;
                 for (var r = 0u; r < n_dof; r = r + 1u) {
@@ -1379,7 +1393,7 @@ fn featherstone_step(
             for (var d = 0u; d < n_dof; d = d + 1u) {
                 if ((active_mask & (1u << d)) == 0u) { continue; }
                 var scale_u = sc_get(base + OFF_UTAU + d) * sc_get(base + OFF_DINV + d);
-                if (rigorous && n_dof > 1u) {
+                if (n_dof > 1u) {
                     scale_u = 0.0;
                     for (var c = 0u; c < n_dof; c = c + 1u) {
                         scale_u += sc_get(base + OFF_DINV6 + d * 6u + c) * sc_get(base + OFF_UTAU + c);
@@ -1442,7 +1456,7 @@ fn featherstone_step(
                     var q_dd_d = (sc_get(base + OFF_UTAU + d)
                         - (dot(load_col(base, OFF_ULIN, d), ap_l) + dot(load_col(base, OFF_UANG, d), ap_a)))
                         * sc_get(base + OFF_DINV + d);
-                    if (rigorous && n_dof > 1u) {
+                    if (n_dof > 1u) {
                         q_dd_d = 0.0;
                         for (var c = 0u; c < n_dof; c = c + 1u) {
                             let rhs = sc_get(base + OFF_UTAU + c)
@@ -1469,7 +1483,6 @@ fn featherstone_step(
 
     // ── Integrate q, qd ──────────────────────────────────────────
     if (!refresh_only) {
-        let damp = max(1.0 - uniforms.joint_damping * uniforms.dt, 0.0);
         for (var k = 0u; k < n; k = k + 1u) {
             let j = j_begin + k;
             let base = sc_base(j);
@@ -1508,8 +1521,8 @@ fn featherstone_step(
                     continue;
                 }
                 let qdd = select(0.0, sc_get(base + OFF_QDD), uniforms.drift_only == 0u);
-                let qd_damped = select(joint_qd[dof], (joint_qd[dof] + qdd * uniforms.dt) * damp, !position_only);
-                var qd_after = select(rate_cap(dof, qd_damped), qd_damped, position_only || uniforms.external_scalar_bounds != 0u);
+                let qd_next = select(joint_qd[dof], joint_qd[dof] + qdd * uniforms.dt, !position_only);
+                var qd_after = select(rate_cap(dof, qd_next), qd_next, position_only || uniforms.external_scalar_bounds != 0u);
                 var q_next = joint_q[coord] + qd_after * uniforms.dt;
                 if (!position_only && uniforms.external_scalar_bounds == 0u) {
                     let lo = joint_limit_lower[dof];
@@ -1528,8 +1541,8 @@ fn featherstone_step(
             } else if (jt == JOINT_CABLE) {
                 for (var dd = 0u; dd < 2u; dd = dd + 1u) {
                     let qdd = select(0.0, sc_get(base + OFF_QDD + dd), uniforms.drift_only == 0u);
-                    let qd_damped = select(joint_qd[dof + dd], (joint_qd[dof + dd] + qdd * uniforms.dt) * damp, !position_only);
-                    var qd_after = select(rate_cap(dof + dd, qd_damped), qd_damped, position_only || uniforms.external_scalar_bounds != 0u);
+                    let qd_next = select(joint_qd[dof + dd], joint_qd[dof + dd] + qdd * uniforms.dt, !position_only);
+                    var qd_after = select(rate_cap(dof + dd, qd_next), qd_next, position_only || uniforms.external_scalar_bounds != 0u);
                     var q_next = joint_q[coord + dd] + qd_after * uniforms.dt;
                     if (!position_only) {
                         let lo = joint_limit_lower[dof + dd];
@@ -1551,7 +1564,7 @@ fn featherstone_step(
                 if (!position_only) {
                     for (var d = 0u; d < 3u; d = d + 1u) {
                         let qdd = select(0.0, sc_get(base + OFF_QDD + d), uniforms.drift_only == 0u);
-                        omega[d] = (omega[d] + qdd * uniforms.dt) * damp;
+                        omega[d] = omega[d] + qdd * uniforms.dt;
                         if (uniforms.external_scalar_bounds == 0u) {
                             omega[d] = rate_cap(dof + d, omega[d]);
                         }
@@ -1570,8 +1583,8 @@ fn featherstone_step(
                     for (var d = 0u; d < 3u; d = d + 1u) {
                         let qdd_v = select(0.0, sc_get(base + OFF_QDD + d), uniforms.drift_only == 0u);
                         let qdd_w = select(0.0, sc_get(base + OFF_QDD + d + 3u), uniforms.drift_only == 0u);
-                        v[d] = (v[d] + qdd_v * uniforms.dt) * damp;
-                        omega[d] = (omega[d] + qdd_w * uniforms.dt) * damp;
+                        v[d] = v[d] + qdd_v * uniforms.dt;
+                        omega[d] = omega[d] + qdd_w * uniforms.dt;
                         if (uniforms.external_scalar_bounds == 0u) {
                             v[d] = rate_cap(dof + d, v[d]);
                             omega[d] = rate_cap(dof + 3u + d, omega[d]);

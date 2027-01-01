@@ -2,6 +2,8 @@
 
 [Introduction](./introduction.md)
 
+[Release 0.1.0](./release_0_1_0.md)
+
 ---
 
 # Foundations
@@ -53,6 +55,7 @@
   - [EPA](./geometry/epa.md)
   - [MPR](./geometry/mpr.md)
 - [Contact reduction](./geometry/contact_reduction.md)
+- [Block terrain](./geometry/block_field.md)
 - [Sparse grids (NanoVDB-equivalent)](./geometry/sparse_grid.md)
 - [Marching cubes & SDF baking](./geometry/sdf.md)
 - [Mesh decimation](./geometry/decimate.md)
@@ -73,7 +76,9 @@
   - [Joint mimic](./sim/joints_mimic.md)
 - [Articulation (Featherstone ABA)](./sim/featherstone.md)
 - [CRBA / RNEA / Jacobian](./sim/spatial_kernels.md)
+- [Analysis queries](./sim/analysis.md)
 - [Inverse kinematics](./sim/ik.md)
+- [Saved states and sleeping parts](./sim/saved_states.md)
 
 ---
 
@@ -83,11 +88,15 @@
 - [Semi-implicit integrator](./solvers/semi_implicit.md)
 - [XPBD](./solvers/xpbd.md)
 - [VBD](./solvers/vbd.md)
-- [MPM](./solvers/mpm.md)
-  - [Explicit](./solvers/mpm_explicit.md)
-  - [Semi-implicit](./solvers/mpm_semi_implicit.md)
-  - [Implicit Bingham](./solvers/mpm_implicit.md)
+- [Granular media](./solvers/granular.md)
 - [Barrier-Newton contact (IPC)](./solvers/barrier_newton.md)
+- [Rigid impacts](./solvers/impacts.md)
+- [Accuracy on the graphics card](./solvers/card_accuracy.md)
+- [Convex constraint solver](./solvers/convex_constraints.md)
+- [Fluids coupled to rigid bodies](./solvers/sph_coupling.md)
+- [Ropes and nets](./solvers/ropes.md)
+- [Wind](./solvers/wind.md)
+- [Wind turbine rotor](./solvers/wind_turbine.md)
 
 ---
 
@@ -123,7 +132,7 @@
 - [Geometry, frames and numerical contracts](./sensors/contracts.md)
 - [Raycaster](./sensors/raycaster.md)
 - [Sensor geometry snapshots](./sensors/scene.md)
-- [Device-resident LiDAR batches](./sensors/lidar_batch.md)
+- [LiDAR](./sensors/lidar.md)
 - [TiledCamera](./sensors/tiled_camera.md)
 - [GPU image processing](./sensors/image_processing.md)
 - [GPU point-cloud processing](./sensors/cloud_processing.md)
@@ -132,12 +141,12 @@
 - [GPU class and instance annotation](./sensors/annotation.md)
 - [IMU](./sensors/imu.md)
 - [Generic sensors (Webots set)](./sensors/generic_sensors.md)
+- [Radar and sonar](./sensors/radar_sonar.md)
 - [Asynchronous sensor readback](./sensors/readback.md)
 - [Sensor device loss and recovery boundaries](./sensors/device_lifecycle.md)
 - [Leased GPU snapshots](./sensors/snapshot.md)
 - [Direct leased sensor outputs](./sensors/device_results.md)
 - [Simulation-time scheduling](./sensors/scheduler.md)
-- [Viewer sensor integration](./sensors/viewer.md)
 - [Per-frame sensor latency measurements](./sensors/latency_benchmarks.md)
 - [Camera and processing-chain latency](./sensors/camera_latency_benchmarks.md)
 - [LiDAR cloud/grid-chain latency](./sensors/cloud_latency_benchmarks.md)
@@ -149,10 +158,8 @@
 
 # Actuators & Control
 
-- [Composable actuator pipeline](./actuators/pipeline.md)
-- [PD / PID controllers](./actuators/pd_pid.md)
+- [General actuators](./actuators/general.md)
 - [Neural controllers](./actuators/neural.md)
-- [DC motor clamping](./actuators/dc_motor.md)
 - [Muscle (Hill-type + SEE)](./actuators/muscle.md)
 - [Rigid-world devices (Webots set)](./actuators/devices.md)
 
@@ -161,28 +168,45 @@
 # Vehicle
 
 - [molla-vehicle overview](./vehicle/overview.md)
+- [Suspension](./vehicle/suspension.md)
+- [molla-combustion overview](./combustion/overview.md)
+- [molla-electric overview](./electric/overview.md)
+- [molla-fuelcell overview](./fuelcell/overview.md)
 
 ---
 
 # Differentiable Physics
 
+- [Differentiable stepping](./autograd/differentiable.md)
 - [Tape-based autograd](./autograd/tape.md)
-- [Featherstone reverse adjoint](./autograd/featherstone.md)
-- [XPBD / VBD adjoint](./autograd/xpbd_vbd.md)
+- [Featherstone adjoint](./autograd/featherstone.md)
 - [MPM adjoint](./autograd/mpm.md)
 - [FEM adjoint](./autograd/fem.md)
 - [Raycast adjoint](./autograd/raycast.md)
 - [Differentiable Gaussian splat renderer](./autograd/splat.md)
-- [GPU cloth & softbody adjoints](./autograd/cloth_softbody_gpu.md)
-- [Eulerian fluid adjoint](./autograd/stam_fluid.md)
 
 ---
 
-# Viewer
+# Examples
 
-- [Bevy adapter](./adapters/bevy.md)
-- [Viewer overview](./viewer/overview.md)
-- [Scene catalog (#1-124)](./viewer/scenes.md)
+- [Examples](./examples/overview.md)
+  - [Scenes and checks](./examples/scenes.md)
+  - [Apple tree](./examples/apple_tree.md)
+    - [Apple tree video](./examples/apple_tree_showcase.md)
+  - [Leafy tree](./examples/leafy_tree.md)
+    - [Leafy bending detail](./examples/leafy_detail.md)
+  - [Big trees](./examples/big_trees.md)
+    - [Tractor pulls a tree over](./examples/tractor_tree.md)
+  - [Drone orchard](./examples/drone_orchard.md)
+    - [Drone flight](./examples/drone_flight.md)
+    - [Agricultural spray](./examples/ag_spray.md)
+  - [Cable lab](./examples/cable_lab.md)
+  - [Humanoids on stepped hills](./examples/humanoid_hills.md)
+  - [Inside an electric motor](./examples/motor_field.md)
+  - [From battery to wheels](./examples/battery_to_wheels.md)
+  - [Wind lifts a weight](./examples/wind_lifts.md)
+  - [Inside a fuel cell](./examples/hydrogen_cell.md)
+  - [Fuel cell tractor in the hills](./examples/tractor_hydrogen.md)
 
 ---
 

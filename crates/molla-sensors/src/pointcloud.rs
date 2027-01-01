@@ -24,7 +24,7 @@
 
 #![cfg(feature = "gpu")]
 
-use crate::lidar::Scan;
+use crate::lidar::{LidarPattern, device::Scan};
 use crate::raycast::RayHit;
 use molla_core::{Error, Result};
 use molla_math::{Quat, Real, Transform, Vec3};
@@ -69,54 +69,41 @@ impl HitPoint {
 }
 
 impl Scan {
-    /// Convert this scan into a `Vec<HitPoint>` tagged with `scan_id`.
-    /// Misses are omitted. The (row, col) and (θ, φ) back-pointers
-    /// come from the original metadata.
+    /// Returns of this scan as `HitPoint`s tagged with `scan_id`; misses are omitted. Grid
+    /// scans carry their `(row, col)` and `(θ, φ)`; aerial pulses use row 0 and the pulse as column.
     pub fn to_hit_points(&self, scan_id: u32) -> Vec<HitPoint> {
-        let meta = self.metadata;
-        let k = meta.effective_subray_count();
+        let k = self.subray_count();
         let mut out = Vec::with_capacity(self.hits.len());
-        for row in 0..meta.n_theta {
-            let theta = sample_axis(meta.theta_range, meta.n_theta, row);
-            for col in 0..meta.n_phi {
-                let phi = sample_axis(meta.phi_range, meta.n_phi, col);
-                let direction = meta.rc_to_direction(row, col);
-                for subray in 0..k {
-                    let h = &self.hits[hit_index(self, row, col, subray)];
-                    if h.shape_id.is_none() {
-                        continue;
-                    }
-                    out.push(HitPoint {
-                        position: h.point,
-                        normal: h.normal,
-                        direction,
-                        theta,
-                        phi,
-                        row,
-                        col,
-                        subray,
-                        scan_id,
-                        intensity: 1.0,
-                        color: None,
-                        scalars: HashMap::new(),
-                    });
-                }
+        for (i, h) in self.hits.iter().enumerate() {
+            if h.shape_id.is_none() {
+                continue;
             }
+            let pulse = i as u32 / k;
+            let (row, col, theta, phi) = match &self.scan.pattern {
+                LidarPattern::Grid(meta) => {
+                    let (row, col) = (pulse / meta.n_phi, pulse % meta.n_phi);
+                    let (theta, phi) = meta.angles(row, col);
+                    (row, col, theta, phi)
+                }
+                LidarPattern::Aerial(_) => (0, pulse, 0.0, 0.0),
+            };
+            out.push(HitPoint {
+                position: h.point,
+                normal: h.normal,
+                direction: self.directions[i],
+                theta,
+                phi,
+                row,
+                col,
+                subray: i as u32 % k,
+                scan_id,
+                intensity: self.intensity[i] as f32,
+                color: None,
+                scalars: HashMap::new(),
+            });
         }
         out
     }
-}
-
-fn hit_index(scan: &Scan, row: u32, col: u32, subray: u32) -> usize {
-    let k = scan.metadata.effective_subray_count();
-    ((row * scan.metadata.n_phi + col) * k + subray) as usize
-}
-
-fn sample_axis(range: (Real, Real), n: u32, i: u32) -> Real {
-    if n <= 1 {
-        return range.0;
-    }
-    range.0 + (range.1 - range.0) * (i as Real / (n - 1) as Real)
 }
 
 /// Write `hits` as ASCII `x y z r g b` (one return per line, misses
@@ -215,7 +202,9 @@ pub fn write_ply_ascii<W: Write>(hits: &[HitPoint], out: &mut W) -> Result<()> {
 /// Per-cell layout (row-major over θ, *first sub-ray only*); misses
 /// emit the conventional `0 0 0 0.5` "no return" sentinel.
 pub fn write_ptx<W: Write>(scan: &Scan, out: &mut W) -> Result<()> {
-    let meta = scan.metadata;
+    let LidarPattern::Grid(meta) = &scan.scan.pattern else {
+        return Err(Error::Solver("write_ptx: grid scans only".into()));
+    };
     let map_err = |e: std::io::Error| Error::Storage(format!("write_ptx: {e}"));
     // Header (helios convention): n_cols n_rows, scanner origin,
     // local-frame axes, and a 4×4 identity transform (the cloud is
@@ -239,7 +228,7 @@ pub fn write_ptx<W: Write>(scan: &Scan, out: &mut W) -> Result<()> {
     writeln!(out, "0.000000 0.000000 0.000000 1.000000").map_err(map_err)?;
     for row in 0..meta.n_theta {
         for col in 0..meta.n_phi {
-            match scan.first_hit_at(row, col) {
+            match scan.first_hit(scan.pulse(row, col)) {
                 Some(h) => writeln!(
                     out,
                     "{:.6} {:.6} {:.6} {:.4}",
@@ -486,9 +475,20 @@ mod tests {
                 });
             }
         }
+        let n = hits.len();
+        let pulses = n;
         Scan {
-            metadata: meta,
+            scan: crate::lidar::LidarScan::grid(0, meta),
+            origins: vec![Vec3::new(0.0, 5.0, 0.0); n],
+            directions: vec![Vec3::Y; n],
             hits,
+            intensity: vec![1.0; n],
+            times: vec![0.0; pulses],
+            first: (0..pulses as u32).map(Some).collect(),
+            last: (0..pulses as u32).map(Some).collect(),
+            strongest: (0..pulses as u32).map(Some).collect(),
+            echoes: vec![1; pulses],
+            flags: vec![crate::ReturnFlags::NONE; pulses],
         }
     }
 
@@ -500,7 +500,7 @@ mod tests {
         // Sample one and check the back-pointers line up.
         let p = &pts[3];
         assert_eq!(p.scan_id, 7);
-        assert_eq!(p.row * scan.metadata.n_phi + p.col, 3);
+        assert_eq!(scan.pulse(p.row, p.col), 3);
     }
 
     #[test]
@@ -700,6 +700,7 @@ mod tests {
         let mut scan = make_scan();
         // Mark one cell as a miss; PTX must emit `0 0 0 0.5` there.
         scan.hits[1].shape_id = None;
+        scan.first[1] = None;
         let mut buf: Vec<u8> = Vec::new();
         write_ptx(&scan, &mut buf).unwrap();
         let text = std::str::from_utf8(&buf).unwrap();
@@ -710,7 +711,7 @@ mod tests {
         let body = &lines[header_lines..];
         assert_eq!(
             body.len(),
-            (scan.metadata.n_theta * scan.metadata.n_phi) as usize,
+            scan.pulse_count() as usize,
             "expected one line per cell"
         );
         assert!(

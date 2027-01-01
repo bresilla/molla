@@ -1,11 +1,23 @@
 #![cfg(feature = "gpu")]
 
+use molla_compute::Engine;
+use molla_core::{BodyId, WorldId};
 use molla_kernels::soft_rigid_contact::SoftRigidContactGpu;
 use molla_kernels::soft_rigid_solve::{
     SoftRigidSolveBindings, SoftRigidSolveKernel, SoftRigidSolveProfile, SoftRigidSolveSettings,
 };
+use molla_kernels::{JacobianKernel, JacobianRequest, MassMatrixKernel};
+use molla_math::{Mat3, Real, SpatialInertia, Transform, Vec3};
+use molla_sim::{BodyParams, Model, ModelBuilder, State, eval_fk};
+use molla_solvers::soft_rigid_contact::{SoftRigidContact, SoftRigidContactConfig, solve_cpu};
 use std::time::{Duration, Instant};
 use wgpu::util::DeviceExt;
+
+#[path = "common/fem_rotor.rs"]
+mod fem_rotor;
+#[path = "common/gpu_readback.rs"]
+#[allow(dead_code)]
+mod readback;
 
 fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
     struct WakeThread(std::thread::Thread);
@@ -183,19 +195,19 @@ fn separated_static_layers_cover_overlap_depth_and_wide_supports() {
 }
 
 #[test]
-#[ignore = "requires MOLLA_CONTACT_FIXTURE and a real GPU through make test-gpu"]
+#[ignore = "requires a real GPU through make test-gpu"]
 fn captured_contact_preparation_completes() {
     replay(false, 1);
 }
 
 #[test]
-#[ignore = "requires MOLLA_CONTACT_FIXTURE and GPU timestamp queries through make test-gpu"]
+#[ignore = "requires a real GPU with timestamp queries through make test-gpu"]
 fn captured_full_contact_profile_preserves_solver_outputs() {
     replay(true, 12);
 }
 
 #[test]
-#[ignore = "requires MOLLA_CONTACT_FIXTURE and GPU timestamp queries through make test-gpu"]
+#[ignore = "requires a real GPU with timestamp queries through make test-gpu"]
 fn captured_single_sweep_profile_preserves_solver_outputs() {
     replay(true, 1);
 }
@@ -258,27 +270,76 @@ fn cooperative_contact_checks_workgroup_limits_and_dimensions() {
     }
 }
 
-fn replay(profile: bool, iterations: u32) {
-    let path = std::path::PathBuf::from(
-        std::env::var_os("MOLLA_CONTACT_FIXTURE").expect("MOLLA_CONTACT_FIXTURE"),
-    );
-    let names = [
-        "positions",
-        "velocities",
-        "inverse_mass",
-        "contacts",
-        "body_poses",
-        "body_com",
-        "jacobians",
-        "mass_matrix",
-        "rigid_velocities",
-        "body_velocities",
-    ];
-    let inputs: Vec<_> = names
-        .iter()
-        .map(|name| std::fs::read(path.join(format!("{name}.bin"))).unwrap())
+/// Inputs of the first contact solve of a falling tetrahedron between the ground and a slab
+/// carried by the rotor, recorded by the solver's own contact snapshot.
+fn recorded_inputs() -> Vec<Vec<u8>> {
+    let engine = std::sync::Arc::new(Engine::new_gpu().unwrap());
+    let mut scene = fem_rotor::scene();
+    scene
+        .soft_state
+        .particle_qd
+        .host_mut()
+        .unwrap()
+        .fill(Vec3::NEG_Y * 0.01);
+    for body in [u32::MAX, 0] {
+        scene
+            .shapes
+            .push(molla_solvers::fem_rigid_gpu::SoftRigidShapeGpu {
+                position: [0.0, -0.1, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                data: [10.0, 0.1, 10.0, 0.85],
+                ids: [1, body, 0, 0],
+            });
+    }
+    let config = fem_rotor::config();
+    let mut system =
+        molla_solvers::fem_rigid_gpu::FemRigidGpuSystem::new(engine.clone(), scene, config)
+            .unwrap();
+    system.set_drive_effort(0, 0.25).unwrap();
+    system.configure_contact_snapshot(true).unwrap();
+    system.step(config.max_substep).unwrap();
+    let inputs: Vec<_> = system
+        .contact_snapshot()
+        .unwrap()
+        .buffers()
+        .map(|(_, buffer)| readback::read(&engine, buffer, buffer.size() as usize))
         .collect();
-    replay_inputs(profile, iterations, inputs);
+    let contacts: &[SoftRigidContactGpu] = bytemuck::cast_slice(&inputs[3]);
+    for ground in [true, false] {
+        assert!(
+            contacts
+                .iter()
+                .any(|c| c.ids[3] != 0 && (c.ids[1] == u32::MAX) == ground)
+        );
+    }
+    inputs
+}
+
+fn replay(profile: bool, iterations: u32) {
+    replay_inputs(profile, iterations, recorded_inputs());
+}
+
+/// The recorded contacts spread in order over a capacity of 385683 slots. The capture tests
+/// run a few contacts only: a scene with that many active contacts has no test in this file.
+#[test]
+#[ignore = "requires a real GPU with timestamp queries through make test-gpu"]
+fn sparse_contacts_in_a_wide_capacity_preserve_solver_outputs() {
+    const SLOTS: usize = 385_683;
+    let mut inputs = recorded_inputs();
+    let recorded: Vec<SoftRigidContactGpu> = bytemuck::cast_slice(&inputs[3]).to_vec();
+    let enabled: Vec<_> = recorded.iter().filter(|c| c.ids[3] != 0).collect();
+    let mut contacts = vec![
+        SoftRigidContactGpu {
+            ids: [0; 4],
+            ..recorded[0]
+        };
+        SLOTS
+    ];
+    for (i, contact) in enabled.iter().enumerate() {
+        contacts[i * (SLOTS - 1) / (enabled.len() - 1)] = **contact;
+    }
+    inputs[3] = bytemuck::cast_slice(&contacts).to_vec();
+    replay_inputs(true, 12, inputs);
 }
 
 #[test]
@@ -456,7 +517,11 @@ fn replay_inputs(profile: bool, iterations: u32, inputs: Vec<Vec<u8>>) {
             .map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         rx.recv().unwrap().unwrap();
-        staging.slice(..).get_mapped_range().expect("mapped GPU buffer range").to_vec()
+        staging
+            .slice(..)
+            .get_mapped_range()
+            .expect("mapped GPU buffer range")
+            .to_vec()
     };
     assert_eq!(read(kernel.status()), 0u32.to_le_bytes());
     let bytes = read(kernel.row_state());
@@ -644,6 +709,271 @@ fn replay_inputs(profile: bool, iterations: u32, inputs: Vec<Vec<u8>>) {
                 );
             }
             eprintln!("{mode} continued 4+8 sweeps match uninterrupted 12 sweeps bitwise");
+        }
+    }
+}
+
+fn read_back<T: bytemuck::Pod>(engine: &Engine, buffer: &wgpu::Buffer, count: usize) -> Vec<T> {
+    let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+    let size = (std::mem::size_of::<T>() * count) as u64;
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("contact oracle readback"),
+        size,
+        mapped_at_creation: false,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, size);
+    queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        tx.send(r).unwrap();
+    });
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    rx.recv().unwrap().unwrap();
+    let range = staging.slice(..).get_mapped_range().unwrap();
+    bytemuck::cast_slice(&range).to_vec()
+}
+
+/// Articulated rigid fixture with `dofs` coordinates: one fixed-base revolute carrier for 1,
+/// otherwise a free carrier carrying a chain of `dofs - 6` revolute links along y.
+fn oracle_rigid(dofs: usize) -> (Model, State) {
+    let mut builder = ModelBuilder::new();
+    builder.begin_articulation();
+    let carrier = builder.add_body(BodyParams::new().with_spatial_inertia(SpatialInertia {
+        mass: 750.0,
+        com: Vec3::new(0.02, 0.03, -0.04),
+        inertia: Mat3::from_diagonal(Vec3::new(90.0, 120.0, 140.0)),
+    }));
+    if dofs == 1 {
+        let hinge = Transform::from_translation(Vec3::new(0.0, 0.5, 0.0));
+        builder
+            .add_joint_revolute(BodyId::NONE, carrier, hinge, Transform::IDENTITY, Vec3::X)
+            .unwrap();
+    } else {
+        builder
+            .add_joint_free(
+                BodyId::NONE,
+                carrier,
+                Transform::IDENTITY,
+                Transform::IDENTITY,
+            )
+            .unwrap();
+        let mut parent = carrier;
+        for link in 0..dofs - 6 {
+            let body = builder.add_body(BodyParams::new().with_spatial_inertia(SpatialInertia {
+                mass: 8.0 / (1 + link % 4) as Real,
+                com: Vec3::ZERO,
+                inertia: Mat3::from_diagonal(Vec3::splat(0.3 / (1 + link % 4) as Real)),
+            }));
+            let offset = Vec3::new(0.0, if link == 0 { 0.5 } else { 0.05 }, 0.0);
+            let axis = [Vec3::X, Vec3::Z, Vec3::Y][link % 3];
+            builder
+                .add_joint_revolute(
+                    parent,
+                    body,
+                    Transform::from_translation(offset),
+                    Transform::IDENTITY,
+                    axis,
+                )
+                .unwrap();
+            parent = body;
+        }
+    }
+    let model = builder.build().unwrap();
+    let mut state = model.state().unwrap();
+    let coordinates = if dofs == 1 { 0 } else { 7 };
+    for (i, q) in state.joint_q.host_mut().unwrap()[coordinates..]
+        .iter_mut()
+        .enumerate()
+    {
+        *q = 0.37 - 0.05 * (i % 7) as Real;
+    }
+    for (i, qd) in state.joint_qd.host_mut().unwrap().iter_mut().enumerate() {
+        *qd = 0.1 * ((i % 5) as Real - 2.0) + if i == dofs - 1 { 0.7 } else { 0.0 };
+    }
+    eval_fk(&model, &mut state).unwrap();
+    molla_sim::eval_body_velocities(&model, &mut state).unwrap();
+    (model, state)
+}
+
+fn oracle_response(engine: &Engine, model: &Model, state: &State) -> [wgpu::Buffer; 2] {
+    let mass = MassMatrixKernel::new(engine, model).unwrap();
+    let m = mass.create_output_buffer(engine.device().unwrap());
+    mass.dispatch(engine, model, state, &m).unwrap();
+    let jacobian = JacobianKernel::new(engine, model).unwrap();
+    let n = model.joint_dof_total;
+    let j = jacobian.create_output_buffer(engine.device().unwrap(), model.body_count * 6 * n);
+    let coms = model.body_com.host().unwrap();
+    let requests: Vec<_> = coms
+        .iter()
+        .enumerate()
+        .map(|(body, p)| JacobianRequest {
+            articulation: 0,
+            target_body: body as u32,
+            output_offset: (body * 6 * n) as u32,
+            body_q_offset: 0,
+            point_local: [p.x as f32, p.y as f32, p.z as f32, 0.0],
+        })
+        .collect();
+    jacobian
+        .dispatch(engine, model, state, &requests, &j)
+        .unwrap();
+    [m, j]
+}
+
+#[test]
+#[ignore = "requires a real GPU through make test-gpu"]
+fn production_contact_kernels_match_cpu_oracle_at_1_7_and_64_dofs() {
+    let engine = Engine::new_gpu().unwrap();
+    let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+    let dt = 1.0 / 2400.0;
+    for dofs in [1, 7, 64] {
+        for kernel in ["cooperative", "separated static", "blocked"] {
+            let (rigid, mut gpu_rigid) = oracle_rigid(dofs);
+            let tip = rigid.body_count - 1;
+            let poses = gpu_rigid.body_q.host().unwrap().to_vec();
+            let mut builder = ModelBuilder::new();
+            for p in [
+                poses[tip].position + Vec3::new(0.1, 0.3, -0.02),
+                poses[tip.min(1)].position + Vec3::new(0.1, 0.0, 0.3),
+                Vec3::new(0.1, 0.0, 0.2),
+            ] {
+                builder.add_particle(p, 0.2, 0.0, WorldId(0));
+            }
+            let soft = builder.build().unwrap();
+            let mut gpu_soft = soft.state().unwrap();
+            for v in gpu_soft.particle_qd.host_mut().unwrap() {
+                *v = Vec3::new(0.3, -0.8, -0.6);
+            }
+            let contacts = [
+                (0, Some(tip), Vec3::Z, 0.0),
+                (1, Some(tip.min(1)), Vec3::Y, -0.0001),
+                (2, None, Vec3::Y, 0.0),
+            ]
+            .map(|(particle, body, normal, separation)| SoftRigidContact {
+                particle,
+                body,
+                normal,
+                separation,
+                friction: 0.4,
+            });
+            let mut cpu_soft = gpu_soft.clone_host().unwrap();
+            let mut cpu_rigid = gpu_rigid.clone_host().unwrap();
+            let config = SoftRigidContactConfig {
+                iterations: 60,
+                ..Default::default()
+            };
+            let report = solve_cpu(
+                &soft,
+                &mut cpu_soft,
+                &rigid,
+                &mut cpu_rigid,
+                &contacts,
+                dt,
+                config,
+            )
+            .unwrap();
+            let mut soft = soft;
+            let mut rigid = rigid;
+            soft.upload_to_device(device, queue).unwrap();
+            rigid.upload_to_device(device, queue).unwrap();
+            gpu_soft.upload_to_device(device, queue).unwrap();
+            gpu_rigid.upload_to_device(device, queue).unwrap();
+            let [mass, jacobians] = oracle_response(&engine, &rigid, &gpu_rigid);
+            let rows: Vec<_> = contacts
+                .iter()
+                .map(|c| SoftRigidContactGpu {
+                    normal_gap: [
+                        c.normal.x as f32,
+                        c.normal.y as f32,
+                        c.normal.z as f32,
+                        c.separation as f32,
+                    ],
+                    material: [c.friction as f32, 0.0, 0.0, 0.0],
+                    support: [0, 0, 1, 0],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                    ids: [
+                        c.particle as u32,
+                        c.body.map_or(u32::MAX, |b| b as u32),
+                        0,
+                        1,
+                    ],
+                })
+                .collect();
+            let contact_buffer = buffer(device, &rows);
+            let (n, count) = (dofs as u32, rows.len() as u32);
+            let particles = soft.particle_count as u32;
+            let solve = match kernel {
+                "cooperative" => SoftRigidSolveKernel::new(device, n, count),
+                "separated static" => {
+                    SoftRigidSolveKernel::new_separated_static(device, n, count, particles)
+                }
+                _ => SoftRigidSolveKernel::new_blocked_contacts(device, n, count, particles),
+            }
+            .unwrap();
+            let mut encoder = device.create_command_encoder(&Default::default());
+            solve
+                .encode(
+                    device,
+                    &mut encoder,
+                    SoftRigidSolveBindings {
+                        positions: gpu_soft.particle_q.device_buffer().unwrap(),
+                        velocities: gpu_soft.particle_qd.device_buffer().unwrap(),
+                        inverse_mass: soft.particle_inv_mass.device_buffer().unwrap(),
+                        contacts: &contact_buffer,
+                        body_poses: gpu_rigid.body_q.device_buffer().unwrap(),
+                        body_com: rigid.body_com.device_buffer().unwrap(),
+                        jacobians: &jacobians,
+                        mass_matrix: &mass,
+                        rigid_velocities: gpu_rigid.joint_qd.device_buffer().unwrap(),
+                        body_velocities: gpu_rigid.body_qd.device_buffer().unwrap(),
+                        particle_count: particles,
+                        body_count: rigid.body_count as u32,
+                    },
+                    SoftRigidSolveSettings {
+                        iterations: 60,
+                        dt: dt as f32,
+                        penetration_recovery: 0.2,
+                        max_recovery_speed: 0.5,
+                    },
+                )
+                .unwrap();
+            queue.submit([encoder.finish()]);
+            assert_eq!(read_back::<u32>(&engine, solve.status(), 1), [0]);
+            let near = |gpu: f32, cpu: Real| (gpu as Real - cpu).abs() <= 3e-5 * (1.0 + cpu.abs());
+            let particle_qd = gpu_soft.particle_qd.device_buffer().unwrap();
+            let soft_after = read_back::<[f32; 4]>(&engine, particle_qd, 3);
+            for (gpu, cpu) in soft_after.iter().zip(cpu_soft.particle_qd.host().unwrap()) {
+                assert!(
+                    (0..3).all(|k| near(gpu[k], cpu[k])),
+                    "{dofs} dofs {kernel}: particle GPU={gpu:?} CPU={cpu:?}"
+                );
+            }
+            let joint_qd = gpu_rigid.joint_qd.device_buffer().unwrap();
+            let rigid_after = read_back::<f32>(&engine, joint_qd, dofs);
+            let mut worst = 0.0 as Real;
+            for (dof, (gpu, cpu)) in rigid_after
+                .iter()
+                .zip(cpu_rigid.joint_qd.host().unwrap())
+                .enumerate()
+            {
+                worst = worst.max((*gpu as Real - cpu).abs() / (1.0 + cpu.abs()));
+                assert!(
+                    near(*gpu, *cpu),
+                    "{dofs} dofs {kernel}: dof {dof} GPU={gpu} CPU={cpu}"
+                );
+            }
+            let state = read_back::<f32>(&engine, solve.row_state(), rows.len() * 8);
+            for (r, contact) in contacts.iter().enumerate() {
+                let normal = report.impulses[r].dot(contact.normal);
+                assert!(
+                    near(state[r * 8 + 4], normal),
+                    "{dofs} dofs {kernel}: row {r} normal impulse GPU={} CPU={normal}",
+                    state[r * 8 + 4]
+                );
+            }
+            eprintln!("{dofs} dofs {kernel}: worst rigid rate error {worst:e} of 3e-5");
         }
     }
 }

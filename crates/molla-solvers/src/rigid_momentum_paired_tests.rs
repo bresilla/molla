@@ -1,6 +1,8 @@
 use super::*;
 use molla_core::BodyId;
-use molla_math::{Mat3, SpatialVector, Transform, Vec3};
+#[cfg(feature = "resource-counters")]
+use molla_math::SpatialVector;
+use molla_math::{Mat3, Transform, Vec3};
 use molla_sim::{BodyParams, ModelBuilder};
 
 #[test]
@@ -57,7 +59,13 @@ fn words(engine: &Engine, source: &wgpu::Buffer) -> Vec<u32> {
     rx.recv_timeout(std::time::Duration::from_secs(5))
         .unwrap()
         .unwrap();
-    let data = bytemuck::cast_slice(&buffer.slice(..).get_mapped_range().expect("mapped GPU buffer range")).to_vec();
+    let data = bytemuck::cast_slice(
+        &buffer
+            .slice(..)
+            .get_mapped_range()
+            .expect("mapped GPU buffer range"),
+    )
+    .to_vec();
     buffer.unmap();
     data
 }
@@ -158,6 +166,8 @@ fn paired_momentum_articulated_response_matches_f64_transport() {
             dt as f64,
             projected_case.then_some(&projected),
             None,
+            None,
+            &crate::featherstone::Refinement::default(),
         )
         .unwrap();
         let mut states = [initial, predicted];
@@ -286,6 +296,7 @@ fn paired_momentum_articulated_response_matches_f64_transport() {
 }
 
 #[test]
+#[cfg(feature = "resource-counters")]
 #[ignore = "requires real GPU"]
 fn paired_momentum_preserves_sub_ulp_changes_and_failure_atomicity() {
     let engine = Engine::new_gpu().unwrap();

@@ -1,13 +1,22 @@
 [package]
 name = "molla-vehicle"
-version = "0.0.1"
+version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Wheeled-vehicle simulation for molla — terrain, tires, suspension, driveline."
+description = "Tyres, drivelines, tracks and terrain queries for molla machines."
 
 [lints]
 workspace = true
 
 [dependencies]
+molla-math = { path = "../molla-math" }
+molla-combustion = { path = "../molla-combustion", optional = true }
+molla-electric = { path = "../molla-electric", optional = true }
+
+[features]
+# Engines that are simulated from the combustion in their cylinders.
+combustion = ["dep:molla-combustion"]
+# Electric motors fed by a simulated battery.
+electric = ["dep:molla-electric"]

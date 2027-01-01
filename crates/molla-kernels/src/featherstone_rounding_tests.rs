@@ -124,9 +124,11 @@ fn single_lane_private_dynamics_preserves_mutating_constraints() {
 #[test]
 fn single_lane_execution_preserves_bounds_and_source() {
     let execution = FeatherstoneExecution::ExperimentalSingleLane;
-    let mut limits = wgpu::Limits::default();
-    limits.max_compute_workgroup_storage_size = 256;
-    limits.max_compute_workgroups_per_dimension = 3;
+    let mut limits = wgpu::Limits {
+        max_compute_workgroup_storage_size: 256,
+        max_compute_workgroups_per_dimension: 3,
+        ..wgpu::Limits::default()
+    };
     assert!(validate_execution(execution, 32, 3, &limits).is_ok());
     assert!(validate_execution(execution, 33, 3, &limits).is_err());
     assert!(validate_execution(execution, 32, 4, &limits).is_err());
@@ -324,7 +326,7 @@ fn native_sum_preserves_two_sum_residue() {
 
 #[test]
 #[ignore = "requires GPU"]
-fn shared_coordinate_rounding_preserves_two_sum_and_writeback() {
+fn shared_coordinate_rounding_preserves_two_sum() {
     sum_component(false, true);
 }
 
@@ -366,17 +368,14 @@ fn sum_component(native: bool, coordinates: bool) {
         cases.len() as u64 * 8,
         wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
     );
-    let scratch = buffer(
-        cases.len() as u64 * 16,
-        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-    );
+    let joint_count = no_contraction_tests::joint_count_uniform(device);
     let output = buffer(
         cases.len() as u64 * 8,
         wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
     );
     queue.write_buffer(&input, 0, bytemuck::cast_slice(&cases));
     let helpers = include_str!("../shaders/featherstone.wgsl")
-        .split("override local_position_rounding")
+        .split("var<workgroup> position_rounding_scratch")
         .nth(1)
         .unwrap()
         .split("fn position_add")
@@ -393,10 +392,10 @@ fn sum_component(native: bool, coordinates: bool) {
         helpers.to_owned()
     };
     let source = format!(
-        "override local_position_rounding{helpers}\n{}",
+        "{}\nvar<workgroup> position_rounding_scratch{helpers}\n{}",
+        no_contraction_tests::barrier_prelude(1),
         r#"
 @group(0) @binding(0) var<storage,read> inputs: array<vec2<f32>>;
-@group(0) @binding(1) var<storage,read_write> position_error: array<atomic<u32>>;
 @group(0) @binding(2) var<storage,read_write> outputs: array<vec2<f32>>;
 @compute @workgroup_size(64)
 fn evaluate(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
@@ -416,12 +415,10 @@ fn evaluate(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
             .unwrap();
         format!(
             "fn storage_coordinate_round{coordinate_helpers}\n{}\n{}\n{}",
-            source
-                .replace("position_error", "coordinate_error")
-                .replace(
-                    "outputs[gid.x]=position_sum",
-                    "outputs[gid.x]=coordinate_sum"
-                ),
+            source.replace(
+                "outputs[gid.x]=position_sum",
+                "outputs[gid.x]=coordinate_sum"
+            ),
             include_str!("../shaders/featherstone_shared_coordinate.wgsl")
                 .replace("fn coordinate_round(", "fn shared_coordinate_round("),
             "override local_coordinate_rounding: bool = false;\nfn coordinate_round(coord: u32, value: f32) -> f32 { if local_coordinate_rounding { return shared_coordinate_round(coord,value); } return storage_coordinate_round(coord,value); }"
@@ -429,35 +426,45 @@ fn evaluate(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
     } else {
         source
     };
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("rounding component"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
+    let module = |text: String| {
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rounding component"),
+            source: wgpu::ShaderSource::Wgsl(text.into()),
+        })
+    };
+    let toggle = if native {
+        Some("native_sum")
+    } else if coordinates {
+        Some("local_coordinate_rounding")
+    } else {
+        None
+    };
+    let storage = module(source.clone());
+    let shared = toggle
+        .is_none()
+        .then(|| module(shared_position_source(&source)));
+    let (layout, pipeline_layout) = no_contraction_tests::component_layout(device, 2);
     let mut results = Vec::new();
     for local in [false, true] {
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("rounding component"),
-            layout: None,
-            module: &shader,
+            layout: Some(&pipeline_layout),
+            module: match (local, &shared) {
+                (true, Some(shared)) => shared,
+                _ => &storage,
+            },
             entry_point: Some("evaluate"),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &[(
-                    if native {
-                        "native_sum"
-                    } else if coordinates {
-                        "local_coordinate_rounding"
-                    } else {
-                        "local_position_rounding"
-                    },
-                    if local { 1.0 } else { 0.0 },
-                )],
+                constants: toggle
+                    .map(|name| (name, if local { 1.0 } else { 0.0 }))
+                    .as_slice(),
                 ..Default::default()
             },
             cache: None,
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rounding component"),
-            layout: &pipeline.get_bind_group_layout(0),
+            layout: &layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -465,7 +472,7 @@ fn evaluate(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: scratch.as_entire_binding(),
+                    resource: joint_count.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -494,15 +501,6 @@ fn evaluate(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
                 &[high.to_bits(), low.to_bits()],
                 "local={local}, case={i}"
             );
-        }
-        if coordinates {
-            let stored = words(device, queue, &scratch);
-            for (i, pair) in result.chunks_exact(2).enumerate() {
-                assert_eq!(
-                    stored[i], pair[1],
-                    "coordinate residue writeback, local={local}, case={i}"
-                );
-            }
         }
         results.push(result);
     }
@@ -535,7 +533,13 @@ pub(super) fn words(device: &wgpu::Device, queue: &wgpu::Queue, source: &wgpu::B
     rx.recv_timeout(std::time::Duration::from_secs(5))
         .unwrap()
         .unwrap();
-    let result = bytemuck::cast_slice(&staging.slice(..).get_mapped_range().expect("mapped GPU buffer range")).to_vec();
+    let result = bytemuck::cast_slice(
+        &staging
+            .slice(..)
+            .get_mapped_range()
+            .expect("mapped GPU buffer range"),
+    )
+    .to_vec();
     staging.unmap();
     result
 }
@@ -720,7 +724,7 @@ fn dynamics_source_specializes_only_the_dispatch_mode() {
     assert!(!candidate.contains("uniforms.drift_only"));
     assert_eq!(candidate, source.replace("uniforms.drift_only", "0u"));
     for preserved in [
-        "uniforms.rigorous_d_solve",
+        "uniforms.rigorous_distance",
         "uniforms.compensated_coordinates",
         "react_mixed_stops(",
         "apply_joint_compliance(",
@@ -984,6 +988,11 @@ fn articulation_comparison_with_program(
     rotation_reference: Option<FeatherstonePasses>,
     dynamics_program: Option<FeatherstonePasses>,
 ) {
+    if dynamics_program.is_some_and(FeatherstonePasses::uses_passthrough)
+        && !no_contraction_tests::passthrough_tools_given()
+    {
+        return;
+    }
     let zero_rotation = rotation_reference.is_some();
     let xyz_product = matches!(
         rotation_reference,
@@ -1123,7 +1132,7 @@ fn articulation_comparison_with_program(
     }
     model.upload_to_device(device, queue).unwrap();
     control.upload_to_device(device, queue).unwrap();
-    let (offsets, mixed) = kernel_configuration(&model);
+    let (offsets, mixed) = kernel_configuration(&model).unwrap();
     let shared_program = (dynamics_specialization || shared_scratch)
         .then(|| {
             FeatherstoneProgram::with_precision(
@@ -1147,7 +1156,12 @@ fn articulation_comparison_with_program(
         .or_else(|| {
             (drift_specialization && !shared_coordinates).then(|| {
                 eprintln!("compiling shared generic and unrestricted drift programs");
-                FeatherstoneProgram::new(device, articulation_scratch_capacity(&offsets), mixed)
+                FeatherstoneProgram::new(
+                    device,
+                    articulation_scratch_capacity(&offsets),
+                    mixed,
+                    super::JointShape::FULL,
+                )
             })
         });
     let control_program = partial_reference.then(|| {
@@ -1291,9 +1305,7 @@ fn articulation_comparison_with_program(
                         input,
                         &control,
                         &Contacts::with_capacity(0),
-                        0.0,
                         0.0005,
-                        true,
                         true,
                         output,
                         None,

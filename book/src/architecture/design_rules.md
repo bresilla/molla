@@ -17,7 +17,7 @@ Concrete consequences:
   and a WGSL device implementation. They produce the same output
   modulo float-op ordering nondeterminism.
 - Every solver exposes `new_cpu()` and `new_gpu(&engine)` constructors.
-  The viewer can swap backends at runtime by dropping the old solver
+  An application can swap backends at runtime by dropping the old solver
   and constructing the new one.
 - Every kernel has a `tests/<name>_gpu.rs` parity test that runs
   both backends on identical inputs and asserts trajectory agreement
@@ -74,12 +74,12 @@ loop {
 }
 ```
 
-This was the Stage 24d v1 MPM pattern and it ran at 20 Hz on 10k
-particles. The Stage 24d v2 dispatcher hoisted the per-iter
-uniform buffer + bind group + readback staging into
-`MpmSimulation::new_with_device()`, then introduced a `step_n` API
-that encodes N substeps into a **single** `wgpu::CommandEncoder`
-and submits **once**. Measured speedup: 6.9× (20 Hz → 75 Hz).
+The persistent form allocates uniform buffers, bind groups and
+readback staging once at construction, then encodes many substeps
+into a **single** `wgpu::CommandEncoder` and submits **once**.
+`GranularWorld` builds its buffers and bind groups when it is created or an
+SDF is registered, never per step, and `GranularWorld::step` encodes up to
+16 substeps per submit.
 
 The convention going forward:
 
@@ -95,7 +95,7 @@ The convention going forward:
   substeps in 13 ms, but the wgpu submit + readback overhead per
   call dominates if you call it 100 times.
 
-The MPM dispatcher (`compute::MpmSimulation::step_n`) and the FEM
+The granular stepper (`granular::GranularWorld::step`) and the FEM
 GPU-resident CG (`fem::CgStepperGpu`) are the worked examples.
 
 ## 4. Atomic-CAS pattern for `f32` reductions
@@ -185,7 +185,7 @@ host until the substep is done.
 ## 7. Errors are typed, no `anyhow` in the engine
 
 `molla::core::Error` is a `thiserror`-derived enum. Library code
-never uses `anyhow::Result` — that's reserved for the viewer and
+never uses `anyhow::Result` — that is reserved for
 applications. The reason is the standard library-hygiene one:
 applications want to add context; libraries want to be exhaustively
 matchable.

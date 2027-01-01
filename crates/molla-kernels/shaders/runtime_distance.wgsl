@@ -85,6 +85,9 @@ fn anchor_velocity(e: Endpoint, point: vec3<f32>) -> vec3<f32> {
     return velocity;
 }
 fn finite(x: f32) -> bool { return abs(x) <= 3.402823e38; }
+fn projection_tolerance(n: u32, rhs: f32) -> f32 {
+    return max(select(1e-7, 2e-4, n > 32u)*(1.0+abs(rhs)), 1e-10);
+}
 fn radial_round(slot: u32, value: f32) -> f32 {
     atomicStore(&row_forces[slot],bitcast<u32>(value));
     return bitcast<f32>(atomicLoad(&row_forces[slot]));
@@ -293,6 +296,37 @@ fn interval_feasible(row: Row, trial: u32, position_trial: u32, slot: u32) -> bo
         if finite(phase.z) && phase.x-phase.z>tol*(1.0+abs(phase.z)) { return false; }
     }
     return true;
+}
+
+// How far the predicted angles of a row lie past its limits, in rad.
+fn interval_excess(row: Row, trial: u32, position_trial: u32, slot: u32) -> f32 {
+    let geometry=interval_prediction(row,trial,position_trial,slot);
+    let pitch=row.transverse0.xy+row.transverse0_low.xy;
+    let bounds=row.primary+row.primary_low;
+    let lower=vec3<f32>(bounds.x,pitch.x,bounds.z);
+    let upper=vec3<f32>(bounds.y,pitch.y,bounds.w);
+    var excess=0.0;
+    for (var axis=0u; axis<3u; axis++) {
+        if geometry.scales.z==0.0 && axis!=1u { continue; }
+        let angle=geometry.angles[axis];
+        if finite(lower[axis]) { excess=max(excess,lower[axis]-angle); }
+        if finite(upper[axis]) { excess=max(excess,angle-upper[axis]); }
+    }
+    if geometry.scales.z==0.0 {
+        let phase=geometry.phase;
+        if finite(phase.y) { excess=max(excess,phase.y-phase.x); }
+        if finite(phase.z) { excess=max(excess,phase.x-phase.z); }
+    }
+    return excess;
+}
+
+// Per island in the last words of the scratch: solves with an angle limit over several axes,
+// those accepted before the predicted angles kept it, and the largest angle one was past it.
+fn count_limit_solve(index: u32, kept: bool, excess: f32) {
+    let slot=arrayLength(&scratch)-4u*params.count+4u*index;
+    scratch[slot]+=1.0;
+    if !kept { scratch[slot+1u]+=1.0; }
+    scratch[slot+2u]=max(scratch[slot+2u],excess);
 }
 
 fn load_prediction(island: Island, trial: u32, position_trial: u32, contact: bool) {
@@ -902,7 +936,6 @@ fn execute(index: u32, export_rows: bool) {
     }
     }
     var needs_projection=false;
-    let proj_tol_scale = select(1e-7, 2e-4, n > 32u);
     for (var i=0u;i<r;i++) {
         var residual=-scratch[rhs+i];
         for (var j=0u;j<r;j++) {
@@ -920,8 +953,7 @@ fn execute(index: u32, export_rows: bool) {
         } else if !solved_bilateral(row,scratch[row_flags+i]) && value==0.0 {
             error=max(-residual,0.0);
         }
-        let proj_tol = max(proj_tol_scale*(1.0+abs(scratch[rhs+i])), 1e-10);
-        needs_projection=needs_projection || !finite(value) || !finite(residual) || error>proj_tol;
+        needs_projection=needs_projection || !finite(value) || !finite(residual) || error>projection_tolerance(n,scratch[rhs+i]);
     }
     if needs_projection {
         if bilateral_only {
@@ -967,8 +999,7 @@ fn execute(index: u32, export_rows: bool) {
                     else if value==bounds.x { error=max(-residual,0.0); }
                     else if value==bounds.y { error=max(residual,0.0); }
                 } else if !solved_bilateral(row,scratch[row_flags+i]) && value==0.0 { error=max(-residual,0.0); }
-                let proj_tol = max(proj_tol_scale*(1.0+abs(scratch[rhs+i])), 1e-10);
-                converged=converged && finite(value) && finite(residual) && error<=proj_tol;
+                converged=converged && finite(value) && finite(residual) && error<=projection_tolerance(n,scratch[rhs+i]);
             }
             if converged || !changed { break; }
         }
@@ -997,6 +1028,18 @@ fn execute(index: u32, export_rows: bool) {
     if prediction_converged { break; }
     }
     if !prediction_converged && n <= 32u { atomicOr(&status,512u); return; }
+    if nonlinear {
+        var excess=0.0;
+        if !prediction_converged {
+            for (var i=0u;i<r;i++) {
+                let row=rows[island.row_start+i];
+                if euler_row(row.kind) && ((row.enabled.y>>1u)&7u)==0u {
+                    excess=max(excess,interval_excess(row,trial,position_trial,4u*(island.row_start+i)+3u));
+                }
+            }
+        }
+        count_limit_solve(index,prediction_converged,excess);
+    }
     let accept_tol_scale = select(2e-5, 2e-3, n > 32u);
     for (var i = 0u; i < r; i++) {
         var residual = -scratch[rhs+i];
@@ -1032,14 +1075,20 @@ fn execute(index: u32, export_rows: bool) {
         let art = arts[island.art_start+a];
         for (var c = 0u; c < art.width; c++) {
             var change = 0.0;
-            for (var i = 0u; i < r; i++) { change += scratch[response+i*n+art.local+c]*scratch[impulse+i]; }
+            var terms = 0.0;
+            for (var i = 0u; i < r; i++) {
+                let term = scratch[response+i*n+art.local+c]*scratch[impulse+i];
+                change += term;
+                terms += abs(term);
+            }
             var solved_delta = velocity_delta[art.global+c]+change;
             var rate=input_velocities[art.global+c]+solved_delta;
             for (var i=0u;i<r;i++) {
                 let row=rows[island.row_start+i];
                 if row.kind==15u && row.enabled.x==0u && row.bound==0.0 && row.b.w==0.0 && row.dof==art.local+c {
-                    let roundoff=64.0*1.1920928955078125e-7*max(abs(input_velocities[art.global+c]),abs(velocities[art.global+c]));
-                    if !finite(rate) || abs(rate)>1e-10+roundoff { atomicOr(&status,512u); return; }
+                    let magnitude=max(abs(velocities[art.global+c]),abs(input_velocities[art.global+c])+abs(velocity_delta[art.global+c])+terms);
+                    let bound=projection_tolerance(n,scratch[rhs+i])+64.0*1.1920928955078125e-7*magnitude;
+                    if !finite(rate) || abs(rate)>bound { atomicOr(&status,512u); return; }
                     rate=0.0;
                     solved_delta=-input_velocities[art.global+c];
                 }

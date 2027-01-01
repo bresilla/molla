@@ -6,6 +6,7 @@ mod droplet;
 #[cfg(feature = "gpu")]
 mod gpu;
 mod rotorcraft;
+mod saved;
 mod trajectory;
 mod turbulence;
 pub use cpu::{AirState, Diagnostics};
@@ -246,17 +247,20 @@ impl AirForces {
         Ok(())
     }
 
-    /// Deposit force in newtons; the complete interpolation footprint must be interior.
-    pub fn add(&mut self, point: Vec3, force: Vec3) -> Result<()> {
-        if !force.is_finite()
-            || !point.is_finite()
-            || !point
+    /// Whether a force at `point` has its whole interpolation footprint inside the grid.
+    pub fn covers(&self, point: Vec3) -> bool {
+        point.is_finite()
+            && point
                 .cmpge(self.grid.origin + Vec3::splat(self.grid.spacing))
                 .all()
-            || !point
+            && point
                 .cmple(self.grid.upper() - Vec3::splat(self.grid.spacing))
                 .all()
-        {
+    }
+
+    /// Deposit force in newtons; the complete interpolation footprint must be interior.
+    pub fn add(&mut self, point: Vec3, force: Vec3) -> Result<()> {
+        if !force.is_finite() || !self.covers(point) {
             return Err(invalid(
                 "force must be finite and at least one cell inside the domain",
             ));

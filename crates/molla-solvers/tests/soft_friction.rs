@@ -10,10 +10,16 @@
 //! the block sticks for any horizontal pseudo-gravity below `μ · g`
 //! and slips for any pseudo-gravity above it.
 
+#[path = "common/soft_brake.rs"]
+mod soft_brake;
+
 use molla_core::WorldId;
-use molla_math::{Real, Vec3};
-use molla_sim::{Contacts, MaterialNeoHookean, ModelBuilder};
+use molla_math::{GRAVITY, Real, Vec3};
+use molla_sim::{ClothMeshId, Contacts, Model, ModelBuilder, TetMaterial};
 use molla_solvers::{Solver, VbdSolver};
+
+/// Contact margin of the cloth tests; blocks start 1 mm outside it.
+const MARGIN: Real = 0.01;
 
 /// Six-tet decomposition of a unit-cell cube, sharing the cube
 /// diagonal `(0, 7)`. Same convention as `tests/soft_vt_contact.rs`.
@@ -59,6 +65,7 @@ fn build_block_on_cloth(
         0.05,
         WorldId(0),
     );
+    b.set_cloth_friction(ClothMeshId(0), cube_friction);
     // PIN every cloth particle so the cloth acts as a kinematic plane
     // (matches the spec's "kinematic horizontal cloth" requirement).
     for ix in 0..cloth_n {
@@ -105,7 +112,7 @@ fn build_block_on_cloth(
     }
     // Stiff material so the cube acts close to a rigid block during
     // the lateral test (small internal deformation).
-    let materials = vec![MaterialNeoHookean::elastic(1.0e6, 0.3)];
+    let materials = vec![TetMaterial::neo_hookean(1.0e6, 0.3).unwrap()];
     let mat_idx: Vec<u32> = vec![0; tets.len()];
     let tet_id = b
         .add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)
@@ -156,7 +163,7 @@ fn coulomb_stick_below_threshold() {
     // applied horizontal force.
     let mu: Real = 0.5;
     let alpha: Real = 0.02; // 1/25 of μ — rock-solid stick regime
-    let drop_height: Real = 0.001;
+    let drop_height: Real = MARGIN + 0.001;
     let (mut b, _cloth_first, cube_first, n_cube_verts) =
         build_block_on_cloth(mu, 0.0, drop_height);
     // Apply horizontal pseudo-gravity: gx = α · g; gy unchanged.
@@ -166,8 +173,7 @@ fn coulomb_stick_below_threshold() {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(MARGIN);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     let control = model.control();
@@ -215,7 +221,7 @@ fn coulomb_slip_above_threshold() {
     // Drop from 1 mm above the cloth so contact engages with a
     // clear above-cloth normal (avoids the degenerate-distance
     // fallback that picks the cloth's geometric normal direction).
-    let drop_height: Real = 0.001;
+    let drop_height: Real = MARGIN + 0.001;
     let (mut b, _cloth_first, cube_first, n_cube_verts) =
         build_block_on_cloth(mu, 0.0, drop_height);
     b.set_world_gravity(WorldId(0), Vec3::new(alpha * 9.81, -9.81, 0.0));
@@ -223,8 +229,7 @@ fn coulomb_slip_above_threshold() {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(MARGIN);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     let control = model.control();
@@ -248,58 +253,80 @@ fn coulomb_slip_above_threshold() {
     );
 }
 
-/// Same horizontal pseudo-gravity, two friction coefficients. The low-μ
-/// block must slip measurably farther than the high-μ block. This catches
-/// regressions where the VT friction coefficient is ignored or inverted.
-#[test]
-fn coulomb_friction_strength_monotonically_reduces_soft_slip() {
-    fn run(mu: Real) -> Real {
-        let alpha: Real = 0.20;
-        let drop_height: Real = 0.001;
-        let (mut b, _cloth_first, cube_first, n_cube_verts) =
-            build_block_on_cloth(mu, 0.0, drop_height);
-        b.set_world_gravity(WorldId(0), Vec3::new(alpha * 9.81, -9.81, 0.0));
-        let model = b.build().unwrap();
-
-        let mut solver = VbdSolver::new_cpu()
-            .with_iterations(8)
-            .with_contact_stiffness(1.0e5)
-            .with_vt_contact_margin(0.01)
-            .with_vt_contact_sweeps(8);
-        let mut s_a = model.state().unwrap();
-        let mut s_b = model.state().unwrap();
-        let control = model.control();
-        let contacts = Contacts::with_capacity(8);
-        let dt: Real = 1.0 / 240.0;
-
-        for _ in 0..60 {
-            Solver::step(&mut solver, &model, &s_a, &control, &contacts, dt, &mut s_b).unwrap();
-            std::mem::swap(&mut s_a, &mut s_b);
-        }
-        let (cx0, cz0) = cube_center_xz(s_a.particle_q.host().unwrap(), cube_first, n_cube_verts);
-        for _ in 0..240 {
-            Solver::step(&mut solver, &model, &s_a, &control, &contacts, dt, &mut s_b).unwrap();
-            std::mem::swap(&mut s_a, &mut s_b);
-        }
-        let (cx1, cz1) = cube_center_xz(s_a.particle_q.host().unwrap(), cube_first, n_cube_verts);
-        let dx = cx1 - cx0;
-        let dz = cz1 - cz0;
-        (dx * dx + dz * dz).sqrt()
+/// Centre x of a block on the pinned cloth under lateral gravity `alpha · g`, sampled
+/// every step for one second, with friction `mu` on both surfaces and no air damping.
+fn lateral_slide(mu: Real, alpha: Real, iterations: usize) -> Vec<Real> {
+    let (mut b, _cloth_first, cube_first, n_cube_verts) =
+        build_block_on_cloth(mu, 0.0, MARGIN + 0.001);
+    b.set_linear_damping(0.0);
+    b.set_world_gravity(WorldId(0), Vec3::new(alpha * 9.81, -9.81, 0.0));
+    let model = b.build().unwrap();
+    let mut solver = VbdSolver::new_cpu()
+        .with_iterations(iterations)
+        .with_contact_stiffness(1.0e5)
+        .with_vt_contact_margin(MARGIN)
+        .with_friction_epsilon(1.0e-3);
+    let mut s_a = model.state().unwrap();
+    let mut s_b = model.state().unwrap();
+    let control = model.control();
+    let contacts = Contacts::with_capacity(8);
+    let mut x = Vec::with_capacity(240);
+    for _ in 0..240 {
+        Solver::step(
+            &mut solver,
+            &model,
+            &s_a,
+            &control,
+            &contacts,
+            1.0 / 240.0,
+            &mut s_b,
+        )
+        .unwrap();
+        std::mem::swap(&mut s_a, &mut s_b);
+        x.push(cube_center_xz(s_a.particle_q.host().unwrap(), cube_first, n_cube_verts).0);
     }
+    x
+}
 
-    let low_mu_drift = run(0.05);
-    let high_mu_drift = run(0.80);
-    eprintln!(
-        "soft friction monotonicity: μ=0.05 drift={low_mu_drift:.5}, μ=0.80 drift={high_mu_drift:.5}"
-    );
-    assert!(
-        low_mu_drift > high_mu_drift + 0.30,
-        "higher soft friction should reduce slip: low_mu={low_mu_drift}, high_mu={high_mu_drift}"
-    );
-    assert!(
-        high_mu_drift < low_mu_drift * 0.60,
-        "high soft friction should cut drift by at least 40%: low_mu={low_mu_drift}, high_mu={high_mu_drift}"
-    );
+/// Below the friction limit the block slides at `(α - μ) g`, measured by the second
+/// difference of its centre between 0.2, 0.5 and 0.8 s, at 8 and 32 iterations.
+#[test]
+fn soft_block_slides_at_the_coulomb_acceleration() {
+    let alpha = 0.2;
+    for iterations in [8, 32] {
+        for mu in [0.05, 0.1] {
+            let x = lateral_slide(mu, alpha, iterations);
+            let span: Real = 0.3;
+            let measured = (x[191] - 2.0 * x[119] + x[47]) / (span * span);
+            let expected = (alpha - mu) * 9.81;
+            eprintln!(
+                "slide μ {mu} at {iterations} iterations: {measured:.4} m/s², closed form {expected:.4}"
+            );
+            assert!(
+                (measured / expected - 1.0).abs() < 0.1,
+                "μ {mu} at {iterations} iterations slides at {measured} m/s², not {expected}"
+            );
+        }
+    }
+}
+
+/// At or above the friction limit the block holds: from 0.1 s to 1 s it creeps no more
+/// than the regularised IPC friction allows, `ε_v T (1 - sqrt(1 - α/μ))`, plus 2 mm.
+#[test]
+fn soft_block_sticks_when_friction_exceeds_the_load() {
+    let alpha: Real = 0.2;
+    for iterations in [8, 32] {
+        for mu in [0.3, 0.8] {
+            let x = lateral_slide(mu, alpha, iterations);
+            let creep = (x[239] - x[23]).abs();
+            let allowed = 1.0e-3 * 0.9 * (1.0 - (1.0 - alpha / mu).sqrt()) + 2.0e-3;
+            eprintln!("stick μ {mu} at {iterations} iterations: creep {creep:.5} m");
+            assert!(
+                creep < allowed,
+                "μ {mu} at {iterations} iterations creeps {creep} m, more than {allowed}"
+            );
+        }
+    }
 }
 
 /// e = 0.0: a tet block dropped from 0.5 m above a kinematic cloth
@@ -316,8 +343,7 @@ fn restitution_zero_no_bounce() {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(MARGIN);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     let control = model.control();
@@ -362,283 +388,132 @@ fn restitution_zero_no_bounce() {
     );
 }
 
-/// e = 0.8 cube dropped on a kinematic tet "ramp" block (also
-/// e = 0.8) — first bounce must reach ≥ 50 % of the drop height.
-/// Uses a thick pinned tet block instead of a cloth so the impact
-/// can't tunnel through (cloth has zero thickness; the contact
-/// pipeline's tunneling regime kicks in even at modest velocities).
-#[test]
-fn restitution_high_bounces() {
-    let drop_height: Real = 0.10;
-    let floor_y: Real = 1.0;
-    let mut b_owned = ModelBuilder::new();
-    b_owned.set_linear_damping(0.0);
+/// Restitution of the slab and the sheet in the rebound tests.
+const REBOUND_E: Real = 0.8;
+/// Top face of the pinned slab under the rebound sheet.
+const SLAB_TOP: Real = 1.0;
+/// Height of the released sheet above the slab.
+const SHEET_DROP: Real = 0.1;
+/// Contact margin of the rebound tests.
+const REBOUND_MARGIN: Real = 0.01;
 
-    // Kinematic tet floor block: a thick (0.5 m × 0.05 m × 0.5 m)
-    // slab with all 8 corner particles pinned. The 8 corners are
-    // tetraised into 6 tets sharing the cube diagonal.
-    let floor_lo = Vec3::new(-0.25, floor_y - 0.05, -0.25);
-    let floor_hi = Vec3::new(0.25, floor_y, 0.25);
-    let mut floor_verts: Vec<u32> = Vec::with_capacity(8);
-    for &z in &[floor_lo.z, floor_hi.z] {
-        for &y in &[floor_lo.y, floor_hi.y] {
-            for &x in &[floor_lo.x, floor_hi.x] {
-                let id = b_owned.add_particle(
-                    Vec3::new(x, y, z),
-                    0.0, // mass = 0 → pinned
-                    0.02,
-                    WorldId(0),
-                );
-                floor_verts.push(id);
+/// A pinned tet slab with a flat 7×7 cloth sheet held `SHEET_DROP` above it, both with
+/// restitution `REBOUND_E`; returns the model and the sheet's first particle and count.
+fn sheet_over_slab() -> (Model, u32, u32) {
+    let mut b = ModelBuilder::new();
+    b.set_linear_damping(0.0);
+    let lo = Vec3::new(-0.25, SLAB_TOP - 0.05, -0.25);
+    let hi = Vec3::new(0.25, SLAB_TOP, 0.25);
+    let mut corners = Vec::with_capacity(8);
+    for z in [lo.z, hi.z] {
+        for y in [lo.y, hi.y] {
+            for x in [lo.x, hi.x] {
+                corners.push(b.add_particle(Vec3::new(x, y, z), 0.0, 0.02, WorldId(0)));
             }
         }
     }
-    let fv: [u32; 8] = floor_verts.as_slice().try_into().unwrap();
-    let floor_tets = cube_to_six_tets(fv);
-    let floor_id = b_owned
-        .add_tet_mesh(&floor_tets, 1.0e6, 0.3, None)
-        .expect("floor tet block");
-    // Bouncy floor.
-    b_owned.set_tet_mesh_restitution(floor_id, 0.8);
-    b_owned.set_tet_mesh_friction(floor_id, 0.4);
-
-    // Tet block above the floor (the falling cube).
-    let nx: u32 = 2;
-    let dx: Real = 0.10;
-    let cube_first: u32 = 8; // floor used 8 particles
-    let cube_origin = Vec3::new(-dx * 0.5, floor_y + drop_height, -dx * 0.5);
-    for kk in 0..nx {
-        for jj in 0..nx {
-            for ii in 0..nx {
-                let p = cube_origin + Vec3::new(ii as Real * dx, jj as Real * dx, kk as Real * dx);
-                b_owned.add_particle(p, 0.05, dx * 0.5, WorldId(0));
-            }
-        }
-    }
-    let v_at = |i: u32, j: u32, k: u32| -> u32 { cube_first + (k * nx + j) * nx + i };
-    let mut tets: Vec<[u32; 4]> = Vec::new();
-    for kk in 0..nx - 1 {
-        for jj in 0..nx - 1 {
-            for ii in 0..nx - 1 {
-                let c = [
-                    v_at(ii, jj, kk),
-                    v_at(ii + 1, jj, kk),
-                    v_at(ii, jj + 1, kk),
-                    v_at(ii + 1, jj + 1, kk),
-                    v_at(ii, jj, kk + 1),
-                    v_at(ii + 1, jj, kk + 1),
-                    v_at(ii, jj + 1, kk + 1),
-                    v_at(ii + 1, jj + 1, kk + 1),
-                ];
-                tets.extend_from_slice(&cube_to_six_tets(c));
-            }
-        }
-    }
-    // Use a stiff material so the cube doesn't deform much during
-    // the bounce.
-    let materials = vec![MaterialNeoHookean::elastic(2.0e6, 0.3)];
-    let mat_idx: Vec<u32> = vec![0; tets.len()];
-    let tet_id = b_owned
-        .add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)
-        .expect("tet mesh");
-    b_owned.set_tet_mesh_friction(tet_id, 0.4);
-    b_owned.set_tet_mesh_restitution(tet_id, 0.8);
-
-    let model = b_owned.build().unwrap();
-    let n_cube_verts = nx * nx * nx;
-    let mut solver = VbdSolver::new_cpu()
-        .with_iterations(8)
-        .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
-        .with_vt_contact_sweeps(8);
-    let mut s_a = model.state().unwrap();
-    let mut s_b = model.state().unwrap();
-    let control = model.control();
-    let contacts = Contacts::with_capacity(8);
-
-    let dt: Real = 1.0 / 240.0;
-    // Track the cube's bottom Y over time. The first bounce peak
-    // is the LOCAL MAX after the first contact (when the cube
-    // re-launches upward). Run long enough to capture this.
-    let mut history: Vec<Real> = Vec::new();
-    for _ in 0..500 {
-        Solver::step(&mut solver, &model, &s_a, &control, &contacts, dt, &mut s_b).unwrap();
-        std::mem::swap(&mut s_a, &mut s_b);
-        history.push(cube_min_y(
-            s_a.particle_q.host().unwrap(),
-            cube_first,
-            n_cube_verts,
-        ));
-    }
-    // Find the first local minimum (impact bottom), then the next
-    // local maximum (first bounce peak).
-    let n = history.len();
-    let mut impact_step = 0;
-    for i in 1..n - 1 {
-        if history[i] < history[i - 1] && history[i] < history[i + 1] {
-            impact_step = i;
-            break;
-        }
-    }
-    assert!(
-        impact_step > 0,
-        "no impact (local min) detected in history of length {n}"
+    let slab = b
+        .add_tet_mesh(
+            &cube_to_six_tets(corners.try_into().unwrap()),
+            1.0e6,
+            0.3,
+            None,
+        )
+        .unwrap();
+    b.set_tet_mesh_restitution(slab, REBOUND_E);
+    let n = 7;
+    let (first, _, _) = b.add_cloth_grid(
+        Vec3::new(-0.15, SLAB_TOP + SHEET_DROP, -0.15),
+        Vec3::new(0.3, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 0.3),
+        n,
+        n,
+        0.01,
+        0.005,
+        1.0e-6,
+        0.05,
+        WorldId(0),
     );
-    let impact_y = history[impact_step];
-    let mut peak_y = impact_y;
-    for i in (impact_step + 1)..n {
-        if history[i] > peak_y {
-            peak_y = history[i];
-        }
-        // Stop at the first downturn after a clear peak.
-        if i > impact_step + 5
-            && i + 1 < n
-            && history[i] > history[i + 1]
-            && history[i] > peak_y - 1.0e-6
-        {
-            break;
-        }
-    }
-    // The cube's bottom started at `floor_y + drop_height`, so
-    // its drop distance is `drop_height`. With `e = 0.8` the
-    // first bounce peak should reach at least 50 % of that
-    // (allowing for energy lost to internal jelly oscillation +
-    // numerical damping). i.e. peak_y ≥ floor_y + 0.5 · drop_height.
-    let half_bounce = floor_y + 0.5 * drop_height;
-    assert!(
-        peak_y >= half_bounce,
-        "first bounce too small for e = 0.8: peak_y = {peak_y} < {half_bounce}, \
-         impact_y = {impact_y}, drop_height = {drop_height}"
-    );
+    b.set_cloth_restitution(ClothMeshId(0), REBOUND_E);
+    (b.build().unwrap(), first, n * n)
 }
 
-/// Stage 33.2.1 — CPU SoftBrake reference. Mirrors the viewer
-/// `Scene::SoftBrake` build (25° tilted ramp, μ = 1.0). Used as the
-/// parity oracle for the matching GPU test in
-/// `tests/soft_friction_gpu.rs::gpu_soft_brake_matches_cpu`.
-///
-/// NOTE — at μ = 1.0 the position-form Coulomb friction in the
-/// existing CPU pipeline does NOT fully arrest the slide on a 25°
-/// ramp (the cube creeps ~2.5 m/s after 1 s of sim time). This is a
-/// known limitation of the Stage 33.5 friction math (the per-substep
-/// `μ · g · dt` velocity decrement is too small to cancel the
-/// gravity-driven X-velocity build-up when contact is intermittent).
-/// The Stage 33.2.1 GPU port reproduces this CPU behavior exactly —
-/// the test asserts parity, not the (currently-unmet) physical
-/// expectation.
+/// Rise of the first rebound apex over the fall, both measured from the lowest point of the
+/// sheet's mean height `y`.
+fn rebound_ratio(y: &[Real]) -> Real {
+    let bottom = (1..y.len() - 1)
+        .find(|&i| y[i] < y[i - 1] && y[i] <= y[i + 1])
+        .expect("sheet never landed");
+    let apex = (bottom + 1..y.len() - 1)
+        .find(|&i| y[i] >= y[i - 1] && y[i] > y[i + 1])
+        .expect("sheet never rebounded");
+    (y[apex] - y[bottom]) / (SLAB_TOP + SHEET_DROP - y[bottom])
+}
+
+/// Bound on `|ratio - e²|` at step `dt` for the fall `d` to the margin at speed `v`: implicit
+/// Euler lowers the landing `v²` by `g v dt` and the rise by `e v dt / 2`, and the impact step
+/// starts up to `v dt` above the lowest point.
+fn rebound_bound(dt: Real) -> Real {
+    let fall = SHEET_DROP - REBOUND_MARGIN;
+    let speed = (2.0 * GRAVITY * fall).sqrt();
+    (1.5 * REBOUND_E * REBOUND_E + 0.5 * REBOUND_E) * speed * dt / fall
+}
+/// A flat sheet dropped on a pinned slab, both with restitution `e`, rises to `e²` of its fall:
+/// every vertex lands in the same step and leaves at `e` times its closing speed. The gap to
+/// `e²` stays inside `rebound_bound` at 1/240 s and 1/960 s steps.
 #[test]
-fn cpu_soft_brake_high_mu_creeps() {
-    let mut b = ModelBuilder::new();
-    b.set_linear_damping(0.05);
-    let ramp_tilt: Real = 25.0_f64.to_radians();
-    b.set_world_gravity(
-        WorldId(0),
-        Vec3::new(9.81 * ramp_tilt.sin(), -9.81 * ramp_tilt.cos(), 0.0),
-    );
-    let ramp_lo = Vec3::new(-0.75, 1.0, -0.30);
-    let ramp_hi = Vec3::new(0.75, 1.10, 0.30);
-    let mut ramp_verts: Vec<u32> = Vec::with_capacity(8);
-    for &z in &[ramp_lo.z, ramp_hi.z] {
-        for &y in &[ramp_lo.y, ramp_hi.y] {
-            for &x in &[ramp_lo.x, ramp_hi.x] {
-                let id = b.add_particle(Vec3::new(x, y, z), 0.0, 0.02, WorldId(0));
-                ramp_verts.push(id);
-            }
+fn flat_sheet_rebounds_to_e_squared_of_its_fall() {
+    for dt in [1.0 / 240.0, 1.0 / 960.0] {
+        let (model, first, count) = sheet_over_slab();
+        let mut solver = VbdSolver::new_cpu()
+            .with_iterations(8)
+            .with_contact_stiffness(1.0e5)
+            .with_vt_contact_margin(REBOUND_MARGIN);
+        let (mut a, mut b) = (model.state().unwrap(), model.state().unwrap());
+        let (control, contacts) = (model.control(), Contacts::with_capacity(8));
+        let mut heights = Vec::new();
+        for _ in 0..(0.6 / dt) as usize {
+            Solver::step(&mut solver, &model, &a, &control, &contacts, dt, &mut b).unwrap();
+            std::mem::swap(&mut a, &mut b);
+            let q = a.particle_q.host().unwrap();
+            heights.push(
+                (first..first + count)
+                    .map(|i| q[i as usize].y)
+                    .sum::<Real>()
+                    / Real::from(count),
+            );
         }
+        let (ratio, e2) = (rebound_ratio(&heights), REBOUND_E * REBOUND_E);
+        eprintln!(
+            "dt {dt:.5}: rebound {ratio:.4}, e² {e2:.4}, bound {:.4}",
+            rebound_bound(dt)
+        );
+        assert!(
+            (ratio - e2).abs() < rebound_bound(dt),
+            "dt {dt}: rebound {ratio}, e² {e2}"
+        );
     }
-    let rv: [u32; 8] = ramp_verts.as_slice().try_into().unwrap();
-    let ramp_tets = cube_to_six_tets(rv);
-    let ramp_id = b.add_tet_mesh(&ramp_tets, 1.0e6, 0.3, None).expect("ramp");
-    b.set_tet_mesh_friction(ramp_id, 1.0);
-    let bnx: u32 = 3;
-    let bdx: Real = 0.10;
-    let block_origin = Vec3::new(-0.50, 1.10 + 0.005, -bdx * (bnx as Real - 1.0) * 0.5);
-    let block_first = 8u32;
-    for kk in 0..bnx {
-        for jj in 0..bnx {
-            for ii in 0..bnx {
-                let p =
-                    block_origin + Vec3::new(ii as Real * bdx, jj as Real * bdx, kk as Real * bdx);
-                b.add_particle(p, 0.05, bdx * 0.5, WorldId(0));
-            }
-        }
+}
+
+/// Block on a 25° ramp with μ = 1 on both surfaces, above tan 25° = 0.47: it holds,
+/// creeping no more than 5 mm over one second at 8 and 32 iterations.
+#[test]
+fn soft_block_holds_on_a_high_friction_ramp() {
+    for iterations in [8, 32] {
+        let drift = soft_brake::cpu_drift(soft_brake::OUTSIDE, iterations);
+        eprintln!("soft brake at {iterations} iterations: drift {drift:.5} m");
+        assert!(
+            drift < 5.0e-3,
+            "block slides {drift} m on a ramp it should hold at {iterations} iterations"
+        );
     }
-    let v_at_b = |i: u32, j: u32, k: u32| -> u32 { block_first + (k * bnx + j) * bnx + i };
-    let mut block_tets: Vec<[u32; 4]> = Vec::new();
-    for kk in 0..bnx - 1 {
-        for jj in 0..bnx - 1 {
-            for ii in 0..bnx - 1 {
-                let corners = [
-                    v_at_b(ii, jj, kk),
-                    v_at_b(ii + 1, jj, kk),
-                    v_at_b(ii, jj + 1, kk),
-                    v_at_b(ii + 1, jj + 1, kk),
-                    v_at_b(ii, jj, kk + 1),
-                    v_at_b(ii + 1, jj, kk + 1),
-                    v_at_b(ii, jj + 1, kk + 1),
-                    v_at_b(ii + 1, jj + 1, kk + 1),
-                ];
-                block_tets.extend_from_slice(&cube_to_six_tets(corners));
-            }
-        }
-    }
-    let materials = vec![MaterialNeoHookean::elastic(1.0e6, 0.3)];
-    let mat_idx: Vec<u32> = vec![0; block_tets.len()];
-    let block_id = b
-        .add_tet_mesh_per_material(&block_tets, &materials, &mat_idx, None)
-        .expect("block");
-    b.set_tet_mesh_friction(block_id, 1.0);
-    let block_n_verts = bnx * bnx * bnx;
-    let model = b.build().unwrap();
-    let mut solver = VbdSolver::new_cpu()
-        .with_iterations(8)
-        .with_contact_stiffness(2.0e5)
-        .with_vt_contact_margin(0.02)
-        .with_vt_contact_sweeps(10);
-    let mut s_a = model.state().unwrap();
-    let mut s_b = model.state().unwrap();
-    let control = model.control();
-    let contacts = Contacts::with_capacity(8);
-    let dt: Real = 1.0 / 240.0;
-    for _ in 0..60 {
-        Solver::step(&mut solver, &model, &s_a, &control, &contacts, dt, &mut s_b).unwrap();
-        std::mem::swap(&mut s_a, &mut s_b);
-    }
-    let q_settle = s_a.particle_q.host().unwrap().to_vec();
-    let mut cx0: Real = 0.0;
-    let mut cz0: Real = 0.0;
-    for i in block_first..block_first + block_n_verts {
-        cx0 += q_settle[i as usize].x;
-        cz0 += q_settle[i as usize].z;
-    }
-    cx0 /= block_n_verts as Real;
-    cz0 /= block_n_verts as Real;
-    for _ in 0..240 {
-        Solver::step(&mut solver, &model, &s_a, &control, &contacts, dt, &mut s_b).unwrap();
-        std::mem::swap(&mut s_a, &mut s_b);
-    }
-    let q_final = s_a.particle_q.host().unwrap().to_vec();
-    let mut cx: Real = 0.0;
-    let mut cz: Real = 0.0;
-    for i in block_first..block_first + block_n_verts {
-        cx += q_final[i as usize].x;
-        cz += q_final[i as usize].z;
-    }
-    cx /= block_n_verts as Real;
-    cz /= block_n_verts as Real;
-    let drift = ((cx - cx0).powi(2) + (cz - cz0).powi(2)).sqrt();
-    eprintln!(
-        "CPU SoftBrake (μ=1.0) drift after 1 s: {drift:.4} m, \
-         settle=({cx0:.4}, {cz0:.4}), final=({cx:.4}, {cz:.4})"
-    );
-    // The block is expected to creep — assert we land in the
-    // CPU-reference window (1.4–4.0 m of slide). The lower bound is
-    // intentionally below the original 1.5 m reference because the
-    // position-form static-friction support fallback reduces the
-    // previous low-load creep without eliminating high-force sliding.
-    assert!(
-        (1.4..=4.0).contains(&drift),
-        "CPU SoftBrake creep is outside the 1.4–4.0 m reference window: \
-         drift={drift} m"
-    );
+}
+
+/// The same block started 15 mm inside the contact margin is thrown off the ramp and lands
+/// farther down, no more than 0.76 m: the 0.69 m measured, with a tenth on top.
+#[test]
+fn soft_block_started_inside_the_margin_lands_no_farther_down_the_ramp() {
+    let drift = soft_brake::cpu_drift(soft_brake::INSIDE, 8);
+    eprintln!("soft brake started inside the margin: drift {drift:.4} m");
+    assert!(drift < 0.76, "thrown block moves {drift} m down the ramp");
 }

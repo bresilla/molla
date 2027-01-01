@@ -3,7 +3,7 @@
 use molla_compute::Engine;
 use molla_core::WorldId;
 use molla_math::Vec3;
-use molla_sim::{MaterialNeoHookean, ModelBuilder, TetViscosity};
+use molla_sim::{ModelBuilder, TetMaterial, TetViscosity};
 use molla_solvers::fem_rigid::FemRigidConfig;
 use molla_solvers::fem_rigid_gpu::{
     FemRigidGpuScene, FemRigidGpuSystem, MaterialContactConfig, SoftRigidShapeGpu,
@@ -31,7 +31,7 @@ fn scene() -> FemRigidGpuScene {
     ] {
         builder.add_particle(p, 1.0 / 3000.0, 0.0, WorldId(0));
     }
-    let mut material = MaterialNeoHookean::elastic(2e6, 0.45);
+    let mut material = TetMaterial::neo_hookean(2e6, 0.45).unwrap();
     material.viscosity = TetViscosity {
         shear: 1379.3103448275863,
         bulk: 13333.333333333336,
@@ -219,4 +219,65 @@ fn native_patch_rejects_exhaustion_and_skips_absent_contacts() {
             }
         }
     }
+}
+
+fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    struct WakeThread(std::thread::Thread);
+    impl std::task::Wake for WakeThread {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = std::task::Waker::from(Arc::new(WakeThread(std::thread::current())));
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(value) => return value,
+            std::task::Poll::Pending => std::thread::park(),
+        }
+    }
+}
+
+/// A device requested with the patch limits alone builds and runs the patch.
+#[test]
+#[ignore = "requires GPU through make test-gpu"]
+fn requested_device_runs_the_contact_patch() {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = block_on(instance.request_adapter(&Default::default())).unwrap();
+    let mut descriptor = wgpu::DeviceDescriptor::default();
+    molla_solvers::fem_rigid_gpu::request_material_contact_patch_device_limits(
+        &mut descriptor.required_limits,
+        &adapter.limits(),
+    )
+    .unwrap();
+    let (device, queue) = block_on(adapter.request_device(&descriptor)).unwrap();
+    let h = 1.0 / 9600.0;
+    let mut system = FemRigidGpuSystem::new_surface_sampled_with_contact_blocks_on_device(
+        Arc::new(device),
+        Arc::new(queue),
+        scene(),
+        FemRigidConfig {
+            max_substep: h,
+            elastic_iterations: 128,
+            ..Default::default()
+        },
+        &[],
+        None,
+    )
+    .unwrap();
+    system
+        .configure_material_contact(Some(MaterialContactConfig {
+            iterations: 2,
+            linear_tolerance: 1e-4,
+            angular_tolerance: 1e-4,
+        }))
+        .unwrap();
+    system.configure_material_contact_reuse(Some(8)).unwrap();
+    system.configure_material_contact_sweeps(Some(16)).unwrap();
+    system.configure_material_contact_polish(Some(8)).unwrap();
+    system.configure_material_contact_polish_cycles(65).unwrap();
+    system.configure_material_contact_patch(true).unwrap();
+    system.step(h).unwrap();
+    assert!(system.material_contact_patch_diagnostics().is_some());
 }

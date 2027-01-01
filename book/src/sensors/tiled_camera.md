@@ -2,7 +2,7 @@
 
 `TiledCamera` is Molla's batched, multi-channel pinhole/thin-lens camera
 sensor. A single `dispatch()` submits the passes for every camera in the batch
-and writes per-pixel `(depth, color, normal, albedo, shape_index)`
+and writes per-pixel `(depth, color, normal, albedo, shape_index, hdr_color)`
 into device buffers of shape `(num_cameras, height, width)`.
 
 Owned-scene invalid poses produce depth `-2` and shape ID `u32::MAX - 1`, not
@@ -19,7 +19,8 @@ rendered in lock-step so the policy sees a tensor of shape
 
 Source: `crates/molla-sensors/src/tiled_camera.rs`. Shaders:
 `crates/molla-kernels/shaders/camera_rays.wgsl` (ray generation), shared
-raycast/mesh-query kernels, `camera_shade.wgsl` (channel shading), and
+raycast/mesh-query kernels, `camera_shadow.wgsl` (shadow rays and mask),
+`camera_shade.wgsl` (channel shading), and
 `crates/molla-kernels/shaders/camera_accumulate.wgsl` (aperture accumulation/resolve).
 
 ## Pipeline
@@ -28,8 +29,9 @@ Each aperture sample runs these device stages:
 
 1. **Ray generation** (`CameraRaysKernel`). Per-pixel `(camera, x, y)`
    triples are turned into world-space `(ray_origin, ray_direction)`
-   pairs using the per-camera world pose + shared intrinsics
-   (vertical FOV, aspect ratio). One thread per pixel.
+   pairs using the per-camera world pose and the shared projection
+   (`fx, fy, cx, cy` plus a lens model, see [projection](#projection-and-lens-distortion)).
+   One thread per pixel.
 
 2. **Closest-hit query** (`Raycaster`). Shared primitive queries, mesh BVH
    traversal and GPU nearest-hit merging select visibility. Rigid moving mesh
@@ -41,7 +43,13 @@ Each aperture sample runs these device stages:
    query-count cadence. Separate frames always refresh, including after canceled
    batches; no bounds-readiness state persists across frame encodings.
 
-3. **Shading** (`CameraShadeKernel`). Closest-hit distance/normal/shape ID and
+3. **Shadows** (`CameraShadowKernel`), only for lights with `cast_shadows`. For each
+   such light in turn the kernel aims a ray from every lit hit at the light, a second
+   `Raycaster` traces them through the same scene (rigid shapes, meshes, deformables,
+   particle clouds and the camera's world), and the hits set the light's bit in a
+   per-pixel mask. See [lights and shadows](#lights-and-shadows).
+
+4. **Shading** (`CameraShadeKernel`). Closest-hit distance/normal/shape ID and
    per-shape colors produce the selected [`CameraChannels`](#channels). Hits
    at or beyond `max_distance` are misses. Miss depth is -1, ID is `u32::MAX`,
    normal is zero and packed color/albedo are zero. Analytic normals are
@@ -49,7 +57,8 @@ Each aperture sample runs these device stages:
    retain analytic hits first, then the earliest mesh instance.
 
 The center sample writes selected channels. Additional aperture samples write
-only color, accumulating unpacked RGBA8 byte values in GPU floating-point
+only color and HDR color, each with its own shadow rays. HDR color is the linear mean
+of the samples. Color accumulates unpacked RGBA8 byte values in GPU floating-point
 storage. One final resolve divides by the sample count, rounds halfway values
 up and packs RGBA8. This preserves the previous packed-color average: it is
 not linear-light averaging. Depth, normals, albedo and IDs retain the center
@@ -58,8 +67,8 @@ sample without another trace or host restoration.
 All ray/query/shade/accumulate/resolve passes share one submission per nonempty frame.
 There are no intermediate downloads or host image arrays. Camera poses and
 parameters are uploaded; aperture offsets are still generated on the CPU.
-Without COLOR, only the center sample runs and no accumulation resources are
-created. A NONE channel mask submits no work.
+Without COLOR, only the center sample runs, HDR color included, and no
+accumulation resources are created. A NONE channel mask submits no work.
 
 ## Configuration
 
@@ -69,18 +78,23 @@ pub struct TiledCameraConfig {
     pub height: u32,
     pub fov_y_radians: f32,
     pub channels: CameraChannels,
-    pub ambient: Vec3,           // ambient RGB added to every shaded pixel
-    pub light_dir: Vec3,         // world-space directional light vector
-    pub light_color: Vec3,       // directional-light colour (× n·-L)
+    pub depth: CameraDepth,      // Distance (along the ray) or Planar (z depth)
+    pub ambient: Vec3,           // ambient irradiance every shaded pixel receives
+    pub lights: CameraLights,    // up to eight directional, point and spot lights
     pub max_distance: f32,
     pub near: f32,               // informational, not enforced in v1
     pub optics: PhysicalOptics,
+    pub intrinsics: Option<Intrinsics>, // None: derived from the field of view
+    pub lens: Lens,      // Pinhole, BrownConrady, KannalaBrandt or Orthographic
+    pub view_mask: u32,  // sensor mask bits a shape needs to appear or cast a shadow
 }
 ```
 
-`Default` produces a 128×96 pinhole at 60° vertical FOV with a
-warm-white directional light and a soft blue ambient — useful for a
-viewer thumbnail without wiring custom lighting.
+`Default` produces a 128×96 pinhole at 60° vertical FOV with one
+warm-white directional light without shadows and a soft blue ambient — useful
+for a preview thumbnail without wiring custom lighting. It sees every shape:
+`view_mask` has all bits set; see
+[sensor masks](scene.md#excluded-bodies-and-sensor-masks).
 
 Width / height / camera count are fixed at construction time because
 the output buffers are sized then. Everything else can be flipped at
@@ -92,12 +106,18 @@ normal stack only for the frames you log.
 
 Construction checks a default 1 GiB combined host/device camera-array budget
 before allocating buffers. `CameraStorageUsage::for_dimensions(width, height,
-num_cameras)` estimates the shared ray arrays, all five image channels, camera
-poses and pose-packing scratch, the empty color fallback, and reserved aperture
-sums/uniform. All channels count even with `CameraChannels::NONE`; aperture
-storage counts even in pinhole mode. Changing channels or optics therefore does
-not bypass the fixed-array limit. `storage_usage()` returns this estimate, not
-current driver memory usage.
+num_cameras)` estimates the shared ray arrays, all six image channels, camera
+poses and pose-packing scratch, the empty color and shadow-mask fallbacks, and
+reserved aperture sums/uniform. The shadow pass (a second ray set and a 4-byte
+mask per pixel, `shadow_host_bytes` and `shadow_device_bytes`) is allocated with
+the first frame that has a shadow-casting light. Construction and `set_config`
+reject such a light when `with_shadows_bytes()` exceeds the budget. Motion vectors
+and body ids (`motion_host_bytes`, `motion_device_bytes`) get their own arrays with
+the first `dispatch` or `dispatch_scene` that draws one of them; that call fails when
+`lazy_total_bytes(shadows, true)` exceeds the budget. The six other channels count
+even with `CameraChannels::NONE`, and aperture storage counts even in pinhole mode,
+so changing them does not bypass the fixed-array limit. `storage_usage()` returns
+this estimate, not current driver memory usage.
 
 `TiledCamera::new_with_limits` accepts `TiledCameraLimits` with
 `max_storage_bytes` and a separate `ray_limits` sub-budget. Both default to
@@ -123,6 +143,131 @@ configured/effective FOV must be strictly between zero and pi. Invalid updates
 leave the previous configuration unchanged. Camera poses must be finite rigid
 transforms with unit quaternions. Near remains informational, not clipping.
 
+### Projection and lens distortion
+
+`config.camera_model()` returns the `CameraModel` (image size, `Intrinsics`,
+`Lens`) that the ray kernel uses. `CameraModel::project` maps a camera-local
+point to pixel coordinates and `unproject_ray`/`pixel_ray` return the camera-local
+origin and unit direction of a pixel ray, with the same arithmetic as the GPU, so host
+code can label, reproject or check images without a readback.
+
+Camera-local axes are +X right, +Y up, looking down -Z. Image column `u` runs
+right and row `v` runs down; the centre of pixel `(x, y)` is `(x + 0.5, y + 0.5)`.
+With normalized coordinates `x = X / Z`, `y = Y / Z` in the image frame,
+`u = fx * x_d + cx` and `v = fy * y_d + cy`, where `(x_d, y_d)` is:
+
+| `Lens` | distortion |
+|---|---|
+| `Pinhole` | `(x, y)` |
+| `BrownConrady { k1, k2, p1, p2, k3 }` | OpenCV `calib3d`: `x * (1 + k1 r^2 + k2 r^4 + k3 r^6) + 2 p1 x y + p2 (r^2 + 2 x^2)` and the matching `y` term |
+| `KannalaBrandt { k1, k2, k3, k4 }` | OpenCV `fisheye`: `theta_d = theta (1 + k1 theta^2 + k2 theta^4 + k3 theta^6 + k4 theta^8)` along the image radius, `theta` the angle from the optical axis |
+
+Kannala-Brandt images directions beyond 90 degrees from the axis, so fisheye
+fields of view above 180 degrees are valid. Ray generation inverts the
+distortion: 20 fixed-point iterations for Brown-Conrady (as OpenCV
+`undistortPoints`) and 10 Newton iterations on `theta` for Kannala-Brandt.
+
+`Lens::Orthographic` images by parallel projection: `u = fx * X + cx` and
+`v = -fy * Y + cy` with `fx`, `fy` in pixels per metre, and every ray runs along -Z from
+its pixel on the plane `Z = 0` through the camera origin. It needs explicit
+intrinsics, for example `Intrinsics::orthographic(width, height, view_height_m)`, and a
+zero lens diameter; other configurations are rejected.
+
+`intrinsics: None` derives square pixels with the principal point at the image
+centre and `fx = fy = (height / 2) / tan(fov_y / 2)` from the effective field of
+view, so the default config renders the same pinhole as before. With explicit
+intrinsics the field of view and `PhysicalOptics` focal length are ignored for
+projection; the thin lens still uses `lens_diameter_m` and `focal_distance_m`.
+
+## Lights and shadows
+
+`config.lights` holds up to eight `CameraLight`s, shared by every camera of the
+batch (`CameraLights::new(&[..])`, `CameraLights::one(light)`, `CameraLights::NONE`).
+`set_config` replaces them between frames, for example to move a lamp. Each light
+has a `kind`, an RGB `color` and `cast_shadows`:
+
+| `LightKind` | irradiance at a point `p` with unit normal `n` |
+|---|---|
+| `Directional { direction }` | `color * max(0, n·l)` with `l = -direction` |
+| `Point { position }` | `color * max(0, n·l) / r^2`, `l` toward the light at distance `r` |
+| `Spot { position, direction, inner, outer }` | the point term times `s^2`, `s = clamp((cos a - cos outer) / max(cos inner - cos outer, 1e-3), 0, 1)` for the angle `a` off the axis |
+
+The spot falloff is the one of glTF `KHR_lights_punctual`; `inner` and `outer` are
+half-angles in radians with `0 <= inner <= outer <= pi / 2`, and equal angles give
+a hard edge. A pixel's linear radiance is `albedo * (ambient + every light it
+sees)`; COLOR packs it clamped, HDR_COLOR keeps it.
+
+A light with `cast_shadows` sends one shadow ray from each pixel it lights, from
+`p + n * SHADOW_BIAS * max(t, 1)` (`t` the hit distance) toward the light. A hit
+before the light, or before `max_distance` for a directional or farther light,
+hides it. Shadow rays see what the camera rays see: rigid shapes and meshes,
+deformable surfaces and particles, particle clouds, and only the camera's world
+with the shared shapes. Each shadow-casting light adds one trace per aperture
+sample (`dispatch_stats().shadow_passes`).
+
+`camera_light::shade` evaluates the same model on the host for CPU references.
+`camera_lights_gpu` checks the GPU against it on the model and owned-scene paths
+and through the frame pool, and against closed forms: a point light's
+inverse-square falloff, spot cone edges, and the swept shadow of a box.
+
+## Textures
+
+A `SensorScene` can texture its model shapes for cameras. molla never reads image
+files: the caller hands in decoded pixels (gearbox reads them from USD), and molla
+only stores and samples them.
+
+```rust
+let checker = Texture::new(8, 8, TexturePixels::Srgb8(&rgba), TextureSampler::default())?;
+scene.set_texture(&engine, 0, checker)?;
+scene.set_shape_texture(&engine, ground, Some(ShapeTexture::new(0).with_scale([0.5, 0.5])))?;
+scene.set_mesh_uvs(&engine, mesh_id, &uvs)?;
+```
+
+| Call | Effect |
+|---|---|
+| `set_texture(engine, id, texture)` | replaces texture `id`, or appends it when `id == texture_count()` |
+| `set_shape_texture(engine, shape, Some(binding))` | samples texture `binding.texture` at `uv * scale + offset` on that shape; `None` unbinds |
+| `set_mesh_uvs(engine, mesh, uvs)` | one UV per vertex of model mesh `mesh` (the id of `add_mesh`) |
+
+`TexturePixels` takes RGBA8 sRGB (`Srgb8`), RGBA8 linear (`Linear8`) or linear
+`f32` RGBA (`LinearF32`). Pixels are stored as linear RGB; alpha is ignored. Texel
+`(x, y)` is entry `y * width + x`, so `v` grows down the rows; USD's `st` has `t`
+growing up and needs `v = 1 - t`.
+
+The sampler is the same on the GPU and in `Texture::sample` on the host:
+
+| | |
+|---|---|
+| `TextureWrap::Repeat` | `st = uv - floor(uv)`; texel indices wrap modulo the size |
+| `TextureWrap::Clamp` | `st = clamp(uv, 0, 1)`; texel indices clamp to the edge |
+| `TextureFilter::Nearest` | texel `min(floor(st * size), size - 1)` |
+| `TextureFilter::Bilinear` | `f = st * size - 0.5`, the four texels around `floor(f)` blended by `fract(f)` |
+
+The textured albedo is the shape color times the sample, then lit as above.
+
+Primitives have fixed UV maps in their local frame (`primitive_uv`):
+
+| Shape | `u` | `v` |
+|---|---|---|
+| sphere, ellipsoid | `0.5 + atan2(z, x) / 2 pi` (ellipsoid: of the point scaled to the unit sphere) | `acos(y) / pi` |
+| plane | `p · t1` | `p · t2`, with `t1` the normal-orthogonal part of X (Z when the normal is within 0.9 of X) and `t2 = t1 × n`; a +Y plane gives `(x, z)` |
+| box | per face, `0..1` across it: ±X faces `0.5 ∓ 0.5 z / hz`, ±Z faces `0.5 ± 0.5 x / hx`, ±Y faces `0.5 + 0.5 x / hx` | ±X and ±Z faces `0.5 - 0.5 y / hy`, ±Y faces `0.5 ± 0.5 z / hz` |
+| capsule | azimuth as the sphere | `0.5 - 0.5 y / (h + r)` |
+| cylinder, cone | side: azimuth; caps: `0.5 + 0.5 x / r` | side: `0.5 - 0.5 y / h`; caps: `0.5 ± 0.5 z / r` with the cap's normal sign |
+
+Meshes blend their vertex UVs barycentrically at the hit (`triangle_uv`) and start
+at zero; heightfields get `(i / (nx - 1), j / (nz - 1))` at grid sample `(i, j)`.
+Deformable surfaces, particles and particle clouds stay untextured, and LiDAR
+intensity keeps the plain shape color. Textures, bindings and UVs belong to one
+compiled model: `replace_model` starts again without them.
+
+The trace carries the hit UV in the `w` lanes of its point and normal outputs. All
+textures share one storage buffer with the shape colors, so its size
+(`appearance_device_bytes`) is bounded by the device's storage-binding limit.
+`camera_textures_gpu` checks every textured pixel of a plane, a box on a moving
+body, a tilted sphere, a cylinder, a mesh quad with affine UVs and a heightfield
+against `Texture::sample` at the UV of the traced hit, for each sampler mode.
+
 ## Channels
 
 `CameraChannels` is a bitmask of which output buffers to write:
@@ -134,7 +279,10 @@ impl CameraChannels {
     pub const NORMAL: Self       = Self(1 << 2);
     pub const ALBEDO: Self       = Self(1 << 3);
     pub const SHAPE_INDEX: Self  = Self(1 << 4);
-    pub const ALL: Self          = ...; // all five OR'd together
+    pub const HDR_COLOR: Self    = Self(1 << 5);
+    pub const MOTION: Self       = Self(1 << 6);
+    pub const BODY_INDEX: Self   = Self(1 << 7);
+    pub const ALL: Self          = ...; // all eight OR'd together
     pub const NONE: Self         = Self(0);
 }
 ```
@@ -143,9 +291,10 @@ The semantics:
 
 - **COLOR** — Lambert-shaded RGB packed into a `u32` (8 bits per
   channel). Cheap, suitable for visualisation thumbnails.
-- **DEPTH** — `Real` (`f64`) metric distance along the normalized pixel ray,
-  not camera-axis Z depth. `-1.0`
-  marks a miss. This is the channel the depth-loss / pose-recovery
+- **DEPTH** — `Real` (`f64`) metres. With `depth: CameraDepth::Distance` (default) it
+  is the distance along the unit pixel ray from its origin, as MuJoCo `distance`; with
+  `CameraDepth::Planar` it is the distance from the image plane along the optical axis,
+  as MuJoCo `depth`. Both agree for orthographic cameras. `-1.0` marks a miss. This is the channel the depth-loss / pose-recovery
   loops consume.
 - **NORMAL** — world-space outward normal per pixel as `Vec3`. Zero
   vector on miss. Useful for inverse-rendering or as a feature
@@ -156,6 +305,21 @@ The semantics:
 - **SHAPE_INDEX** — `Model::shape_geometry` index of the hit shape
   (`u32::MAX` for miss). This is the instance-segmentation channel:
   every pixel tells you exactly which body-owned shape lit it up.
+- **HDR_COLOR** — the same shading as COLOR as linear, unclamped RGB `Vec3`
+  (`download_hdr_color`, frame channel 5); COLOR is it clamped to `[0, 1]`
+  and packed. Zero on miss.
+- **MOTION** — `MotionVector` per pixel (`download_motion`, frame channel 6): where the
+  surface point seen in the pixel was in the image of the camera's previous frame, minus
+  where it is now, in pixels with columns to the right and rows downward. A surface moving
+  left or up in the image reads positive, as in Isaac Sim's `motion_vectors` annotator.
+  Points on a body move with it; world-fixed shapes, deformables and particle clouds count
+  as still, so only camera motion moves them. The first frame, and the first after
+  `reset_motion` or after a frame without MOTION or BODY_INDEX, has zero motion. NaN marks
+  misses and points that cannot be imaged by the earlier camera.
+- **BODY_INDEX** — body index of the hit shape (`download_body_index`, frame channel 7),
+  `WORLD_BODY_ID` for surfaces without a body, and the shape-index sentinels for misses
+  and invalid frames. Raw dispatches allocate the motion and body outputs the first time
+  either channel is requested.
 
 Bits are combined with `|`:
 
@@ -167,8 +331,78 @@ let cfg = TiledCameraConfig {
 ```
 
 Channels not in the mask are skipped at write time inside the kernel
-(the backing buffers are always allocated, so the mask can be
+(the six fixed backing buffers are always allocated, so the mask can be
 flipped per-frame without reallocation).
+
+## Boxes and occlusion
+
+`annotate_boxes(engine, scene, state, labels)` traces the pinhole sample of every camera
+once more and returns one `ShapeBoxes` per camera and `ShapeLabel`:
+
+- `tight`: the pixel box and count of the pixels whose nearest surface is the shape, as
+  Isaac `bounding_box_2d_tight`.
+- `loose`: the pixel box and count of the pixels whose ray meets the shape at all, hidden
+  or not, as Isaac `bounding_box_2d_loose`. Only model shapes have one.
+- `occlusion_ratio()`: `1 - tight / loose` pixels, 0 fully visible and 1 fully hidden. Pixels
+  outside the image never count, so the image border does not occlude.
+- `box3d`: the shape-frame bounds of a finite shape and the shape frame's world pose from
+  the device body poses, as Isaac `bounding_box_3d` extents and transform. Planes, deformables
+  and particle clouds have none.
+
+The call blocks until the boxes are read back.
+
+## Sensor noise
+
+`TiledCameraConfig::noise` takes a `CameraNoise`. A GPU pass adds it in place to the
+final colour, HDR colour and depth images, after aperture samples resolve:
+
+- Colour and HDR colour: shot and read noise on each linear channel value `v`, with
+  `sigma^2 = max(v, 0) / photons + read^2`. Colour values stay in 0..1 and HDR values
+  stay non-negative. `photons = 0` turns shot noise off.
+- Depth: `sigma = depth[0] + depth[1] * d^2` on hits. Misses keep their sentinel.
+
+Each pixel draws one standard normal per lane from a PCG hash of
+`(seed, frame, pixel, lane)`. Lanes 0 to 2 are red, green and blue (both colour images
+share them) and lane 3 is depth. `pixel` is the batch pixel index, and `frame` is the
+camera's noise frame. `noise_frame()` reads that counter and `set_noise_frame` sets it.
+Each noisy frame advances it by one.
+
+`CameraNoise::{gaussian, hdr, color, depth}` reproduce every draw on the host, so a CPU
+pipeline can add the same noise to its own images. `camera_noise_gpu` checks every pixel
+of two frames against the host model. It also checks that the residuals over a flat lit
+wall have the configured deviations, and that pooled frames draw the same noise as raw
+dispatches.
+
+## Rolling shutter and motion blur
+
+`TiledCameraConfig::shutter` takes a `CameraShutter { line_time, exposure, samples }`, and
+`set_camera_motion(idx, ScanMotion)` gives each camera a linear and an angular velocity in
+world axes about the camera origin. This is the motion model the LiDAR scans use. Row `y`
+of exposure sample `s` out of `S` sees the camera at
+`ScanMotion::pose(pose, y * line_time + sample_time(s, S))`:
+
+- `line_time > 0` is a rolling shutter. Rows are read out one after another, so a camera
+  sliding past an edge sees it slanted.
+- `exposure > 0` spreads each row over `[0, exposure]`. With `samples > 1` and the colour
+  channel on, the colour and HDR colour images average `S` exposure samples, so moving
+  edges blur. Sample `s` sits in the middle of stratum `(s + S / 2) % S`, which puts
+  sample 0 in the middle of the exposure.
+- Depth, normals, albedo, shape and body ids come from sample 0. Planar depth is measured
+  along the optical axis of the moved camera.
+- With depth of field on as well, a frame takes the larger of the aperture and exposure
+  sample counts, and every sample has both an aperture offset and a time.
+  `TiledCameraConfig::samples()` returns that count.
+- Motion vectors keep the pose as set for the frame. Box annotations use the rays of
+  sample 0.
+- The scene stays at the state given for the frame. Only the camera moves between rows and
+  samples, so moving bodies neither slant nor blur on their own.
+
+`CameraShutter::GLOBAL`, the default, exposes every row at the pose. A still camera renders
+the same bits under any shutter, and a camera with a velocity renders the same bits under
+the global shutter. `camera_shutter_gpu` checks a sliding camera and a turning camera
+against the per-row closed form, in ray and planar depth, including the slant of a wall
+edge. It checks blurred colour and HDR colour against the share of exposure samples that
+hit the wall, on the raw and scene paths, and it checks the bit identities above.
 
 ## API
 
@@ -181,14 +415,15 @@ otherwise `EncodedCamera` contains a receipt, dimensions, camera count, channel
 mask and actual scene stamp. The caller's frame stamp remains separate metadata.
 
 Pool channels are **depth `Real`, color `u32`, normal `Vec3`, albedo `u32`,
-shape ID `u32`**, in that order. This order is not the numeric bit order of
+shape ID `u32`, HDR color `Vec3`, motion `MotionVector`, body ID `u32`**, in that
+order. This order is not the numeric bit order of
 `CameraChannels` (COLOR is bit zero). Enabled channels have active range
 `0..width*height*camera_count`; disabled channels are empty and their storage
 is cleared, not inherited from previous frames. A NONE mask reserves a fresh
 empty frame with no pose upload or kernels. Legacy dispatch still preserves
 disabled-channel buffers and their last-write stamps.
 
-Each slot reserves `32 * width * height * camera_count` bytes, separately
+Each slot reserves `60 * width * height * camera_count` bytes, separately
 budgeted from camera scratch and legacy outputs. Ray generation and scene
 queries use retained private scratch; shading writes directly into leased
 channels. Aperture accumulation shares retained sums/uniforms and caches
@@ -345,14 +580,19 @@ groups. Every entry keeps its own unique `u64` sensor ID and pose. Layouts remai
 in input order, with a group-local camera index and pixel range. Output slices
 contain exactly one image, not the whole group.
 
+Each camera has a world (`CameraSpec::world`, `TiledCamera::set_camera_world`, -1 by
+default): it sees that world and shared shapes, so cameras of many overlapping worlds
+render in one dispatch. Take it from the mount body with `body_world`; see
+[worlds](scene.md#worlds).
+
 ### Direct grouped encoding
 
 `CameraBatch::output_pool(engine, config)` creates a `CameraBatchOutputPool`
 with one independent leased pool per homogeneous group. `config.slots` applies
 to every group; `max_total_bytes` covers **all groups together**:
-`32 * aggregate_pixels * slots`. This excludes original camera buffers, ray
-scratch, aperture storage and driver allocations. Empty managers need no output
-storage and accept a zero-byte budget, but still require 1–64 slots.
+`60 * aggregate_pixels * slots`, the sum of all eight channels, drawn or not. This
+excludes original camera buffers, ray scratch, aperture storage and driver
+allocations. Empty managers need no output storage and accept a zero-byte budget, but still require 1–64 slots.
 
 ```rust
 use molla_math::Real;
@@ -504,6 +744,14 @@ without host collection. Owned scenes provide top-level acceleration/refits and
 stable application handles; see [scene snapshots](scene.md). Direct tiled and heterogeneous camera outputs support leased
 ownership and pending image/annotation consumers; whole-pipeline allocation and
 performance gates remain open.
+
+`camera_truth_gpu` renders a plane, box and sphere through a pinhole,
+Brown-Conrady, Kannala-Brandt and orthographic lens with non-square pixels and an
+off-centre principal point, and checks every pixel's ray depth, planar depth and shape
+id against an analytic trace of `pixel_ray`. It checks that projected points land on the
+pixels that see them for a perspective and an orthographic camera, that planar depth of a
+facing wall is constant across two thin-lens cameras, and that orthographic configs
+without intrinsics or with an aperture are rejected.
 
 Verification: `make test-gpu P=molla-sensors T=sensor_camera_device_gpu A='--test-threads=1'`
 checks host-average parity, center geometry, masks, buffer reuse/replacement,

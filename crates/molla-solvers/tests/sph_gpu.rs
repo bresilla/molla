@@ -1,18 +1,16 @@
-//! Stage F1 — GPU WCSPH smoke + CPU/GPU parity tests.
-//!
-//! GPU-only; gated behind `#[ignore]` because CI has no wgpu adapter.
-//! Run via `make test-gpu P=molla-solvers T=sph_gpu`.
+//! GPU WCSPH smoke test and CPU/GPU parity on free fluid.
+//! Run with `make test-sph-gpu`.
 #![cfg(feature = "gpu")]
 
 use molla_compute::Engine;
 use molla_solvers::sph_oracle::SphOracle;
 use molla_solvers::{SphConfig, SphSimulation};
 
-fn try_engine() -> Option<Engine> {
-    Engine::new_gpu().ok()
+fn engine() -> Engine {
+    Engine::new_gpu().expect("GPU adapter required")
 }
 
-/// Cubic lattice of particles spanning `[min, max]` at `spacing`.
+/// Lattice at `spacing` from `min` to at most `max`.
 fn lattice(min: [f32; 3], max: [f32; 3], spacing: f32) -> Vec<[f32; 3]> {
     let n = |a: f32, b: f32| (((b - a) / spacing).floor() as i32 + 1).max(1);
     let mut v = Vec::new();
@@ -30,62 +28,27 @@ fn lattice(min: [f32; 3], max: [f32; 3], spacing: f32) -> Vec<[f32; 3]> {
     v
 }
 
-/// Build a CPU oracle whose parameters mirror `cfg` exactly.
-fn make_oracle(cfg: &SphConfig, particles: &[[f32; 3]]) -> SphOracle {
-    let n = particles.len();
-    SphOracle {
-        pos: particles
-            .iter()
-            .map(|p| [p[0] as f64, p[1] as f64, p[2] as f64])
-            .collect(),
-        vel: vec![[0.0; 3]; n],
-        n_fluid: n,
-        density: vec![],
-        pressure: vec![],
-        stress: vec![],
-        h: cfg.h as f64,
-        mass: cfg.particle_mass as f64,
-        rest_density: cfg.rest_density as f64,
-        stiffness_b: cfg.stiffness_b as f64,
-        gamma: cfg.gamma as f64,
-        viscosity: cfg.viscosity as f64,
-        gravity: [
-            cfg.gravity[0] as f64,
-            cfg.gravity[1] as f64,
-            cfg.gravity[2] as f64,
-        ],
-        domain_min: [
-            cfg.domain_min[0] as f64,
-            cfg.domain_min[1] as f64,
-            cfg.domain_min[2] as f64,
-        ],
-        domain_max: [
-            cfg.domain_max[0] as f64,
-            cfg.domain_max[1] as f64,
-            cfg.domain_max[2] as f64,
-        ],
-        wall_restitution: cfg.wall_restitution as f64,
-        friction: cfg.friction as f64,
-    }
+fn widen(points: &[[f32; 3]]) -> Vec<[f64; 3]> {
+    points
+        .iter()
+        .map(|p| [p[0] as f64, p[1] as f64, p[2] as f64])
+        .collect()
 }
 
 #[test]
-#[ignore = "needs a real wgpu adapter — run via `make test-gpu P=molla-solvers T=sph_gpu`"]
-fn sph_dam_break_stays_bounded() {
-    let engine = try_engine().expect("GPU adapter required (gated by #[ignore])");
+#[ignore = "needs a wgpu adapter; run with `make test-sph-gpu`"]
+fn column_in_the_domain_box_collapses_and_stays_bounded() {
+    let engine = engine();
     let cfg = SphConfig::water();
     let mut sim = SphSimulation::new(&engine, cfg).expect("sph new");
-    // A fluid column dropped against one wall of the domain box.
     let particles = lattice([-0.40, 0.05, -0.15], [-0.05, 0.50, 0.15], cfg.h);
-    assert!(!particles.is_empty());
-    let queue = engine.queue().unwrap().clone();
-    sim.set_particles(&queue, &particles).expect("set");
-
+    sim.set_particles(engine.queue().unwrap(), &particles)
+        .expect("set");
     for _ in 0..200 {
         sim.step_n(&engine, 2.0e-4, 4).expect("step");
     }
     let pos = sim.read_positions(&engine).expect("read");
-    assert_eq!(pos.len(), particles.len(), "particle count must be stable");
+    assert_eq!(pos.len(), particles.len());
     for (i, p) in pos.iter().enumerate() {
         for (k, &c) in p.iter().enumerate() {
             assert!(c.is_finite(), "particle {i} axis {k} non-finite: {c}");
@@ -95,68 +58,73 @@ fn sph_dam_break_stays_bounded() {
             );
         }
     }
-    // The column must have collapsed: lowest particle near the floor.
     let min_y = pos.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
     assert!(
         min_y < 0.2,
-        "fluid never settled toward the floor (min_y={min_y})"
+        "fluid never fell toward the floor (min_y={min_y})"
     );
 }
 
 #[test]
-#[ignore = "needs a real wgpu adapter — run via `make test-gpu P=molla-solvers T=sph_gpu`"]
-fn sph_cpu_gpu_density_parity() {
-    let engine = try_engine().expect("GPU adapter required (gated by #[ignore])");
+#[ignore = "needs a wgpu adapter; run with `make test-sph-gpu`"]
+fn a_run_longer_than_one_submission_takes_every_substep() {
+    let engine = engine();
     let cfg = SphConfig::water();
-    // A small block; density is read after one step (compute_density
-    // runs before integrate, so the buffer holds density at the
-    // initial positions).
-    let particles = lattice([-0.10, 0.30, -0.10], [0.05, 0.45, 0.05], cfg.h);
-    let queue = engine.queue().unwrap().clone();
     let mut sim = SphSimulation::new(&engine, cfg).expect("sph new");
-    sim.set_particles(&queue, &particles).expect("set");
+    let queue = engine.queue().unwrap().clone();
+    let device = engine.device().unwrap().clone();
+    sim.set_particles(&queue, &[[0.0, 0.5, 0.0]]).expect("set");
+    let (dt, substeps) = (1.0e-4_f32, 150);
+    sim.step_n(&engine, dt, substeps).expect("step");
+    let v = sim.read_velocities_with(&device, &queue).expect("read")[0];
+    let free_fall = cfg.gravity[1] * dt * substeps as f32;
+    assert!(
+        (v[1] - free_fall).abs() < 1.0e-4 * free_fall.abs(),
+        "a lone droplet fell at {} m/s after {substeps} substeps, free fall gives {free_fall}",
+        v[1]
+    );
+}
+
+#[test]
+#[ignore = "needs a wgpu adapter; run with `make test-sph-gpu`"]
+fn density_matches_the_cpu_reference() {
+    let engine = engine();
+    let cfg = SphConfig::water();
+    let particles = lattice([-0.10, 0.30, -0.10], [0.05, 0.45, 0.05], cfg.h);
+    let mut sim = SphSimulation::new(&engine, cfg).expect("sph new");
+    sim.set_particles(engine.queue().unwrap(), &particles)
+        .expect("set");
     sim.step_n(&engine, 1.0e-4, 1).expect("step");
-    let gpu_density = sim.read_densities(&engine).expect("read densities");
-
-    let mut oracle = make_oracle(&cfg, &particles);
+    let gpu = sim.read_densities(&engine).expect("read densities");
+    let mut oracle = SphOracle::from_config(&cfg, &widen(&particles), &[]);
     oracle.compute_density();
-
-    assert_eq!(gpu_density.len(), oracle.density.len());
-    for (i, (g, o)) in gpu_density.iter().zip(oracle.density.iter()).enumerate() {
+    for (i, (g, o)) in gpu.iter().zip(&oracle.density).enumerate() {
         let rel = ((*g as f64) - o).abs() / o.max(1e-6);
-        assert!(
-            rel < 5.0e-3,
-            "density[{i}] gpu={g} cpu={o} rel={rel} exceeds 5e-3"
-        );
+        assert!(rel < 5.0e-3, "density[{i}] gpu={g} cpu={o}");
     }
 }
 
 #[test]
-#[ignore = "needs a real wgpu adapter — run via `make test-gpu P=molla-solvers T=sph_gpu`"]
-fn sph_cpu_gpu_trajectory_parity() {
-    let engine = try_engine().expect("GPU adapter required (gated by #[ignore])");
+#[ignore = "needs a wgpu adapter; run with `make test-sph-gpu`"]
+fn trajectory_matches_the_cpu_reference() {
+    let engine = engine();
     let cfg = SphConfig::water();
     let particles = lattice([-0.08, 0.30, -0.08], [0.04, 0.42, 0.04], cfg.h);
-    let queue = engine.queue().unwrap().clone();
     let mut sim = SphSimulation::new(&engine, cfg).expect("sph new");
-    sim.set_particles(&queue, &particles).expect("set");
-    let mut oracle = make_oracle(&cfg, &particles);
-
+    sim.set_particles(engine.queue().unwrap(), &particles)
+        .expect("set");
+    let mut oracle = SphOracle::from_config(&cfg, &widen(&particles), &[]);
     let dt = 1.0e-4_f32;
     for _ in 0..20 {
         sim.step_n(&engine, dt, 1).expect("step");
         oracle.step(dt as f64);
     }
-    let gpu_pos = sim.read_positions(&engine).expect("read");
-    assert_eq!(gpu_pos.len(), oracle.pos.len());
-    for (i, (g, o)) in gpu_pos.iter().zip(oracle.pos.iter()).enumerate() {
-        let drift = (((g[0] as f64) - o[0]).powi(2)
-            + ((g[1] as f64) - o[1]).powi(2)
-            + ((g[2] as f64) - o[2]).powi(2))
-        .sqrt();
-        assert!(
-            drift < 1.0e-2,
-            "particle[{i}] CPU/GPU drift {drift} exceeds 1e-2"
-        );
+    let gpu = sim.read_positions(&engine).expect("read");
+    for (i, (g, o)) in gpu.iter().zip(&oracle.pos).enumerate() {
+        let drift = (0..3)
+            .map(|k| (g[k] as f64 - o[k]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        assert!(drift < 1.0e-4, "particle[{i}] CPU/GPU drift {drift}");
     }
 }

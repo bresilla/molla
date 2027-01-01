@@ -31,7 +31,7 @@ fn bounce_peak_for_restitution(restitution: f64) -> (f64, f64, f64) {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(32);
     let mut pair_buf = Vec::new();
-    let mut solver = XpbdSolver::new().with_iterations(10);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(10);
     let dt = 0.0025;
 
     let mut seen_contact = false;
@@ -80,7 +80,7 @@ fn sphere_settles_on_plane() {
     let mut contacts = Contacts::with_capacity(64);
     let mut pair_buf = Vec::new();
 
-    let mut solver = XpbdSolver::new();
+    let mut solver = XpbdSolver::new_cpu();
     let dt = 0.005;
 
     // Run 4 seconds — generous enough to bounce-and-settle.
@@ -168,7 +168,7 @@ fn stack_settles_without_growing() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(64);
     let mut pair_buf = Vec::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
 
     // Track the high-water mark of the topmost sphere across the
     // simulation. If the bug is back, this peak grows over time.
@@ -236,7 +236,7 @@ fn two_spheres_dont_overlap() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(64);
     let mut pair_buf = Vec::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
 
     for _ in 0..800 {
         collide(&model, &s_a, &mut contacts, &mut pair_buf).unwrap();

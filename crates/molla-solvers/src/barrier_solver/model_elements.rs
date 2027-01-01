@@ -5,11 +5,13 @@ use molla_math::{
 };
 use molla_sim::{ElasticElement, ElasticElementSet, Model, SoftSurfaceKind};
 
+use crate::barrier_contact::BarrierHinges;
+
 fn invalid(detail: &str) -> Error {
     Error::Solver(format!("barrier solver: {detail}"))
 }
 
-fn legacy_elements(m: &Model) -> Result<Vec<ElasticElement>> {
+fn tet_elements(m: &Model) -> Result<Vec<ElasticElement>> {
     let count = m.tet_count;
     if m.tet_indices.len()
         != count
@@ -21,6 +23,7 @@ fn legacy_elements(m: &Model) -> Result<Vec<ElasticElement>> {
     for length in [
         m.tet_dm_inv.len(),
         m.tet_rest_volume.len(),
+        m.tet_model.len(),
         m.tet_mu.len(),
         m.tet_lambda.len(),
         m.tet_viscosity.len(),
@@ -37,6 +40,7 @@ fn legacy_elements(m: &Model) -> Result<Vec<ElasticElement>> {
     let ids = m.tet_indices.host()?;
     let inverse = m.tet_dm_inv.host()?;
     let volume = m.tet_rest_volume.host()?;
+    let model = m.tet_model.host()?;
     let mu = m.tet_mu.host()?;
     let lambda = m.tet_lambda.host()?;
     let viscosity = m.tet_viscosity.host()?;
@@ -49,7 +53,7 @@ fn legacy_elements(m: &Model) -> Result<Vec<ElasticElement>> {
     for t in 0..count {
         viscosity[t].validate()?;
         if viscosity[t].shear != 0.0 || viscosity[t].bulk != 0.0 {
-            return Err(invalid("legacy tet viscosity is not integrated"));
+            return Err(invalid("tet viscosity is not integrated"));
         }
         if yield_stress[t] != f64::INFINITY
             || hardening[t] != 0.0
@@ -57,36 +61,94 @@ fn legacy_elements(m: &Model) -> Result<Vec<ElasticElement>> {
             || plastic[t] != Mat3::IDENTITY
             || strain[t] != 0.0
         {
-            return Err(invalid("legacy tet plasticity is not integrated"));
-        }
-        if !lambda[t].is_finite() {
-            return Err(invalid("nonfinite tet lambda"));
+            return Err(invalid("tet plasticity is not integrated"));
         }
         elements.push(ElasticElement::from_rest_coordinates(
             &ids[4 * t..4 * t + 4],
             inverse[t],
             volume[t],
             ElasticMaterial {
-                model: ElasticModel::StableNeoHookean,
+                model: ElasticModel::try_from(model[t])?,
                 mu: mu[t],
-                lambda: lambda[t] + mu[t],
+                lambda: lambda[t],
             },
         )?);
     }
     Ok(elements)
 }
 
+fn membrane_elements(m: &Model) -> Result<Vec<ElasticElement>> {
+    let count = m.membrane_count;
+    let ids = m.membrane_indices.host()?;
+    let inverse = m.membrane_inverse_rest.host()?;
+    let measure = m.membrane_measure.host()?;
+    let model = m.membrane_model.host()?;
+    let mu = m.membrane_mu.host()?;
+    let lambda = m.membrane_lambda.host()?;
+    let viscosity = m.membrane_viscosity.host()?;
+    if ids.len() != 3 * count
+        || [
+            inverse.len(),
+            measure.len(),
+            model.len(),
+            mu.len(),
+            lambda.len(),
+        ]
+        .iter()
+        .any(|&length| length != count)
+    {
+        return Err(invalid("invalid membrane array length"));
+    }
+    if viscosity.iter().any(|&v| v != 0.0) {
+        return Err(invalid("membrane viscosity is not integrated"));
+    }
+    (0..count)
+        .map(|k| {
+            ElasticElement::from_rest_coordinates(
+                &ids[3 * k..3 * k + 3],
+                inverse[k],
+                measure[k],
+                ElasticMaterial {
+                    model: ElasticModel::try_from(model[k])?,
+                    mu: mu[k],
+                    lambda: lambda[k],
+                },
+            )
+        })
+        .collect()
+}
+
+/// The model's dihedral bending hinges.
+pub(super) fn hinges(m: &Model) -> Result<BarrierHinges> {
+    let ids = m.hinge_indices.host()?;
+    if ids.len() != 4 * m.hinge_count {
+        return Err(invalid("invalid hinge index length"));
+    }
+    Ok(BarrierHinges {
+        indices: ids
+            .chunks_exact(4)
+            .map(|c| [c[0], c[1], c[2], c[3]])
+            .collect(),
+        stiffness: m.hinge_stiffness.host()?.to_vec(),
+        rest: m.hinge_rest_angle.host()?.to_vec(),
+        coupling_offsets: m.hinge_coupling_offsets.host()?.to_vec(),
+        coupling_hinges: m.hinge_coupling_hinges.host()?.to_vec(),
+        coupling_stiffness: m.hinge_coupling_stiffness.host()?.to_vec(),
+    })
+}
+
 pub(super) fn extract(m: &Model) -> Result<(ElasticElementSet, Vec<[u32; 3]>)> {
-    let mut legacy = legacy_elements(m)?;
-    let elements = if legacy.is_empty() {
+    let mut tets = tet_elements(m)?;
+    tets.extend(membrane_elements(m)?);
+    let elements = if tets.is_empty() {
         m.elastic_elements().clone()
     } else {
-        legacy.extend_from_slice(m.elastic_elements().as_slice());
+        tets.extend_from_slice(m.elastic_elements().as_slice());
         let initial = m.initial_particle_q.host()?;
         if initial.len() != m.particle_count {
             return Err(invalid("invalid initial particle length"));
         }
-        ElasticElementSet::new(initial, legacy)?
+        ElasticElementSet::new(initial, tets)?
     };
     let mut from_tets = vec![false; m.soft_surface_tris.len()];
     for surface in &m.soft_surfaces {

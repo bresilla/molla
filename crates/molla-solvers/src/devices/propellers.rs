@@ -7,8 +7,9 @@ use molla_core::{Error, Result};
 use molla_math::{Real, SpatialVector, Transform, Vec3};
 use molla_sim::State;
 use molla_sim::runtime::{BodyHandle, BodyKind, RigidScene};
+use molla_wind::propeller::Propeller;
 
-use super::{MotorCommand, MotorController, MotorLimits};
+use super::{MotorCommand, MotorController, MotorLimits, RotorAir};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PropellerId(pub u64);
@@ -29,6 +30,8 @@ pub struct PropellerSpec {
     pub limits: MotorLimits,
     /// Largest `|Q|` the rotor motor supplies (N·m).
     pub max_torque: Real,
+    /// Loads in moving air, in place of the terms with `V` above.
+    pub air: Option<RotorAir>,
 }
 
 /// A propeller's rotor speed and averaged loads over the last step.
@@ -43,12 +46,14 @@ pub struct PropellerReading {
     pub advance: Real,
     /// World-space force on the aircraft, averaged over the step (N).
     pub world_force: Vec3,
+    /// Part of it that comes with the air speed under a [`RotorAir`] (N).
+    pub air_force: Vec3,
     /// Moment of the aircraft load about the world origin (N m).
     pub world_moment: Vec3,
 }
 
 #[derive(Clone)]
-struct Propeller {
+struct Mounted {
     spec: PropellerSpec,
     controller: MotorController,
     reading: PropellerReading,
@@ -58,7 +63,7 @@ struct Propeller {
 #[derive(Clone, Default)]
 pub struct Propellers {
     next: u64,
-    propellers: BTreeMap<PropellerId, Propeller>,
+    propellers: BTreeMap<PropellerId, Mounted>,
 }
 
 impl Propellers {
@@ -80,11 +85,18 @@ impl Propellers {
         {
             return Err(Error::Build("propeller constants must be finite".into()));
         }
+        if let Some(air) = &spec.air
+            && (!air.is_valid() || spec.thrust[1] != 0.0 || spec.torque[1] != 0.0)
+        {
+            return Err(Error::Build(
+                "a rotor with loads in moving air needs a radius and no terms with V".into(),
+            ));
+        }
         self.next += 1;
         let id = PropellerId(self.next);
         self.propellers.insert(
             id,
-            Propeller {
+            Mounted {
                 spec,
                 controller: MotorController::new(spec.limits),
                 reading: PropellerReading::default(),
@@ -138,14 +150,14 @@ impl Propellers {
     }
 
     /// Adds the thrust and reaction torque of every turning rotor; `wind`
-    /// gives the air each body moves through.
+    /// gives the air at a point of a body.
     pub(crate) fn apply(
         &mut self,
         scene: &RigidScene,
         state: &State,
         wrenches: &mut [SpatialVector],
         weight: Real,
-        wind: &dyn Fn(BodyHandle) -> Vec3,
+        wind: &dyn Fn(BodyHandle, Vec3) -> Vec3,
     ) -> Result<()> {
         if self.propellers.is_empty() {
             return Ok(());
@@ -168,21 +180,36 @@ impl Propellers {
             let axis = shaft.rotation * Vec3::X;
             let com = poses[i].transform_point(centers[i]);
             let arm = shaft.position - com;
-            let air = velocities[i].linear + velocities[i].angular.cross(arm) - wind(spec.body);
+            let air = velocities[i].linear + velocities[i].angular.cross(arm)
+                - wind(spec.body, shaft.position);
             let advance = air.dot(axis);
             let spin = omega.abs();
-            let thrust = spec.thrust[0] * spin * omega - spec.thrust[1] * spin * advance;
-            let torque = (spec.torque[0] * spin * omega - spec.torque[1] * spin * advance)
-                .clamp(-spec.max_torque, spec.max_torque);
-            let force = axis * thrust;
+            let law = Propeller {
+                thrust: spec.thrust,
+                torque: spec.torque,
+            };
+            let [thrust, torque] = law.loads(omega, advance);
+            let torque = torque.clamp(-spec.max_torque, spec.max_torque);
+            let still = axis * thrust;
+            let (mut thrust, mut torque) = (thrust, torque);
+            let (mut force, mut moment) = (still, Vec3::ZERO);
+            if let Some(rotor) = &spec.air {
+                let up = axis * thrust.signum();
+                let load = rotor.loads(axis * omega.signum(), spin, up, thrust.abs(), air);
+                thrust *= load.thrust;
+                torque = (torque * load.torque).clamp(-spec.max_torque, spec.max_torque);
+                force = axis * thrust + load.force;
+                moment = load.moment;
+            }
             wrenches[i].linear += force;
-            wrenches[i].angular += arm.cross(force) - axis * torque;
+            wrenches[i].angular += arm.cross(force) - axis * torque + moment;
             let reading = &mut propeller.reading;
             reading.thrust += thrust * weight;
             reading.torque += torque * weight;
             reading.advance += advance * weight;
             reading.world_force += force * weight;
-            reading.world_moment += (shaft.position.cross(force) - axis * torque) * weight;
+            reading.air_force += (force - still) * weight;
+            reading.world_moment += (shaft.position.cross(force) - axis * torque + moment) * weight;
         }
         Ok(())
     }

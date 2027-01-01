@@ -8,19 +8,18 @@ gradients for Young's modulus, initial positions, and initial
 velocities. With Adam on top, a 64-particle / 30-step demo fits
 `E` from a target final-state centroid to FD parity `4.14e−6`.
 
-Source: `crates/molla/src/autograd/mpm_adjoint.rs`. Forward + tape
-in `crates/molla/src/compute/mpm_cpu_diff.rs`. Shared math in
-`crates/molla/src/math/dense3.rs` (`adj_svd3`).
+Source: `crates/molla-autograd/src/mpm_adjoint.rs`. Forward + tape
+in `crates/molla-autograd/src/mpm_cpu_diff.rs`. Shared math in
+`crates/molla-math/src/dense3.rs` (`adj_svd3`).
 
 ## Why CPU-only
 
 Per molla's [GPU-first rule](../architecture/design_rules.md),
 forward solvers run on the GPU and the differentiable CPU path is
-the exception. MPM is doubly so: the forward already exists in
-`shaders/mpm.wgsl` for production runs; the diff path is a separate
-`f64` host implementation purpose-built for inverse-problem demos.
-The two are kept in parity by the explicit-MPM regression tests but
-their data structures don't intersect — the tape would not survive
+the exception. The production MPM forward is the GPU granular
+solver in `molla-granular`; the diff path is a separate `f64` host
+implementation of a corotated elastic medium for inverse-problem
+demos. The two share no data structures — the tape would not survive
 a wgpu round-trip.
 
 ## Forward pipeline (single step)
@@ -101,21 +100,19 @@ The 64-particle / 30-step / 16³-grid demo:
 ## End-to-end example — fitting Young's modulus
 
 ```rust
-use molla::compute::mpm_cpu_diff::{
-    mpm_cpu_diff, MpmCpuConfig, MpmTape,
-};
+use molla::autograd::mpm_cpu_diff::{forward_with_tape, MpmCpuConfig, ParticleState};
 use molla::autograd::mpm_adjoint::{backward, forward_backward_e_centroid_loss};
 
-let mut tape = MpmTape::default();
-let cfg = MpmCpuConfig { /* dt, dx, gravity, floor, damp, ... */ };
-let mut state = /* initial particles */;
+let cfg = MpmCpuConfig { /* grid_size, cell_size, gravity_y, youngs, poisson, floor_y, ... */ };
+let state0 = ParticleState::new(&positions, &velocities);
 
-// One forward step records into `tape` and updates `state`:
-mpm_cpu_diff(&cfg, &mut state, &mut tape);
+// Forward rollout that records every step:
+let tape = forward_with_tape(&cfg, &state0, dt, n_steps);
+// `backward(&tape, &grad_pos_final)` returns the state adjoint.
 
 // Compute J = ‖centroid(state_T) − target‖² and ∂J/∂E in one call.
 let (loss, grad_e) = forward_backward_e_centroid_loss(
-    &cfg, &state0, target_centroid, n_steps,
+    &cfg, &state0, dt, n_steps, target_centroid, &interior,
 );
 
 // Adam step on E (in log space — see fem.md for the same trick).
@@ -136,17 +133,14 @@ residual in `norm_huber` before seeding `∂J/∂(centroid)`.
   sub-gradient convention (`dy/dx = 0` when clamped, `1` when
   passing through) — fine for trajectories that don't sit exactly
   on the floor.
-- **Implicit-Bingham + semi-implicit MPM variants** ship a separate
-  forward in `shaders/implicit_mpm.wgsl`. Their adjoint is on the
-  backlog; only the explicit forward in `mpm_cpu_diff` is
-  differentiable in v1.
+- **The Drucker-Prager sand forward** in `molla-granular` has no
+  adjoint; only the corotated elastic forward in `mpm_cpu_diff` is
+  differentiable.
 
 ## Cross-references
 
-- [`Solvers / MPM`](../solvers/mpm.md) — forward (GPU) and
-  algorithm overview.
-- [`Solvers / MPM / Explicit`](../solvers/mpm_explicit.md) — the
-  forward variant that `mpm_cpu_diff` mirrors.
+- [`Solvers / Granular media`](../solvers/granular.md) — the GPU
+  MLS-MPM forward for sand, soil and grain.
 - [`Math / Small-matrix decompositions`](../math/dense3.md) —
   `adj_svd3` SVD adjoint used inside `corotated_pk1_adjoint`.
 - [`FEM adjoint`](./fem.md) — same Adam-in-log-space `E` fitting

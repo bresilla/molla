@@ -1,4 +1,5 @@
 use super::*;
+use crate::Solver;
 use std::time::Duration;
 
 #[path = "../benches/primitives/fixtures.rs"]
@@ -150,7 +151,6 @@ fn paired_fk_chains_retain_frames_after_model_upload_edits() {
             )
         };
         let rotations = allocate("paired FK chain rotations", model.body_count as u64 * 32);
-        let rounding = allocate("paired FK chain rounding", model.body_count as u64 * 4);
         for edit in 0..3 {
             for (j, &(_, parent, child)) in authored.iter().enumerate() {
                 let offset = Vec3::new(0.1, -0.2, 0.3) * (f64::from(edit) * 1e-3);
@@ -184,7 +184,6 @@ fn paired_fk_chains_retain_frames_after_model_upload_edits() {
                         ),
                         poses: output.body_q.device_buffer_current().unwrap(),
                         rotations: &rotations,
-                        rounding: &rounding,
                         status: solver.gpu_status_buffer().unwrap(),
                     },
                 )
@@ -649,4 +648,301 @@ fn distance_thousand_runtime_one_second() {
     eprintln!(
         "distance_scale_parity instances=1000 frames=240 peak_pose={peak_pose} peak_rate={peak_rate} peak_force={peak_force}"
     );
+}
+
+/// Builds a D6 root and a revolute child with rotated frames, the child held at unit distance from a world point.
+fn rotated_chain_scene() -> (
+    molla_sim::runtime::RigidScene,
+    Vec<molla_sim::runtime::BodyHandle>,
+    molla_sim::runtime::JointHandle,
+) {
+    use molla_math::{Mat3, Quat, Transform, Vec3};
+    use molla_sim::runtime::{BodyDesc, DistanceLimits, JointDesc, RigidScene};
+    use molla_sim::{BodyParams, JointType, MassProperties};
+
+    let euler = |x, y, z| Quat::from_euler(glam::EulerRot::XYZ, x, y, z);
+    let root_parent = Transform::new(Vec3::new(1.2, -0.4, 0.8), euler(0.2, 0.1, -0.3));
+    let root_child = Transform::new(Vec3::new(-0.3, 0.5, -0.9), euler(-0.4, 0.3, -0.2));
+    let root_pose = Transform::new(Vec3::new(0.3, -0.2, 0.5), euler(0.7, -0.5, 0.9));
+    let arm_parent = Transform::new(Vec3::new(0.4, 0.1, -0.2), euler(0.3, -0.6, 0.2));
+    let arm_child = Transform::new(Vec3::new(-0.1, 0.2, 0.3), euler(-0.5, 0.2, 0.4));
+    let axis = Vec3::new(0.3, -0.5, 0.8).normalize();
+    let arm_pose = root_pose
+        .compose(&arm_parent)
+        .compose(&Transform::new(
+            Vec3::ZERO,
+            Quat::from_axis_angle(axis, 0.8),
+        ))
+        .compose(&arm_child.inverse());
+    let anchor = Vec3::new(0.2, -0.1, 0.15);
+    let mut scene = RigidScene::new().unwrap();
+    scene.set_gravity(Vec3::ZERO).unwrap();
+    let mut body = |pose| {
+        scene
+            .insert_body(BodyDesc {
+                params: BodyParams::new().with_pose(pose),
+                additional_mass: Some(MassProperties {
+                    mass: 1.,
+                    local_com: Vec3::new(0.1, -0.2, 0.05),
+                    inertia: Mat3::from_diagonal(Vec3::new(2., 3., 4.)),
+                }),
+                ..Default::default()
+            })
+            .unwrap()
+    };
+    let root = body(root_pose);
+    let arm = body(arm_pose);
+    scene
+        .insert_joint(JointDesc {
+            parent: None,
+            child: root,
+            kind: JointType::D6,
+            axis: Vec3::X,
+            frame_parent: root_parent,
+            frame_child: root_child,
+        })
+        .unwrap();
+    scene
+        .insert_joint(JointDesc {
+            parent: Some(root),
+            child: arm,
+            kind: JointType::Revolute,
+            axis,
+            frame_parent: arm_parent,
+            frame_child: arm_child,
+        })
+        .unwrap();
+    let distance = scene
+        .insert_joint(JointDesc {
+            parent: None,
+            child: arm,
+            kind: JointType::Distance,
+            axis: Vec3::X,
+            frame_parent: Transform::from_translation(
+                arm_pose
+                    .compose(&Transform::from_translation(anchor))
+                    .position
+                    + Vec3::new(0.6, 0., 0.8),
+            ),
+            frame_child: Transform::from_translation(anchor),
+        })
+        .unwrap();
+    scene
+        .set_distance_limits(
+            distance,
+            DistanceLimits {
+                min: Some(1.),
+                max: Some(1.),
+            },
+        )
+        .unwrap();
+    (scene, vec![root, arm], distance)
+}
+
+/// Builds one body 1e-7 m beyond a unit radial equality, with every speed capped at zero.
+fn incompatible_gap_scene() -> (
+    molla_sim::runtime::RigidScene,
+    Vec<molla_sim::runtime::BodyHandle>,
+    molla_sim::runtime::JointHandle,
+) {
+    use molla_math::{Mat3, Transform, Vec3};
+    use molla_sim::joint_control::JointAxis;
+    use molla_sim::runtime::{BodyDesc, DistanceLimits, JointDesc, RigidScene};
+    use molla_sim::{BodyParams, JointType, MassProperties};
+
+    let mut scene = RigidScene::new().unwrap();
+    scene.set_gravity(Vec3::ZERO).unwrap();
+    let body = scene
+        .insert_body(BodyDesc {
+            params: BodyParams::new().with_pose(Transform::from_translation(Vec3::X * (1. + 1e-7))),
+            additional_mass: Some(MassProperties {
+                mass: 1.,
+                local_com: Vec3::ZERO,
+                inertia: Mat3::IDENTITY,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let desc = JointDesc {
+        parent: None,
+        child: body,
+        kind: JointType::D6,
+        axis: Vec3::X,
+        frame_parent: Transform::IDENTITY,
+        frame_child: Transform::IDENTITY,
+    };
+    let tree = scene.insert_joint(desc.clone()).unwrap();
+    for axis in JointAxis::ALL {
+        scene
+            .set_joint_velocity_limit(tree, axis, Some(0.))
+            .unwrap();
+    }
+    let distance = scene
+        .insert_joint(JointDesc {
+            kind: JointType::Distance,
+            ..desc
+        })
+        .unwrap();
+    scene
+        .set_distance_limits(
+            distance,
+            DistanceLimits {
+                min: Some(1.),
+                max: Some(1.),
+            },
+        )
+        .unwrap();
+    (scene, vec![body], distance)
+}
+
+/// Uploads `scene`, refreshes state 0 on the device and runs the distance rows on it once.
+fn staged_rows(engine: &Arc<Engine>, scene: molla_sim::runtime::RigidScene) -> RigidWorld {
+    let mut world = RigidWorld::from_scene_gpu(scene, engine.clone()).unwrap();
+    world.solver.substeps = 1;
+    let gpu = world.gpu.as_mut().unwrap();
+    gpu.compile(&mut world.scene, &mut world.solver, false, false, &[], &[])
+        .unwrap();
+    let compiled = gpu.compiled.as_mut().unwrap();
+    let active = vec![true; world.scene.model().articulation_count];
+    world.solver.set_gpu_active_articulations(&active).unwrap();
+    compiled
+        .distance
+        .as_mut()
+        .unwrap()
+        .set_active(engine.queue().unwrap(), &active)
+        .unwrap();
+    compiled
+        .motion
+        .as_mut()
+        .unwrap()
+        .prepare_frame(engine, &world.solver, &compiled.states, world.scene.state())
+        .unwrap();
+    let [input, output] = &mut compiled.states;
+    world
+        .solver
+        .refresh_gpu(world.scene.model(), input, world.scene.control(), output)
+        .unwrap();
+    let mut encoder = engine
+        .device()
+        .unwrap()
+        .create_command_encoder(&Default::default());
+    for (from, to) in [
+        (
+            output.body_q.device_buffer_current().unwrap(),
+            input.body_q.device_buffer_current().unwrap(),
+        ),
+        (
+            world
+                .solver
+                .gpu_position_compensation_buffer(output)
+                .unwrap(),
+            world
+                .solver
+                .gpu_position_compensation_buffer(input)
+                .unwrap(),
+        ),
+    ] {
+        encoder.copy_buffer_to_buffer(from, 0, to, 0, from.size());
+    }
+    engine.queue().unwrap().submit([encoder.finish()]);
+    check_status(engine, &compiled.solver_status, "staged-refresh");
+    compiled
+        .distance
+        .as_ref()
+        .unwrap()
+        .dispatch(engine, 0, 1e-5, 1, 0)
+        .unwrap();
+    world
+}
+
+/// Largest rotation pair error over `bodies`, then the host and device radial gaps of `distance`.
+fn retained_errors(
+    engine: &Engine,
+    world: &RigidWorld,
+    bodies: &[molla_sim::runtime::BodyHandle],
+    distance: molla_sim::runtime::JointHandle,
+) -> (f64, f64, f64) {
+    use molla_math::{Quat, Vec3};
+
+    let compiled = world.gpu.as_ref().unwrap().compiled.as_ref().unwrap();
+    let rows = compiled.distance.as_ref().unwrap();
+    let state = &compiled.states[0];
+    let pairs = read_words(engine, &rows.retained_rotations()[0], "retained-rotations");
+    let poses = read_words(
+        engine,
+        state.body_q.device_buffer_current().unwrap(),
+        "retained-poses",
+    );
+    let tails = read_words(
+        engine,
+        world
+            .solver
+            .gpu_position_compensation_buffer(state)
+            .unwrap(),
+        "retained-tails",
+    );
+    let pair = |index: usize| {
+        Quat::from_array(std::array::from_fn(|k| {
+            f64::from(f32::from_bits(pairs[8 * index + k]))
+                + f64::from(f32::from_bits(pairs[8 * index + 4 + k]))
+        }))
+    };
+    let mut rotation_error: f64 = 0.;
+    for &body in bodies {
+        let index = world.scene.body_index(body).unwrap().index();
+        let host = world.scene.body_pose(body).unwrap().rotation.normalize();
+        let device = pair(index);
+        let same = (device - host).to_array().map(f64::abs);
+        let flipped = (device + host).to_array().map(f64::abs);
+        let error = same
+            .into_iter()
+            .fold(0., f64::max)
+            .min(flipped.into_iter().fold(0., f64::max));
+        println!(
+            "retained_body index={index} rotation_error={error:.3e} device={:?} host={:?}",
+            device.to_array(),
+            host.to_array()
+        );
+        rotation_error = rotation_error.max(error);
+    }
+    let joint = world.scene.joint(distance).unwrap();
+    let [a, b] =
+        crate::distance_constraints::anchors(&world.scene, world.scene.state(), joint).unwrap();
+    let index = world.scene.body_index(joint.child).unwrap().index();
+    let position = Vec3::from_array(std::array::from_fn(|k| {
+        f64::from(f32::from_bits(poses[8 * index + k]))
+            + f64::from(f32::from_bits(tails[4 * index + k]))
+    }));
+    let anchor = position + pair(index) * joint.frame_child.position;
+    (
+        rotation_error,
+        (b - a).length() - 1.,
+        (anchor - a).length() - 1.,
+    )
+}
+
+#[test]
+#[ignore = "requires a hardware GPU; retained rotations through the distance rows"]
+fn distance_rows_read_retained_rotations_and_gaps() {
+    let engine = Arc::new(Engine::new_gpu().unwrap());
+    let adapter = engine.adapter_info().unwrap();
+    assert!(!adapter.is_software);
+    println!("adapter={adapter:?} retained_distance_rotations=true");
+    for (name, (scene, bodies, distance), gap) in [
+        ("rotated_chain", rotated_chain_scene(), 0.),
+        ("incompatible_gap", incompatible_gap_scene(), 1e-7),
+    ] {
+        let world = staged_rows(&engine, scene);
+        let compiled = world.gpu.as_ref().unwrap().compiled.as_ref().unwrap();
+        let status = read_words(&engine, &compiled.solver_status, "retained-status")[0];
+        let (rotation_error, host_gap, device_gap) =
+            retained_errors(&engine, &world, &bodies, distance);
+        println!(
+            "retained_rows scene={name} status={status} rotation_error={rotation_error:.3e} host_gap={host_gap:.9e} device_gap={device_gap:.9e}"
+        );
+        assert_eq!(status & 32768, 0, "scene={name}");
+        assert!(rotation_error <= 1e-12, "scene={name}");
+        assert!((host_gap - gap).abs() <= 1e-15, "scene={name}");
+        assert!((device_gap - host_gap).abs() <= 1e-12, "scene={name}");
+    }
 }

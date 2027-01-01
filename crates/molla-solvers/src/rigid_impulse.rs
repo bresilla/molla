@@ -14,7 +14,7 @@ mod compact;
 mod impact;
 mod response_batch;
 pub use impact::{ImpactConstraint, ImpactContact, ImpactResponse, ImpactRow, apply_impact};
-pub(crate) use impact::{ImpactDrive, apply_impact_with_drives};
+pub(crate) use impact::{ImpactDrive, apply_impact_with_drives, apply_moving_impact};
 
 /// Apply a world impulse and COM angular impulse through the articulation mass matrix.
 pub fn apply_impulse(
@@ -229,23 +229,28 @@ enum MassDecomposition {
 
 /// Certify a normalized Cholesky spectrum above the relative null-mode cutoff.
 fn cholesky_resolves_modes(factor: &[Real], n: usize) -> bool {
-    let mut bounds = vec![0.; n];
-    for i in 0..n {
-        let mut bound = 1.;
-        for j in 0..i {
-            bound += factor[i * n + j].abs() * bounds[j];
+    let mut inverse = vec![0.; n * n];
+    for c in 0..n {
+        for i in c..n {
+            let mut sum = Real::from(u8::from(i == c));
+            for j in c..i {
+                sum -= factor[i * n + j] * inverse[j * n + c];
+            }
+            inverse[i * n + c] = sum / factor[i * n + i];
         }
-        bounds[i] = bound / factor[i * n + i];
     }
-    let rows = bounds.iter().copied().fold(0., Real::max);
-    for i in (0..n).rev() {
-        let mut bound = 1.;
-        for j in i + 1..n {
-            bound += factor[j * n + i].abs() * bounds[j];
-        }
-        bounds[i] = bound / factor[i * n + i];
-    }
-    let inverse_bound = rows * bounds.into_iter().fold(0., Real::max);
+    let rows = (0..n)
+        .map(|i| {
+            inverse[i * n..=i * n + i]
+                .iter()
+                .map(|v| v.abs())
+                .sum::<Real>()
+        })
+        .fold(0., Real::max);
+    let columns = (0..n)
+        .map(|c| (c..n).map(|i| inverse[i * n + c].abs()).sum::<Real>())
+        .fold(0., Real::max);
+    let inverse_bound = rows * columns;
     inverse_bound.is_finite() && inverse_bound * n as Real * 1e-12 < 1.
 }
 
@@ -523,6 +528,41 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// `L L'` for the banded `L` of `(1 + z)^2`, whose inverse grows only
+    /// linearly down the band while its comparison matrix grows geometrically.
+    #[test]
+    fn long_well_conditioned_chains_keep_their_cholesky_factor() {
+        let n = 45;
+        let mut band = vec![0.0; n * n];
+        for i in 0..n {
+            band[i * n + i] = 1.0;
+            if i >= 1 {
+                band[i * n + i - 1] = 2.0;
+            }
+            if i >= 2 {
+                band[i * n + i - 2] = 1.0;
+            }
+        }
+        let matrix: Vec<Real> = (0..n * n)
+            .map(|e| {
+                (0..n)
+                    .map(|k| band[e / n * n + k] * band[e % n * n + k])
+                    .sum()
+            })
+            .collect();
+        let factor = MassFactor::new(&matrix, n).unwrap();
+        assert!(factor.full_rank_cholesky(n).is_some());
+        let rhs: Vec<Real> = (0..n).map(|i| (i as Real).sin()).collect();
+        let solved = factor.solve(&rhs).unwrap();
+        for (i, expected) in rhs.iter().enumerate() {
+            let product: Real = (0..n).map(|j| matrix[i * n + j] * solved[j]).sum();
+            assert!(
+                (product - expected).abs() < 1e-9,
+                "row {i}: {product} {expected}"
+            );
         }
     }
 

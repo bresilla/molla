@@ -1,6 +1,7 @@
 use super::*;
 use molla_solvers::rigid_world::SleepSettings;
 
+mod callback;
 mod wake;
 
 fn configured() -> (RigidWorld, BodyHandle, BodyHandle) {
@@ -106,7 +107,7 @@ fn input_edits_and_explicit_wakes_restart_only_affected_quiet_windows() {
 }
 
 #[test]
-fn arbitrary_force_steps_clear_quiet_history() {
+fn an_idle_force_callback_keeps_quiet_time_and_a_force_switched_on_ends_it() {
     let (mut world, a, _) = configured();
     for _ in 0..2 {
         world.step(0.01).unwrap();
@@ -114,12 +115,22 @@ fn arbitrary_force_steps_clear_quiet_history() {
     world
         .step_with_forces(0.01, |_, _| false, |_, _, _, _| Ok(()))
         .unwrap();
-    for _ in 0..2 {
-        world.step(0.01).unwrap();
+    assert!(world.is_sleeping(a));
+    for _ in 0..3 {
+        world
+            .step_with_forces(
+                0.01,
+                |_, _| false,
+                |scene, _, _, wrenches| {
+                    wrenches[scene.body_index(a).unwrap().index()].linear.x = 1.0;
+                    Ok(())
+                },
+            )
+            .unwrap();
         assert!(!world.is_sleeping(a));
     }
-    world.step(0.01).unwrap();
-    assert!(world.is_sleeping(a));
+    let speed = world.scene.body_velocity(a).unwrap().linear.x;
+    assert!((speed - 0.03).abs() < 1e-9, "speed {speed}");
 }
 
 #[test]

@@ -1,38 +1,29 @@
 # Feature flags
 
-molla keeps feature flags small and physics-focused. Importers, external solver
-wrappers, MJCF/USD/URDF pipelines, and FFI bindings are intentionally not feature
-flags in this roadmap.
+molla keeps feature flags small and physics-focused. There are no importer,
+model-file, binding or external-solver features.
 
-## Engine-crate features (`molla`)
+## `molla` features
 
-### `gpu` — the wgpu backend *(default-on)*
+### `gpu` *(default)*
 
-Pulls in `wgpu 27` and `pollster`, enabling GPU dispatchers and GPU solver
-constructors. CPU paths still compile and remain the correctness oracle.
+Turns on the `gpu` feature of every member crate: `wgpu` 30, GPU kernels,
+`Engine`, and the `new_gpu` solver and sensor constructors. Without it only
+the CPU paths build:
 
-### `russell` — direct solver shim
+```bash
+cargo check -p molla --no-default-features
+```
 
-Enables `fem::DirectSolver` / `fem::solve_steady_state_direct`. The current
-implementation is pure Rust; no SuiteSparse/LAPACKE dependency is required.
+### `russell`
 
-## Viewer-crate features (`molla_viewer`)
-
-### `profile`
-
-Forwards `bevy/trace_tracy` for Tracy instrumentation.
-
-### `log_diag`
-
-Prints Bevy/molla diagnostics once per second without Tracy.
+Forwards to `molla-fem/russell` and enables the pure-Rust dense LU direct
+solver `molla::fem::DirectSolver` (capped at `MAX_DIRECT_DIM`). No
+SuiteSparse or LAPACKE is needed.
 
 ## Matrix
 
-| Feature | Crate | Default | Pulls | Gates |
-|---------|-------|---------|-------|-------|
-| `gpu` | molla | yes | `wgpu`, `pollster` | GPU kernels, GPU solvers/sensors |
-| `russell` | molla | no | — | FEM direct solve shim |
-| `profile` | molla_viewer | no | `bevy/trace_tracy` | Tracy spans |
-| `log_diag` | molla_viewer | no | — | text diagnostics |
-
-There is no MuJoCo/MJCF/URDF/USD/Gmsh feature in the physics-only plan.
+| Feature | Default | Pulls | Gates |
+|---------|---------|-------|-------|
+| `gpu` | yes | `wgpu` in every member | GPU kernels, solvers, sensors |
+| `russell` | no | nothing | `fem::DirectSolver` |

@@ -274,12 +274,7 @@ fn uniform_grid_preserves_scalar_surface_dynamics_and_invalid_replacement_is_ato
             ));
         }
         assert!((results[0].0.linear - results[1].0.linear).length() < 1e-10);
-        assert!(
-            (Vec3::from_array(results[0].1.output.force)
-                - Vec3::from_array(results[1].1.output.force))
-            .length()
-                < 1e-8
-        );
+        assert!((results[0].1.output.force - results[1].1.output.force).length() < 1e-8);
         assert!(
             (results[0].1.pressure.as_ref().unwrap().grip_force
                 - results[1].1.pressure.as_ref().unwrap().grip_force)

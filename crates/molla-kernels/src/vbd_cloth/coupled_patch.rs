@@ -25,46 +25,25 @@ pub(super) struct CoupledPatch {
     pub(super) select_pending: bool,
 }
 
+/// Patch rows, contacts and velocities, after the material groups.
+pub(super) fn patch_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+    mixed_entries(8, &[0, 3, 4, 6, 7])
+}
+
 impl CoupledPatch {
     pub(super) fn new(
         device: &wgpu::Device,
         material: [&wgpu::BindGroupLayout; 6],
     ) -> Result<Self> {
-        if device.limits().max_bind_groups < 7
-            || device.limits().max_storage_buffers_per_shader_stage < 51
-        {
-            return Err(Error::Build(
-                "coupled material patch requires 7 bind groups and 51 storage buffers".into(),
-            ));
-        }
-        let layout_for = |label, writable: &[bool]| {
-            let entries: Vec<_> = writable
-                .iter()
-                .enumerate()
-                .map(|(binding, &write)| wgpu::BindGroupLayoutEntry {
-                    binding: binding as u32,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: !write },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                })
-                .collect();
+        VbdClothKernel::contact_patch_need().check(&device.limits(), "coupled material patch")?;
+        let layout_for = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some(label),
-                entries: &entries,
+                entries,
             })
         };
-        let layout = layout_for(
-            "material/contact patch",
-            &[true, false, false, true, true, false, true, true],
-        );
-        let state_layout = layout_for(
-            "material/contact patch target",
-            &[false, false, true, true, false],
-        );
+        let layout = layout_for("material/contact patch", &patch_entries());
+        let state_layout = layout_for("material/contact patch target", &mixed_entries(5, &[2, 3]));
         let mut layouts: Vec<_> = material.iter().copied().map(Some).collect();
         layouts.push(Some(&layout));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -80,6 +59,8 @@ impl CoupledPatch {
             });
         let source = concat!(
             include_str!("../../shaders/tet_viscosity.wgsl"),
+            "\n",
+            include_str!("../../shaders/soft_vt_geometry.wgsl"),
             "\n",
             include_str!("../../shaders/vbd_cloth.wgsl"),
             "\n",

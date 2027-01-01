@@ -10,7 +10,7 @@ the face normal is the **contact normal**.
 Reference: van den Bergen, *Proximity Queries and Penetration
 Depth Computation on 3D Game Objects* (2001).
 
-CPU implementation: `crates/molla/src/geometry/epa.rs`.
+CPU implementation: `crates/molla-geometry/src/epa.rs`.
 GPU port (Stage 15): `crates/molla-geometry/shaders/epa.wgsl`.
 
 ## Public API
@@ -103,6 +103,12 @@ mix the per-shape support points by the same weights to get
 is the face's outward normal; the depth is the plane distance from
 the origin.
 
+Several triangles can share the plane of the nearest face, as the two on the
+top of a box do. The weights are taken from the triangle that holds the
+projected origin. With the other one the point was pushed to their common
+edge: a roller on a floor 120 m wide was touched up to 48 m beside it
+(`witnesses_of_the_depth_search_face_each_other`).
+
 This is the same pattern as GJK's disjoint-case closest-point
 recovery — preserving the per-shape support data in
 `SupportPoint::a` / `SupportPoint::b` is what makes it possible.
@@ -126,7 +132,15 @@ Either path then triggers a "reject if origin lies on a face"
 check; on rejection the routine retries with a different vertex
 ordering or returns `None`.
 
-The iteration cap (`MAX_ITERS = 64`) prevents infinite expansion
+A polytope that degenerates later proves no direction, so `epa_maps` returns
+`None`. On the processor the contact search then starts from the best face found
+so far, the one along whose normal the shapes overlap least (`epa_search`).
+Round shapes get there often: of 2400 checks of plates, shells and boxes on the
+rim of a drum, 558 were reported too deep, by up to 1.45 mm, when the search
+started from the line between the centres instead
+(`thin_shapes_on_a_rim_take_the_shortest_way_out`).
+
+The iteration cap (`MAX_ITERS = 128`) prevents infinite expansion
 on numerically pathological inputs — EPA emits the current best
 face if it can't converge. This is rare; `MprCpu` / `MprGpu`
 backends in the [narrow phase](./narrow_phase.md) are the

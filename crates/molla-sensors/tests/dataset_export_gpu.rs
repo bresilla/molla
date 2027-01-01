@@ -11,7 +11,10 @@ use std::sync::Mutex;
 
 use molla_compute::Engine;
 use molla_math::{Real, Transform, Vec3};
-use molla_sensors::{BoundingBox2D, CameraChannels, Dataset, TiledCamera, TiledCameraConfig};
+use molla_sensors::{
+    BoundingBox2D, CameraChannels, CameraLight, CameraLights, Dataset, TiledCamera,
+    TiledCameraConfig,
+};
 use molla_sim::{BodyParams, Model, ModelBuilder, State};
 
 static GPU_LOCK: Mutex<()> = Mutex::new(());
@@ -40,11 +43,13 @@ fn device_annotations_from_heterogeneous_cameras_export_selected_channels() {
     };
     let specs = [
         CameraSpec {
+            world: -1,
             sensor_id: u64::MAX - 1,
             config,
             pose: Transform::new(Vec3::Z * 5., Quat::IDENTITY),
         },
         CameraSpec {
+            world: -1,
             sensor_id: 77,
             config: TiledCameraConfig {
                 width: 13,
@@ -204,12 +209,20 @@ fn small_camera_config() -> TiledCameraConfig {
         height: 32,
         fov_y_radians: 60f32.to_radians(),
         channels: CameraChannels::ALL,
+        depth: Default::default(),
         ambient: Vec3::new(0.1, 0.1, 0.1),
-        light_dir: Vec3::new(0.0, -1.0, 0.0).normalize(),
-        light_color: Vec3::new(0.8, 0.8, 0.8),
+        lights: CameraLights::one(CameraLight::directional(
+            Vec3::new(0.0, -1.0, 0.0).normalize(),
+            Vec3::new(0.8, 0.8, 0.8),
+        )),
         max_distance: 100.0,
         near: 0.05,
         optics: Default::default(),
+        intrinsics: None,
+        lens: Default::default(),
+        view_mask: u32::MAX,
+        noise: Default::default(),
+        shutter: Default::default(),
     }
 }
 

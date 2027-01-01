@@ -253,10 +253,13 @@ pub(crate) struct DistanceGpu {
     mass_buffer: wgpu::Buffer,
     jacobian: [Option<JacobianDispatch>; 2],
     orientations: Option<[QuaternionFkDispatch; 2]>,
+    #[cfg(test)]
+    rotations: [wgpu::Buffer; 2],
     pipeline: Option<wgpu::ComputePipeline>,
     groups: [wgpu::BindGroup; 2],
     row_buffer: wgpu::Buffer,
     rows: Vec<Row>,
+    scratch: wgpu::Buffer,
     params: wgpu::Buffer,
     pub samples: wgpu::Buffer,
     pub row_forces: wgpu::Buffer,
@@ -278,7 +281,12 @@ struct DistanceProgram {
 }
 
 impl DistanceProgram {
-    fn new(device: &wgpu::Device, export_rows: bool, interval_prediction: bool) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+        export_rows: bool,
+        interval_prediction: bool,
+    ) -> Self {
         let entries: Vec<_> = (0..28)
             .map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
@@ -327,7 +335,7 @@ impl DistanceProgram {
                 .into(),
             ),
         });
-        let pipeline = Some({
+        let pipeline = (!export_rows).then(|| {
             #[cfg(test)]
             trace_prepare("standalone solve pipeline");
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -336,7 +344,7 @@ impl DistanceProgram {
                 module: &shader,
                 entry_point: Some("solve"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             })
         });
         #[cfg(test)]
@@ -348,7 +356,7 @@ impl DistanceProgram {
                 module: &shader,
                 entry_point: Some("prepare_rows"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             })
         });
         let verification = interval_prediction.then(|| {
@@ -358,7 +366,7 @@ impl DistanceProgram {
                 module: &shader,
                 entry_point: Some("verify_prediction"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             })
         });
         Self {
@@ -431,6 +439,19 @@ impl DistanceGpu {
             bytemuck::cast_slice(&self.active_upload),
         );
         Ok(())
+    }
+
+    /// Retained body rotation pairs the rows read for each state.
+    #[cfg(test)]
+    pub(crate) fn retained_rotations(&self) -> &[wgpu::Buffer; 2] {
+        &self.rotations
+    }
+
+    /// Scratch and the offset of its per-island counts of solves with an angle limit over several
+    /// axes, four `f32`s each: solves, those accepted past the limit, largest excess, unused.
+    pub fn limit_solve_counts(&self) -> (&wgpu::Buffer, u64) {
+        let bytes = 16 * u64::from(self.island_count);
+        (&self.scratch, self.scratch.size() - bytes)
     }
 
     pub fn bind_groups_created(&self) -> u64 {
@@ -1270,6 +1291,8 @@ impl DistanceGpu {
                 "distance GPU capacity or f32 range exceeded".into(),
             ));
         }
+        // Four counts per island behind the working memory.
+        scratch_size += 4 * gpu_islands.len() as u64;
         let mass_buffer = mass.create_output_buffer(device);
         let jacobian_buffer = jacobian.create_output_buffer(device, jacobian_size as usize);
         let islands_buffer = buffer(device, queue, bytemuck::cast_slice(&gpu_islands), 32);
@@ -1319,7 +1342,6 @@ impl DistanceGpu {
                 Error::Gpu("paired constraint rows require retained coordinate precision".into())
             })?;
             let kernel = QuaternionFkKernel::new_with_coordinate_residues(engine, model)?;
-            let rounding = buffer(device, queue, &[], model.body_count.max(1) as u64 * 4);
             let prepare = |i: usize| {
                 kernel.prepare(
                     device,
@@ -1332,7 +1354,6 @@ impl DistanceGpu {
                         coordinate_residues: Some(precision.coordinates[i]),
                         poses: states[i].body_q.device_buffer_current()?,
                         rotations: &rotations[i],
-                        rounding: &rounding,
                         status,
                     },
                 )
@@ -1387,15 +1408,16 @@ impl DistanceGpu {
         #[cfg(not(target_arch = "wasm32"))]
         let variant = format!("export={export_rows};verification={interval_prediction}");
         #[cfg(not(target_arch = "wasm32"))]
-        let program = engine.cached_gpu_program(&variant, |device| {
+        let program = engine.cached_gpu_program(&variant, |device, cache| {
             Ok(DistanceProgram::new(
                 device,
+                cache,
                 export_rows,
                 interval_prediction,
             ))
         })?;
         #[cfg(target_arch = "wasm32")]
-        let program = DistanceProgram::new(device, export_rows, interval_prediction);
+        let program = DistanceProgram::new(device, None, export_rows, interval_prediction);
         let layout = &program.layout;
         let pipeline = program.pipeline.clone();
         let export_pipeline = program.export_pipeline.clone();
@@ -1478,6 +1500,8 @@ impl DistanceGpu {
             mass_buffer,
             jacobian,
             orientations,
+            #[cfg(test)]
+            rotations: rotations.clone(),
             pipeline,
             groups,
             params,
@@ -1503,6 +1527,7 @@ impl DistanceGpu {
                 directions: scalar_directions,
             }),
             row_buffer: rows_buffer,
+            scratch,
             rows,
         }))
     }

@@ -1,26 +1,16 @@
-//! Gilbert-Johnson-Keerthi (GJK) algorithm — finds whether two
-//! convex shapes overlap, and if so, drives EPA. If they don't
-//! overlap, GJK additionally returns the closest points on each.
+//! Gilbert-Johnson-Keerthi distance between convex sets given by their
+//! support maps. Disjoint sets return their closest points; overlapping
+//! sets return the simplex that seeds EPA.
 //!
-//! References:
-//! - Ericson, *Real-Time Collision Detection* (2005), §9.5.
-//! - van den Bergen, *A Fast and Robust GJK Implementation* (1999).
-//!
-//! The "boolean" GJK (overlap test) is the standard 4-simplex
-//! algorithm: walk a simplex (point → segment → triangle → tetra)
-//! through Minkowski-difference space, terminating when the simplex
-//! contains the origin (overlap) or when no closer support point
-//! exists (separated). The "distance" variant — implemented here —
-//! preserves the simplex sub-coordinates so we can recover closest
-//! points on the originals.
-//!
-//! All routines in this module are pure CPU; the GPU port lives in
-//! molla's GPU `gjk` kernel (Stage 15).
+//! The sub-simplex search projects the origin onto the current simplex
+//! through its Voronoi regions (Ericson, *Real-Time Collision Detection*,
+//! 5.1.5 and 5.1.6), which keeps the closest points exact for polytopes
+//! and lets curved sets converge to a relative tolerance of 1e-14.
 
 use molla_math::{Real, Transform, Vec3};
 use molla_sim::ShapeGeometry;
 
-use crate::support::{support, support_with_hulls};
+use crate::support::{Placed, SupportMap};
 
 /// Result of a successful GJK distance query on disjoint shapes.
 #[derive(Copy, Clone, Debug)]
@@ -37,10 +27,10 @@ pub struct GjkDistance {
 /// pick up where GJK left off.
 #[derive(Clone, Debug)]
 pub enum GjkResult {
-    /// Shapes are disjoint or touching; closest points and distance
-    /// are valid.
+    /// Shapes are disjoint; closest points and distance are valid.
     Disjoint(GjkDistance),
-    /// Shapes overlap; the simplex contains the origin.
+    /// Shapes overlap or touch; the simplex encloses the origin or
+    /// passes within rounding of it.
     Overlap(GjkSimplex),
 }
 
@@ -58,15 +48,13 @@ pub struct GjkSimplex {
 pub struct SupportPoint {
     /// `support_A(d) − support_B(−d)` in world frame.
     pub w: Vec3,
-    /// `support_A(d)` in world frame (used by the "distance" path).
+    /// `support_A(d)` in world frame.
     pub a: Vec3,
     /// `support_B(−d)` in world frame.
     pub b: Vec3,
 }
 
 /// Run GJK on two convex shapes positioned by `xf_a` and `xf_b`.
-/// Returns either `Disjoint` (with closest points) or `Overlap`
-/// (with the simplex feeding EPA).
 pub fn gjk(
     geom_a: ShapeGeometry,
     xf_a: &Transform,
@@ -76,10 +64,7 @@ pub fn gjk(
     gjk_with_hulls(geom_a, xf_a, geom_b, xf_b, &[])
 }
 
-/// `gjk` variant that resolves `ShapeGeometry::ConvexHull` via the
-/// caller's hull table. Pass `&[]` for shapes that don't reference
-/// hulls. Used by the narrow-phase entry point which has access to
-/// `model.hulls`.
+/// `gjk` resolving `ShapeGeometry::ConvexHull` through `hulls`.
 pub fn gjk_with_hulls(
     geom_a: ShapeGeometry,
     xf_a: &Transform,
@@ -87,299 +72,235 @@ pub fn gjk_with_hulls(
     xf_b: &Transform,
     hulls: &[Vec<Vec3>],
 ) -> GjkResult {
-    const MAX_ITERS: usize = 64;
-    const EPS: Real = 1e-12;
+    gjk_maps(
+        &Placed {
+            geom: geom_a,
+            xf: *xf_a,
+            hulls,
+        },
+        &Placed {
+            geom: geom_b,
+            xf: *xf_b,
+            hulls,
+        },
+    )
+}
 
-    // Initial direction: from B's centre toward A's. Any non-zero
-    // direction works.
-    let mut dir = xf_a.position - xf_b.position;
-    if dir.length_squared() < EPS {
+/// Support point of the Minkowski difference `A − B` along `dir`.
+pub fn support_point<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(
+    a: &A,
+    b: &B,
+    dir: Vec3,
+) -> SupportPoint {
+    let pa = a.support(dir);
+    let pb = b.support(-dir);
+    SupportPoint {
+        w: pa - pb,
+        a: pa,
+        b: pb,
+    }
+}
+
+const MAX_ITERS: usize = 128;
+const RELATIVE_TOLERANCE: Real = 1e-14;
+/// Height of a triangle over its longest side below which it is thin.
+const THIN: Real = 1e-3;
+
+/// GJK on two support maps.
+pub fn gjk_maps<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(a: &A, b: &B) -> GjkResult {
+    let mut dir = b.centre() - a.centre();
+    if !(dir.length_squared() > 0.0) || !dir.is_finite() {
         dir = Vec3::X;
     }
-
-    // Track `v` = the simplex's current closest point to the origin
-    // (in Minkowski space). The search direction is `-v`, i.e. from
-    // v toward the origin. Termination follows Ericson §9.5:
-    //   v·v − v·w ≤ ε · v·v  (where w = next support point)
-    // means w doesn't lie deeper toward the origin than v already
-    // does → simplex is converged.
-    let mut simplex: Vec<SupportPoint> = Vec::with_capacity(4);
-    simplex.push(compute_support(geom_a, xf_a, geom_b, xf_b, hulls, dir));
-    let mut v = simplex[0].w;
-
+    let first = support_point(a, b, dir);
+    let scale =
+        (first.a - a.centre()).length() + (first.b - b.centre()).length() + first.w.length();
+    let touching = (1e-12 * scale).powi(2);
+    let mut simplex = vec![first];
+    let mut weights = [1.0, 0.0, 0.0, 0.0];
+    let mut v = first.w;
     for _ in 0..MAX_ITERS {
-        let v_dot_v = v.length_squared();
-        if v_dot_v < EPS {
-            // Origin coincides with the simplex's closest point —
-            // treat as overlap.
+        let vv = v.length_squared();
+        if vv <= touching {
             return GjkResult::Overlap(GjkSimplex { points: simplex });
         }
-        let dir_search = -v;
-        let new_pt = compute_support(geom_a, xf_a, geom_b, xf_b, hulls, dir_search);
-        let v_dot_w = v.dot(new_pt.w);
-        // No-progress termination: w is no closer to the origin
-        // along `v`'s direction than v itself.
-        if v_dot_v - v_dot_w <= 1e-10 * v_dot_v {
-            let (pa, pb, dist) = closest_on_simplex_with_points(&simplex);
-            return GjkResult::Disjoint(GjkDistance {
-                point_a: pa,
-                point_b: pb,
-                distance: dist,
-            });
+        let next = support_point(a, b, -v);
+        if vv - v.dot(next.w) <= RELATIVE_TOLERANCE * vv || simplex.iter().any(|p| p.w == next.w) {
+            break;
         }
-
-        simplex.push(new_pt);
-        match do_simplex(&mut simplex) {
-            SimplexStep::ContainsOrigin => {
-                return GjkResult::Overlap(GjkSimplex { points: simplex });
+        simplex.push(next);
+        match reduce_simplex(&mut simplex, &mut weights) {
+            None => return GjkResult::Overlap(GjkSimplex { points: simplex }),
+            Some(closest) => {
+                let progress = closest.length_squared() < vv;
+                v = closest;
+                if !progress {
+                    break;
+                }
             }
-            SimplexStep::Continue(_) => {
-                // Recompute v from the (reduced) simplex.
-                let (_, _, _) = (&simplex, 0, 0);
-                v = simplex_closest_point(&simplex);
-            }
-        }
-        // Pre-empt a redundant simplex if it doesn't improve.
-        if v.length_squared() >= v_dot_v {
-            let (pa, pb, dist) = closest_on_simplex_with_points(&simplex);
-            return GjkResult::Disjoint(GjkDistance {
-                point_a: pa,
-                point_b: pb,
-                distance: dist,
-            });
         }
     }
-
-    // Iteration cap reached without convergence — treat as touching.
-    let (pa, pb, dist) = closest_on_simplex_with_points(&simplex);
+    let mut point_a = Vec3::ZERO;
+    let mut point_b = Vec3::ZERO;
+    for (p, &w) in simplex.iter().zip(&weights) {
+        point_a += p.a * w;
+        point_b += p.b * w;
+    }
     GjkResult::Disjoint(GjkDistance {
-        point_a: pa,
-        point_b: pb,
-        distance: dist,
+        point_a,
+        point_b,
+        distance: v.length(),
     })
 }
 
-#[inline]
-fn compute_support(
-    geom_a: ShapeGeometry,
-    xf_a: &Transform,
-    geom_b: ShapeGeometry,
-    xf_b: &Transform,
-    hulls: &[Vec<Vec3>],
-    dir: Vec3,
-) -> SupportPoint {
-    let a = support_with_hulls(geom_a, xf_a, dir, hulls);
-    let b = support_with_hulls(geom_b, xf_b, -dir, hulls);
-    SupportPoint { w: a - b, a, b }
-}
-
-#[allow(dead_code)]
-fn _suppress_unused_support_warning(g: ShapeGeometry, xf: &Transform, d: Vec3) -> Vec3 {
-    support(g, xf, d)
-}
-
-enum SimplexStep {
-    ContainsOrigin,
-    Continue(#[allow(dead_code)] Vec3),
-}
-
-/// Reduce `simplex` to the smallest sub-feature containing the
-/// origin's projection (a vertex / edge / triangle), and return the
-/// next search direction toward the origin from that sub-feature.
-fn do_simplex(simplex: &mut Vec<SupportPoint>) -> SimplexStep {
-    // The newest support point is always at the back.
-    let n = simplex.len();
-    match n {
-        2 => do_simplex_line(simplex),
-        3 => do_simplex_triangle(simplex),
-        4 => do_simplex_tetra(simplex),
-        _ => SimplexStep::Continue(Vec3::ZERO),
-    }
-}
-
-fn do_simplex_line(s: &mut Vec<SupportPoint>) -> SimplexStep {
-    // s = [a, b], with `b` the newest.
-    let a = s[1].w;
-    let b = s[0].w;
-    let ab = b - a;
-    let ao = -a;
-    if ab.dot(ao) > 0.0 {
-        // Origin lies in the AB strip; keep both, search perpendicular.
-        let dir = triple_product(ab, ao, ab);
-        SimplexStep::Continue(dir)
-    } else {
-        // Origin is "behind" A; drop B.
-        s.remove(0);
-        SimplexStep::Continue(ao)
-    }
-}
-
-fn do_simplex_triangle(s: &mut Vec<SupportPoint>) -> SimplexStep {
-    // s = [c, b, a], with `a` the newest.
-    let a = s[2].w;
-    let b = s[1].w;
-    let c = s[0].w;
-    let ab = b - a;
-    let ac = c - a;
-    let ao = -a;
-    let abc = ab.cross(ac);
-    if abc.cross(ac).dot(ao) > 0.0 {
-        // Origin outside in the AC region.
-        if ac.dot(ao) > 0.0 {
-            // Keep [a, c]; drop b.
-            s.remove(1);
-            SimplexStep::Continue(triple_product(ac, ao, ac))
-        } else {
-            // Drop c, recurse to line.
-            s.remove(0);
-            do_simplex_line(s)
+/// Shrink `simplex` to the sub-simplex nearest the origin, writing its
+/// barycentric weights. `None` when a tetrahedron encloses the origin.
+fn reduce_simplex(simplex: &mut Vec<SupportPoint>, weights: &mut [Real; 4]) -> Option<Vec3> {
+    match simplex.len() {
+        1 => {
+            *weights = [1.0, 0.0, 0.0, 0.0];
+            Some(simplex[0].w)
         }
-    } else if ab.cross(abc).dot(ao) > 0.0 {
-        // AB region. Drop c, recurse.
-        s.remove(0);
-        do_simplex_line(s)
-    } else {
-        // Origin is above or below the triangle.
-        if abc.dot(ao) > 0.0 {
-            SimplexStep::Continue(abc)
-        } else {
-            // Flip orientation: swap b and c.
-            s.swap(0, 1);
-            SimplexStep::Continue(-abc)
-        }
-    }
-}
-
-fn do_simplex_tetra(s: &mut Vec<SupportPoint>) -> SimplexStep {
-    let mut best = None;
-    let mut distance = Real::INFINITY;
-    for [a, b, c, opposite] in [[0, 1, 2, 3], [0, 1, 3, 2], [0, 2, 3, 1], [1, 2, 3, 0]] {
-        let normal = (s[b].w - s[a].w).cross(s[c].w - s[a].w);
-        let origin_side = normal.dot(-s[a].w);
-        let interior_side = normal.dot(s[opposite].w - s[a].w);
-        if interior_side != 0.0 && (origin_side >= 0.0) == (interior_side >= 0.0) {
-            continue;
-        }
-        let (u, v, w) = bary_triangle(s[a].w, s[b].w, s[c].w, Vec3::ZERO);
-        let closest = s[a].w * u + s[b].w * v + s[c].w * w;
-        if closest.length_squared() < distance {
-            distance = closest.length_squared();
-            best = Some(([s[a], s[b], s[c]], [u, v, w], closest));
-        }
-    }
-    if let Some((face, weights, closest)) = best {
-        s.clear();
-        for (point, weight) in face.into_iter().zip(weights) {
-            if weight > 0.0 {
-                s.push(point);
-            }
-        }
-        SimplexStep::Continue(-closest)
-    } else {
-        SimplexStep::ContainsOrigin
-    }
-}
-
-/// `(a × b) × c` — the GJK "triple product".
-#[inline]
-fn triple_product(a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
-    a.cross(b).cross(c)
-}
-
-/// Closest point on the simplex's convex hull to the origin, in
-/// Minkowski space. Used to update GJK's search vector.
-fn simplex_closest_point(s: &[SupportPoint]) -> Vec3 {
-    match s.len() {
-        0 => Vec3::ZERO,
-        1 => s[0].w,
         2 => {
-            let p0 = s[0].w;
-            let p1 = s[1].w;
-            let d = p1 - p0;
-            let len_sq = d.length_squared();
-            let t = if len_sq > 1e-24 {
-                (-p0).dot(d) / len_sq
-            } else {
-                0.0
-            }
-            .clamp(0.0, 1.0);
-            p0 + d * t
+            let (p, w) = closest_on_segment(simplex[0].w, simplex[1].w);
+            keep(simplex, weights, &[0, 1], &[w[0], w[1]]);
+            Some(p)
         }
         3 => {
-            let (u, v, w) = bary_triangle(s[0].w, s[1].w, s[2].w, Vec3::ZERO);
-            s[0].w * u + s[1].w * v + s[2].w * w
+            let (p, w) = closest_on_triangle([simplex[0].w, simplex[1].w, simplex[2].w]);
+            keep(simplex, weights, &[0, 1, 2], &w);
+            Some(p)
         }
         _ => {
-            // 4-vertex simplex with origin inside should have been
-            // routed through `Overlap`. As a fallback, project onto
-            // the closest face.
-            let faces = [[0, 1, 2usize], [0, 1, 3], [0, 2, 3], [1, 2, 3]];
-            let mut best_p = Vec3::ZERO;
-            let mut best_d = Real::INFINITY;
-            for f in faces {
-                let (u, v, w) = bary_triangle(s[f[0]].w, s[f[1]].w, s[f[2]].w, Vec3::ZERO);
-                let p = s[f[0]].w * u + s[f[1]].w * v + s[f[2]].w * w;
-                let d = p.length();
-                if d < best_d {
-                    best_d = d;
-                    best_p = p;
+            let pts = [simplex[0].w, simplex[1].w, simplex[2].w, simplex[3].w];
+            let edge = (1..4)
+                .map(|i| (pts[i] - pts[0]).length())
+                .fold(0.0, Real::max);
+            let degenerate = 1e-12 * edge * edge * edge;
+            let mut best: Option<(Real, [usize; 3], [Real; 3], Vec3)> = None;
+            for (face, opposite) in [
+                ([0, 1, 2], 3),
+                ([0, 1, 3], 2),
+                ([0, 2, 3], 1),
+                ([1, 2, 3], 0),
+            ] {
+                let [i, j, k] = face;
+                let normal = (pts[j] - pts[i]).cross(pts[k] - pts[i]);
+                let origin_side = normal.dot(-pts[i]);
+                let opposite_side = normal.dot(pts[opposite] - pts[i]);
+                if origin_side * opposite_side >= 0.0 && opposite_side.abs() > degenerate {
+                    continue;
+                }
+                let (p, w) = closest_on_triangle([pts[i], pts[j], pts[k]]);
+                let d = p.length_squared();
+                if best.as_ref().is_none_or(|b| d < b.0) {
+                    best = Some((d, face, w, p));
                 }
             }
-            best_p
+            let (_, face, w, p) = best?;
+            keep(simplex, weights, &face, &w);
+            Some(p)
         }
     }
 }
 
-/// Compute the world-space closest point on shape A and shape B
-/// from the current simplex, plus the current Minkowski-distance.
-/// The simplex must lie on the shape's surface boundary in
-/// Minkowski space (i.e. GJK has terminated without containing
-/// origin).
-fn closest_on_simplex_with_points(s: &[SupportPoint]) -> (Vec3, Vec3, Real) {
-    match s.len() {
-        1 => {
-            let dist = s[0].w.length();
-            (s[0].a, s[0].b, dist)
-        }
-        2 => {
-            // Project origin onto segment in Minkowski space.
-            let p0 = s[0].w;
-            let p1 = s[1].w;
-            let d = p1 - p0;
-            let len_sq = d.length_squared();
-            let t = if len_sq > 1e-24 {
-                (-p0).dot(d) / len_sq
-            } else {
-                0.0
-            }
-            .clamp(0.0, 1.0);
-            let pa = s[0].a + (s[1].a - s[0].a) * t;
-            let pb = s[0].b + (s[1].b - s[0].b) * t;
-            let pm = p0 + d * t;
-            (pa, pb, pm.length())
-        }
-        3 => {
-            // Project origin onto triangle in Minkowski space.
-            let (u, v, w) = bary_triangle(s[0].w, s[1].w, s[2].w, Vec3::ZERO);
-            let pa = s[0].a * u + s[1].a * v + s[2].a * w;
-            let pb = s[0].b * u + s[1].b * v + s[2].b * w;
-            let pm = s[0].w * u + s[1].w * v + s[2].w * w;
-            (pa, pb, pm.length())
-        }
-        _ => {
-            // 4-vertex simplex: origin is inside, distance is 0
-            // — caller should have routed through Overlap.
-            // Fall back to the closest face.
-            let (pa, pb) = closest_face_points(s);
-            (pa, pb, 0.0)
+/// Keep the simplex vertices `indices` whose weight is positive.
+fn keep(simplex: &mut Vec<SupportPoint>, weights: &mut [Real; 4], indices: &[usize], w: &[Real]) {
+    let mut kept = Vec::with_capacity(4);
+    let mut kept_w = [0.0; 4];
+    for (&i, &wi) in indices.iter().zip(w) {
+        if wi > 0.0 {
+            kept_w[kept.len()] = wi;
+            kept.push(simplex[i]);
         }
     }
+    if kept.is_empty() {
+        kept.push(simplex[indices[0]]);
+        kept_w[0] = 1.0;
+    }
+    *simplex = kept;
+    *weights = kept_w;
 }
 
-/// Barycentric coordinates of `p` on triangle `abc`. Clamped into
-/// the triangle so the result is the closest point on the triangle.
-fn bary_triangle(a: Vec3, b: Vec3, c: Vec3, p: Vec3) -> (Real, Real, Real) {
-    // Voronoi-region projection (Ericson §3.4 / §5.1.5).
+/// Point of a triangle closest to the origin and its barycentric weights. The answer of
+/// [`bary_triangle`] stands when no corner lies nearer along the direction to it; in a
+/// thin triangle, where that can fail, the nearest of the three edges and the inside.
+fn closest_on_triangle(t: [Vec3; 3]) -> (Vec3, [Real; 3]) {
+    let at = |w: [Real; 3]| t[0] * w[0] + t[1] * w[1] + t[2] * w[2];
+    let (u, v, w) = bary_triangle(t[0], t[1], t[2], Vec3::ZERO);
+    let (p, weights) = (at([u, v, w]), [u, v, w]);
+    let size = t.iter().map(|c| c.length()).fold(0.0, Real::max);
+    let nearest = t.iter().map(|c| c.dot(p)).fold(Real::INFINITY, Real::min);
+    if u.min(v).min(w) >= 0.0 && nearest >= p.length_squared() - 1e-14 * p.length() * size {
+        return (p, weights);
+    }
+    let mut best = (Vec3::ZERO, [0.0; 3]);
+    let mut least = Real::INFINITY;
+    for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+        let (p, w) = closest_on_segment(t[i], t[j]);
+        if p.length_squared() < least {
+            least = p.length_squared();
+            let mut weights = [0.0; 3];
+            (weights[i], weights[j]) = (w[0], w[1]);
+            best = (p, weights);
+        }
+    }
+    let normal = (t[1] - t[0]).cross(t[2] - t[0]);
+    let square = normal.length_squared();
+    if square > 0.0 {
+        let foot = normal * (t[0].dot(normal) / square);
+        let [a, b, c] = t.map(|corner| corner - foot);
+        let (u, v) = (
+            b.cross(c).dot(normal) / square,
+            c.cross(a).dot(normal) / square,
+        );
+        let weights = [u, v, 1.0 - u - v];
+        let p = at(weights);
+        if weights.iter().all(|w| *w > 0.0) && p.length_squared() < least {
+            best = (p, weights);
+        }
+    }
+    best
+}
+
+/// Closest point to the origin on segment `ab`, with its weights.
+fn closest_on_segment(a: Vec3, b: Vec3) -> (Vec3, [Real; 2]) {
+    let ab = b - a;
+    let len_sq = ab.length_squared();
+    let t = if len_sq > 0.0 {
+        ((-a).dot(ab) / len_sq).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (a + ab * t, [1.0 - t, t])
+}
+
+/// Barycentric coordinates of the point of triangle `abc` closest to `p`.
+/// Rounding spoils the plane of a thin triangle, so its edges are tried as well.
+pub(crate) fn bary_triangle(a: Vec3, b: Vec3, c: Vec3, p: Vec3) -> (Real, Real, Real) {
+    let inside = bary_plane(a, b, c, p);
+    let (ab, ac, bc) = (b - a, c - a, c - b);
+    let long = (ab.length_squared())
+        .max(ac.length_squared())
+        .max(bc.length_squared());
+    if ab.cross(ac).length_squared() > (THIN * long).powi(2) {
+        return inside;
+    }
+    let along = |s: Vec3, e: Vec3| closest_on_segment(s - p, e - p).1;
+    let ([a0, b0], [a1, c1], [b2, c2]) = (along(a, b), along(a, c), along(b, c));
+    let off = |w: (Real, Real, Real)| (a * w.0 + b * w.1 + c * w.2 - p).length_squared();
+    let mut best = (off(inside), inside);
+    for edge in [(a0, b0, 0.0), (a1, 0.0, c1), (0.0, b2, c2)] {
+        let now = off(edge);
+        if now < best.0 {
+            best = (now, edge);
+        }
+    }
+    best.1
+}
+
+/// Barycentric coordinates of the point of triangle `abc` closest to `p`, from its plane.
+fn bary_plane(a: Vec3, b: Vec3, c: Vec3, p: Vec3) -> (Real, Real, Real) {
     let ab = b - a;
     let ac = c - a;
     let ap = p - a;
@@ -421,32 +342,80 @@ fn bary_triangle(a: Vec3, b: Vec3, c: Vec3, p: Vec3) -> (Real, Real, Real) {
     (1.0 - v - w, v, w)
 }
 
-/// Fallback: pick the face of a 4-simplex whose closest point to
-/// the origin is nearest, then return the closest point on each
-/// shape from that face's barycentrics.
-fn closest_face_points(s: &[SupportPoint]) -> (Vec3, Vec3) {
-    // 4-tetra faces: 0-1-2, 0-1-3, 0-2-3, 1-2-3.
-    let faces = [[0usize, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]];
-    let mut best_dist = Real::INFINITY;
-    let mut best_pa = Vec3::ZERO;
-    let mut best_pb = Vec3::ZERO;
-    for f in faces {
-        let (u, v, w) = bary_triangle(s[f[0]].w, s[f[1]].w, s[f[2]].w, Vec3::ZERO);
-        let pm = s[f[0]].w * u + s[f[1]].w * v + s[f[2]].w * w;
-        let d = pm.length();
-        if d < best_dist {
-            best_dist = d;
-            best_pa = s[f[0]].a * u + s[f[1]].a * v + s[f[2]].a * w;
-            best_pb = s[f[0]].b * u + s[f[1]].b * v + s[f[2]].b * w;
-        }
-    }
-    (best_pa, best_pb)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use molla_math::Quat;
+
+    /// A wheel 4 mm above a roller, turned out of parallel about three axes in small steps,
+    /// and boxes and cylinders placed at random: the distance reported is the gap between
+    /// the supports along the line that joins the closest points.
+    #[test]
+    fn the_distance_is_the_gap_along_the_line_between_the_closest_points() {
+        let placed = |geom, xf| Placed {
+            geom,
+            xf,
+            hulls: &[],
+        };
+        let lying = Quat::from_rotation_x(0.5 * std::f64::consts::PI);
+        let roller = ShapeGeometry::Cylinder {
+            half_height: 2.0,
+            radius: 0.6,
+        };
+        let wheel = ShapeGeometry::Cylinder {
+            half_height: 0.1,
+            radius: 0.35,
+        };
+        let mut pairs = Vec::new();
+        let below = Transform::new(Vec3::ZERO, lying);
+        for axis in [Vec3::Y, Vec3::new(0.6, 0.8, 0.0), Vec3::new(0.02, 1.0, 0.0)] {
+            let mut angle = 1e-9;
+            while angle < 0.7 {
+                let turn = Quat::from_axis_angle(axis.normalize(), angle) * lying;
+                let low = placed(wheel, Transform::new(Vec3::ZERO, turn)).support(-Vec3::Y);
+                let at = Vec3::new(0.0, 0.604 - low.y, 0.8);
+                pairs.push((roller, below, wheel, Transform::new(at, turn)));
+                angle *= 1.02;
+            }
+        }
+        let mut seed = 5_u64;
+        let mut draw = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            2.0 * ((seed >> 11) as Real / (1_u64 << 53) as Real) - 1.0
+        };
+        let can = ShapeGeometry::Cylinder {
+            half_height: 0.1,
+            radius: 0.07,
+        };
+        let brick = ShapeGeometry::Box {
+            half_extents: Vec3::new(0.1, 0.05, 0.2),
+        };
+        for k in 0..2000 {
+            let mut pose = |reach: Real| {
+                let turn = Quat::from_xyzw(draw(), draw(), draw(), draw()).normalize();
+                Transform::new(Vec3::new(draw(), draw(), draw()) * reach, turn)
+            };
+            let (a, b) = (pose(0.0), pose(0.35));
+            pairs.push((if k % 2 == 0 { can } else { brick }, a, can, b));
+        }
+        let (mut apart, mut worst) = (0, (0.0, 0));
+        for (k, (a, at_a, b, at_b)) in pairs.iter().enumerate() {
+            let (a, b) = (placed(*a, *at_a), placed(*b, *at_b));
+            let GjkResult::Disjoint(d) = gjk_maps(&a, &b) else {
+                continue;
+            };
+            apart += 1;
+            let along = (d.point_b - d.point_a) / d.distance;
+            let gap = (b.support(-along) - a.support(along)).dot(along);
+            if d.distance - gap > worst.0 {
+                worst = (d.distance - gap, k);
+            }
+        }
+        assert!(apart > 3000, "{apart} of {}", pairs.len());
+        assert!(worst.0 < 2e-8, "{worst:?} of {}", pairs.len());
+    }
 
     #[test]
     fn tetra_reduction_uses_closest_exterior_face_for_every_ordering() {
@@ -472,14 +441,11 @@ mod tests {
                                 b: Vec3::ZERO,
                             })
                             .collect();
-                        assert!(matches!(
-                            do_simplex_tetra(&mut simplex),
-                            SimplexStep::Continue(_)
-                        ));
-                        assert!(
-                            simplex_closest_point(&simplex).length() < 0.007,
-                            "order={order:?}"
-                        );
+                        let mut weights = [0.0; 4];
+                        let closest = reduce_simplex(&mut simplex, &mut weights)
+                            .expect("origin lies outside this tetrahedron");
+                        assert!(closest.length() < 0.007, "order={order:?}");
+                        assert!(simplex.len() < 4);
                     }
                 }
             }
@@ -488,8 +454,6 @@ mod tests {
 
     #[test]
     fn gjk_two_separated_spheres_distance() {
-        // A: r=1 at origin. B: r=0.5 at (3, 0, 0). Distance between
-        // surfaces = 3 - 1 - 0.5 = 1.5.
         let xf_a = Transform::IDENTITY;
         let xf_b = Transform::from_translation(Vec3::new(3.0, 0.0, 0.0));
         let res = gjk(
@@ -500,22 +464,9 @@ mod tests {
         );
         match res {
             GjkResult::Disjoint(d) => {
-                assert!(
-                    (d.distance - 1.5).abs() < 1e-3,
-                    "distance: got {} expected 1.5",
-                    d.distance
-                );
-                // Closest point on A: (1, 0, 0). On B: (2.5, 0, 0).
-                assert!(
-                    (d.point_a - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-3,
-                    "point_a: {:?}",
-                    d.point_a
-                );
-                assert!(
-                    (d.point_b - Vec3::new(2.5, 0.0, 0.0)).length() < 1e-3,
-                    "point_b: {:?}",
-                    d.point_b
-                );
+                assert!((d.distance - 1.5).abs() < 1e-12, "distance {}", d.distance);
+                assert!((d.point_a - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-12);
+                assert!((d.point_b - Vec3::new(2.5, 0.0, 0.0)).length() < 1e-12);
             }
             GjkResult::Overlap(_) => panic!("expected disjoint"),
         }
@@ -523,7 +474,6 @@ mod tests {
 
     #[test]
     fn gjk_overlapping_spheres_returns_overlap() {
-        // Penetrating: distance between centres = 1.5, sum r = 2.
         let xf_a = Transform::IDENTITY;
         let xf_b = Transform::from_translation(Vec3::new(1.5, 0.0, 0.0));
         let res = gjk(
@@ -539,21 +489,11 @@ mod tests {
     fn gjk_box_box_separated() {
         let xf_a = Transform::IDENTITY;
         let xf_b = Transform::from_translation(Vec3::new(3.0, 0.0, 0.0));
-        let res = gjk(
-            ShapeGeometry::Box {
-                half_extents: Vec3::splat(1.0),
-            },
-            &xf_a,
-            ShapeGeometry::Box {
-                half_extents: Vec3::splat(1.0),
-            },
-            &xf_b,
-        );
-        match res {
-            GjkResult::Disjoint(d) => {
-                // Faces touch at x=1 vs x=2 → distance 1.
-                assert!((d.distance - 1.0).abs() < 1e-3, "distance: {}", d.distance);
-            }
+        let cube = ShapeGeometry::Box {
+            half_extents: Vec3::splat(1.0),
+        };
+        match gjk(cube, &xf_a, cube, &xf_b) {
+            GjkResult::Disjoint(d) => assert!((d.distance - 1.0).abs() < 1e-12, "{}", d.distance),
             GjkResult::Overlap(_) => panic!("expected disjoint"),
         }
     }
@@ -562,25 +502,17 @@ mod tests {
     fn gjk_box_box_overlapping() {
         let xf_a = Transform::IDENTITY;
         let xf_b = Transform::from_translation(Vec3::new(1.5, 0.0, 0.0));
-        let res = gjk(
-            ShapeGeometry::Box {
-                half_extents: Vec3::splat(1.0),
-            },
-            &xf_a,
-            ShapeGeometry::Box {
-                half_extents: Vec3::splat(1.0),
-            },
-            &xf_b,
-        );
-        assert!(matches!(res, GjkResult::Overlap(_)));
+        let cube = ShapeGeometry::Box {
+            half_extents: Vec3::splat(1.0),
+        };
+        assert!(matches!(
+            gjk(cube, &xf_a, cube, &xf_b),
+            GjkResult::Overlap(_)
+        ));
     }
 
     #[test]
     fn gjk_capsule_box_separated_distance() {
-        // Capsule along Y at origin, half=0.5 r=0.3. Box at (2, 0, 0),
-        // half=(0.5, 0.5, 0.5). Closest distance between surfaces:
-        // capsule cylinder radius 0.3 on +X side reaches x=0.3, box
-        // -X face at x=1.5. Distance = 1.5 - 0.3 = 1.2.
         let xf_a = Transform::IDENTITY;
         let xf_b = Transform::from_translation(Vec3::new(2.0, 0.0, 0.0));
         let res = gjk(
@@ -595,12 +527,32 @@ mod tests {
             &xf_b,
         );
         match res {
+            GjkResult::Disjoint(d) => assert!((d.distance - 1.2).abs() < 1e-12, "{}", d.distance),
+            GjkResult::Overlap(_) => panic!("expected disjoint"),
+        }
+    }
+
+    #[test]
+    fn gjk_curved_distance_converges_to_full_precision() {
+        let xf_a = Transform::IDENTITY;
+        let xf_b = Transform::new(Vec3::new(1.3, 0.2, 0.0), Quat::from_rotation_x(0.4));
+        let res = gjk(
+            ShapeGeometry::Cylinder {
+                half_height: 1.0,
+                radius: 0.5,
+            },
+            &xf_a,
+            ShapeGeometry::Cylinder {
+                half_height: 1.0,
+                radius: 0.5,
+            },
+            &xf_b,
+        );
+        match res {
             GjkResult::Disjoint(d) => {
-                assert!(
-                    (d.distance - 1.2).abs() < 1e-2,
-                    "distance: got {} expected ~1.2",
-                    d.distance
-                );
+                assert!((d.distance - 0.3).abs() < 1e-9, "{}", d.distance);
+                let n = (d.point_b - d.point_a) / d.distance;
+                assert!((n - Vec3::X).length() < 1e-6, "{n:?}");
             }
             GjkResult::Overlap(_) => panic!("expected disjoint"),
         }
@@ -608,9 +560,6 @@ mod tests {
 
     #[test]
     fn gjk_cylinder_cylinder_perpendicular_overlap() {
-        // Cylinder A along +Y at origin, half=1 r=0.4.
-        // Cylinder B along +X at (0, 0.5, 0) (rotated −π/2 about Z),
-        // half=1 r=0.4. They cross.
         let xf_a = Transform::IDENTITY;
         let xf_b = Transform::new(
             Vec3::new(0.0, 0.5, 0.0),
@@ -629,5 +578,54 @@ mod tests {
             &xf_b,
         );
         assert!(matches!(res, GjkResult::Overlap(_)));
+    }
+
+    #[test]
+    fn resting_boxes_overlapping_by_microns_overlap() {
+        let cube = ShapeGeometry::Box {
+            half_extents: Vec3::splat(0.1),
+        };
+        let lower = Transform::new(
+            Vec3::new(
+                -0.4400117052964188,
+                1.2248957879632992e-11,
+                0.6989876802714853,
+            ),
+            Quat::from_xyzw(
+                2.9554800693617216e-12,
+                -3.651953225078582e-5,
+                -2.6736944327236317e-11,
+                0.9999999993331619,
+            )
+            .normalize(),
+        );
+        let upper = Transform::new(
+            Vec3::new(
+                -0.550015230636229,
+                1.4721112895391516e-11,
+                0.8989647354055819,
+            ),
+            Quat::from_xyzw(
+                2.2373613381744432e-11,
+                5.329536896429985e-5,
+                -4.691696515081553e-11,
+                0.9999999985798018,
+            )
+            .normalize(),
+        );
+        let res = gjk(cube, &lower, cube, &upper);
+        assert!(matches!(res, GjkResult::Overlap(_)), "{res:?}");
+    }
+
+    #[test]
+    fn support_depends_on_direction_only() {
+        let cube = ShapeGeometry::Box {
+            half_extents: Vec3::splat(0.1),
+        };
+        let xf = Transform::from_translation(Vec3::new(1.0, 2.0, 3.0));
+        for len in [1.0, 1.0e-13, 1.0e-200] {
+            let p = crate::support::support(cube, &xf, Vec3::new(0.0, -len, 0.0));
+            assert!((p.y - 1.9).abs() < 1e-12, "length {len}: {p:?}");
+        }
     }
 }

@@ -1,27 +1,20 @@
-//! Stage-18.1 fixed-architecture 3-layer MLP policy controller.
-//!
-//! Use case: drop a pre-trained policy weight slab into the actuator pipeline
-//! so inference happens entirely on-device — no host round-trip per substep.
+//! Fixed-architecture 3-layer MLP policy that writes actuator controls on the GPU.
 //!
 //! Architecture (hard-coded in WGSL): `input → hidden → hidden → output`,
 //! with `tanh` non-linearities on both hidden layers and a linear
 //! output. All three sizes are configurable at construction time via
-//! [`ControllerNeuralMlpConfig`]; the kernel doesn't need to be
-//! recompiled to switch dimensions.
+//! [`ControllerNeuralMlpConfig`].
 //!
-//! Inputs are gathered host-side (read whatever observations the
-//! policy needs out of `state` / sensors / external code) and pushed
-//! through [`ControllerNeuralMlp::set_inputs`]. The forward pass + a
-//! scatter pass write the network's outputs straight into
-//! `Control.joint_force[dof_indices[i]]` so the rest of the pipeline
-//! (clamping, etc.) sees the policy's effort just like any other
-//! controller.
+//! Inputs are pushed through [`ControllerNeuralMlp::set_inputs`].
+//! [`ControllerNeuralMlp::step`] runs the forward pass and writes output `i`
+//! into control `targets[i]` of a [`GpuActuatorBank`], whose actuators turn
+//! the controls into joint forces.
 
+use crate::GpuActuatorBank;
 use molla_compute::Engine;
 use molla_core::{Error, Result};
 use molla_kernels::ActuatorNeuralMlpKernel;
 use molla_math::Real;
-use molla_sim::Control;
 use molla_storage::{Buffer, BufferUsage};
 
 /// Construction-time configuration for [`ControllerNeuralMlp`].
@@ -49,15 +42,14 @@ pub struct ControllerNeuralMlp {
     input_dim: u32,
     hidden_dim: u32,
     output_dim: u32,
-    /// Per-output DOF index — `outputs[i]` lands in
-    /// `joint_force[dof_indices[i]]`.
-    dof_indices: Buffer<u32>,
+    /// Bank control written by each output.
+    targets: Buffer<u32>,
+    /// Highest target, checked against the bank at each step.
+    max_target: u32,
     /// Network input vector. Updated host-side every substep via
     /// [`Self::set_inputs`].
     inputs: Buffer<Real>,
-    /// Network output vector. Read back via [`Self::download_outputs`]
-    /// for diagnostic UIs (the pipeline's scatter pass also copies
-    /// into `joint_force` device-side).
+    /// Network output vector, read back with [`Self::download_outputs`].
     outputs: Buffer<Real>,
     w1: Buffer<Real>,
     b1: Buffer<Real>,
@@ -68,17 +60,10 @@ pub struct ControllerNeuralMlp {
 }
 
 impl ControllerNeuralMlp {
-    /// Allocate buffers + GPU resources for a fresh MLP. Weights start
-    /// at zero — call [`Self::set_weights`] before stepping the
-    /// pipeline if you have pre-trained parameters.
+    /// Allocate buffers and GPU resources for a fresh MLP with zero weights.
     ///
-    /// `dof_indices` maps each network output index to the DOF that
-    /// should receive the output. Length must equal `output_dim`.
-    pub fn new(
-        engine: &Engine,
-        cfg: ControllerNeuralMlpConfig,
-        dof_indices: &[u32],
-    ) -> Result<Self> {
+    /// `targets[i]` is the bank control written by output `i`: one per output, no repeats.
+    pub fn new(engine: &Engine, cfg: ControllerNeuralMlpConfig, targets: &[u32]) -> Result<Self> {
         if cfg.input_dim == 0 || cfg.hidden_dim == 0 || cfg.output_dim == 0 {
             return Err(Error::Solver(
                 "ControllerNeuralMlp::new: all dims must be > 0".into(),
@@ -89,21 +74,20 @@ impl ControllerNeuralMlp {
                 "ControllerNeuralMlp::new: hidden_dim must be ≤ 256 (bumped via the WGSL MAX_HIDDEN constant)".into(),
             ));
         }
-        if dof_indices.len() != cfg.output_dim as usize {
+        if targets.len() != cfg.output_dim as usize {
             return Err(Error::Solver(format!(
-                "ControllerNeuralMlp::new: dof_indices.len()={} expected {}",
-                dof_indices.len(),
+                "ControllerNeuralMlp::new: targets.len()={} expected {}",
+                targets.len(),
                 cfg.output_dim
             )));
         }
-        // Duplicate-DOF check (concurrent writes would race in the
-        // scatter pass).
-        for i in 0..dof_indices.len() {
-            for j in (i + 1)..dof_indices.len() {
-                if dof_indices[i] == dof_indices[j] {
+        // Each bank control is written by one output.
+        for i in 0..targets.len() {
+            for j in (i + 1)..targets.len() {
+                if targets[i] == targets[j] {
                     return Err(Error::Solver(format!(
-                        "ControllerNeuralMlp::new: duplicate dof {} at outputs {i} and {j}",
-                        dof_indices[i]
+                        "ControllerNeuralMlp::new: duplicate target {} at outputs {i} and {j}",
+                        targets[i]
                     )));
                 }
             }
@@ -120,7 +104,7 @@ impl ControllerNeuralMlp {
 
         let (w1_n, b1_n, w2_n, b2_n, w3_n, b3_n) =
             expected_weight_dims(cfg.input_dim, cfg.hidden_dim, cfg.output_dim);
-        let mut dof_b = Buffer::from_vec(dof_indices.to_vec(), BufferUsage::Storage);
+        let mut targets_b = Buffer::from_vec(targets.to_vec(), BufferUsage::Storage);
         let mut inputs = Buffer::from_vec(
             vec![0.0 as Real; cfg.input_dim as usize],
             BufferUsage::Storage,
@@ -136,11 +120,7 @@ impl ControllerNeuralMlp {
         let mut w3 = Buffer::from_vec(vec![0.0 as Real; w3_n], BufferUsage::Storage);
         let mut b3 = Buffer::from_vec(vec![0.0 as Real; b3_n], BufferUsage::Storage);
 
-        {
-            let buf = &dof_b.device_buffer().is_some();
-            let _ = buf;
-        }
-        dof_b.ensure_device(&device)?;
+        targets_b.ensure_device(&device)?;
         inputs.ensure_device(&device)?;
         outputs.ensure_device(&device)?;
         w1.ensure_device(&device)?;
@@ -150,7 +130,7 @@ impl ControllerNeuralMlp {
         w3.ensure_device(&device)?;
         b3.ensure_device(&device)?;
 
-        dof_b.upload(&queue)?;
+        targets_b.upload(&queue)?;
         inputs.upload(&queue)?;
         outputs.upload(&queue)?;
         w1.upload(&queue)?;
@@ -165,7 +145,8 @@ impl ControllerNeuralMlp {
             input_dim: cfg.input_dim,
             hidden_dim: cfg.hidden_dim,
             output_dim: cfg.output_dim,
-            dof_indices: dof_b,
+            targets: targets_b,
+            max_target: targets.iter().copied().max().unwrap_or(0),
             inputs,
             outputs,
             w1,
@@ -250,10 +231,7 @@ impl ControllerNeuralMlp {
         Ok(())
     }
 
-    /// Read the most recent network outputs back to the host. Useful
-    /// for UI readouts; the pipeline's scatter pass already lands the
-    /// outputs in `joint_force` device-side, so this is purely
-    /// diagnostic.
+    /// Read the most recent network outputs back to the host.
     pub fn download_outputs(
         &mut self,
         device: &wgpu::Device,
@@ -263,10 +241,7 @@ impl ControllerNeuralMlp {
         Ok(self.outputs.host()?.to_vec())
     }
 
-    /// Pure forward pass — runs the MLP without scattering into
-    /// `joint_force`. Returns once the GPU work is in flight; call
-    /// [`Self::download_outputs`] (or `outputs.download(...)`) to
-    /// observe the result host-side.
+    /// Forward pass only; read the result with [`Self::download_outputs`].
     pub fn forward(&mut self, engine: &Engine) -> Result<()> {
         let device = engine
             .device()
@@ -293,41 +268,30 @@ impl ControllerNeuralMlp {
         )
     }
 
-    /// Pipeline-flavoured step: forward pass, then scatter outputs
-    /// into `Control.joint_force` via the registered DOF indices.
-    pub fn step(&mut self, engine: &Engine, control: &mut Control) -> Result<()> {
+    /// Forward pass, then write output `i` into control `targets[i]` of `bank`.
+    pub fn step(&mut self, engine: &Engine, bank: &mut GpuActuatorBank) -> Result<()> {
+        if self.max_target as usize >= bank.actuator_count() {
+            return Err(Error::Solver(format!(
+                "ControllerNeuralMlp::step: target {} outside a bank of {} actuators",
+                self.max_target,
+                bank.actuator_count()
+            )));
+        }
+        self.forward(engine)?;
         let device = engine
             .device()
-            .ok_or_else(|| Error::Gpu("ControllerNeuralMlp::step: no device".into()))?
-            .clone();
+            .ok_or_else(|| Error::Gpu("ControllerNeuralMlp::step: no device".into()))?;
         let queue = engine
             .queue()
-            .ok_or_else(|| Error::Gpu("ControllerNeuralMlp::step: no queue".into()))?
-            .clone();
-        self.kernel.dispatch_forward(
-            &device,
-            &queue,
-            &self.inputs,
-            &mut self.outputs,
-            &self.w1,
-            &self.b1,
-            &self.w2,
-            &self.b2,
-            &self.w3,
-            &self.b3,
-            self.input_dim,
-            self.hidden_dim,
-            self.output_dim,
-        )?;
+            .ok_or_else(|| Error::Gpu("ControllerNeuralMlp::step: no queue".into()))?;
         self.kernel.dispatch_scatter(
-            &device,
-            &queue,
+            device,
+            queue,
             &self.outputs,
-            &self.dof_indices,
-            &mut control.joint_force,
+            &self.targets,
+            bank.ctrl_mut(),
             self.output_dim,
-        )?;
-        Ok(())
+        )
     }
 }
 

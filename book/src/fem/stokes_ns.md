@@ -4,8 +4,7 @@ Incompressible Stokes / Navier–Stokes lives in
 `crates/molla-fem/src/stokes.rs` (~1600 lines) and uses
 **Taylor–Hood mixed elements** — P2 vector velocity + P1 scalar
 pressure — solved with a SIMPLE-style projection iteration on the
-pressure-Schur complement. A FFT-based alternative for periodic 2D
-grids lives in `fft_ns.rs`. The GPU port `stokes_gpu.rs` keeps the
+pressure-Schur complement. The GPU port `stokes_gpu.rs` keeps the
 matrices resident on the device.
 
 ## The Taylor-Hood mixed space
@@ -168,41 +167,7 @@ pub fn build_cavity_bcs_2d(mesh: &FemMesh, th: &MixedTaylorHood, lid_velocity: R
 
 builds the canonical Stokes / NS test: zero velocity on three walls,
 \\( (u_{\text{lid}}, 0) \\) on the top wall, pressure anchored at the
-bottom-left corner. The viewer scene `StokesCavity2D` runs this and
-the resulting streamlines match Ghia-Ghia-Shin's 1982 reference at
-Re = 100.
-
-## FFT-Poisson fractional-step (`fft_ns.rs`)
-
-```rust
-#[cfg(feature = "gpu")]
-pub fn solve_navier_stokes_fractional_step(
-    device, queue, kernel,
-    n_grid: usize,         // power of two
-    num_steps: usize,
-    dt: f32, nu: f32,
-) -> Result<Vec<[f32; 2]>>;
-```
-
-A **complementary** path to the Taylor-Hood Stokes solver. Same
-pipeline (predictor → pressure-Poisson → corrector) but discretised
-on a **uniform 2D grid** with **periodic boundaries**, and the
-pressure-Poisson solve uses the GPU FFT kernel instead of CG on a
-Schur complement:
-
-\\[
-\hat p(\mathbf{k}) = -\frac{1}{|\mathbf{k}|^2} \cdot \frac{1}{\Delta t} (i \mathbf{k} \cdot \hat u^*(\mathbf{k})),
-\quad \hat p(\mathbf{0}) = 0
-\\]
-
-with the constant nullspace gauge-fixed at \\( \mathbf{k} = 0 \\). The
-`PoissonStencil` enum picks between the tight 5-point stencil (for
-staggered-grid gradients) and the wide stencil (for collocated
-central-difference gradients) — passing the wrong one produces
-checkerboard divergence on the odd-even mode.
-
-This is the path the `WarpNavierStokesFftDemo` viewer scene uses
-because it gets to a working 2D NS in two screens of code.
+bottom-left corner.
 
 ## GPU port — `stokes_gpu.rs`
 

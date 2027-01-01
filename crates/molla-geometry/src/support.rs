@@ -10,6 +10,71 @@
 use molla_math::{Real, Transform, Vec3};
 use molla_sim::ShapeGeometry;
 
+/// A convex set in world coordinates, seen through its support map.
+pub trait SupportMap {
+    /// Farthest point along `dir`; `dir` need not be unit length.
+    fn support(&self, dir: Vec3) -> Vec3;
+    /// A point inside the set: by default the mean of the six axis supports.
+    fn centre(&self) -> Vec3 {
+        [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z]
+            .into_iter()
+            .map(|d| self.support(d))
+            .sum::<Vec3>()
+            / 6.0
+    }
+}
+
+/// A shape at a world pose, resolving convex hulls through `hulls`.
+#[derive(Copy, Clone, Debug)]
+pub struct Placed<'a> {
+    pub geom: ShapeGeometry,
+    pub xf: Transform,
+    pub hulls: &'a [Vec<Vec3>],
+}
+
+impl SupportMap for Placed<'_> {
+    fn support(&self, dir: Vec3) -> Vec3 {
+        support_with_hulls(self.geom, &self.xf, dir, self.hulls)
+    }
+
+    fn centre(&self) -> Vec3 {
+        match self.geom {
+            ShapeGeometry::Triangle { v0, v1, v2 } => self.xf.transform_point((v0 + v1 + v2) / 3.0),
+            ShapeGeometry::ConvexHull { hull_id } => match self.hulls.get(hull_id as usize) {
+                Some(hull) if !hull.is_empty() => self
+                    .xf
+                    .transform_point(hull.iter().copied().sum::<Vec3>() / hull.len() as Real),
+                _ => self.xf.position,
+            },
+            _ => self.xf.position,
+        }
+    }
+}
+
+/// `inner` translated by `shift`.
+pub struct Shifted<'a, S: SupportMap + ?Sized> {
+    pub inner: &'a S,
+    pub shift: Vec3,
+}
+
+impl<S: SupportMap + ?Sized> SupportMap for Shifted<'_, S> {
+    fn support(&self, dir: Vec3) -> Vec3 {
+        self.inner.support(dir) + self.shift
+    }
+
+    fn centre(&self) -> Vec3 {
+        self.inner.centre() + self.shift
+    }
+}
+
+/// Width of a support map along the three world axes, the largest of them.
+pub fn support_extent<S: SupportMap + ?Sized>(shape: &S) -> Real {
+    [Vec3::X, Vec3::Y, Vec3::Z]
+        .into_iter()
+        .map(|axis| (shape.support(axis) - shape.support(-axis)).dot(axis))
+        .fold(0.0, Real::max)
+}
+
 /// Point on `geom` (positioned by `xf`) that is farthest along
 /// `dir_world`. `dir_world` need not be unit-length; if it's zero,
 /// any point is valid (we return the shape origin in that case).
@@ -26,12 +91,12 @@ pub fn support_with_hulls(
     dir_world: Vec3,
     hulls: &[Vec<Vec3>],
 ) -> Vec3 {
-    let len_sq = dir_world.length_squared();
-    if len_sq < 1e-24 {
+    let scale = dir_world.abs().max_element();
+    if !(scale > 0.0 && scale.is_finite()) {
         return xf.position;
     }
     let inv_rot = xf.rotation.conjugate();
-    let dir_local = inv_rot * dir_world;
+    let dir_local = inv_rot * (dir_world / scale);
     let local_p = match geom {
         ShapeGeometry::Sphere { radius } => support_sphere(radius, dir_local),
         ShapeGeometry::Plane { .. } => Vec3::ZERO,

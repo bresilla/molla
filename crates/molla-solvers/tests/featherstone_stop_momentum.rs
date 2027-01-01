@@ -82,7 +82,6 @@ fn cpu_scalar_stops_preserve_internal_momentum() {
                     control.joint_force.host_mut().unwrap()[6] = -8.0 * sign;
                     let mut output = model.state().unwrap();
                     FeatherstoneSolver::new_cpu()
-                        .with_rigorous_d_solve(true)
                         .with_substeps(1)
                         .step(
                             &model,
@@ -123,7 +122,6 @@ fn gpu_scalar_stops_preserve_internal_momentum() {
             model.upload_to_device(device, queue).unwrap();
             let mut solver = FeatherstoneSolver::new_gpu(&engine, &model)
                 .unwrap()
-                .with_rigorous_d_solve(true)
                 .with_substeps(1);
             for q in [0.0, 0.1, 0.13, 0.07] {
                 for dt in [0.03, 0.1] {

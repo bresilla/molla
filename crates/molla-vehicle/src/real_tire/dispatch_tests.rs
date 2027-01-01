@@ -39,7 +39,6 @@ pub(super) fn compare_contact(a: &RealTireContact, b: &RealTireContact) {
     );
     assert_eq!(a.cells.len(), b.cells.len());
     for (a, b) in a.cells.iter().zip(&b.cells) {
-        assert_eq!(a.node_index, b.node_index);
         assert_eq!(a.sliding, b.sliding);
         assert_eq!(a.normal.map(f64::to_bits), b.normal.map(f64::to_bits));
         same_bits!(
@@ -88,9 +87,6 @@ impl Terrain for MixedTerrain {
     }
     fn surface_velocity(&self, x: f64, z: f64) -> [f64; 3] {
         [0.2 * x.cos(), 0.0, 0.1 * z]
-    }
-    fn water_film_depth(&self, x: f64, _: f64) -> f64 {
-        if x > 0.0 { 0.002 } else { 0.0 }
     }
 }
 

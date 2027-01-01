@@ -10,7 +10,9 @@
 //!    express this; the lagged potential can.
 
 use molla_math::{Real, Vec3};
-use molla_solvers::barrier_contact::{BarrierObstacle, BarrierParams, BarrierShell, BarrierSpring};
+use molla_solvers::barrier_contact::{
+    BarrierFriction, BarrierObstacle, BarrierParams, BarrierShell, BarrierSpring,
+};
 
 fn incline_patch(mu_s_scale: Real) -> BarrierShell {
     let theta: Real = 0.5_f64.atan();
@@ -20,7 +22,6 @@ fn incline_patch(mu_s_scale: Real) -> BarrierShell {
     let spacing = 0.03;
     let (nx, nz) = (4usize, 4usize);
     let params = BarrierParams {
-        friction_mu: 0.4,
         friction_mu_s_scale: mu_s_scale,
         ..Default::default()
     };
@@ -57,6 +58,7 @@ fn incline_patch(mu_s_scale: Real) -> BarrierShell {
         vec![BarrierObstacle::HalfSpace { n, offset: 0.0 }],
         params,
     )
+    .and_then(|shell| shell.with_friction(BarrierFriction::uniform(0.4)))
     .expect("shell")
 }
 
@@ -145,11 +147,11 @@ fn incline_discriminates_static_from_kinetic() {
         // measures).
         let theta_i: Real = 0.5_f64.atan();
         let n_vec = Vec3::new(theta_i.sin(), theta_i.cos(), 0.0);
-        shell.params.gravity = n_vec * -9.81;
+        shell.gravity = n_vec * -9.81;
         for _ in 0..120 {
             shell.step(h).expect("settle");
         }
-        shell.params.gravity = Vec3::new(0.0, -9.81, 0.0);
+        shell.gravity = Vec3::new(0.0, -9.81, 0.0);
         for v in shell.velocities.iter_mut() {
             *v = Vec3::ZERO;
         }
@@ -235,11 +237,11 @@ fn layer_on_layer_pair_friction_sticks() {
             }
         }
         let params = BarrierParams {
-            friction_mu: mu,
             friction_mu_s_scale: 1.5,
             ..Default::default()
         };
         let mut shell = BarrierShell::new(pos, vec![0.02; n_total], springs, Vec::new(), params)
+            .and_then(|shell| shell.with_friction(BarrierFriction::uniform(mu)))
             .expect("shell")
             .with_triangles(tris);
         shell.pin_vertices(&(n_top..n_total).collect::<Vec<_>>());
@@ -255,7 +257,7 @@ fn layer_on_layer_pair_friction_sticks() {
         for _ in 0..60 {
             shell.step(h).expect("settle");
         }
-        shell.params.gravity = pull;
+        shell.gravity = pull;
         for v in shell.velocities.iter_mut() {
             *v = Vec3::ZERO;
         }

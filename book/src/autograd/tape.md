@@ -8,7 +8,7 @@ the values needed to evaluate its adjoint; `Tape::backward(seed)`
 walks the recorded list in reverse and accumulates per-`TapeId`
 gradients.
 
-Source: `crates/molla/src/autograd/tape.rs`.
+Source: `crates/molla-autograd/src/tape.rs`.
 
 ## Why CPU only (for now)
 
@@ -77,13 +77,6 @@ variants — `L1Loss`, `SmoothL2Loss`, `HuberLoss`, `PseudoHuberLoss`,
 chain used by the inverse-rendering / system-ID loops without
 forcing a CPU-side recompute.
 
-Stage 23.1 added three "Featherstone-sweep" chunks
-(`FeatherstoneFwdKinematics`, `FeatherstoneUpwardInertia`,
-`FeatherstoneDownwardAccel`) that *don't* dispatch through the
-generic backward — see [`Featherstone reverse adjoint`](./featherstone.md).
-The chunks are recorded so a future GPU port can iterate the tape and swap each
-sweep for its own kernel.
-
 ## Custom adjoints — `wp.func_grad` pattern
 
 Recording every elementary op into the tape is the **slow path**.
@@ -91,11 +84,10 @@ For hot solver loops (XPBD constraint projection, Featherstone
 ABA), molla ships hand-written closed-form adjoints that bypass the tape
 entirely. These live in their own modules:
 
-- [`xpbd_adjoint`](./xpbd_vbd.md) — manual reverse pass over the
-  XPBD distance-constraint Gauss-Seidel loop.
-- [`featherstone_adjoint`](./featherstone.md) — tape-recorded
-  three-sweep ABA adjoint with a hybrid analytic / finite-difference
-  per-step Jacobian.
+- [`semi_implicit`](./differentiable.md) — the adjoint of
+  `SemiImplicitSolver`'s rigid-body step.
+- [`featherstone`](./featherstone.md) — the adjoint of `FeatherstoneSolver`'s
+  step (RNEA tangents and the semi-implicit update).
 - [`mpm_adjoint`](./mpm.md) — particle / grid adjoint for
   diff-MPM.
 - `fem::adjoint::solve_adjoint` ([FEM adjoint](./fem.md)) —
@@ -108,28 +100,9 @@ but cleans up the heap for every recorded intermediate.
 
 ## Gradient checking
 
-The autograd tests in `crates/molla-autograd/tests/autograd_xpbd.rs` and
-`crates/molla-autograd/tests/autograd_featherstone.rs` exercise the hand-written gradients
-against central-difference finite differences with tolerance `1e-3`
-(the standard `gradcheck` tolerance Warp ships).
-
-For ad-hoc checks, the pattern is:
-
-```rust
-fn loss(p: &[Real]) -> Real { /* forward pass */ }
-
-let p = vec![/* ... */];
-let analytic = my_grad_fn(&p);
-let mut numerical = vec![0.0; p.len()];
-for i in 0..p.len() {
-    let mut pp = p.clone(); pp[i] += EPS;
-    let mut pn = p.clone(); pn[i] -= EPS;
-    numerical[i] = (loss(&pp) - loss(&pn)) / (2.0 * EPS);
-}
-for (a, n) in analytic.iter().zip(&numerical) {
-    assert!((a - n).abs() < 1e-3);
-}
-```
+Use `molla_autograd::gradcheck` (`fd_gradient`, `fd_jacobian`,
+`check_jacobian`, `check_rollout`); see
+[Differentiable stepping](./differentiable.md).
 
 ## Determinism
 
@@ -143,10 +116,10 @@ gradients across runs (verified by the
 
 ## Cross-references
 
-- [`Featherstone reverse adjoint`](./featherstone.md) — Stage 23.1
-  three-sweep ABA adjoint.
-- [`XPBD / VBD adjoint`](./xpbd_vbd.md) — hand-written distance-
-  constraint adjoint.
+- [`Featherstone adjoint`](./featherstone.md) — adjoint of the
+  real Featherstone step.
+- [`Differentiable stepping`](./differentiable.md) — the solver
+  adjoint contract and the shared gradient checker.
 - [`MPM adjoint`](./mpm.md) — particle-grid diff-MPM tape.
 - [`FEM adjoint`](./fem.md) — classical
   `Kᵀ · λ = ∂J/∂u` adjoint solve.

@@ -663,7 +663,7 @@ impl LbvhBroadPhase {
 
     /// Convenience wrapper: walks a `Model` + `State` to build the
     /// per-shape AABB array, then runs the full broad phase. Mirrors
-    /// the CPU [`crate::geometry::BroadPhase::sap_pairs`] entry-point
+    /// the CPU [`crate::BroadPhase::sap_pairs`] entry-point
     /// signature.
     pub fn dispatch_from_model(
         &mut self,
@@ -925,6 +925,16 @@ impl LbvhBroadPhase {
         molla_core::gpu_write_buffer!(self.queue, &self.uniforms, 0, &bytes);
     }
 
+    /// Download the first `count` sorted leaf keys for debugging:
+    /// Morton codes and the primitive index of each leaf.
+    pub fn debug_sorted_keys(&self, count: usize) -> Result<(Vec<u32>, Vec<u32>)> {
+        let count = count.min(self.prim_capacity);
+        Ok((
+            read_u32(&self.device, &self.queue, &self.sorted_codes, count)?,
+            read_u32(&self.device, &self.queue, &self.sorted_idx, count)?,
+        ))
+    }
+
     /// Download the LBVH `nodes` buffer for debugging. Returns
     /// `(left, right, parent, is_leaf, aabb_min[3], aabb_max[3])` per
     /// node for the first `node_count` slots.
@@ -1100,13 +1110,14 @@ impl LbvhBroadPhase {
 }
 
 /// Walk the model's shape table and produce per-shape world AABBs as
-/// `(min, max)` `Vec3` pairs. Pulled out so tests can grab the raw
+/// `(min, max)` `Vec3` pairs, inflated so that touching shapes still
+/// overlap after rounding to `f32`. Pulled out so tests can grab the raw
 /// AABBs without holding the LBVH state.
 pub fn collect_shape_aabbs(model: &Model, state: &State, margin: Real) -> Vec<(Vec3, Vec3)> {
     let n = model.shape_count;
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
-        let aabb = crate::shape_world_aabb(model, state, i, margin);
+        let aabb = crate::shape_world_aabb(model, state, i, margin).touching_on_device();
         out.push((aabb.min, aabb.max));
     }
     out

@@ -13,12 +13,25 @@ fn paired_runtime_rejects_unsupported_scene_before_gpu_work() {
     assert!(validate_paired(&scene, true).is_err());
     scene.set_body_kind(body, BodyKind::Kinematic).unwrap();
     assert!(validate_paired(&scene, false).is_err());
+    let mut held = RigidScene::new().unwrap();
+    let child = held.insert_body(BodyDesc::default()).unwrap();
+    held.insert_joint(JointDesc {
+        parent: None,
+        child,
+        kind: JointType::Fixed,
+        axis: Vec3::X,
+        frame_parent: Transform::IDENTITY,
+        frame_child: Transform::IDENTITY,
+    })
+    .unwrap();
+    let error = validate_paired(&held, false).unwrap_err().to_string();
+    assert!(error.contains("held by fixed joints"), "{error}");
 }
 
 #[test]
 #[ignore = "requires real GPU"]
 fn paired_runtime_commits_sub_ulp_force_and_host_edits() {
-    let engine = Arc::new(Engine::new_gpu().unwrap());
+    let engine = Arc::new(Engine::new_gpu_with_features(wgpu::Features::SHADER_F64).unwrap());
     assert!(!engine.adapter_info().unwrap().is_software);
     let mut scene = RigidScene::new().unwrap();
     scene.set_gravity(Vec3::ZERO).unwrap();
@@ -86,7 +99,7 @@ fn paired_runtime_commits_sub_ulp_force_and_host_edits() {
 #[test]
 #[ignore = "requires real GPU"]
 fn paired_runtime_transmits_child_force_through_fixed_joint() {
-    let engine = Arc::new(Engine::new_gpu().unwrap());
+    let engine = Arc::new(Engine::new_gpu_with_features(wgpu::Features::SHADER_F64).unwrap());
     assert!(!engine.adapter_info().unwrap().is_software);
     let mut scene = RigidScene::new().unwrap();
     scene.set_gravity(Vec3::ZERO).unwrap();
@@ -184,7 +197,10 @@ fn device_words(engine: &Engine, buffers: &[&wgpu::Buffer]) -> Vec<Vec<u32>> {
     rx.recv_timeout(std::time::Duration::from_secs(5))
         .unwrap()
         .unwrap();
-    let data = staging.slice(..).get_mapped_range().expect("mapped GPU buffer range");
+    let data = staging
+        .slice(..)
+        .get_mapped_range()
+        .expect("mapped GPU buffer range");
     let mut offset = 0;
     let result = buffers
         .iter()
@@ -241,11 +257,11 @@ fn scene_momentum(scene: &RigidScene) -> SpatialVector {
 #[test]
 #[ignore = "requires real GPU"]
 fn paired_six_body_tractor_drives_and_rolls_back() {
-    use crate::soil_tractor::build_soil_tractor_scene;
-    let engine = Arc::new(Engine::new_gpu().unwrap());
+    use crate::tractor_fixture::build_tractor_scene;
+    let engine = Arc::new(Engine::new_gpu_with_features(wgpu::Features::SHADER_F64).unwrap());
     assert!(!engine.adapter_info().unwrap().is_software);
     let configure = || {
-        let (mut scene, handles) = build_soil_tractor_scene().unwrap();
+        let (mut scene, handles) = build_tractor_scene().unwrap();
         for axle in handles.axles {
             scene
                 .set_joint_motor(

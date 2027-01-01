@@ -7,7 +7,7 @@ use molla_math::{Real, Vec3};
 use molla_sim::runtime::{
     BodyHandle, ColliderDesc, ColliderGeometry, ColliderHandle, RigidScene, SceneStamp,
 };
-use molla_sim::{Heightfield, TriMesh};
+use molla_sim::{Heightfield, SdfShape, TriMesh};
 
 use crate::{Aabb, MeshBvh, collider_query::collider_local_aabb, convex_hull};
 
@@ -173,6 +173,10 @@ fn cast_prepared<'s>(
                             field.origin.z + (field.nz - 1) as Real * field.cell_size_z,
                         ),
                     },
+                    ColliderGeometry::Plane { .. } | ColliderGeometry::Triangle { .. } => Aabb {
+                        min: Vec3::NEG_INFINITY,
+                        max: Vec3::INFINITY,
+                    },
                     _ => collider_local_aabb(scene, id)?,
                 };
                 e.insert(PreparedCollider {
@@ -318,8 +322,133 @@ fn primitive_distance(geometry: &ColliderGeometry, p: Vec3) -> (Real, Vec3) {
                 normal,
             )
         }
+        ColliderGeometry::Cone {
+            half_height,
+            radius,
+        } => {
+            let radial = Vec3::new(p.x, 0.0, p.z);
+            let (distance, normal) = cone_distance(radial.length(), p.y, *half_height, *radius);
+            let outward = radial.try_normalize().unwrap_or(Vec3::X);
+            (distance, outward * normal.0 + Vec3::Y * normal.1)
+        }
         _ => unreachable!("non-primitive ray dispatch"),
     }
+}
+
+/// Signed distance and outward (radial, axial) normal of the cone's
+/// meridian triangle at radius `x >= 0` and height `y`.
+fn cone_distance(x: Real, y: Real, half_height: Real, radius: Real) -> (Real, (Real, Real)) {
+    let apex = (0.0, half_height);
+    let rim = (radius, -half_height);
+    let length = radius.hypot(2.0 * half_height);
+    let slant_normal = (2.0 * half_height / length, radius / length);
+    let closest_on = |a: (Real, Real), b: (Real, Real)| {
+        let (ex, ey) = (b.0 - a.0, b.1 - a.1);
+        let t = (((x - a.0) * ex + (y - a.1) * ey) / (ex * ex + ey * ey)).clamp(0.0, 1.0);
+        (a.0 + ex * t, a.1 + ey * t)
+    };
+    let slant = closest_on(apex, rim);
+    let base = closest_on((0.0, -half_height), rim);
+    let gap = |c: (Real, Real)| (x - c.0).hypot(y - c.1);
+    let (closest, face) = if gap(slant) <= gap(base) {
+        (slant, slant_normal)
+    } else {
+        (base, (0.0, -1.0))
+    };
+    let inside =
+        y >= -half_height && (x - apex.0) * slant_normal.0 + (y - apex.1) * slant_normal.1 <= 0.0;
+    let distance = gap(closest);
+    if inside {
+        (-distance, face)
+    } else if distance > 0.0 {
+        (
+            distance,
+            ((x - closest.0) / distance, (y - closest.1) / distance),
+        )
+    } else {
+        (0.0, face)
+    }
+}
+
+/// Analytic hits for shapes with closed-form or traced rays.
+fn ray_special(
+    geometry: &ColliderGeometry,
+    o: Vec3,
+    d: Vec3,
+    entry: Real,
+    exit: Real,
+) -> Option<Option<(Real, Vec3)>> {
+    let within = |t: Real, normal: Vec3| (t >= entry && t <= exit).then_some((t, normal));
+    Some(match geometry {
+        ColliderGeometry::Ellipsoid { half_axes } => {
+            let (os, ds) = (o / *half_axes, d / *half_axes);
+            let (a, b, c) = (ds.length_squared(), os.dot(ds), os.length_squared() - 1.0);
+            if c <= 0.0 {
+                return Some(Some((entry, -d)));
+            }
+            let disc = b * b - a * c;
+            if disc < 0.0 {
+                return Some(None);
+            }
+            let t = (-b - disc.sqrt()) / a;
+            within(
+                t,
+                ((o + d * t) / (*half_axes * *half_axes)).normalize_or_zero(),
+            )
+        }
+        ColliderGeometry::Plane { normal } => {
+            let height = o.dot(*normal);
+            let speed = d.dot(*normal);
+            if height <= 0.0 {
+                Some((entry, -d))
+            } else if speed >= 0.0 {
+                None
+            } else {
+                within(-height / speed, *normal)
+            }
+        }
+        ColliderGeometry::Triangle { v0, v1, v2 } => {
+            ray_triangle(o, d, [*v0, *v1, *v2], exit).filter(|(t, _)| *t >= entry)
+        }
+        ColliderGeometry::Sdf(sdf) => ray_sdf(*sdf, o, d, entry, exit),
+        _ => return None,
+    })
+}
+
+/// Sphere tracing with a shortened step, then bisection across the crossing.
+fn ray_sdf(sdf: SdfShape, o: Vec3, d: Vec3, entry: Real, exit: Real) -> Option<(Real, Vec3)> {
+    const MIN_STEP: Real = 1e-9;
+    let at = |t: Real| sdf.signed_distance(o + d * t);
+    if at(entry) <= 0.0 {
+        let normal = if entry == 0.0 {
+            -d
+        } else {
+            sdf.normal(o + d * entry)
+        };
+        return Some((entry, normal));
+    }
+    let (mut previous, mut t) = (entry, entry);
+    for _ in 0..1024 {
+        let distance = at(t);
+        if distance <= 0.0 {
+            let (mut lo, mut hi) = (previous, t);
+            for _ in 0..80 {
+                let mid = (lo + hi) * 0.5;
+                if at(mid) > 0.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            return (hi <= exit).then(|| (hi, sdf.normal(o + d * hi)));
+        }
+        if t > exit {
+            return None;
+        }
+        previous = t;
+        t = (t + distance.max(MIN_STEP) * 0.9).min(exit.max(t) + MIN_STEP);
+    }
+    None
 }
 
 fn ray_primitive(
@@ -341,6 +470,9 @@ fn ray_primitive(
         }
         let t = center - (disc / d.length_squared()).sqrt();
         return (t >= entry && t <= exit).then(|| (t, (o + d * t).normalize_or_zero()));
+    }
+    if let Some(hit) = ray_special(geometry, o, d, entry, exit) {
+        return hit;
     }
     let sample = |t| primitive_distance(geometry, o + d * t);
     let (value, normal) = sample(entry);

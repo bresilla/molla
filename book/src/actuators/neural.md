@@ -1,8 +1,8 @@
 # Neural controllers
 
-molla ships two on-device neural-controller flavours that drop a
-pre-trained policy into the actuator pipeline without ever
-round-tripping the network outputs through the host:
+molla ships two on-device neural controllers that run a pre-trained
+policy and write its outputs into the controls of a
+[`GpuActuatorBank`](./general.md#gpu-bank), with no host round trip:
 
 - **`ControllerNeuralMlp`** (Stage 18.1) — fixed-architecture
   3-layer feed-forward MLP with `tanh` non-linearities.
@@ -10,13 +10,11 @@ round-tripping the network outputs through the host:
   pass + linear output projection, hidden + cell state carried on
   the device across substeps.
 
-Both write directly into `Control.joint_force[dof]` and plug into
-the [composable actuator pipeline](./pipeline.md) via the
-`ControllerStage::NeuralMlp` / `ControllerStage::Lstm` variants,
-so downstream clamping (effort cap, DC-motor envelope, etc.) sees
-the policy's output just like any other controller's.
+Output `i` becomes control `targets[i]` of the bank, so the policy can
+command motors, position servos, PID loops or any other actuator, and the
+bank's ranges, delay and limits apply to it.
 
-Source: `crates/molla/src/actuators/controller_neural_mlp.rs`,
+Source: `crates/molla-actuators/src/controller_neural_mlp.rs`,
 `controller_neural_lstm.rs`. Shaders:
 `shaders/actuator_neural_mlp.wgsl` + `actuator_neural_mlp_scatter.wgsl`,
 `shaders/actuator_neural_lstm.wgsl`.
@@ -64,35 +62,39 @@ their tensors without re-deriving the math.
 
 ### Per-step contract
 
-The MLP forward pass runs as a single WGSL dispatch; the outputs
-are scattered into `Control.joint_force[dof_indices[i]]` by a
-second dispatch (`actuator_neural_mlp_scatter.wgsl`). The
-controller owns:
+`step(&engine, &mut bank)` runs the forward pass, then a scatter dispatch
+(`actuator_neural_mlp_scatter.wgsl`) copies `outputs[i]` into control
+`targets[i]` of the bank. The controller owns:
 
-- The `inputs` buffer (`input_dim` floats). Pushed each step by the
-  caller via `set_inputs(queue, values)` — typical sources are
-  proprioceptive sensors (joint angles, IMU readings) and task
-  observations.
-- The `outputs` buffer (`output_dim` floats). Downloadable via
-  `download_outputs(...)` for diagnostic UIs; otherwise stays on the
-  device and feeds the scatter pass directly.
+- The `inputs` buffer (`input_dim` floats), pushed each step with
+  `set_inputs(queue, values)`; typical sources are proprioceptive sensors
+  (joint angles, IMU readings) and task observations.
+- The `outputs` buffer (`output_dim` floats), readable with
+  `download_outputs(...)`.
 - The six weight slabs (immutable after `set_weights`).
-- The `dof_indices` map (`output[i] → joint_force[dof_indices[i]]`).
-  Duplicate DOFs are rejected at construction to avoid scatter
-  races.
+- The `targets` map (`output[i] → bank control targets[i]`). Duplicate
+  targets are rejected at construction, and `step` rejects a bank with
+  fewer actuators than the largest target.
 
 ```rust
 let cfg = ControllerNeuralMlpConfig {
     input_dim: 24, hidden_dim: 128, output_dim: 12,
 };
-let dof_indices: Vec<u32> = (0..12).collect();
-let mut mlp = ControllerNeuralMlp::new(&engine, cfg, &dof_indices)?;
+let servos: Vec<GeneralActuator> = joints
+    .iter()
+    .map(|&j| GeneralActuator::position("servo", Transmission::Joint(j), 80.0, 4.0))
+    .collect();
+let mut bank = GpuActuatorBank::new(&engine, &model, &servos)?.overwriting(true);
+let targets: Vec<u32> = (0..12).collect();
+let mut mlp = ControllerNeuralMlp::new(&engine, cfg, &targets)?;
 mlp.set_weights(&device, &queue, &MlpWeights { w1, b1, w2, b2, w3, b3 })?;
 
 for _ in 0..n_steps {
     let obs = build_observation(&state, &sensors);
     mlp.set_inputs(&queue, &obs)?;
-    actuator.step(&engine, &state, &mut control, dt)?;   // runs forward + scatter
+    mlp.step(&engine, &mut bank)?;                  // policy outputs → servo targets
+    bank.step(&engine, &state, &mut control, dt)?;  // servo forces → joint_force
+    solver.step(&model, &state, &control, &contacts, dt, &mut next)?;
 }
 ```
 
@@ -131,7 +133,7 @@ the wrong inductive bias for an off-policy RL replay buffer.
 let cfg = ControllerNeuralLstmConfig {
     input_dim: 24, hidden_dim: 64, output_dim: 12,
 };
-let mut lstm = ControllerNeuralLstm::new(&engine, cfg, &dof_indices)?;
+let mut lstm = ControllerNeuralLstm::new(&engine, cfg, &targets)?;
 lstm.set_weights(&device, &queue, &LstmWeights { ..weights })?;
 
 for episode in 0..n_episodes {
@@ -139,7 +141,8 @@ for episode in 0..n_episodes {
     for _ in 0..n_steps {
         let obs = build_observation(&state, &sensors);
         lstm.set_inputs(&queue, &obs)?;
-        actuator.step(&engine, &state, &mut control, dt)?;
+        lstm.step(&engine, &mut bank)?;
+        bank.step(&engine, &state, &mut control, dt)?;
     }
 }
 ```
@@ -159,18 +162,14 @@ Weight slabs are row-major:
   itself (`new` zeros `h_state` and `c_state`); don't try to load it
   from a checkpoint.
 
-## Single-DoF + uniqueness
+## Target uniqueness
 
-Same restriction as PD / PID: each `dof_indices[i]` must be unique
-inside one controller (else the scatter writes race). The constructor
-checks both bounds (`dof_indices[i] < model.joint_dof_total`) and
-uniqueness; a duplicate produces a `Solver` error.
+Each `targets[i]` must be unique inside one controller, or the scatter
+writes race; a duplicate is a `Solver` error at construction. `step`
+returns a `Solver` error when a target is outside the bank.
 
 ## Cross-references
 
-- [`Composable actuator pipeline`](./pipeline.md) — wires neural
-  controllers into the `Delay → Controller → Clamping` chain.
-- [`PD / PID controllers`](./pd_pid.md) — same per-step contract,
-  hand-tuned gains instead of learned weights.
+- [`General actuators`](./general.md): the actuators the policy commands.
 - [`Differentiable physics / Tape-based autograd`](../autograd/tape.md)
   — train or tune policies inside molla using the autograd tape.

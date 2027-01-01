@@ -2,7 +2,10 @@
 
 use crate::cone_constraints::{self, ConeReading};
 use crate::{
-    FeatherstoneSolver, articulated_response::ArticulatedResponse, rigid_islands::RigidIslands,
+    FeatherstoneSolver,
+    articulated_response::ArticulatedResponse,
+    rigid_islands::RigidIslands,
+    rigid_rows::{self, Domain, Projection},
 };
 use molla_core::{Error, Result};
 use molla_math::{Quat, Real, SpatialVector, Vec3};
@@ -15,6 +18,11 @@ pub(crate) struct ConstraintReadings {
     pub distance: BTreeMap<JointHandle, DistanceReading>,
     pub cones: BTreeMap<JointHandle, ConeReading>,
     pub rigid: BTreeMap<JointHandle, SpatialVector>,
+    pub rows: crate::rigid_rows::RowSolveStats,
+    /// Impulses of the drive and brake rows coupled into contact islands.
+    pub(crate) couplings: Vec<(crate::joint_drives::Coupling, Real)>,
+    /// Reactions the continued compliant loop rows add on their children.
+    pub(crate) loops: Vec<(JointHandle, crate::loop_forces::LoopReaction)>,
 }
 
 pub(crate) fn point_constraints(
@@ -36,6 +44,7 @@ pub(crate) fn point_constraints(
 
 impl ConstraintReadings {
     pub fn accumulate(&mut self, next: Self, weight: Real, dt: Real) {
+        self.rows.absorb(next.rows);
         for (joint, reading) in next.rigid {
             let entry = self.rigid.entry(joint).or_default();
             *entry = *entry + reading.scale(weight);
@@ -104,6 +113,9 @@ pub(crate) struct Row {
     pub rate: Real,
     pub feedback: Option<Feedback>,
     pub velocity_only: bool,
+    /// Second-order part of the row error over one step at the input rates,
+    /// removed with the first-order error `-target * dt`.
+    pub curvature: Real,
 }
 
 pub(crate) fn enabled(scene: &RigidScene, id: JointHandle, joint: &JointDesc) -> bool {
@@ -134,7 +146,7 @@ pub(crate) fn anchors(scene: &RigidScene, state: &State, joint: &JointDesc) -> R
     Ok([a, b])
 }
 
-fn equality_gap(gap: Real, scale: Real) -> Real {
+pub(crate) fn equality_gap(gap: Real, scale: Real) -> Real {
     if gap.abs() <= 64. * Real::EPSILON * scale {
         0.
     } else {
@@ -145,6 +157,7 @@ fn equality_gap(gap: Real, scale: Real) -> Real {
 fn radial_rows(
     scene: &RigidScene,
     state: &State,
+    predicted: Option<&State>,
     id: JointHandle,
     joint: &JointDesc,
     limits: DistanceLimits,
@@ -166,11 +179,15 @@ fn radial_rows(
     let mut terms = Vec::new();
     let scale = a.length() + b.length() + distance;
     if limits.max == Some(0.0) {
+        let ahead = predicted
+            .map(|state| anchors(scene, state, joint).map(|[a, b]| b - a - delta))
+            .transpose()?;
         for (i, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
             terms.push((
                 axis,
                 equality_gap(-delta[i], scale) / dt,
                 DistanceBound::Equality,
+                ahead.map(|change| change[i]),
             ));
         }
     } else if let (Some(lo), Some(hi)) = (limits.min, limits.max)
@@ -180,13 +197,14 @@ fn radial_rows(
             normal,
             equality_gap(lo - distance, scale + lo.abs()) / dt,
             DistanceBound::Equality,
+            None,
         ));
     } else {
         if let Some(min) = limits.min.filter(|min| *min > 0.0) {
-            terms.push((normal, (min - distance) / dt, DistanceBound::Minimum));
+            terms.push((normal, (min - distance) / dt, DistanceBound::Minimum, None));
         }
         if let Some(max) = limits.max {
-            terms.push((-normal, (distance - max) / dt, DistanceBound::Maximum));
+            terms.push((-normal, (distance - max) / dt, DistanceBound::Maximum, None));
         }
     }
     let poses = state.body_q.host()?;
@@ -194,7 +212,7 @@ fn radial_rows(
     let centers = scene.model().body_com.host()?;
     Ok(terms
         .into_iter()
-        .map(|(direction, target, bound)| {
+        .map(|(direction, target, bound, change)| {
             let ends: Vec<_> = [(Some(joint.child), b, 1.0), (joint.parent, a, -1.0)]
                 .into_iter()
                 .filter_map(|(body, point, sign)| {
@@ -228,14 +246,18 @@ fn radial_rows(
                 rate,
                 feedback: None,
                 velocity_only: false,
+                curvature: change.map_or(0.0, |change| equality_gap(change - dt * rate, scale)),
             }
         })
         .collect())
 }
 
+/// Rows of `input`; with `predicted`, the state the input rates reach, Connect
+/// and locked loop rows also carry their curvature over the step.
 pub(crate) fn prepare(
     scene: &RigidScene,
     input: &State,
+    predicted: Option<&State>,
     dt: Real,
     selected: Option<&[bool]>,
 ) -> Result<(
@@ -284,7 +306,7 @@ pub(crate) fn prepare(
         groups
             .entry((arts, independent))
             .or_default()
-            .extend(radial_rows(scene, input, id, joint, limits, dt)?);
+            .extend(radial_rows(scene, input, predicted, id, joint, limits, dt)?);
         readings.distance.insert(
             id,
             DistanceReading {
@@ -324,7 +346,7 @@ pub(crate) fn prepare(
         let rows = if velocity_only {
             crate::rigid_loop_constraints::velocity_rows(scene, input, id, joint, dt)?
         } else {
-            crate::rigid_loop_constraints::rows(scene, input, id, joint, dt)?
+            crate::rigid_loop_constraints::rows(scene, input, predicted, id, joint, dt)?
         };
         groups.entry((arts, independent)).or_default().extend(rows);
         readings.rigid.insert(id, SpatialVector::ZERO);
@@ -387,6 +409,7 @@ pub(crate) fn prepare(
                 target: cone.error / (scale * dt),
                 feedback: None,
                 velocity_only: false,
+                curvature: 0.0,
                 rate,
             });
         }
@@ -580,6 +603,7 @@ pub(crate) fn scalar_rows_with_prediction(
                             rate,
                             feedback: None,
                             velocity_only: false,
+                            curvature: 0.0,
                         });
                     }
                     continue;
@@ -602,6 +626,7 @@ pub(crate) fn scalar_rows_with_prediction(
                             rate: sign * input.joint_qd.host()?[dof],
                             feedback: None,
                             velocity_only: false,
+                            curvature: 0.0,
                         });
                     }
                 }
@@ -644,6 +669,7 @@ pub(crate) fn scalar_rows_with_prediction(
                         rate: sign * input.joint_qd.host()?[dof],
                         feedback: None,
                         velocity_only: true,
+                        curvature: 0.0,
                     });
                 }
             }
@@ -660,7 +686,8 @@ pub(crate) fn apply_selected(
     dt: Real,
     selected: Option<&[bool]>,
 ) -> Result<ConstraintReadings> {
-    let (groups, mut readings) = prepare(scene, input, dt, selected)?;
+    let ahead = crate::featherstone::coast(scene.model(), input, dt)?;
+    let (groups, mut readings) = prepare(scene, input, Some(&ahead), dt, selected)?;
     if groups.is_empty() {
         return Ok(readings);
     }
@@ -675,8 +702,6 @@ pub(crate) fn apply_selected(
             continue;
         }
         scalar_rows(model, input, &arts, dt, &mut rows)?;
-        let count = rows.len();
-        let mut gram = vec![0.0; count * count];
         let mut projected_arts = Vec::new();
         let mut rates: Vec<_> = rows.iter().map(|r| r.rate).collect();
         for &art in &arts {
@@ -687,14 +712,21 @@ pub(crate) fn apply_selected(
             if n == 0 {
                 continue;
             }
-            let mut projected = vec![vec![0.0; n]; count];
+            let mut projection = Projection::new(art, first, n);
             for (r, row) in rows.iter().enumerate() {
+                let owned = |body: usize| children[begin..end].contains(&(body as i32));
+                let direct = row
+                    .direct
+                    .filter(|(dof, _)| (first..first + n).contains(dof));
+                if direct.is_none() && !row.ends.iter().any(|(body, _)| owned(*body)) {
+                    continue;
+                }
                 for &(body, wrench) in &row.ends {
-                    if !children[begin..end].contains(&(body as i32)) {
+                    if !owned(body) {
                         continue;
                     }
                     let j = response.jacobian(art, body)?;
-                    for (c, p) in projected[r].iter_mut().enumerate() {
+                    for (c, p) in projection.row_mut(r).iter_mut().enumerate() {
                         *p += j[c] * wrench.linear.x
                             + j[n + c] * wrench.linear.y
                             + j[2 * n + c] * wrench.linear.z
@@ -703,28 +735,21 @@ pub(crate) fn apply_selected(
                             + j[5 * n + c] * wrench.angular.z;
                     }
                 }
-                if let Some((dof, sign)) = row.direct
-                    && (first..first + n).contains(&dof)
-                {
-                    projected[r][dof - first] = sign;
-                }
-                for (c, p) in projected[r].iter().enumerate() {
-                    rates[r] += p
-                        * (output.joint_qd.host()?[first + c] - input.joint_qd.host()?[first + c]);
+                if let Some((dof, sign)) = direct {
+                    projection.row_mut(r)[dof - first] = sign;
                 }
             }
-            response.add_gram(art, n, &projected, &mut gram)?;
-            projected_arts.push((art, first, projected));
+            projection.add_velocity(output.joint_qd.host()?, input.joint_qd.host()?, &mut rates);
+            projected_arts.push(projection);
         }
         let free: Vec<_> = rows
             .iter()
             .zip(rates)
-            .map(|(r, rate)| rate - r.target)
+            .map(|(r, rate)| rate - r.target + r.curvature / dt)
             .collect();
         let domains: Vec<_> = rows
             .iter()
             .map(|r| {
-                use crate::coupled_constraints::Domain;
                 if let Some(feedback) = r.feedback {
                     Domain::Interval {
                         lower: feedback.impulses[0],
@@ -737,48 +762,15 @@ pub(crate) fn apply_selected(
                 }
             })
             .collect();
-        for (i, row) in rows.iter().enumerate() {
-            if let Some(feedback) = row.feedback {
-                gram[i * count + i] += feedback.diagonal;
-            }
-        }
-        let has_feedback = rows.iter().any(|r| r.feedback.is_some());
-        let impulses = if has_feedback {
-            crate::coupled_constraints::solve(&gram, &free, &domains)?.impulses
-        } else {
-            let rhs: Vec<_> = free.iter().map(|v| -v).collect();
-            let bounds: Vec<_> = rows
-                .iter()
-                .map(|r| {
-                    [
-                        if r.bound == DistanceBound::Equality {
-                            Real::NEG_INFINITY
-                        } else {
-                            0.0
-                        },
-                        Real::INFINITY,
-                    ]
-                })
-                .collect();
-            crate::loop_forces::bounded_solve(&gram, &rhs, &bounds)?
-        };
+        let softness: Vec<_> = rows
+            .iter()
+            .map(|r| r.feedback.map_or(0.0, |f| f.diagonal))
+            .collect();
+        let solution =
+            rigid_rows::solve(&mut response, &projected_arts, &free, &domains, &softness)?;
+        readings.rows.absorb(solution.stats);
+        let impulses = &solution.impulses;
         for (r, &impulse) in impulses.iter().enumerate() {
-            if !has_feedback {
-                let residual = free[r]
-                    + (0..count)
-                        .map(|c| gram[r * count + c] * impulses[c])
-                        .sum::<Real>();
-                let tolerance = 1e-8 * (1.0 + free[r].abs());
-                if !residual.is_finite()
-                    || residual < -tolerance
-                    || ((rows[r].bound == DistanceBound::Equality || impulse > 0.0)
-                        && residual.abs() > tolerance)
-                {
-                    return Err(Error::Solver(
-                        "infeasible distance constraint response".into(),
-                    ));
-                }
-            }
             if let Some(joint) = rows[r].joint {
                 if rows[r].rigid {
                     let reading = readings.rigid.get_mut(&joint).unwrap();
@@ -803,20 +795,17 @@ pub(crate) fn apply_selected(
                 }
             }
         }
-        for (art, first, projected) in projected_arts {
-            let n = projected[0].len();
-            let load: Vec<_> = (0..n)
-                .map(|c| (0..count).map(|r| projected[r][c] * impulses[r]).sum())
-                .collect();
-            let delta = response.solve(art, &load)?;
-            for (c, delta) in delta.into_iter().enumerate() {
-                output.joint_qd.host_mut()?[first + c] += delta;
+        for (projection, delta) in projected_arts.iter().zip(&solution.rates) {
+            for (c, &delta) in delta.iter().enumerate() {
+                output.joint_qd.host_mut()?[projection.first + c] += delta;
                 changed |= delta != 0.0;
             }
         }
     }
     if changed {
-        solver.drift_cpu_selected(model, input, dt, output, selected)?;
+        readings
+            .rows
+            .absorb(solver.drift_cpu_selected(model, input, dt, output, selected)?);
     }
     refresh_readings(scene, output, &mut readings)?;
     Ok(readings)

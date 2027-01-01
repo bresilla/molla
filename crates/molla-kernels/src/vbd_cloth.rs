@@ -6,6 +6,7 @@
 //!
 //! See `solvers/vbd.rs` for the algorithm description.
 
+use crate::SoftPairBinding;
 use molla_core::{Error, Result};
 use molla_math::{GpuMat3, Mat3, Real, Transform, Vec3};
 use molla_sim::{Model, State};
@@ -33,10 +34,29 @@ struct Uniforms {
     /// AVBD mode flag: 0 = soft (Stage 20), 1 = hard (Stage 20.1
     /// augmented-Lagrangian dual updates).
     is_hard: u32,
-    _pad1: f32,
+    load_parity: u32,
+    contact_damping: f32,
+    friction_epsilon: f32,
+    record_loads: u32,
+    vt_slots: u32,
+    vt_margin: f32,
+    vt_stiffness: f32,
+    /// Wind velocity (m/s).
+    wind: [f32; 3],
+    /// Air density times the pressure drag coefficient (kg/m³).
+    air_normal: f32,
+    /// Air density times the friction drag coefficient (kg/m³).
+    air_friction: f32,
+    /// One when every particle has its own wind.
+    wind_varies: f32,
+    _pad: [f32; 2],
 }
 
 const WORKGROUP_SIZE: u32 = 64;
+/// Bending hinges one particle block can hold; `MAX_VERTEX_HINGES` in vbd_cloth.wgsl.
+const MAX_VERTEX_HINGES: u32 = 24;
+/// Most workgroups of one `seed_body_means` dispatch; each loops over the bodies past it.
+const MAX_BODY_GROUPS: u32 = 65_535;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DispatchMode {
@@ -46,6 +66,145 @@ enum DispatchMode {
     PolishMaterial,
     ForceResidual,
     Linearization,
+}
+
+/// Residual and stretch cap report of the GPU solve.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct ClothSolveStats {
+    /// Residual (m/s²) of the last substep's last iteration.
+    pub residual: f32,
+    /// Largest such residual since the last read.
+    pub max_residual: f32,
+    /// Largest share of its cap by which a capped edge ended the last substep longer than it.
+    pub cap_excess: f32,
+    /// Largest such share since the last read.
+    pub max_cap_excess: f32,
+    /// Substeps since the last read whose cap excess passed the slack of 5e-3.
+    pub cap_violations: u32,
+}
+
+/// Stretch caps of a model held in the solve: per particle CSR and per cap dual state.
+struct StretchCapBuffers {
+    /// Particle and cap counts the buffers were made for.
+    key: (usize, usize),
+    csr: wgpu::Buffer,
+    state: wgpu::Buffer,
+}
+
+impl StretchCapBuffers {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, model: &Model) -> Result<Self> {
+        let (n, count) = (model.particle_count, model.stretch_limit_count);
+        let ids = model.stretch_limit_indices.host()?;
+        let mut csr = vec![0u32; n + 1 + 2 * count];
+        for &p in &ids[..2 * count] {
+            csr[p as usize + 1] += 1;
+        }
+        csr[0] = (n + 1) as u32;
+        for p in 0..n {
+            csr[p + 1] += csr[p];
+        }
+        let mut fill = csr[..n].to_vec();
+        for (l, pair) in ids[..2 * count].chunks_exact(2).enumerate() {
+            for &p in pair {
+                csr[fill[p as usize] as usize] = l as u32;
+                fill[p as usize] += 1;
+            }
+        }
+        let csr_buffer = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::vbd_cloth stretch cap csr"),
+                size: 4 * csr.len() as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }
+        );
+        queue.write_buffer(&csr_buffer, 0, bytemuck::cast_slice(&csr));
+        let state = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::vbd_cloth stretch cap state"),
+                size: 16 * count.max(1) as u64,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }
+        );
+        Ok(Self {
+            key: (n, count),
+            csr: csr_buffer,
+            state,
+        })
+    }
+}
+
+/// Cable segment springs held by a tension multiplier: spring slots and per slot dual state.
+struct CableBuffers {
+    /// Number of segment slots.
+    count: u32,
+    map: wgpu::Buffer,
+    state: wgpu::Buffer,
+}
+
+impl CableBuffers {
+    /// Slots of the springs joining consecutive particles of a cable, or `None` without any.
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, model: &Model) -> Result<Option<Self>> {
+        let offsets = model.cable_particle_offsets.host()?;
+        let particles = model.cable_particles.host()?;
+        let mut segments = std::collections::HashSet::new();
+        for range in offsets.windows(2) {
+            for pair in particles[range[0] as usize..range[1] as usize].windows(2) {
+                segments.insert((pair[0].min(pair[1]), pair[0].max(pair[1])));
+            }
+        }
+        let (a, b) = (model.spring_a.host()?, model.spring_b.host()?);
+        let tension_only = model.spring_tension_only.host()?;
+        let mut map = vec![u32::MAX; a.len()];
+        let mut springs = Vec::new();
+        for s in 0..a.len() {
+            if tension_only[s] == 0 && segments.contains(&(a[s].min(b[s]), a[s].max(b[s]))) {
+                map[s] = springs.len() as u32;
+                springs.push(s as u32);
+            }
+        }
+        if springs.is_empty() {
+            return Ok(None);
+        }
+        let count = springs.len() as u32;
+        map.extend(springs);
+        let map_buffer = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::vbd_cloth cable map"),
+                size: 4 * map.len() as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }
+        );
+        queue.write_buffer(&map_buffer, 0, bytemuck::cast_slice(&map));
+        let state = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::vbd_cloth cable state"),
+                size: 8 * u64::from(count),
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }
+        );
+        Ok(Some(Self {
+            count,
+            map: map_buffer,
+            state,
+        }))
+    }
+}
+
+/// Spring, particle and cable particle counts of `model`.
+fn cable_key(model: &Model) -> Result<(usize, usize, usize)> {
+    Ok((
+        model.spring_count,
+        model.particle_count,
+        model.cable_particles.host()?.len(),
+    ))
 }
 
 #[derive(PartialEq, Eq)]
@@ -61,6 +220,9 @@ pub struct VbdClothKernel {
     bindings: BindingCache,
     pipe_predict: wgpu::ComputePipeline,
     pipe_retarget: wgpu::ComputePipeline,
+    pipe_seed_forces: wgpu::ComputePipeline,
+    pipe_seed_bodies: wgpu::ComputePipeline,
+    pipe_seed_start: wgpu::ComputePipeline,
     pipe_cache_previous: wgpu::ComputePipeline,
     continuation: Option<MaterialContinuation>,
     force_samples_ready: bool,
@@ -72,12 +234,28 @@ pub struct VbdClothKernel {
     pipe_polish_color: wgpu::ComputePipeline,
     pipe_shape_contacts: wgpu::ComputePipeline,
     pipe_update_dual: wgpu::ComputePipeline,
+    pipe_soft_pair_ramp: wgpu::ComputePipeline,
     pipe_velocity: wgpu::ComputePipeline,
     /// Stage 20.3 — von Mises return mapping. Dispatched once per
     /// substep, after the per-vertex block iterations converge, with
     /// `work_count = tet_count`. No-op when `tet_count == 0` (the
     /// host skips the dispatch).
     pipe_plasticity: wgpu::ComputePipeline,
+    pipe_stretch_limits: wgpu::ComputePipeline,
+    pipe_cap_begin: wgpu::ComputePipeline,
+    pipe_cap_update: wgpu::ComputePipeline,
+    pipe_cap_excess: wgpu::ComputePipeline,
+    pipe_cap_tally: wgpu::ComputePipeline,
+    /// Stretch caps held in the solve, made for the model last stepped.
+    stretch_caps: Option<StretchCapBuffers>,
+    pipe_cable_begin: wgpu::ComputePipeline,
+    pipe_cable_update: wgpu::ComputePipeline,
+    /// Cable segment multipliers and the key of the model they were made for.
+    cables: Option<(Option<CableBuffers>, (usize, usize, usize))>,
+    /// Residual bits of the last substep's last iteration and since the last read, cap
+    /// excess bits of the last substep and since the last read, and the substeps since the
+    /// last read whose cap excess passed the slack.
+    solve_stats: wgpu::Buffer,
 
     layout_state: wgpu::BindGroupLayout,
     layout_topo: wgpu::BindGroupLayout,
@@ -102,10 +280,37 @@ pub struct VbdClothKernel {
     /// hard-mode AVBD). Zero in soft mode. Stored as `Real` (host)
     /// → `f32` (device) via the standard `BufferElement` projection.
     contact_lambda: Buffer<Real>,
+    /// Two tables per particle of lagged friction loads (shape id + 1, normal force).
+    friction_loads: wgpu::Buffer,
+    /// Seed steps, block Hessians and last accelerations per particle, then body means.
+    seed_scratch: wgpu::Buffer,
+    /// Connected bodies of the springs, membranes and tets; see `body_index`.
+    seed_bodies: wgpu::Buffer,
+    /// Spring, membrane and tet counts the body index was built for.
+    seed_topology: Option<(usize, usize, usize)>,
+    /// Bodies with more than one particle.
+    body_count: u32,
+    /// Soft vertex-triangle pairs of the next dispatch.
+    soft_pairs: Option<SoftPairBinding>,
+    /// Placeholders bound at the soft pair slots without pairs.
+    pair_dummies: [wgpu::Buffer; 5],
+    /// Per shape surface velocity in the shape frame and friction coefficient.
+    shape_material: wgpu::Buffer,
+    contact_damping: f32,
+    friction_epsilon: f32,
+    stretch_limit_sweeps: u32,
+    /// Wind and the density-weighted pressure and friction drag coefficients of the air.
+    air: ([f32; 3], f32, f32),
+    /// Wind at every particle, in place of the one of `air`.
+    particle_wind: Option<wgpu::Buffer>,
+    /// Friction-load table read by the next substep; flips after every substep.
+    load_parity: u32,
 
     /// 1-element placeholder buffers for any bind group whose model
     /// arrays may be empty (no springs / no shapes / no tets).
     dummy_u32: Buffer<u32>,
+    /// Cable map of a model without cables, one word: `cable_slot` needs more than `spring_count`.
+    no_cables: Buffer<u32>,
     dummy_real: Buffer<Real>,
     dummy_vec3: Buffer<Vec3>,
     dummy_i32: Buffer<i32>,
@@ -124,6 +329,21 @@ pub struct VbdClothKernel {
 }
 
 impl VbdClothKernel {
+    /// Bind group limits of the material solve.
+    pub fn layout_need() -> crate::LayoutNeed {
+        crate::LayoutNeed::of(layout_groups().iter().map(Vec::as_slice))
+    }
+
+    /// Bind group limits of the material solve with its linearization.
+    pub fn linearization_need() -> crate::LayoutNeed {
+        extended_need(&linearization::vector_entries())
+    }
+
+    /// Bind group limits of the material solve with the coupled contact patch.
+    pub fn contact_patch_need() -> crate::LayoutNeed {
+        extended_need(&coupled_patch::patch_entries())
+    }
+
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -137,6 +357,8 @@ impl VbdClothKernel {
                 concat!(
                     include_str!("../shaders/tet_viscosity.wgsl"),
                     "\n",
+                    include_str!("../shaders/soft_vt_geometry.wgsl"),
+                    "\n",
                     include_str!("../shaders/vbd_cloth.wgsl"),
                 )
                 .replace(
@@ -147,75 +369,19 @@ impl VbdClothKernel {
             ),
         });
 
-        // State group: 7 read-only inputs.
-        let layout_state = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("molla::vbd_cloth state"),
-            entries: &storage_entries(7, true),
-        });
-        // Topology group: 9 read-only inputs.
-        let layout_topo = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("molla::vbd_cloth topo"),
-            entries: &storage_entries(9, true),
-        });
-        // Output / scratch group: 5 read-write (added contact_lambda
-        // at binding 4 for Stage 20.1 hard-mode AVBD).
-        let layout_out = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("molla::vbd_cloth out"),
-            entries: &storage_entries(5, false),
-        });
-        let layout_uniforms = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("molla::vbd_cloth uniforms"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-        // Shapes group: 5 read-only (kind, data, body, transform, body_q).
-        let layout_shapes = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("molla::vbd_cloth shapes"),
-            entries: &storage_entries(5, true),
-        });
-        // Stage 20.2/20.3/20.4 tet + cable-bending group:
-        //   - 10 read-only entries (7 tet + 3 cable bending) — Stage 20.2.
-        //   - 2 read-write entries (F_p, ε_p) — Stage 20.3 plasticity.
-        //   - 2 read-only entries (yield, hardening) — Stage 20.3 material.
-        //   - 1 read-write entry (back-stress α) — Stage 20.4.
-        //   - 1 read-only entry (kinematic-hardening modulus c) — Stage 20.4.
-        // 17 total, including shear/bulk viscosity at binding 16.
-        // All buffers are non-empty — when the model has no
-        // tets / bending the host binds dummy 1-element placeholders.
-        let mut tet_entries = storage_entries(10, true);
-        // Bindings 10 + 11: F_p / ε_p as read-write (mutated by the
-        // plasticity entry point).
-        tet_entries.extend(storage_entries(2, false).into_iter().map(|mut e| {
-            e.binding += 10;
-            e
-        }));
-        // Bindings 12 + 13: yield + hardening (read-only material).
-        tet_entries.extend(storage_entries(2, true).into_iter().map(|mut e| {
-            e.binding += 12;
-            e
-        }));
-        // Binding 14: back-stress α (read-write, Stage 20.4).
-        tet_entries.extend(storage_entries(1, false).into_iter().map(|mut e| {
-            e.binding += 14;
-            e
-        }));
-        // Binding 15: kinematic-hardening modulus c (read-only, Stage 20.4).
-        tet_entries.extend(storage_entries(2, true).into_iter().map(|mut e| {
-            e.binding += 15;
-            e
-        }));
-        let layout_tets = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("molla::vbd_cloth tets"),
-            entries: &tet_entries,
-        });
+        let groups = layout_groups();
+        let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries,
+            })
+        };
+        let layout_state = layout("molla::vbd_cloth state", &groups[0]);
+        let layout_topo = layout("molla::vbd_cloth topo", &groups[1]);
+        let layout_out = layout("molla::vbd_cloth out", &groups[2]);
+        let layout_uniforms = layout("molla::vbd_cloth uniforms", &groups[3]);
+        let layout_shapes = layout("molla::vbd_cloth shapes", &groups[4]);
+        let layout_tets = layout("molla::vbd_cloth tets", &groups[5]);
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("molla::vbd_cloth layout"),
@@ -243,6 +409,9 @@ impl VbdClothKernel {
 
         let pipe_predict = make_pipeline("predict");
         let pipe_retarget = make_pipeline("retarget");
+        let pipe_seed_forces = make_pipeline("seed_forces");
+        let pipe_seed_bodies = make_pipeline("seed_body_means");
+        let pipe_seed_start = make_pipeline("seed_start");
         let pipe_cache_previous = make_pipeline("cache_previous_tets");
         let pipe_residual_seed = make_pipeline("residual_seed");
         let pipe_force_residual = make_pipeline("force_residual");
@@ -250,8 +419,27 @@ impl VbdClothKernel {
         let pipe_polish_color = make_pipeline("polish_color");
         let pipe_shape_contacts = make_pipeline("apply_shape_contacts");
         let pipe_update_dual = make_pipeline("update_dual");
+        let pipe_soft_pair_ramp = make_pipeline("soft_pair_ramp");
         let pipe_velocity = make_pipeline("velocity_recovery");
         let pipe_plasticity = make_pipeline("plasticity_return_map");
+        let pipe_stretch_limits = make_pipeline("project_stretch_limits");
+        let pipe_cap_begin = make_pipeline("stretch_cap_begin");
+        let pipe_cap_update = make_pipeline("stretch_cap_update");
+        let pipe_cap_excess = make_pipeline("stretch_cap_excess");
+        let pipe_cap_tally = make_pipeline("stretch_cap_tally");
+        let pipe_cable_begin = make_pipeline("cable_stretch_begin");
+        let pipe_cable_update = make_pipeline("cable_stretch_update");
+        let solve_stats = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::vbd_cloth solve stats"),
+                size: 20,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }
+        );
 
         let pn = particle_count.max(1) as usize;
         let sn = spring_count.max(1) as usize;
@@ -284,8 +472,56 @@ impl VbdClothKernel {
         let _ = inertia_y.upload(queue);
         let _ = contact_lambda.ensure_device(device);
         let _ = contact_lambda.upload(queue);
+        let seed_scratch = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::vbd_cloth seed scratch"),
+                size: (pn as u64).max(1) * 80,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }
+        );
+        let seed_bodies = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::vbd_cloth seed bodies"),
+                size: 16,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }
+        );
+        let pair_dummies = std::array::from_fn(|_| {
+            molla_core::gpu_create_buffer!(
+                device,
+                &wgpu::BufferDescriptor {
+                    label: Some("molla::vbd_cloth soft pair placeholder"),
+                    size: 128,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                }
+            )
+        });
+        let friction_loads = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::vbd_cloth friction loads"),
+                size: (pn as u64) * 64,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }
+        );
+        let shape_material = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::vbd_cloth shape material"),
+                size: 16,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }
+        );
 
         let mut dummy_u32 = Buffer::from_vec(vec![0u32; 2], BufferUsage::Storage);
+        let mut no_cables = Buffer::from_vec(vec![u32::MAX], BufferUsage::Storage);
         let mut dummy_real = Buffer::from_vec(vec![0.0_f64; 1], BufferUsage::Storage);
         let mut dummy_vec3 = Buffer::from_vec(vec![Vec3::ZERO; 1], BufferUsage::Storage);
         let mut dummy_i32 = Buffer::from_vec(vec![0i32; 1], BufferUsage::Storage);
@@ -297,6 +533,8 @@ impl VbdClothKernel {
         let mut dummy_real_rw = Buffer::from_vec(vec![0.0_f64; 1], BufferUsage::StorageReadWrite);
         let _ = dummy_u32.ensure_device(device);
         let _ = dummy_u32.upload(queue);
+        let _ = no_cables.ensure_device(device);
+        let _ = no_cables.upload(queue);
         let _ = dummy_real.ensure_device(device);
         let _ = dummy_real.upload(queue);
         let _ = dummy_vec3.ensure_device(device);
@@ -316,6 +554,9 @@ impl VbdClothKernel {
             bindings: BindingCache::new(64),
             pipe_predict,
             pipe_retarget,
+            pipe_seed_forces,
+            pipe_seed_bodies,
+            pipe_seed_start,
             pipe_cache_previous,
             continuation: None,
             force_samples_ready: false,
@@ -327,8 +568,19 @@ impl VbdClothKernel {
             pipe_polish_color,
             pipe_shape_contacts,
             pipe_update_dual,
+            pipe_soft_pair_ramp,
             pipe_velocity,
             pipe_plasticity,
+            pipe_stretch_limits,
+            pipe_cap_begin,
+            pipe_cap_update,
+            pipe_cap_excess,
+            pipe_cap_tally,
+            stretch_caps: None,
+            pipe_cable_begin,
+            pipe_cable_update,
+            cables: None,
+            solve_stats,
             layout_state,
             layout_topo,
             layout_out,
@@ -339,7 +591,22 @@ impl VbdClothKernel {
             particle_delta,
             inertia_y,
             contact_lambda,
+            friction_loads,
+            seed_scratch,
+            seed_bodies,
+            seed_topology: None,
+            body_count: 0,
+            soft_pairs: None,
+            pair_dummies,
+            shape_material,
+            contact_damping: 0.0,
+            friction_epsilon: 0.0,
+            stretch_limit_sweeps: 0,
+            air: ([0.0; 3], 0.0, 0.0),
+            particle_wind: None,
+            load_parity: 0,
             dummy_u32,
+            no_cables,
             dummy_real,
             dummy_vec3,
             dummy_i32,
@@ -350,6 +617,44 @@ impl VbdClothKernel {
             particle_count,
             spring_count,
         }
+    }
+
+    /// Soft vertex-triangle pairs the next dispatches solve with; `None` drops them.
+    pub fn set_soft_pairs(&mut self, pairs: Option<SoftPairBinding>) {
+        self.soft_pairs = pairs;
+    }
+
+    /// Contact damping (N s/m per unit stiffness), friction regularisation velocity
+    /// (m/s) and stretch-limit sweeps applied by later dispatches.
+    pub fn set_contact_response(
+        &mut self,
+        damping: f32,
+        friction_epsilon: f32,
+        stretch_limit_sweeps: u32,
+    ) {
+        let current = (
+            self.contact_damping,
+            self.friction_epsilon,
+            self.stretch_limit_sweeps,
+        );
+        if current == (damping, friction_epsilon, stretch_limit_sweeps) {
+            return;
+        }
+        self.continuation = None;
+        self.contact_damping = damping;
+        self.friction_epsilon = friction_epsilon;
+        self.stretch_limit_sweeps = stretch_limit_sweeps;
+    }
+
+    /// Sets the wind and the air density times the pressure and friction drag coefficients
+    /// of the drag on cloth triangles.
+    pub fn set_air(&mut self, wind: [f32; 3], normal: f32, friction: f32) {
+        self.air = (wind, normal, friction);
+    }
+
+    /// Sets a buffer of four floats a particle with the wind at each, or the uniform wind.
+    pub fn set_particle_wind(&mut self, wind: Option<wgpu::Buffer>) {
+        self.particle_wind = wind;
     }
 
     /// Push a fresh per-spring stiffness table (host-side) and re-upload
@@ -403,6 +708,83 @@ impl VbdClothKernel {
         contact_stiffness: f32,
         hard_mode: bool,
     ) -> Result<()> {
+        self.dispatch_with(
+            device,
+            queue,
+            model,
+            state_in,
+            state_out,
+            dt,
+            iterations,
+            contact_stiffness,
+            hard_mode,
+            &mut |_| Ok(()),
+        )
+    }
+
+    /// Residual and stretch cap report of the solve; the read clears the parts kept since
+    /// the last read.
+    pub fn read_solve_stats(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<ClothSolveStats> {
+        let staging = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::vbd_cloth solve stats staging"),
+                size: 20,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }
+        );
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("molla::vbd_cloth solve stats readback"),
+        });
+        encoder.copy_buffer_to_buffer(&self.solve_stats, 0, &staging, 0, 20);
+        encoder.clear_buffer(&self.solve_stats, 4, Some(4));
+        encoder.clear_buffer(&self.solve_stats, 12, Some(8));
+        queue.submit(std::iter::once(encoder.finish()));
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| Error::Gpu(format!("device poll: {e:?}")))?;
+        rx.recv()
+            .map_err(|e| Error::Gpu(format!("recv: {e}")))?
+            .map_err(|e| Error::Gpu(format!("map: {e:?}")))?;
+        let mapped = molla_core::gpu_readback!(slice);
+        let words = bytemuck::cast_slice::<u8, u32>(&mapped).to_vec();
+        drop(mapped);
+        staging.unmap();
+        Ok(ClothSolveStats {
+            residual: f32::from_bits(words[0]),
+            max_residual: f32::from_bits(words[1]),
+            cap_excess: f32::from_bits(words[2]),
+            max_cap_excess: f32::from_bits(words[3]),
+            cap_violations: words[4],
+        })
+    }
+
+    /// [`Self::dispatch`] that encodes `between` after the start and after every outer
+    /// iteration but the last while soft pairs are set.
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_with(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        model: &Model,
+        state_in: &State,
+        state_out: &mut State,
+        dt: Real,
+        iterations: u32,
+        contact_stiffness: f32,
+        hard_mode: bool,
+        between: &mut dyn FnMut(&mut wgpu::CommandEncoder) -> Result<()>,
+    ) -> Result<()> {
         self.dispatch_inner(
             device,
             queue,
@@ -414,6 +796,7 @@ impl VbdClothKernel {
             contact_stiffness,
             hard_mode,
             DispatchMode::Step,
+            between,
         )
     }
 
@@ -561,7 +944,17 @@ impl VbdClothKernel {
             ));
         }
         self.dispatch_inner(
-            device, queue, model, state_in, state_out, dt, iterations, 0.0, false, mode,
+            device,
+            queue,
+            model,
+            state_in,
+            state_out,
+            dt,
+            iterations,
+            0.0,
+            false,
+            mode,
+            &mut |_| Ok(()),
         )
     }
 
@@ -601,6 +994,7 @@ impl VbdClothKernel {
             0.0,
             false,
             DispatchMode::ForceResidual,
+            &mut |_| Ok(()),
         )?;
         Ok(self.inertia_y.device_buffer().unwrap())
     }
@@ -666,6 +1060,7 @@ impl VbdClothKernel {
             0.0,
             false,
             DispatchMode::Linearization,
+            &mut |_| Ok(()),
         )?;
         let linearization = self.linearization.as_ref().unwrap();
         Ok((&linearization.residual, &linearization.action))
@@ -797,7 +1192,33 @@ impl VbdClothKernel {
         contact_stiffness: f32,
         hard_mode: bool,
         mode: DispatchMode,
+        between: &mut dyn FnMut(&mut wgpu::CommandEncoder) -> Result<()>,
     ) -> Result<()> {
+        let hinge_offsets = model.vertex_adjacent_hinges_offsets.host()?;
+        if hinge_offsets
+            .windows(2)
+            .any(|w| (w[1] - w[0]) / 2 > MAX_VERTEX_HINGES)
+        {
+            return Err(Error::Build(format!(
+                "VBD GPU: a particle is in more than {MAX_VERTEX_HINGES} bending hinges"
+            )));
+        }
+        let cap_key = (model.particle_count, model.stretch_limit_count);
+        if cap_key.1 == 0 {
+            self.stretch_caps = None;
+        } else if self.stretch_caps.as_ref().map(|caps| caps.key) != Some(cap_key) {
+            self.stretch_caps = Some(StretchCapBuffers::new(device, queue, model)?);
+        }
+        let cap_count = cap_key.1 as u32;
+        let key = cable_key(model)?;
+        if self.cables.as_ref().map(|c| c.1) != Some(key) {
+            self.cables = Some((CableBuffers::new(device, queue, model)?, key));
+        }
+        let cable_count = self
+            .cables
+            .as_ref()
+            .and_then(|c| c.0.as_ref())
+            .map_or(0, |c| c.count);
         let previous = self.continuation.take();
         if let Some(linearization) = &mut self.linearization {
             linearization.material_groups = None;
@@ -864,12 +1285,74 @@ impl VbdClothKernel {
         let particle_count_u = model.particle_count as u32;
         let spring_count_u = model.spring_count as u32;
         let shape_count_u = model.shape_count as u32;
+        let soft_stiffness = contact_stiffness;
         let contact_stiffness = if shape_count_u == 0 {
             0.0
         } else {
             contact_stiffness
         };
         let color_count = model.particle_color_count as u32;
+        let friction = model.shape_friction.host()?;
+        let shape_material: Vec<[f32; 4]> = (0..model.shape_count.max(1))
+            .map(|s| {
+                let v = model
+                    .shape_surface_velocity
+                    .get(s)
+                    .copied()
+                    .unwrap_or(Vec3::ZERO);
+                let mu = friction.get(s).copied().unwrap_or(0.0);
+                [v.x as f32, v.y as f32, v.z as f32, mu as f32]
+            })
+            .collect();
+        let material_bytes: &[u8] = bytemuck::cast_slice(&shape_material);
+        if self.shape_material.size() < material_bytes.len() as u64 {
+            self.shape_material = molla_core::gpu_create_buffer!(
+                device,
+                &wgpu::BufferDescriptor {
+                    label: Some("molla::vbd_cloth shape material"),
+                    size: material_bytes.len() as u64,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }
+            );
+        }
+        queue.write_buffer(&self.shape_material, 0, material_bytes);
+        let friction_bytes = (model.particle_count as u64) * 64;
+        if self.friction_loads.size() < friction_bytes {
+            self.friction_loads = molla_core::gpu_create_buffer!(
+                device,
+                &wgpu::BufferDescriptor {
+                    label: Some("molla::vbd_cloth friction loads"),
+                    size: friction_bytes,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                }
+            );
+        }
+
+        let topology = (
+            model.spring_count,
+            model.membrane_indices.len() / 3,
+            model.tet_count,
+        );
+        if self.seed_topology != Some(topology) {
+            let (index, bodies) = body_index(model)?;
+            let bytes: &[u8] = bytemuck::cast_slice(&index);
+            if self.seed_bodies.size() < bytes.len() as u64 {
+                self.seed_bodies = molla_core::gpu_create_buffer!(
+                    device,
+                    &wgpu::BufferDescriptor {
+                        label: Some("molla::vbd_cloth seed bodies"),
+                        size: bytes.len() as u64,
+                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    }
+                );
+            }
+            queue.write_buffer(&self.seed_bodies, 0, bytes);
+            self.seed_topology = Some(topology);
+            self.body_count = bodies;
+        }
 
         // ── Bind groups ───────────────────────────────────────────
         let bg_state = self.bindings.storage_group(
@@ -885,6 +1368,12 @@ impl VbdClothKernel {
                     buffer_entry(4, model.particle_world.device_buffer())?,
                     buffer_entry(5, model.gravity.device_buffer())?,
                     buffer_entry(6, model.initial_particle_q.device_buffer())?,
+                    buffer_entry(
+                        7,
+                        self.particle_wind
+                            .as_ref()
+                            .or_else(|| self.dummy_vec3.device_buffer()),
+                    )?,
                 ],
             },
         );
@@ -893,6 +1382,10 @@ impl VbdClothKernel {
             .dummy_u32
             .device_buffer()
             .ok_or_else(|| Error::Gpu("dummy_u32 missing".into()))?;
+        let no_cables_buf = self
+            .no_cables
+            .device_buffer()
+            .ok_or_else(|| Error::Gpu("no_cables missing".into()))?;
         let dummy_real_buf = self
             .dummy_real
             .device_buffer()
@@ -974,6 +1467,16 @@ impl VbdClothKernel {
             },
         );
 
+        let pair_buffers = match &self.soft_pairs {
+            Some(pairs) => [
+                &pairs.pairs,
+                &pairs.entries,
+                &pairs.entry_count,
+                &pairs.frames,
+                &pairs.capped,
+            ],
+            None => self.pair_dummies.each_ref(),
+        };
         let bg_out = self.bindings.storage_group(
             device,
             &wgpu::BindGroupDescriptor {
@@ -985,6 +1488,13 @@ impl VbdClothKernel {
                     buffer_entry(2, Some(&self.particle_delta))?,
                     buffer_entry(3, self.inertia_y.device_buffer())?,
                     buffer_entry(4, self.contact_lambda.device_buffer())?,
+                    buffer_entry(5, Some(&self.seed_scratch))?,
+                    buffer_entry(6, Some(&self.seed_bodies))?,
+                    buffer_entry(7, Some(pair_buffers[0]))?,
+                    buffer_entry(8, Some(pair_buffers[1]))?,
+                    buffer_entry(9, Some(pair_buffers[2]))?,
+                    buffer_entry(10, Some(pair_buffers[3]))?,
+                    buffer_entry(11, Some(pair_buffers[4]))?,
                 ],
             },
         );
@@ -1016,6 +1526,9 @@ impl VbdClothKernel {
             .device_buffer()
             .unwrap_or(dummy_xform_buf);
         let body_q_buf = state_in.body_q.device_buffer().unwrap_or(dummy_xform_buf);
+        let body_qd_buf = state_in.body_qd.device_buffer().unwrap_or(dummy_xform_buf);
+        let body_com_buf = model.body_com.device_buffer().unwrap_or(dummy_vec3_buf);
+        let body_flags_buf = model.body_flags.device_buffer().unwrap_or(dummy_u32_buf);
         let bg_shapes = self.bindings.storage_group(
             device,
             &wgpu::BindGroupDescriptor {
@@ -1041,6 +1554,26 @@ impl VbdClothKernel {
                     wgpu::BindGroupEntry {
                         binding: 4,
                         resource: body_q_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: self.shape_material.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: body_qd_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: body_com_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: body_flags_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: self.friction_loads.as_entire_binding(),
                     },
                 ],
             },
@@ -1134,81 +1667,182 @@ impl VbdClothKernel {
                 .ok_or_else(|| Error::Gpu("tet viscosity buffer missing".into()))?
         };
 
+        let cloth_buffers = [
+            model
+                .membrane_indices
+                .device_buffer()
+                .unwrap_or(dummy_u32_buf),
+            model
+                .membrane_inverse_rest
+                .device_buffer()
+                .unwrap_or(dummy_mat3_buf),
+            model
+                .membrane_measure
+                .device_buffer()
+                .unwrap_or(dummy_real_buf),
+            model.membrane_mu.device_buffer().unwrap_or(dummy_real_buf),
+            model
+                .membrane_lambda
+                .device_buffer()
+                .unwrap_or(dummy_real_buf),
+            model
+                .vertex_adjacent_membranes_offsets
+                .device_buffer()
+                .unwrap_or(dummy_u32_buf),
+            model
+                .vertex_adjacent_membranes
+                .device_buffer()
+                .unwrap_or(dummy_u32_buf),
+            model.hinge_indices.device_buffer().unwrap_or(dummy_u32_buf),
+            model
+                .hinge_stiffness
+                .device_buffer()
+                .unwrap_or(dummy_real_buf),
+            model
+                .hinge_rest_angle
+                .device_buffer()
+                .unwrap_or(dummy_real_buf),
+            model
+                .hinge_coupling_offsets
+                .device_buffer()
+                .unwrap_or(dummy_u32_buf),
+            model
+                .hinge_coupling_hinges
+                .device_buffer()
+                .unwrap_or(dummy_u32_buf),
+            model
+                .hinge_coupling_stiffness
+                .device_buffer()
+                .unwrap_or(dummy_real_buf),
+            model
+                .vertex_adjacent_hinges_offsets
+                .device_buffer()
+                .unwrap_or(dummy_u32_buf),
+            model
+                .vertex_adjacent_hinges
+                .device_buffer()
+                .unwrap_or(dummy_u32_buf),
+            model
+                .stretch_limit_indices
+                .device_buffer()
+                .unwrap_or(dummy_u32_buf),
+            model
+                .stretch_limit_rest
+                .device_buffer()
+                .unwrap_or(dummy_real_buf),
+            model
+                .stretch_limit_max
+                .device_buffer()
+                .unwrap_or(dummy_real_buf),
+            model
+                .stretch_limit_upstream
+                .device_buffer()
+                .unwrap_or(dummy_u32_buf),
+            model
+                .membrane_viscosity
+                .device_buffer()
+                .unwrap_or(dummy_real_buf),
+        ];
+        let mut tet_group_entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: tet_indices_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: tet_dm_inv_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: tet_rest_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: tet_mu_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: tet_lambda_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: vat_off_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: vat_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: vcb_off_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: vcb_entries_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: vcb_k_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: fp_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 11,
+                resource: eps_p_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 12,
+                resource: yield_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 13,
+                resource: hard_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 14,
+                resource: alpha_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 15,
+                resource: kin_hard_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 16,
+                resource: viscosity_buf.as_entire_binding(),
+            },
+        ];
+        tet_group_entries.extend(cloth_buffers.iter().zip(17u32..).map(|(buffer, binding)| {
+            wgpu::BindGroupEntry {
+                binding,
+                resource: buffer.as_entire_binding(),
+            }
+        }));
+        let caps = match &self.stretch_caps {
+            Some(caps) => [&caps.csr, &caps.state],
+            None => [dummy_u32_buf, dummy_mat3_rw_buf],
+        };
+        let cables = match self.cables.as_ref().and_then(|c| c.0.as_ref()) {
+            Some(cables) => [&cables.map, &cables.state],
+            None => [no_cables_buf, dummy_mat3_rw_buf],
+        };
+        tet_group_entries.extend(
+            caps.iter()
+                .chain(&cables)
+                .chain(&[&self.solve_stats])
+                .zip(37u32..)
+                .map(|(buffer, binding)| wgpu::BindGroupEntry {
+                    binding,
+                    resource: buffer.as_entire_binding(),
+                }),
+        );
         let bg_tets = self.bindings.storage_group(
             device,
             &wgpu::BindGroupDescriptor {
                 label: Some("molla::vbd_cloth tets bg"),
                 layout: &self.layout_tets,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: tet_indices_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: tet_dm_inv_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: tet_rest_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: tet_mu_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: tet_lambda_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: vat_off_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: vat_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: vcb_off_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 8,
-                        resource: vcb_entries_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 9,
-                        resource: vcb_k_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 10,
-                        resource: fp_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 11,
-                        resource: eps_p_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 12,
-                        resource: yield_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 13,
-                        resource: hard_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 14,
-                        resource: alpha_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 15,
-                        resource: kin_hard_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 16,
-                        resource: viscosity_buf.as_entire_binding(),
-                    },
-                ],
+                entries: &tet_group_entries,
             },
         );
 
@@ -1240,6 +1874,28 @@ impl VbdClothKernel {
 
         // ── Uniforms (one per dispatch) ──────────────────────────
         let color_offsets_host = model.particle_color_offsets.host()?.to_vec();
+        let stretch_batches: Vec<(u32, u32)> =
+            if self.stretch_limit_sweeps > 0 && model.stretch_limit_count > 0 {
+                let offsets = model.stretch_limit_batch_offsets.host()?;
+                offsets
+                    .windows(2)
+                    .filter(|w| w[1] > w[0])
+                    .map(|w| (w[0], w[1]))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        let (contact_damping, friction_epsilon) = (self.contact_damping, self.friction_epsilon);
+        let stretch_sweeps = self.stretch_limit_sweeps;
+        let air = self.air;
+        let wind_varies = f32::from(u8::from(self.particle_wind.is_some()));
+        let load_parity = self.load_parity;
+        if !matches!(
+            mode,
+            DispatchMode::ForceResidual | DispatchMode::Linearization
+        ) {
+            self.load_parity ^= 1;
+        }
 
         let mut bg_uniforms: Vec<wgpu::BindGroup> = Vec::new();
         let mut push_uniforms = |u: &Uniforms| {
@@ -1250,6 +1906,10 @@ impl VbdClothKernel {
         };
 
         let is_hard_u: u32 = if hard_mode { 1 } else { 0 };
+        let (vt_slots, vt_margin, vt_capacity) = match (&self.soft_pairs, residual_only) {
+            (Some(pairs), false) => (pairs.slots, pairs.margin, pairs.capacity),
+            _ => (0, 0.0, 0),
+        };
         let tet_count_u = model.tet_count as u32;
         let base = |work_count: u32, color_index: u32, contact_k: f32| Uniforms {
             particle_count: particle_count_u,
@@ -1261,19 +1921,50 @@ impl VbdClothKernel {
             linear_damping: model.linear_damping as f32,
             contact_stiffness: contact_k,
             is_hard: is_hard_u,
-            _pad1: 0.0,
+            load_parity,
+            contact_damping,
+            friction_epsilon,
+            record_loads: 0,
+            vt_slots,
+            vt_margin,
+            vt_stiffness: soft_stiffness,
+            wind: air.0,
+            air_normal: air.1,
+            air_friction: air.2,
+            wind_varies,
+            _pad: [0.0; 2],
         };
 
-        // Predict.
+        // Predict, the seed force pass, and the seed start, flagged when the seed ran.
+        let seed = !reuse && model.gravity.host()?.iter().any(|g| *g != Vec3::ZERO);
         push_uniforms(&base(particle_count_u, 0, 0.0));
-        // All elastic iterations share the per-colour and dual uniforms.
-        for k in 0..color_count {
-            let lo = color_offsets_host[k as usize];
-            let hi = color_offsets_host[k as usize + 1];
-            push_uniforms(&base(hi - lo, k, contact_stiffness));
+        push_uniforms(&base(particle_count_u, 0, contact_stiffness));
+        push_uniforms(&base(particle_count_u, u32::from(seed), 0.0));
+        // Per-colour uniforms of the outer iterations, then of the last one, which records friction loads.
+        for record_loads in 0..2u32 {
+            for k in 0..color_count {
+                let lo = color_offsets_host[k as usize];
+                let hi = color_offsets_host[k as usize + 1];
+                push_uniforms(&Uniforms {
+                    record_loads,
+                    ..base(hi - lo, k, contact_stiffness)
+                });
+            }
         }
         if hard_mode {
             push_uniforms(&base(particle_count_u, 0, contact_stiffness));
+        }
+        if vt_slots > 0 {
+            push_uniforms(&base(vt_capacity, 0, contact_stiffness));
+        }
+        if cap_count > 0 {
+            push_uniforms(&base(cap_count, 0, 0.0));
+        }
+        if cable_count > 0 {
+            push_uniforms(&base(cable_count, 0, 0.0));
+        }
+        for &(lo, hi) in &stretch_batches {
+            push_uniforms(&base(hi - lo, lo, 0.0));
         }
         let _ = shape_count_u; // referenced in the apply_shape_contacts
         // dispatch path; kept for future use.
@@ -1311,6 +2002,10 @@ impl VbdClothKernel {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("molla::vbd_cloth encoder"),
         });
+        if !residual_only {
+            encoder.clear_buffer(&self.solve_stats, 0, Some(4));
+            encoder.clear_buffer(&self.solve_stats, 8, Some(4));
+        }
         // Stage 20.3 — copy state_in's plasticity state into state_out
         // once at the top of the step. The plasticity kernel then
         // reads/writes from state_out's buffers so a substep ping-pong
@@ -1419,14 +2114,64 @@ impl VbdClothKernel {
                     idx,
                     particle_count_u,
                 );
+                let dual = 3 + 2 * color_count as usize;
+                let cap_uniform = dual + usize::from(hard_mode) + usize::from(vt_slots > 0);
+                let cable_uniform = cap_uniform + usize::from(cap_count > 0);
+                if !reuse {
+                    if cap_count > 0 {
+                        dispatch(&mut pass, &self.pipe_cap_begin, cap_uniform, cap_count);
+                    }
+                    if cable_count > 0 {
+                        dispatch(
+                            &mut pass,
+                            &self.pipe_cable_begin,
+                            cable_uniform,
+                            cable_count,
+                        );
+                    }
+                    if seed {
+                        dispatch(&mut pass, &self.pipe_seed_forces, 1, particle_count_u);
+                        let groups = self.body_count.min(MAX_BODY_GROUPS);
+                        dispatch(
+                            &mut pass,
+                            &self.pipe_seed_bodies,
+                            0,
+                            groups * WORKGROUP_SIZE,
+                        );
+                    }
+                    dispatch(&mut pass, &self.pipe_seed_start, 2, particle_count_u);
+                }
+                let redetect = mode == DispatchMode::Step && vt_slots > 0;
+                macro_rules! between {
+                    () => {
+                        drop(pass);
+                        between(&mut encoder)?;
+                        pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("molla::vbd_cloth"),
+                            timestamp_writes: None,
+                        });
+                        for (i, group) in [
+                            (0, &bg_state),
+                            (1, &bg_topo),
+                            (2, &bg_out),
+                            (4, &bg_shapes),
+                            (5, &bg_tets),
+                        ] {
+                            pass.set_bind_group(i, group, &[]);
+                        }
+                    };
+                }
+                if redetect && iterations > 0 {
+                    between!();
+                }
                 // Outer iterations × colours. Soft rigid contacts are
                 // baked into `solve_color` so each per-vertex Newton
                 // block sees the contact force + Hessian directly. In
                 // hard mode we follow each outer iteration with an
                 // `update_dual` dispatch that bumps the per-particle λ
                 // by the residual penetration.
-                for _ in 0..iterations {
-                    idx = 1;
+                for iteration in 0..iterations {
+                    idx = 3 + usize::from(iteration + 1 == iterations) * color_count as usize;
                     for k in 0..color_count {
                         let lo = color_offsets_host[k as usize];
                         let hi = color_offsets_host[k as usize + 1];
@@ -1442,10 +2187,38 @@ impl VbdClothKernel {
                         idx += 1;
                     }
                     if hard_mode {
-                        dispatch(&mut pass, &self.pipe_update_dual, idx, particle_count_u);
+                        dispatch(&mut pass, &self.pipe_update_dual, dual, particle_count_u);
+                    }
+                    if vt_slots > 0 {
+                        let ramp = dual + usize::from(hard_mode);
+                        dispatch(&mut pass, &self.pipe_soft_pair_ramp, ramp, vt_capacity);
+                    }
+                    if cap_count > 0 {
+                        dispatch(&mut pass, &self.pipe_cap_update, cap_uniform, cap_count);
+                    }
+                    if cable_count > 0 {
+                        dispatch(
+                            &mut pass,
+                            &self.pipe_cable_update,
+                            cable_uniform,
+                            cable_count,
+                        );
+                    }
+                    if redetect && iteration + 1 < iterations {
+                        between!();
                     }
                 }
-                idx = 1 + color_count as usize + usize::from(hard_mode);
+                idx = cable_uniform + usize::from(cable_count > 0);
+                for _ in 0..stretch_sweeps {
+                    for (b, &(lo, hi)) in stretch_batches.iter().enumerate() {
+                        dispatch(&mut pass, &self.pipe_stretch_limits, idx + b, hi - lo);
+                    }
+                }
+                idx += stretch_batches.len();
+                if cap_count > 0 {
+                    dispatch(&mut pass, &self.pipe_cap_excess, cap_uniform, cap_count);
+                    dispatch(&mut pass, &self.pipe_cap_tally, cap_uniform, 1);
+                }
                 // Velocity recovery.
                 dispatch(&mut pass, &self.pipe_velocity, idx, particle_count_u);
                 idx += 1;
@@ -1531,6 +2304,67 @@ impl VbdClothKernel {
     }
 }
 
+/// Body count, body of each particle (`u32::MAX` alone), body offsets and body particles,
+/// over the connected components of springs, membranes and tets with two or more particles.
+fn body_index(model: &Model) -> Result<(Vec<u32>, u32)> {
+    let n = model.particle_count;
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut join = |a: u32, b: u32| {
+        let (ra, rb) = (root(&mut parent, a as usize), root(&mut parent, b as usize));
+        if ra != rb {
+            parent[ra.max(rb)] = ra.min(rb);
+        }
+    };
+    let (spring_a, spring_b) = (model.spring_a.host()?, model.spring_b.host()?);
+    for (&a, &b) in spring_a.iter().zip(spring_b) {
+        join(a, b);
+    }
+    for cell in model.membrane_indices.host()?.chunks_exact(3) {
+        join(cell[0], cell[1]);
+        join(cell[0], cell[2]);
+    }
+    for cell in model.tet_indices.host()?.chunks_exact(4) {
+        join(cell[0], cell[1]);
+        join(cell[0], cell[2]);
+        join(cell[0], cell[3]);
+    }
+    let roots: Vec<usize> = (0..n).map(|i| root(&mut parent, i)).collect();
+    let mut size = vec![0u32; n];
+    for &r in &roots {
+        size[r] += 1;
+    }
+    let mut id = vec![u32::MAX; n];
+    let mut offsets = vec![0u32];
+    for r in 0..n {
+        if size[r] > 1 {
+            id[r] = (offsets.len() - 1) as u32;
+            offsets.push(offsets.last().unwrap() + size[r]);
+        }
+    }
+    let bodies = (offsets.len() - 1) as u32;
+    let body_of: Vec<u32> = roots.iter().map(|&r| id[r]).collect();
+    let mut fill: Vec<u32> = offsets[..offsets.len() - 1].to_vec();
+    let mut members = vec![0u32; *offsets.last().unwrap() as usize];
+    for (p, &b) in body_of.iter().enumerate() {
+        if b != u32::MAX {
+            members[fill[b as usize] as usize] = p as u32;
+            fill[b as usize] += 1;
+        }
+    }
+    let mut index = vec![bodies];
+    index.extend(body_of);
+    index.extend(offsets);
+    index.extend(members);
+    Ok((index, bodies))
+}
+
 fn gradient_scratch_bytes(particles: usize, tets: usize, limit: u64) -> Result<u64> {
     let slots = tets
         .checked_mul(6)
@@ -1556,6 +2390,56 @@ fn buffer_entry<'a>(
         binding,
         resource: buf.as_entire_binding(),
     })
+}
+
+/// Storage entries of one group in binding order; the listed bindings are read-write.
+fn mixed_entries(count: u32, writable: &[u32]) -> Vec<wgpu::BindGroupLayoutEntry> {
+    let mut entries = storage_entries(count, true);
+    let written = storage_entries(count, false);
+    for &binding in writable {
+        entries[binding as usize] = written[binding as usize];
+    }
+    entries
+}
+
+/// Bind group entries of the material pipelines.
+fn layout_groups() -> [Vec<wgpu::BindGroupLayoutEntry>; 6] {
+    [
+        // State, the wind at each particle at 7.
+        storage_entries(8, true),
+        // Topology.
+        storage_entries(9, true),
+        // Output and scratch: contact_lambda at 4, the seed scratch and body index at 5 and
+        // 6, the soft pairs at 7 to 10.
+        storage_entries(12, false),
+        // Uniforms.
+        vec![wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+        // Shapes: kind, data, body, transform, body_q, material, body_qd, body_com,
+        // body_flags; friction loads read-write.
+        mixed_entries(10, &[9]),
+        // Tets at 0 to 6, cable bending at 7 to 9, plastic F_p and strain at 10 and 11
+        // (read-write), yield and hardening at 12 and 13, back-stress at 14 (read-write), its
+        // modulus at 15, viscosity at 16; membranes, coupled hinges, stretch limits and
+        // membrane viscosity at 17 to 36; stretch caps of each particle at 37 and their dual
+        // state at 38, cable segment slots at 39 and their dual state at 40, solve residuals
+        // at 41 (the last two and 38 read-write).
+        mixed_entries(42, &[10, 11, 14, 38, 40, 41]),
+    ]
+}
+
+/// Bind group limits of the material pipelines with one further group.
+fn extended_need(entries: &[wgpu::BindGroupLayoutEntry]) -> crate::LayoutNeed {
+    let groups = layout_groups();
+    crate::LayoutNeed::of(groups.iter().map(Vec::as_slice).chain([entries]))
 }
 
 fn storage_entries(count: u32, read_only: bool) -> Vec<wgpu::BindGroupLayoutEntry> {

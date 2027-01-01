@@ -27,6 +27,7 @@ struct Params { arts: u32, bodies: u32, edges: u32, rows: u32, islands: u32, con
 const NONE: u32 = 0xffffffffu;
 const INPUT: u32 = 1048576u;
 const CAPACITY: u32 = 2097152u;
+const NORMAL_SLOT: u32 = 0x80000000u;
 
 fn finite(value: f32) -> bool { return value == value && abs(value) <= 3.4028234e38; }
 fn excluded(art: u32) -> bool {
@@ -155,14 +156,14 @@ fn label(@builtin(global_invocation_id) id: vec3<u32>) {
     if (u.impact == 0u && row.normal.w > 0.0) {
         atomicAdd(&root_counts[max(u.arts+u.scalars,1u)+r],1u);
     }
-    if (u.impact == 0u && (row.normal.w == 0.0 || row.coefficients.x == 0.0)) { return; }
+    if (u.impact == 0u && row.normal.w == 0.0) { return; }
     if (u.predicted_selection != 0u && predicted_contacts[i].x == 0u) { return; }
     if (u.onset_selection == 1u && !selected_root(r)) { return; }
     if (u.impact != 0u) {
         atomicAdd(&root_counts[max(u.arts+u.scalars,1u)+r],1u);
     }
     keys[i] = r;
-    atomicAdd(&root_counts[r], 1u);
+    atomicAdd(&root_counts[r], select(1u, 2u, u.impact == 0u));
 }
 
 @compute @workgroup_size(64)
@@ -211,10 +212,27 @@ fn scatter(@builtin(global_invocation_id) id: vec3<u32>) {
         let mid = lo + (hi - lo) / 2u;
         if (keys[mid] < key) { lo = mid + 1u; } else { hi = mid; }
     }
-    let slot = i - lo;
+    var slot = i - lo;
     let island = art_islands[key];
-    if (slot >= u.contacts || island >= u.islands) { atomicOr(&status, CAPACITY); return; }
     let original = values[i];
-    indices[island * u.contacts + slot] = original;
+    // Impact 0: a contact row takes a normal slot then a disk slot; scalars follow all pairs.
+    var span = 1u;
+    if (u.impact == 0u) {
+        if (original < u.rows) { slot *= 2u; span = 2u; } else {
+            var first = lo; var last = i;
+            while (first < last) {
+                let mid = first + (last - first) / 2u;
+                if (values[mid] < u.rows) { first = mid + 1u; } else { last = mid; }
+            }
+            slot += first - lo;
+        }
+    }
+    if (slot + span > u.contacts || island >= u.islands) { atomicOr(&status, CAPACITY); return; }
+    if (span == 2u) {
+        indices[island * u.contacts + slot] = original | NORMAL_SLOT;
+        indices[island * u.contacts + slot + 1u] = original;
+    } else {
+        indices[island * u.contacts + slot] = original;
+    }
     row_slots[original] = vec2<u32>(island, slot);
 }

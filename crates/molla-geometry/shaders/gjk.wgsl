@@ -182,9 +182,19 @@ struct SupportPair {
     b: vec3<f32>,
 };
 
+// Radius added around shape A's support, zero unless a caller sets it.
+var<private> support_inflation: f32;
+
+fn inflation_along(dir: vec3<f32>) -> vec3<f32> {
+    let scale = max(abs(dir.x), max(abs(dir.y), abs(dir.z)));
+    if (!(support_inflation > 0.0) || !(scale > 0.0)) { return vec3<f32>(0.0); }
+    let unit = dir / scale;
+    return unit * (support_inflation / length(unit));
+}
+
 fn minkowski_support_pair(sa: u32, sb: u32, dir: vec3<f32>) -> SupportPair {
     var out: SupportPair;
-    out.a = world_support(sa, dir);
+    out.a = world_support(sa, dir) + inflation_along(dir);
     out.b = world_support(sb, -dir);
     out.w = out.a - out.b;
     return out;
@@ -341,6 +351,37 @@ fn gjk_overlap(@builtin(global_invocation_id) gid: vec3<u32>) {
     gjk_pair(gid.x);
 }
 
+// Gap (m) up to which a pair counts as overlapping when the search returns to
+// the same simplices; zero unless a caller sets it.
+var<private> circling_gap: f32;
+// Rounds of the overlap search.
+var<private> search_rounds: u32 = 32u;
+
+fn largest_part(v: vec3<f32>) -> f32 {
+    return max(abs(v.x), max(abs(v.y), abs(v.z)));
+}
+
+fn segment_gap(a: vec3<f32>, b: vec3<f32>) -> f32 {
+    let ab = b - a;
+    let square = dot(ab, ab);
+    if (!(square > 0.0)) { return length(a); }
+    return length(a + ab * clamp(-dot(a, ab) / square, 0.0, 1.0));
+}
+
+// Distance from the origin to a simplex of one to three points.
+fn simplex_gap(count: u32, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> f32 {
+    if (count == 1u) { return length(a); }
+    if (count == 2u) { return segment_gap(a, b); }
+    let n = cross(b - a, c - a);
+    let size = length(n);
+    if (size > 0.0) {
+        let unit = n / size;
+        let inside = min(dot(cross(a, b), unit), min(dot(cross(b, c), unit), dot(cross(c, a), unit)));
+        if (inside >= 0.0) { return abs(dot(a, unit)); }
+    }
+    return min(segment_gap(a, b), min(segment_gap(b, c), segment_gap(c, a)));
+}
+
 fn gjk_pair(i: u32) {
     if (i >= u.pair_count) { return; }
     overlap[i] = 0u;
@@ -374,7 +415,10 @@ fn gjk_pair(i: u32) {
     var count: u32 = 1u;
     dir = -sv1.w;
 
-    let max_iters = 32u;
+    let max_iters = search_rounds;
+    var way_out = vec4<f32>(0.0, 0.0, 0.0, 3.4028234e38);
+    var least = 3.4028234e38;
+    var nearest: SimplexStep;
     for (var iter: u32 = 0u; iter < max_iters; iter = iter + 1u) {
         if (dot(dir, dir) < 1e-20) {
             // Search direction collapsed — origin is on the simplex
@@ -389,6 +433,10 @@ fn gjk_pair(i: u32) {
             overlap[i] = 0u;
             return;
         }
+        let along = dir / largest_part(dir);
+        let axis = along / length(along);
+        let reach = dot(new_pair.w, axis);
+        if (reach < way_out.w) { way_out = vec4<f32>(axis, reach); }
         let new_v: SimplexVtx = SimplexVtx(new_pair.w, new_pair.a, new_pair.b);
         // Push new point as the latest (`a`) and shift the old ones.
         sv4 = sv3; sv3 = sv2; sv2 = sv1; sv1 = new_v;
@@ -413,7 +461,18 @@ fn gjk_pair(i: u32) {
         if (count >= 2u) { sv2 = step.b; }
         if (count >= 3u) { sv3 = step.c; }
         if (count >= 4u) { sv4 = step.d; }
+        if (2u * iter >= max_iters && count < 4u) {
+            let gap = simplex_gap(count, step.a.w, step.b.w, step.c.w);
+            if (gap < least) { least = gap; nearest = step; }
+        }
     }
-    // Hit iteration cap without converging → fall back to CPU.
+    if (least <= circling_gap) {
+        overlap[i] = 1u;
+        write_simplex(i, nearest.new_count, nearest.a, nearest.b, nearest.c, nearest.d);
+        return;
+    }
+    // Undecided after the last round: leave the direction along which the shapes
+    // overlapped least, and how much.
+    gjk_simplex[i * 12u] = way_out;
     overlap[i] = 2u;
 }

@@ -76,9 +76,7 @@ pub(super) fn split_acceleration_source(source: &str, acceleration: bool) -> Str
         result.replace_range(integration..end, "    for (var k=0u; k<n; k++) {\n        let j=j_begin+k;\n        let dof=joint_dof_offset[j];\n        for (var d=0u; d<joint_dof_offset[j+1u]-dof; d++) { velocity_delta[dof+d]=q_dd_arr[k][d]; }\n    }\n");
         result = result.replace("uniforms.drift_only", "0u");
     } else {
-        let dynamics = result
-            .find("    if uniforms.drift_only == 0u || has_stops")
-            .unwrap();
+        let dynamics = result.find("    let run_dynamics = ").unwrap();
         result.replace_range(dynamics..integration, "    for (var k=0u; k<n; k++) {\n        let j=j_begin+k;\n        let dof=joint_dof_offset[j];\n        n_dof_arr[k]=joint_dof_offset[j+1u]-dof;\n        if uniforms.drift_only==0u {\n            for (var d=0u; d<n_dof_arr[k]; d++) { q_dd_arr[k][d]=velocity_delta[dof+d]; }\n        }\n    }\n\n");
     }
     result
@@ -113,14 +111,6 @@ pub(super) fn external_prediction_source(source: &str) -> String {
 pub(super) fn shader_source(source: &str) -> String {
     let mut result = source.to_owned();
     for (from, to) in [
-        (
-            "return bitcast<f32>(atomicLoad(&position_error[4u * child + 3u]));",
-            "return bitcast<f32>(atomicAdd(&position_error[4u * child + 3u],0u));",
-        ),
-        (
-            "return bitcast<f32>(atomicLoad(&coordinate_error[coord]));",
-            "return bitcast<f32>(atomicAdd(&coordinate_error[coord],0u));",
-        ),
         (
             "let error = position_round(child, (a - va) + (b - vb));",
             "let error = position_round(child, position_round(child,a-va) + position_round(child,b-vb));",
@@ -212,7 +202,7 @@ impl FeatherstoneKernel {
             .ok_or_else(|| Error::Solver("paired rate budget overflow".into()))?;
         if !states.is_empty()
             && (required > max_owned_bytes
-                || bytes.max(body_bytes) > device.limits().max_storage_buffer_binding_size as u64
+                || bytes.max(body_bytes) > device.limits().max_storage_buffer_binding_size
                 || bytes.max(body_bytes) > device.limits().max_buffer_size)
         {
             return Err(Error::Solver(
@@ -295,7 +285,7 @@ impl FeatherstoneKernel {
         Ok(())
     }
 
-    /// Normalized vec2<f32> rates. Scalar joint_qd is only their high-part view.
+    /// Normalized `vec2<f32>` rates. Scalar `joint_qd` is only their high-part view.
     pub fn paired_rates_buffer(&self, state: &State) -> Result<&wgpu::Buffer> {
         let mirror = state.joint_qd.device_buffer_current()?;
         let body_mirror = state.body_qd.device_buffer_current()?;
@@ -306,7 +296,7 @@ impl FeatherstoneKernel {
             .ok_or_else(|| Error::Solver("unprepared paired generalized rate state".into()))
     }
 
-    /// Per-body spatial velocity residues, two padded vec4<f32>; restore with body_qd.
+    /// Per-body spatial velocity residues, two padded `vec4<f32>`; restore with `body_qd`.
     pub fn body_velocity_compensation_buffer(&self, state: &State) -> Result<&wgpu::Buffer> {
         let mirror = state.joint_qd.device_buffer_current()?;
         let body = state.body_qd.device_buffer_current()?;
@@ -317,7 +307,7 @@ impl FeatherstoneKernel {
             .ok_or_else(|| Error::Solver("unprepared paired body velocity state".into()))
     }
 
-    /// Vec2<f32> predictor changes; corrected drift leaves these unchanged.
+    /// `vec2<f32>` predictor changes; corrected drift leaves these unchanged.
     pub fn paired_velocity_delta_buffer(&self) -> Option<&wgpu::Buffer> {
         self.paired_delta.as_ref()
     }

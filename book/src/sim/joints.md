@@ -94,6 +94,9 @@ folds the drive torque into the per-DoF `u_k` along with `joint_force`
 (feed-forward), `joint_friction` (Coulomb damping), and any muscle
 contribution; the result is then clamped by `joint_effort_limit`.
 
+On the graphics card a stiff motor behind a closed loop holds its speed too weakly; use the CPU
+solver for that, or smaller substeps. See [GPU port status](../testing/gpu_status.md#solvers).
+
 ## Limits, friction, effort, velocity
 
 ```rust,ignore
@@ -103,12 +106,26 @@ pub joint_limit_upper:    Buffer<Real>,
 pub joint_friction:       Buffer<Real>,   // Coulomb damping
 pub joint_effort_limit:   Buffer<Real>,   // torque clamp
 pub joint_velocity_limit: Buffer<Real>,   // post-step qd clamp
-pub joint_target_ke:      Buffer<Real>,   // static joint-drive stiffness
 ```
 
 D6 joints encode **per-axis locks** by setting `lower == upper == 0`
 for the locked axes (no extra "locked" flag needed); the motion
 subspace builder drops those DoFs and the integrator skips them.
+
+A zero `joint_velocity_limit` holds its axis at rest. On the GPU rigid
+runtime a zero-cap rate within the row solver's projection tolerance is
+set to exactly zero: `1e-7 (1 + |rhs|)` m/s or rad/s in islands of up to
+32 DoFs, the looser `2e-4 (1 + |rhs|)` in larger islands. A larger rate
+fails the step with solver fault 512 and nothing advances.
+
+When a distance joint contradicts the caps, the GPU solve leaves the whole
+contradiction on the distance row and accepts it up to `2e-5` m/s in
+islands of up to 32 DoFs and `2e-3` m/s in larger ones (times
+`1 + |rhs|`); above that the step fails with fault 512. Two capped
+joints in series share the contradiction, and the step then fails below
+that limit too. The f64 CPU runtime
+rejects the same contradiction from `1e-11` m/s on, so a model can fail on
+the CPU and run on the GPU. The CPU verdict is the one to trust.
 
 ## Articulations
 
@@ -139,4 +156,4 @@ equality solve.
 Choose `Fixed` for permanent welds; choose `Weld` for closed loops
 (impossible to express as a tree) and for runtime-toggleable rigid
 links. See [Joints — mimic](./joints_mimic.md) for the polynomial
-`JointMimic` equality that closes 4-bar linkages.
+`Joint` equality that couples one joint coordinate to another.

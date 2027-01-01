@@ -1,12 +1,6 @@
-//! Stage 22.1 — hydroelastic contact integration tests.
+//! Hydroelastic contact integration tests on the CPU contact model.
 //!
-//! `#[ignore]` because the GPU paths need a real wgpu adapter
-//! (CI doesn't have one); the CPU-only tests run in lib unit tests
-//! and are kept light here. Run via:
-//!
-//! ```bash
-//! nixVulkan cargo test -p molla --features gpu --test hydroelastic_gpu -- --ignored
-//! ```
+//! Run with: `make test-gpu P=molla-kernels T=hydroelastic_gpu`.
 //!
 //! Coverage:
 //! - Sphere-on-plane hydroelastic: pressure integrates to a total
@@ -14,10 +8,12 @@
 //! - Cloth-on-sphere drape (simplified — we sample sphere as soft
 //!   body and check the total force vs penetration depth is bounded
 //!   energy / non-jittering).
-//! - GPU vs CPU parity for the per-sample pressure manifold.
 //! - Hydroelastic + Dahl friction integration: pressure is fed into
 //!   the Dahl kernel as `f_n` and the resulting tangent force is
 //!   bounded by μ · F_n (the Coulomb cap) over a slip cycle.
+//!
+//! The GPU `HydroelasticKernel` parity tests live in
+//! `crates/molla-geometry/tests/hydroelastic_gpu.rs`.
 
 use molla_geometry::{
     HydroelasticConfig, bake_mesh_to_sdf, compute_hydroelastic_contact, sample_plane_patch,
@@ -70,10 +66,6 @@ fn unit_cube_mesh() -> TriMesh {
 /// surface. The hydroelastic modulus `E` is tuned so the steady-
 /// state penetration produces a total normal force matching
 /// `mass · g` within 5 %.
-///
-/// This test runs **without** the GPU adapter (CPU only); it stays
-/// in the `_gpu.rs` test file with `#[ignore]` because the larger
-/// integration suite that does need a GPU adapter lives next to it.
 #[test]
 #[ignore = "Stage 22.1 hydroelastic integration test; no GPU adapter dependency but stays gated for CI parity"]
 fn sphere_on_plane_force_matches_mg() {
@@ -240,219 +232,6 @@ fn hydroelastic_plus_dahl_bounded_by_coulomb_cone() {
         assert!(
             f_t_mag <= cap + 1.0e-6,
             "Dahl tangent force {f_t_mag} exceeds Coulomb cap {cap} (F_n = {f_n})"
-        );
-    }
-}
-
-// ── GPU-only tests ────────────────────────────────────────────────────
-
-#[cfg(feature = "gpu")]
-mod gpu_tests {
-    use super::*;
-    use molla_compute::Engine;
-    use molla_kernels::HydroelasticKernel;
-
-    fn try_engine() -> Option<Engine> {
-        Engine::new_gpu().ok()
-    }
-
-    /// GPU vs CPU parity: identical sphere-on-cube manifold.
-    /// Tolerance is loose (5 %) because the GPU path uses f32 and
-    /// the CPU path uses f64; the trilinear sample alone amplifies
-    /// the gap by `O(cell_size)` cells away from the surface.
-    #[test]
-    #[ignore = "needs a real wgpu adapter"]
-    fn gpu_matches_cpu_pressure_field() {
-        let engine = try_engine().expect("GPU adapter required for this test (gated by #[ignore])");
-        let device = engine.device().unwrap().clone();
-        let queue = engine.queue().unwrap().clone();
-
-        let mesh = unit_cube_mesh();
-        let sdf = bake_mesh_to_sdf(&mesh, 32, 0.05);
-        let radius: Real = 0.15;
-        let samples = sample_sphere_surface(radius, 64);
-        let pen = 0.02;
-        let sphere_pose = Transform::from_translation(Vec3::new(0.0, 0.5 + radius - pen, 0.0));
-
-        let cfg = HydroelasticConfig {
-            hydroelastic_modulus: 1.0e5,
-            ..HydroelasticConfig::default()
-        };
-
-        // CPU reference.
-        let cpu_manifold =
-            compute_hydroelastic_contact(&sdf, &samples, Transform::IDENTITY, sphere_pose, &cfg);
-
-        // GPU dispatch.
-        let n = samples.len() as u32;
-        let mut kernel = HydroelasticKernel::new(&device, &queue, n);
-        kernel
-            .dispatch(
-                &device,
-                &queue,
-                Transform::IDENTITY,
-                sphere_pose,
-                &sdf,
-                &samples,
-                &cfg,
-            )
-            .unwrap();
-
-        kernel
-            .contact_normal_force
-            .download(&device, &queue)
-            .unwrap();
-        let gpu_force = kernel.contact_normal_force.host().unwrap().to_vec();
-
-        // Sum gpu force across all samples; CPU's manifold already
-        // skips zero-pressure samples — sum across the contact list
-        // for parity.
-        let gpu_total: Real = gpu_force.iter().copied().sum();
-        let cpu_total: Real = cpu_manifold.contacts.iter().map(|c| c.normal_force()).sum();
-
-        // Need a noticeable signal to compare (the test should
-        // produce at least a Newton of force).
-        assert!(cpu_total > 0.1, "CPU baseline too low: {cpu_total} N");
-        let abs = (gpu_total - cpu_total).abs();
-        let rel = abs / cpu_total.max(1.0e-6);
-        assert!(
-            rel < 0.10 || abs < 0.05,
-            "GPU vs CPU hydroelastic mismatch: gpu = {gpu_total:.4} N, cpu = {cpu_total:.4} N ({:.1}% rel)",
-            rel * 100.0
-        );
-    }
-
-    /// Stage 41 v2 sub-pipeline 4 — anchor reduction on GPU.
-    ///
-    /// Scenario (`sphere_on_plane_anchor`): a rigid sphere is sampled
-    /// at 256 surface points and pressed into a soft cube (playing the
-    /// role of a ground plane) with 0.02 m of penetration. The CPU
-    /// path runs [`compute_hydroelastic_contact`] + [`reduce_with_anchor`]
-    /// to produce a 2-contact anchor pair (centroid + center of
-    /// pressure). The GPU path runs the new `kernels::HydroelasticKernel`
-    /// which does both passes on-device and reads back the same
-    /// `AnchorReducedContact`.
-    ///
-    /// Tolerances per the v1 spec:
-    ///   - force magnitude: `1e-4` relative
-    ///   - net moment:      `1e-3` relative
-    ///
-    /// The CPU path here also drives a wall-clock measurement so the
-    /// post-stage report can quote CPU vs GPU.
-    #[test]
-    #[ignore = "needs a real wgpu adapter — Stage 41 v2 sub-pipeline 4 anchor reduction"]
-    fn sphere_on_plane_anchor_gpu_parity() {
-        use molla_geometry::{manifold_to_samples, reduce_with_anchor};
-        use molla_kernels::HydroelasticKernel as GpuHydroelastic;
-
-        let engine = try_engine().expect("GPU adapter required for this test (gated by #[ignore])");
-        let device = engine.device().unwrap().clone();
-        let queue = engine.queue().unwrap().clone();
-
-        let mesh = unit_cube_mesh();
-        let sdf = bake_mesh_to_sdf(&mesh, 32, 0.05);
-        let radius: Real = 0.15;
-        // 256 samples — non-trivial reduction workload, still well
-        // under one workgroup of 256 strided iterations.
-        let samples = sample_sphere_surface(radius, 256);
-        // Off-axis sphere placement → the center of pressure deviates
-        // from the geometric centroid, so the anchor split is
-        // non-trivial (alpha ≠ 1).
-        let pen = 0.02;
-        let sphere_pose = Transform::from_translation(Vec3::new(0.05, 0.5 + radius - pen, -0.03));
-
-        let cfg = HydroelasticConfig {
-            hydroelastic_modulus: 2.0e5,
-            ..HydroelasticConfig::default()
-        };
-
-        // ── CPU reference path (timed). ───────────────────────────────
-        let t0 = std::time::Instant::now();
-        let cpu_manifold =
-            compute_hydroelastic_contact(&sdf, &samples, Transform::IDENTITY, sphere_pose, &cfg);
-        let cpu_patch = manifold_to_samples(&cpu_manifold);
-        let cpu_anchor = reduce_with_anchor(&cpu_patch)
-            .expect("CPU anchor reduction must succeed on a penetrating manifold");
-        let cpu_elapsed = t0.elapsed();
-        assert!(
-            !cpu_patch.is_empty(),
-            "test setup error — no penetrating samples"
-        );
-
-        // ── GPU path (timed). Single dispatch covers both the
-        //    pressure-field eval and the anchor reduction. ────────────
-        let n = samples.len() as u32;
-        let mut k = GpuHydroelastic::new(&device, &queue, n);
-
-        // Warm-up dispatch so the timed run measures steady-state cost
-        // (cold-cache device alloc + shader-cache miss dominates the
-        // first call on most adapters).
-        let _ = k
-            .dispatch(
-                &device,
-                &queue,
-                Transform::IDENTITY,
-                sphere_pose,
-                &sdf,
-                &samples,
-                &cfg,
-            )
-            .unwrap();
-
-        let t1 = std::time::Instant::now();
-        let gpu_anchor = k
-            .dispatch(
-                &device,
-                &queue,
-                Transform::IDENTITY,
-                sphere_pose,
-                &sdf,
-                &samples,
-                &cfg,
-            )
-            .unwrap()
-            .expect("GPU anchor reduction must produce a non-empty pair");
-        let gpu_elapsed = t1.elapsed();
-
-        // ── Parity assertions. ────────────────────────────────────────
-        let f_cpu = cpu_anchor.net_force();
-        let f_gpu = gpu_anchor.net_force();
-        let m_cpu = cpu_anchor.net_moment();
-        let m_gpu = gpu_anchor.net_moment();
-
-        let f_err = (f_gpu - f_cpu).length() / f_cpu.length().max(1.0e-12);
-        let m_err = (m_gpu - m_cpu).length() / m_cpu.length().max(1.0e-12);
-
-        eprintln!(
-            "sphere_on_plane_anchor: cpu = {:?}, gpu = {:?} (force rel-err {:e}, moment rel-err {:e})",
-            cpu_elapsed, gpu_elapsed, f_err, m_err,
-        );
-        eprintln!(
-            "  CPU anchor: centroid f={:.4} N at {:?}, anchor f={:.4} N at {:?}",
-            cpu_anchor.centroid.force_magnitude,
-            cpu_anchor.centroid.point,
-            cpu_anchor.anchor.force_magnitude,
-            cpu_anchor.anchor.point,
-        );
-        eprintln!(
-            "  GPU anchor: centroid f={:.4} N at {:?}, anchor f={:.4} N at {:?}",
-            gpu_anchor.centroid.force_magnitude,
-            gpu_anchor.centroid.point,
-            gpu_anchor.anchor.force_magnitude,
-            gpu_anchor.anchor.point,
-        );
-
-        // v1 spec: 1e-4 relative force, 1e-3 relative torque. The GPU
-        // path runs f32 internally while the CPU path runs f64, so
-        // the achievable parity is ~1e-6 on flat-pressure manifolds
-        // and ~1e-4 on heterogeneous patches like this one.
-        assert!(
-            f_err < 1.0e-4,
-            "GPU vs CPU net-force mismatch: cpu = {f_cpu:?} N, gpu = {f_gpu:?} N (rel = {f_err:e}, budget 1e-4)"
-        );
-        assert!(
-            m_err < 1.0e-3,
-            "GPU vs CPU net-moment mismatch: cpu = {m_cpu:?} N·m, gpu = {m_gpu:?} N·m (rel = {m_err:e}, budget 1e-3)"
         );
     }
 }

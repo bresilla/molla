@@ -200,9 +200,8 @@ fn lstm_forward_matches_cpu_oracle() {
         hidden_dim: net.hid_dim as u32,
         output_dim: net.out_dim as u32,
     };
-    // dof_indices need only be unique; pick 0..out_dim.
-    let dof_indices: Vec<u32> = (0..net.out_dim as u32).collect();
-    let mut lstm = ControllerNeuralLstm::new(&engine, cfg, &dof_indices).unwrap();
+    let targets: Vec<u32> = (0..net.out_dim as u32).collect();
+    let mut lstm = ControllerNeuralLstm::new(&engine, cfg, &targets).unwrap();
 
     let device = engine.device().unwrap().clone();
     let queue = engine.queue().unwrap().clone();
@@ -277,8 +276,8 @@ fn lstm_hidden_state_survives_across_substeps() {
         hidden_dim: net.hid_dim as u32,
         output_dim: net.out_dim as u32,
     };
-    let dof_indices: Vec<u32> = (0..net.out_dim as u32).collect();
-    let mut lstm = ControllerNeuralLstm::new(&engine, cfg, &dof_indices).unwrap();
+    let targets: Vec<u32> = (0..net.out_dim as u32).collect();
+    let mut lstm = ControllerNeuralLstm::new(&engine, cfg, &targets).unwrap();
 
     let device = engine.device().unwrap().clone();
     let queue = engine.queue().unwrap().clone();
@@ -369,8 +368,8 @@ fn lstm_reset_hidden_state_zeros_h_and_c() {
         hidden_dim: net.hid_dim as u32,
         output_dim: net.out_dim as u32,
     };
-    let dof_indices: Vec<u32> = (0..net.out_dim as u32).collect();
-    let mut lstm = ControllerNeuralLstm::new(&engine, cfg, &dof_indices).unwrap();
+    let targets: Vec<u32> = (0..net.out_dim as u32).collect();
+    let mut lstm = ControllerNeuralLstm::new(&engine, cfg, &targets).unwrap();
 
     let device = engine.device().unwrap().clone();
     let queue = engine.queue().unwrap().clone();

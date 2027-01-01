@@ -1,6 +1,6 @@
 # Convex hull builder
 
-`crates/molla/src/geometry/hull.rs` implements an incremental
+`crates/molla-geometry/src/hull.rs` implements an incremental
 3D QuickHull suitable for asset-load workloads. The output feeds
 directly into `ShapeGeometry::ConvexHull { hull_id }` via
 `ModelBuilder::add_hull`. CPU-only — per the GPU-first carve-out,
@@ -23,7 +23,7 @@ pub fn convex_hull(points: &[Vec3]) -> ConvexHullMesh;
 ```
 
 `ConvexHullMesh::edges` materialises the unique undirected edge list
-(`u < v`) used by the viewer's hull-overlay wireframe. The vertex
+(`u < v`), e.g. for a hull wireframe overlay. The vertex
 list alone is what
 [`ModelBuilder::add_hull`](../sim/builder.md) consumes — the face
 data is for visualisation and topology-aware callers.

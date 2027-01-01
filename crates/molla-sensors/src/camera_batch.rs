@@ -20,6 +20,8 @@ pub struct CameraSpec {
     pub sensor_id: u64,
     pub config: TiledCameraConfig,
     pub pose: Transform,
+    /// World the camera sees with shared shapes, -1 for every world; see [`crate::body_world`].
+    pub world: i32,
 }
 
 /// Per-batch limits, independent of readback/snapshot and process-wide GPU memory.
@@ -305,6 +307,7 @@ impl CameraBatch {
             )?;
             for (index, member) in group.members.into_iter().enumerate() {
                 camera.set_camera_pose(index, specs[member].pose)?;
+                camera.set_camera_world(index, specs[member].world)?;
             }
             groups.push(camera);
         }
@@ -338,11 +341,13 @@ impl CameraBatch {
     ) -> Result<CameraBatchOutputPool> {
         self.check_engine(engine)?;
         let bytes = self.groups.iter().try_fold(0u64, |bytes, group| {
-            let n = group.output_specs()[0].capacity() as u64;
-            n.checked_mul(32)
-                .and_then(|n| n.checked_mul(config.slots as u64))
+            let overflow = || Error::Storage("camera batch: output budget overflow".into());
+            let slot = group.output_specs().iter().try_fold(0u64, |sum, spec| {
+                sum.checked_add(spec.bytes()?).ok_or_else(overflow)
+            })?;
+            slot.checked_mul(config.slots as u64)
                 .and_then(|n| bytes.checked_add(n))
-                .ok_or_else(|| Error::Storage("camera batch: output budget overflow".into()))
+                .ok_or_else(overflow)
         })?;
         if config.slots == 0 || config.slots > 64 || bytes > config.max_total_bytes {
             return Err(Error::Storage(
@@ -649,8 +654,13 @@ impl Plan {
                 group.members.len(),
                 device,
             )?;
+            let bytes = if group.config.lights.casts_shadows() {
+                usage.with_shadows_bytes()
+            } else {
+                usage.total_bytes
+            };
             total = total
-                .checked_add(usage.total_bytes)
+                .checked_add(bytes)
                 .ok_or_else(|| Error::Solver("camera batch: array storage overflow".into()))?;
             if total > limits.max_storage_bytes {
                 return Err(Error::Solver(
@@ -742,11 +752,13 @@ mod tests {
         };
         let specs = [
             CameraSpec {
+                world: -1,
                 sensor_id: 1,
                 config,
                 pose: Transform::IDENTITY,
             },
             CameraSpec {
+                world: -1,
                 sensor_id: 2,
                 config: TiledCameraConfig {
                     fov_y_radians: 0.8,
@@ -806,6 +818,7 @@ mod tests {
 
     fn spec(id: u64) -> CameraSpec {
         CameraSpec {
+            world: -1,
             sensor_id: id,
             config: TiledCameraConfig {
                 width: 3,
@@ -848,9 +861,15 @@ mod tests {
             |c| c.height += 1,
             |c| c.fov_y_radians *= 0.9,
             |c| c.channels = CameraChannels::DEPTH,
+            |c| c.depth = crate::CameraDepth::Planar,
+            |c| {
+                c.lens = crate::Lens::Orthographic;
+                c.intrinsics = Some(crate::Intrinsics::orthographic(c.width, c.height, 2.0));
+            },
             |c| c.ambient += Vec3::X,
-            |c| c.light_dir += Vec3::Z,
-            |c| c.light_color += Vec3::Y,
+            |c| c.lights.as_mut_slice()[0].color += Vec3::Y,
+            |c| c.lights.as_mut_slice()[0].cast_shadows = true,
+            |c| c.lights = crate::CameraLights::NONE,
             |c| c.max_distance += 1.0,
             |c| c.near += 1.0,
             |c| c.optics.focal_length_mm += 1.0,
@@ -960,7 +979,7 @@ mod tests {
             assert!(plan(&[other], limits, &device).is_err());
         }
         other = spec(1);
-        other.config.channels = CameraChannels(32);
+        other.config.channels = CameraChannels(CameraChannels::ALL.0 + 1);
         assert!(plan(&[other], limits, &device).is_err());
         other.config = spec(1).config;
         other.config.ambient.x = f64::NAN;
@@ -978,6 +997,7 @@ mod tests {
         assert!(plan(&specs, Default::default(), &device).is_err());
         let specs = [
             CameraSpec {
+                world: -1,
                 config: TiledCameraConfig {
                     width: 8,
                     height: 8,
@@ -986,6 +1006,7 @@ mod tests {
                 ..spec(0)
             },
             CameraSpec {
+                world: -1,
                 config: TiledCameraConfig {
                     width: 8,
                     height: 8,

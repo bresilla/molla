@@ -10,12 +10,12 @@ pub(super) fn validate_kinds(kinds: &[u32]) -> Result<()> {
 }
 
 pub(super) fn validate_model(model: &Model, kinds: Option<&[u32]>) -> Result<()> {
-    if let Some(kinds) = kinds {
-        if model.joint_count != kinds.len() || model.joint_type.host()? != kinds {
-            return Err(Error::Gpu(
-                "specialized joint types changed; recreate the kernel".into(),
-            ));
-        }
+    if let Some(kinds) = kinds
+        && (model.joint_count != kinds.len() || model.joint_type.host()? != kinds)
+    {
+        return Err(Error::Gpu(
+            "specialized joint types changed; recreate the kernel".into(),
+        ));
     }
     Ok(())
 }
@@ -168,9 +168,7 @@ mod tests {
                     &input,
                     &control,
                     &Contacts::with_capacity(0),
-                    0.0,
                     1.0 / 64.0,
-                    true,
                     true,
                     &mut output,
                     None,
@@ -192,9 +190,7 @@ mod tests {
                 &input,
                 &control,
                 &Contacts::with_capacity(0),
-                0.0,
                 1.0 / 64.0,
-                true,
                 true,
                 &mut output,
                 None,
@@ -219,9 +215,7 @@ mod tests {
                 &input,
                 &control,
                 &Contacts::with_capacity(0),
-                0.0,
                 1.0 / 64.0,
-                true,
                 true,
                 &mut output,
                 None,

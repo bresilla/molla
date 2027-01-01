@@ -3,7 +3,7 @@
 //! Stage-21 deliverable per `PLAN.md` §21 / `GAP.md` §4. Voxelises a
 //! [`molla_sim::TriMesh`] into a 3D grid of signed distances suitable
 //! for SDF-based contact (hydroelastic, Stage 22) and for the
-//! marching-cubes round trip in [`super::marching_cubes`].
+//! marching-cubes round trip in [`crate::marching_cubes()`].
 //!
 //! The existing `SdfShape` enum is *analytic* (torus / sphere) — this
 //! file introduces a separate **`SdfGrid`** type for sampled fields.
@@ -23,14 +23,9 @@
 //!    Robust enough for closed manifold meshes (the only kind we
 //!    support); open meshes return ±d arbitrarily near the boundary.
 //!
-//! Performance: O(resolution³ × triangle_count). Fine for asset-load
-//! workloads (32³ × 1k tris ≈ 33M ops, ms-range). Stage 21.1
-//! parallelises the closest-distance pass with rayon — voxels are
-//! independent so the fan-out is embarrassingly parallel and the
-//! resulting `data` array is byte-deterministic across runs (each
-//! voxel's `min` reduction sees the same triangles in the same order
-//! within its task). The sign pass remains sequential because it
-//! threads parity state along +X across cells in a row.
+//! Performance for T triangles: about O(resolution³ × √T) for the distances and
+//! O(resolution² × T) for the signs. Both passes run in parallel, and `data` is
+//! the same byte for byte in every run.
 
 use crate::mesh_bvh::{BvhNode, MeshBvh};
 use molla_math::{Real, Vec3};
@@ -139,9 +134,8 @@ pub fn bake_mesh_to_sdf(mesh: &TriMesh, resolution: usize, padding: Real) -> Sdf
     // Without a BVH the closest-point pass is O(R³ × T) which kills
     // 64³ × 10k-tri budgets (≥ 1.5 s even with rayon). With a BVH we
     // prune sibling subtrees whose AABB is farther than the running
-    // best; in practice this drops the per-voxel triangle test count
-    // from O(T) to O(log T) once the running `best` shrinks below
-    // the bounding-box diagonal.
+    // best. The triangles left to test per voxel are those whose box is
+    // closer than the surface, a cap of about O(sqrt T) triangles.
     //
     // Build the geometry-side BVH from raw sim mesh data. Cheap (mesh sizes we
     // target are ≤ 50k tris) and keeps `TriMesh` independent of geometry caches.
@@ -160,7 +154,8 @@ pub fn bake_mesh_to_sdf(mesh: &TriMesh, resolution: usize, padding: Real) -> Sdf
                     (y as Real) * cell_size,
                     (z as Real) * cell_size,
                 );
-            let best2 = closest_point_distance_squared_bvh(&bvh, &mesh.vertices, &mesh.indices, p);
+            let (best2, _) =
+                closest_point_distance_squared_bvh(&bvh, &mesh.vertices, &mesh.indices, p);
             best2.sqrt()
         })
         .collect();
@@ -227,7 +222,8 @@ pub fn bake_mesh_to_sdf(mesh: &TriMesh, resolution: usize, padding: Real) -> Sdf
 }
 
 /// Squared distance from `p` to the closest point on the mesh,
-/// pruned via the per-mesh AABB BVH. Returns `+∞` for an empty mesh.
+/// pruned via the per-mesh AABB BVH, and the number of triangles tested
+/// for it. The distance is `+∞` for an empty mesh.
 ///
 /// Standard "best-first" traversal: descend the BVH child whose AABB
 /// is closer to `p` first, skipping any node whose AABB-to-point
@@ -239,11 +235,12 @@ fn closest_point_distance_squared_bvh(
     vertices: &[Vec3],
     indices: &[[u32; 3]],
     p: Vec3,
-) -> Real {
+) -> (Real, usize) {
     if bvh.nodes.is_empty() {
-        return Real::INFINITY;
+        return (Real::INFINITY, 0);
     }
     let mut best2 = Real::INFINITY;
+    let mut tested = 0;
     // Stack of (node_idx, aabb_dist²). Pruning skips entries whose
     // bound is already worse than `best2`.
     let mut stack: Vec<(u32, Real)> = Vec::with_capacity(64);
@@ -259,6 +256,7 @@ fn closest_point_distance_squared_bvh(
         if node.is_leaf == 1 {
             let lo = node.prim_start as usize;
             let hi = lo + node.tri_count as usize;
+            tested += hi - lo;
             for &tri_idx in &bvh.triangle_order[lo..hi] {
                 let tri = indices[tri_idx as usize];
                 let v0 = vertices[tri[0] as usize];
@@ -294,7 +292,7 @@ fn closest_point_distance_squared_bvh(
             }
         }
     }
-    best2
+    (best2, tested)
 }
 
 /// Squared distance from `p` to the closest point on AABB
@@ -452,5 +450,54 @@ mod tests {
         // — SDF must be positive.
         let d = sdf.at(0, 0, 0);
         assert!(d > 0.0, "corner SDF must be positive, got {d}");
+    }
+
+    /// A wavy square sheet of `2 * side * side` triangles.
+    fn sheet(side: u32) -> TriMesh {
+        let step = 1.0 / Real::from(side);
+        let vertices = (0..=side)
+            .flat_map(|j| (0..=side).map(move |i| (Real::from(i) * step, Real::from(j) * step)))
+            .map(|(x, y)| Vec3::new(x, y, 0.1 * (7.0 * x).sin() * (5.0 * y).cos()))
+            .collect();
+        let row = side + 1;
+        let indices = (0..side * side)
+            .flat_map(|cell| {
+                let a = cell / side * row + cell % side;
+                [[a, a + 1, a + row + 1], [a, a + row + 1, a + row]]
+            })
+            .collect();
+        TriMesh { vertices, indices }
+    }
+
+    /// Triangles tested per point of a grid of 32 cubed around a sheet of
+    /// `2 * side * side` triangles.
+    fn tested_per_point(side: u32) -> f64 {
+        const POINTS: u32 = 32;
+        let mesh = sheet(side);
+        let bvh = MeshBvh::build(&mesh.vertices, &mesh.indices, 4);
+        let at = |i: u32| Real::from(i) / Real::from(POINTS - 1) * 1.2 - 0.1;
+        let mut total = 0;
+        for z in 0..POINTS {
+            for y in 0..POINTS {
+                for x in 0..POINTS {
+                    let p = Vec3::new(at(x), at(y), at(z) - 0.5);
+                    let (_, tested) =
+                        closest_point_distance_squared_bvh(&bvh, &mesh.vertices, &mesh.indices, p);
+                    total += tested;
+                }
+            }
+        }
+        total as f64 / f64::from(POINTS.pow(3))
+    }
+
+    #[test]
+    fn the_tested_triangles_grow_with_the_root_of_the_count() {
+        let [small, large] = [18, 71].map(tested_per_point);
+        println!("triangles tested per point: {small} of 648, {large} of 10082");
+        let law = small * (10_082.0_f64 / 648.0).sqrt();
+        assert!(
+            large < 1.1 * law,
+            "{large} triangles per point, the root law gives {law}"
+        );
     }
 }

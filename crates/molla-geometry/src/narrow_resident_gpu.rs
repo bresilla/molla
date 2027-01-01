@@ -8,22 +8,54 @@ pub const NARROW_FAULT_INDEX: u32 = 2;
 pub const NARROW_FAULT_GJK: u32 = 4;
 pub const NARROW_FAULT_EPA: u32 = 8;
 pub const NARROW_FAULT_NONFINITE: u32 = 16;
-pub const RESIDENT_MANIFOLD_POINTS: u32 = 12;
+pub const RESIDENT_MANIFOLD_POINTS: u32 = crate::manifold::MAX_MANIFOLD_POINTS as u32;
+
+/// Pairs whose contact search ended early, counted since the last reset.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ContactSearchCounts {
+    /// The overlap search ran out of rounds; the contact comes from the direction of least
+    /// overlap that it had found, refined.
+    pub undecided: u32,
+    /// The shapes overlap, and no place for a contact was found: the pair has none.
+    pub unplaced: u32,
+    /// The direction still moved in the last round; the contact stands with the best one.
+    pub unsettled: u32,
+}
+
+impl From<[u32; 4]> for ContactSearchCounts {
+    fn from([_, undecided, unplaced, unsettled]: [u32; 4]) -> Self {
+        Self {
+            undecided,
+            unplaced,
+            unsettled,
+        }
+    }
+}
+
+/// Rounds of the overlap search of a pair unless
+/// [`ResidentCollisionOptions::overlap_rounds`] sets another number.
+pub const RESIDENT_OVERLAP_ROUNDS: u32 = 32;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ResidentCollisionOptions<'a> {
     pub include_sensor_overlaps: bool,
+    /// Most rounds of the overlap search of a pair, below 2^31. A pair still undecided then
+    /// takes the direction of least overlap found so far, refined, and counts in
+    /// [`ContactSearchCounts::undecided`].
+    pub overlap_rounds: Option<u32>,
     pub extra_shape_exclusions: &'a [(u32, u32)],
-    /// Optional per-pose vec4<f32> body translation residues for analytic contact depths.
+    /// Optional per-pose `vec4<f32>` body translation residues for analytic contact depths.
     /// Convex GJK/EPA and published world witnesses use the high pose components.
     pub plane_position_residues: &'a [&'a wgpu::Buffer],
 }
 
 /// Fixed-capacity device narrow phase. Recreate after any bound buffer changes.
-/// Unsupported shapes and GJK/EPA nonconvergence are faults, never CPU fallbacks.
+/// Unsupported shapes and a failed EPA are faults, never CPU fallbacks. A pair that the overlap
+/// search leaves undecided gets its contact from a refined search and is counted.
 pub struct ResidentNarrowPhase {
     gjk: wgpu::ComputePipeline,
     epa: wgpu::ComputePipeline,
+    epa_source: (wgpu::ShaderModule, wgpu::PipelineLayout),
     shapes: Vec<wgpu::BindGroup>,
     pairs: [wgpu::BindGroup; 2],
     outputs: [wgpu::BindGroup; 2],
@@ -148,7 +180,7 @@ impl ResidentNarrowPhase {
                 layout_entry(4, wgpu::BufferBindingType::Storage { read_only: true }),
             ],
         });
-        let gjk = pipeline(
+        let (_, gjk) = pipeline(
             device,
             "resident_gjk",
             &[&shape_layout, &gjk_pairs, &gjk_outputs, &control_layout],
@@ -159,14 +191,15 @@ impl ResidentNarrowPhase {
                 include_str!("../shaders/narrow_gjk.wgsl")
             ),
         );
-        let epa = pipeline(
+        let (epa_source, epa) = pipeline(
             device,
             "resident_epa",
             &[&shape_layout, &epa_pairs, &epa_outputs, &control_layout],
             &format!(
-                "{}\n{}\n{}",
+                "{}\n{}\n{}\n{}",
                 include_str!("../shaders/epa.wgsl"),
                 include_str!("../shaders/narrow_common.wgsl"),
+                include_str!("../shaders/narrow_manifold.wgsl"),
                 include_str!("../shaders/narrow_epa.wgsl")
             ),
         );
@@ -180,7 +213,8 @@ impl ResidentNarrowPhase {
             u64::from(capacity) * 64 * u64::from(RESIDENT_MANIFOLD_POINTS),
         );
         let manifold_counts = storage(device, "resident manifold counts", u64::from(capacity) * 4);
-        let status = storage(device, "resident narrow-phase status", 4);
+        let status = storage(device, "resident narrow-phase status", 16);
+        let rounds = options.overlap_rounds.unwrap_or(RESIDENT_OVERLAP_ROUNDS);
         let uniform = molla_core::gpu_create_buffer!(
             device,
             &wgpu::BufferDescriptor {
@@ -194,7 +228,7 @@ impl ResidentNarrowPhase {
             capacity,
             model.shape_count as u32,
             exclusions.len() as u32,
-            u32::from(options.include_sensor_overlaps),
+            u32::from(options.include_sensor_overlaps) | rounds << 1,
         ]));
         uniform.unmap();
         let permission_buffer = initialized(
@@ -264,6 +298,7 @@ impl ResidentNarrowPhase {
         Ok(Self {
             gjk,
             epa,
+            epa_source,
             shapes,
             pairs,
             outputs,
@@ -303,6 +338,42 @@ impl ResidentNarrowPhase {
         Ok(())
     }
 
+    /// Append only the manifold half of the EPA pass: each pair whose overlap slot is 1
+    /// clips its manifold from the EPA result already in [`Self::contact_buffer`], as
+    /// EPA writes it. Builds its pipeline on every call.
+    pub fn encode_manifolds(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        pose: usize,
+    ) -> Result<()> {
+        let shapes = self
+            .shapes
+            .get(pose)
+            .ok_or_else(|| Error::Gpu("invalid narrow-phase pose binding".into()))?;
+        let (module, layout) = &self.epa_source;
+        let manifold = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("resident_manifold"),
+            layout: Some(layout),
+            module,
+            entry_point: Some("resident_manifold"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("resident manifolds"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&manifold);
+        pass.set_bind_group(0, shapes, &[]);
+        pass.set_bind_group(1, &self.pairs[1], &[]);
+        pass.set_bind_group(2, &self.outputs[1], &[]);
+        pass.set_bind_group(3, &self.control, &[]);
+        pass.dispatch_workgroups(self.capacity.div_ceil(64), 1, 1);
+        molla_core::gpu_metrics::record_dispatch();
+        Ok(())
+    }
+
     pub fn encode_reset_status(&self, encoder: &mut wgpu::CommandEncoder) {
         encoder.clear_buffer(&self.status, 0, None);
     }
@@ -310,6 +381,7 @@ impl ResidentNarrowPhase {
     pub fn capacity(&self) -> u32 {
         self.capacity
     }
+    /// The fault bits, then the three words of [`ContactSearchCounts`].
     pub fn status_buffer(&self) -> &wgpu::Buffer {
         &self.status
     }
@@ -317,8 +389,9 @@ impl ResidentNarrowPhase {
     pub fn contact_buffer(&self) -> &wgpu::Buffer {
         &self.contacts
     }
-    /// Twelve 64-byte contact slots per pair, in the same layout as `contact_buffer`.
-    /// Plane pairs have up to twelve points; other convex pairs have at most one.
+    /// [`RESIDENT_MANIFOLD_POINTS`] 64-byte contact slots per pair, laid out like `contact_buffer`,
+    /// holding the clipped feature manifold of [`crate::convex_manifold`]. `depth` is the
+    /// pair margin minus the separation; points are reported out to margin plus gap.
     pub fn manifold_buffer(&self) -> &wgpu::Buffer {
         &self.manifold_points
     }
@@ -356,8 +429,13 @@ fn collision_data(
             "invalid resident collision filter table length".into(),
         ));
     }
-    let mut permissions = Vec::with_capacity(model.shape_count);
+    let mut permissions = Vec::with_capacity(2 * model.shape_count);
     for i in 0..model.shape_count {
+        let skin = |values: &[molla_math::Real]| values.get(i).copied().unwrap_or(0.0) as f32;
+        let (margin, gap) = (skin(&model.shape_margin), skin(&model.shape_gap));
+        if !(margin.is_finite() && gap.is_finite() && margin >= 0.0 && gap >= 0.0) {
+            return Err(Error::Gpu("invalid resident contact margin or gap".into()));
+        }
         let world = if bodies[i] == -1 {
             -1
         } else if bodies[i] >= 0 {
@@ -368,6 +446,7 @@ fn collision_data(
             return Err(Error::Gpu("invalid collision filter body".into()));
         };
         permissions.push([flags[i], groups[i], masks[i], world as u32]);
+        permissions.push([margin.to_bits(), gap.to_bits(), 0, 0]);
     }
     let mut exclusions = Vec::new();
     for &(a, b) in model
@@ -471,7 +550,10 @@ fn pipeline(
     entry: &str,
     layouts: &[&wgpu::BindGroupLayout],
     source: &str,
-) -> wgpu::ComputePipeline {
+) -> (
+    (wgpu::ShaderModule, wgpu::PipelineLayout),
+    wgpu::ComputePipeline,
+) {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(entry),
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -481,12 +563,13 @@ fn pipeline(
         bind_group_layouts: &layouts.iter().copied().map(Some).collect::<Vec<_>>(),
         immediate_size: 0,
     });
-    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some(entry),
         layout: Some(&layout),
         module: &module,
         entry_point: Some(entry),
         compilation_options: Default::default(),
         cache: None,
-    })
+    });
+    ((module, layout), pipeline)
 }

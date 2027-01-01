@@ -4,9 +4,7 @@ use molla_compute::Engine;
 use molla_core::BodyId;
 use molla_math::{Real, Transform, Vec3};
 use molla_sensors::readback::{ReadbackConfig, ReadbackRing, ReadbackStamp};
-use molla_sensors::{
-    AerialLidar, AerialScanMetadata, Lidar, LidarBatch, LidarPattern, LidarScan, ScanMetadata,
-};
+use molla_sensors::{AerialScanMetadata, Lidar, LidarBatch, LidarPattern, LidarScan, ScanMetadata};
 use molla_sim::{BodyParams, Model, ModelBuilder, State, TriMesh};
 use std::{sync::Mutex, time::Duration};
 
@@ -36,15 +34,7 @@ fn million_ray_dispatch_covers_boundary_indices_and_final_pulse() {
     scan.phi_range = (-0.3, 0.3);
     let mut batch = LidarBatch::new(&engine, 1, 1_000_000).unwrap();
     let view = batch
-        .dispatch(
-            &engine,
-            &model,
-            &state,
-            &[LidarScan {
-                sensor_id: 5,
-                pattern: LidarPattern::Terrestrial(scan),
-            }],
-        )
+        .dispatch(&engine, &model, &state, &[LidarScan::grid(5, scan.clone())])
         .unwrap();
     let probes = [0, 63, 64, 999, 1000, 65_535, 65_536, 999_999];
     let mut sources = Vec::new();
@@ -76,7 +66,7 @@ fn million_ray_dispatch_covers_boundary_indices_and_final_pulse() {
         assert_eq!(frame.channel::<i32>(probe * 4 + 3).unwrap(), [*i as i32]);
     }
     assert_eq!(frame.byte_len(), 128);
-    assert_eq!(batch.stats().descriptor_upload_bytes, 128);
+    assert_eq!(batch.stats().descriptor_upload_bytes, 208);
     assert_eq!(batch.stats().submissions, 1);
     assert_eq!(batch.query_stats().encoded_queries, 1);
     assert_eq!(batch.query_stats().submissions, 0);
@@ -101,15 +91,7 @@ fn maximum_subray_budget_matches_cone_oracle_and_invalid_budget_is_rejected() {
     )
     .unwrap();
     let view = batch
-        .dispatch(
-            &engine,
-            &model,
-            &state,
-            &[LidarScan {
-                sensor_id: 0,
-                pattern: LidarPattern::Terrestrial(scan),
-            }],
-        )
+        .dispatch(&engine, &model, &state, &[LidarScan::grid(0, scan.clone())])
         .unwrap();
     let ticket = ring
         .try_enqueue(
@@ -129,15 +111,7 @@ fn maximum_subray_budget_matches_cone_oracle_and_invalid_budget_is_rejected() {
     scan.subray_count = 1025;
     assert!(
         batch
-            .dispatch(
-                &engine,
-                &model,
-                &state,
-                &[LidarScan {
-                    sensor_id: 0,
-                    pattern: LidarPattern::Terrestrial(scan)
-                }]
-            )
+            .dispatch(&engine, &model, &state, &[LidarScan::grid(0, scan)])
             .is_err()
     );
     assert_eq!(batch.stats().batches, 1);
@@ -199,7 +173,7 @@ fn cone(axis: Vec3, angle: f64, count: usize, i: usize) -> Vec3 {
 
 #[test]
 #[ignore = "requires a GPU"]
-fn mixed_gpu_layouts_and_subray_selection_match_legacy_cpu_layouts() {
+fn batched_layouts_and_subray_selection_match_host_layouts_and_single_scans() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let engine = Engine::new_gpu().expect("GPU required");
     let (model, state) = scene(&engine);
@@ -215,26 +189,14 @@ fn mixed_gpu_layouts_and_subray_selection_match_legacy_cpu_layouts() {
     aerial.cone_angle = 0.17;
     aerial.beam_divergence = 0.03;
     aerial.subray_count = 3;
-    let mut clipped = terrestrial;
+    let mut clipped = terrestrial.clone();
     clipped.max_distance = 0.5;
     clipped.subray_count = 1;
     let scans = [
-        LidarScan {
-            sensor_id: 91,
-            pattern: LidarPattern::Terrestrial(terrestrial),
-        },
-        LidarScan {
-            sensor_id: 7,
-            pattern: LidarPattern::Aerial(aerial),
-        },
-        LidarScan {
-            sensor_id: 123,
-            pattern: LidarPattern::Terrestrial(clipped),
-        },
-        LidarScan {
-            sensor_id: 42,
-            pattern: LidarPattern::Terrestrial(nadir(Vec3::new(-2.0, 6.0, 0.0), 4)),
-        },
+        LidarScan::grid(91, terrestrial),
+        LidarScan::aerial(7, aerial),
+        LidarScan::grid(123, clipped),
+        LidarScan::grid(42, nadir(Vec3::new(-2.0, 6.0, 0.0), 4)),
     ];
     let mut batch = LidarBatch::new(&engine, 4, 512).unwrap();
     let mut ring = ReadbackRing::new(
@@ -280,38 +242,17 @@ fn mixed_gpu_layouts_and_subray_selection_match_legacy_cpu_layouts() {
     let first = frame.channel::<i32>(6).unwrap();
     let last = frame.channel::<i32>(7).unwrap();
     let count = frame.channel::<u32>(8).unwrap();
-    let mut legacy = Lidar::new(&engine, 512).unwrap();
-    let mut legacy_aerial = AerialLidar::new(&engine, 512).unwrap();
+    let mut single = Lidar::new(&engine, 512).unwrap();
     for (s, range) in scans.iter().zip(&ranges) {
         assert_eq!(s.sensor_id, range.scan.sensor_id);
-        let (hits, pulse_origins, pulse_dirs, divergence) = match s.pattern {
-            LidarPattern::Terrestrial(scan) => {
-                let result = legacy.cast(&engine, &model, &state, &scan).unwrap();
-                let dirs: Vec<_> = (0..scan.cell_count())
-                    .map(|i| scan.rc_to_direction(i / scan.n_phi, i % scan.n_phi))
-                    .collect();
-                (
-                    result.hits,
-                    vec![scan.origin; scan.cell_count() as usize],
-                    dirs,
-                    scan.beam_divergence,
-                )
-            }
-            LidarPattern::Aerial(scan) => {
-                let result = legacy_aerial.cast(&engine, &model, &state, &scan).unwrap();
-                (
-                    result.hits,
-                    result.origins,
-                    result.directions,
-                    scan.beam_divergence,
-                )
-            }
-        };
+        let layout = s.layout().unwrap();
+        let hits = single.cast(&engine, &model, &state, s).unwrap().hits;
+        assert_eq!(hits.len(), layout.origins.len());
         let k = range.subray_count as usize;
         for (local, reference) in hits.iter().enumerate() {
             let i = range.ray_offset as usize + local;
-            assert!((origins[i] - pulse_origins[local / k]).length() < 2e-5);
-            let expected_dir = cone(pulse_dirs[local / k], divergence, k, local % k);
+            assert!((origins[i] - layout.origins[local]).length() < 2e-5);
+            let expected_dir = layout.directions[local];
             assert!(
                 (directions[i] - expected_dir).length() < 2e-5,
                 "ray {i}: {:?} vs {:?}",
@@ -352,7 +293,7 @@ fn mixed_gpu_layouts_and_subray_selection_match_legacy_cpu_layouts() {
             assert_eq!(count[index], valid.len() as u32);
         }
     }
-    assert_eq!(batch.stats().descriptor_upload_bytes, 4 * 128);
+    assert_eq!(batch.stats().descriptor_upload_bytes, 4 * 208);
     assert_eq!(batch.readback_stats().copied_bytes, 0);
     assert_eq!(batch.readback_stats().blocking_waits, 0);
     let final_pulse = p - 1;
@@ -373,10 +314,7 @@ fn many_independent_mounts_snapshots_empty_batches_and_capacity_rejection() {
                 if i % 2 == 0 { 0 } else { 2 },
             );
             scan.max_distance = if i % 3 == 0 { 0.5 } else { 100.0 };
-            LidarScan {
-                sensor_id: i + 900,
-                pattern: LidarPattern::Terrestrial(scan),
-            }
+            LidarScan::grid(i + 900, scan)
         })
         .collect();
     let mut batch = LidarBatch::new(&engine, 70, 105).unwrap();
@@ -403,9 +341,9 @@ fn many_independent_mounts_snapshots_empty_batches_and_capacity_rejection() {
         .unwrap();
     let all_clipped: Vec<_> = scans
         .iter()
-        .copied()
+        .cloned()
         .map(|mut s| {
-            if let LidarPattern::Terrestrial(ref mut metadata) = s.pattern {
+            if let LidarPattern::Grid(ref mut metadata) = s.pattern {
                 metadata.max_distance = 0.25;
             }
             s
@@ -449,9 +387,9 @@ fn many_independent_mounts_snapshots_empty_batches_and_capacity_rejection() {
         before.descriptor_upload_bytes
     );
     let mut too_many = scans.clone();
-    too_many.push(scans[0]);
+    too_many.push(scans[0].clone());
     assert!(batch.dispatch(&engine, &model, &state, &too_many).is_err());
-    if let LidarPattern::Terrestrial(ref mut s) = too_many[0].pattern {
+    if let LidarPattern::Grid(ref mut s) = too_many[0].pattern {
         s.subray_count = 4;
     }
     assert!(
@@ -472,4 +410,58 @@ fn many_independent_mounts_snapshots_empty_batches_and_capacity_rejection() {
     assert_eq!(batch.stats().submissions, 3);
     let foreign = Engine::new_gpu().expect("second GPU engine required");
     assert!(batch.dispatch(&foreign, &model, &state, &[]).is_err());
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn changed_shape_colors_are_refused_until_uploaded() {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let engine = Engine::new_gpu().expect("GPU required");
+    let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+    let mut batch = LidarBatch::new(&engine, 1, 1).unwrap();
+    let mut ring = ReadbackRing::new(
+        &engine,
+        ReadbackConfig {
+            slots: 1,
+            bytes_per_slot: 8,
+            max_total_bytes: 8,
+        },
+    )
+    .unwrap();
+    let mut measure = |model: &Model, state: &State| {
+        let scan = LidarScan::grid(0, nadir(Vec3::Y * 2.0, 1));
+        let view = batch.dispatch(&engine, model, state, &[scan])?;
+        let sources = [
+            view.intensity.readback_source(0..1)?,
+            view.hits.shape.readback_source(0..1)?,
+        ];
+        let ticket = ring
+            .try_enqueue(&sources, ReadbackStamp::default())?
+            .unwrap();
+        let frame = ring.wait(&ticket, Duration::from_secs(10))?;
+        Ok::<_, molla_core::Error>((frame.channel::<Real>(0)?[0], frame.channel::<i32>(1)?[0]))
+    };
+
+    let mut empty = ModelBuilder::new().build().unwrap();
+    empty.upload_to_device(device, queue).unwrap();
+    assert_eq!(measure(&empty, &empty.state().unwrap()).unwrap().1, -1);
+
+    let mut builder = ModelBuilder::new();
+    builder
+        .add_shape_plane(BodyId::NONE, Vec3::Y, Transform::IDENTITY)
+        .unwrap();
+    let mut model = builder.build().unwrap();
+    model.upload_to_device(device, queue).unwrap();
+    let state = model.state().unwrap();
+    let (white, shape) = measure(&model, &state).unwrap();
+    assert_eq!(shape, 0);
+    model.shape_color.host_mut().unwrap()[0] = Vec3::splat(0.25);
+    let stale = measure(&model, &state);
+    assert!(
+        stale.is_err(),
+        "stale colours gave {stale:?}, white is {white}"
+    );
+    model.upload_to_device(device, queue).unwrap();
+    let (grey, _) = measure(&model, &state).unwrap();
+    assert!((grey / white - 0.25).abs() < 1e-5, "{grey} against {white}");
 }

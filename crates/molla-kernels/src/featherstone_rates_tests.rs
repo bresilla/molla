@@ -167,7 +167,7 @@ fn paired_single_lane_dispatch_covers_all_articulations() {
     let mut output = input.clone_host().unwrap();
     input.upload_to_device(device, queue).unwrap();
     output.upload_to_device(device, queue).unwrap();
-    let (offsets, rows) = kernel_configuration(&model);
+    let (offsets, rows) = kernel_configuration(&model).unwrap();
     let program = FeatherstoneProgram::with_rate_precision(
         device,
         1,
@@ -374,7 +374,7 @@ fn exercise_rate_program_profile(
     for state in &mut states {
         state.upload_to_device(device, queue).unwrap();
     }
-    let (offsets, rows) = kernel_configuration(&model);
+    let (offsets, rows) = kernel_configuration(&model).unwrap();
     if pass == Some(FeatherstonePasses::PairedUnrestricted) {
         assert!(rates::unrestricted_model(&model).unwrap());
     }
@@ -447,9 +447,7 @@ fn exercise_rate_program_profile(
                     input,
                     &control,
                     &Contacts::with_capacity(0),
-                    0.,
                     dt as f64,
-                    true,
                     true,
                     output,
                     None,
@@ -703,9 +701,7 @@ fn exercise_rate_program_profile(
                     input,
                     &control,
                     &Contacts::with_capacity(0),
-                    0.,
                     dt as f64,
-                    true,
                     true,
                     output,
                     None
@@ -741,7 +737,7 @@ fn exercise_rate_program_profile(
 
 #[test]
 #[ignore = "requires real GPU"]
-fn paired_prediction_arithmetic_preserves_force_increment_and_damping() {
+fn paired_prediction_arithmetic_preserves_force_increment() {
     let engine = Engine::new_gpu().unwrap();
     assert!(!engine.adapter_info().unwrap().is_software);
     let device = engine.device().unwrap();
@@ -765,7 +761,7 @@ fn rate_probe() {
     }
     for (var d=0u; d<6u; d++) {
         let previous=paired_rates[d];
-        joint_qd[d]=rate_integrate(0u,0u,d,1e-6,uniforms.joint_damping);
+        joint_qd[d]=rate_integrate(0u,0u,d,1e-6);
         if d==1u { joint_qd[d]=rate_cap(d,joint_qd[d]); }
         if d==2u { joint_qd[d]=0.0; }
         rate_finish(d,previous,d==2u);
@@ -775,14 +771,6 @@ fn rate_probe() {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("paired predictor arithmetic"),
         source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("paired predictor arithmetic"),
-        layout: None,
-        module: &shader,
-        entry_point: Some("rate_probe"),
-        compilation_options: Default::default(),
-        cache: None,
     });
     let allocate = |bytes: &[u8], uniform: bool| {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -821,10 +809,8 @@ fn rate_probe() {
     let pair_delta = allocate(&[0; 48], false);
     let mut uniforms = Uniforms {
         dt: 0.001,
-        joint_damping: 1.0,
         joint_count: 1,
         articulation_count: 1,
-        rigorous_d_solve: 1,
         rigorous_distance: 1,
         drift_only: 0,
         stable_motor_feedback: 0,
@@ -832,6 +818,7 @@ fn rate_probe() {
         compensated_coordinates: 1,
         control_body_wrenches: 0,
         paired_rates: 1,
+        stop_iterations: 16,
     };
     let params = allocate(bytemuck::bytes_of(&uniforms), true);
     let sets: [Vec<(u32, &wgpu::Buffer)>; 5] = [
@@ -847,10 +834,48 @@ fn rate_probe() {
         ],
         vec![(0, &params)],
     ];
+    let uniform = wgpu::BindGroupLayoutEntry {
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        ..storage_entries(1, true)[0]
+    };
+    let layouts: Vec<_> = [
+        storage_entries(18, true),
+        state_entries(),
+        Vec::new(),
+        storage_entries(8, false),
+        vec![uniform],
+    ]
+    .into_iter()
+    .zip(&sets)
+    .map(|(mut entries, buffers)| {
+        entries.retain(|entry| buffers.iter().any(|(binding, _)| *binding == entry.binding));
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &entries,
+        })
+    })
+    .collect();
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &layouts.iter().map(Some).collect::<Vec<_>>(),
+        immediate_size: 0,
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("paired predictor arithmetic"),
+        layout: Some(&pipeline_layout),
+        module: &shader,
+        entry_point: Some("rate_probe"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
     let groups: Vec<_> = sets
         .iter()
-        .enumerate()
-        .map(|(i, buffers)| {
+        .zip(&layouts)
+        .map(|(buffers, layout)| {
             let entries: Vec<_> = buffers
                 .iter()
                 .map(|(binding, buffer)| wgpu::BindGroupEntry {
@@ -860,14 +885,13 @@ fn rate_probe() {
                 .collect();
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
-                layout: &pipeline.get_bind_group_layout(i as u32),
+                layout,
                 entries: &entries,
             })
         })
         .collect();
     let mut expected = [1.0 + 2f64.powi(-30); 6];
     for step in 0..8 {
-        uniforms.joint_damping = if step < 4 { 1.0 } else { 0.999f32 };
         queue.write_buffer(&params, 0, bytemuck::bytes_of(&uniforms));
         let mut encoder = device.create_command_encoder(&Default::default());
         {
@@ -883,8 +907,7 @@ fn rate_probe() {
         let increments = precise(device, queue, &pair_delta);
         for d in 0..6 {
             let previous = expected[d];
-            expected[d] =
-                (previous + 1e-6f32 as f64 * uniforms.dt as f64) * uniforms.joint_damping as f64;
+            expected[d] = previous + 1e-6f32 as f64 * uniforms.dt as f64;
             if d == 1 {
                 expected[d] = expected[d].min(1.0);
             }

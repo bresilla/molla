@@ -2,11 +2,16 @@
 //!
 //! CPU path is a direct port of Newton's `integrate_rigid_body` (see
 //! `xtra/newton/newton/_src/solvers/solver.py`); the GPU path runs the
-//! same algorithm in WGSL via [`crate::kernels::IntegrateBodiesKernel`].
+//! same algorithm in WGSL via
+#![cfg_attr(feature = "gpu", doc = "[`crate::kernels::IntegrateBodiesKernel`].")]
+#![cfg_attr(
+    not(feature = "gpu"),
+    doc = "`kernels::IntegrateBodiesKernel` (`gpu` feature)."
+)]
 
 use molla_core::{Error, Result};
 use molla_math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};
-use molla_sim::{BodyFlags, Contacts, Control, Model, State};
+use molla_sim::{BodyFlags, Contacts, Control, JointType, Model, State};
 
 #[cfg(feature = "gpu")]
 use std::sync::Arc;
@@ -64,7 +69,7 @@ impl GpuBackend {
 }
 
 /// Semi-implicit Euler integrator. Construct via [`Self::new_cpu`] or
-/// [`Self::new_gpu`].
+/// `Self::new_gpu` (`gpu` feature).
 pub struct SemiImplicitSolver {
     backend: SemiImplicitBackend,
 }
@@ -82,12 +87,6 @@ impl SemiImplicitSolver {
         Self {
             backend: SemiImplicitBackend::Cpu,
         }
-    }
-
-    /// Backwards-compatible alias for [`Self::new_cpu`].
-    #[must_use]
-    pub fn new() -> Self {
-        Self::new_cpu()
     }
 
     /// GPU backend. The provided [`crate::compute::Engine`] must have
@@ -132,6 +131,16 @@ impl Solver for SemiImplicitSolver {
         state_out: &mut State,
     ) -> Result<()> {
         crate::require_no_elastic_elements(model)?;
+        crate::require_consumable(
+            "SemiImplicitSolver",
+            model,
+            contacts,
+            crate::Consumes {
+                joints: &[JointType::Free],
+                equalities: &[],
+                contacts: false,
+            },
+        )?;
         match &mut self.backend {
             SemiImplicitBackend::Cpu => cpu_step(model, state_in, control, contacts, dt, state_out),
             #[cfg(feature = "gpu")]

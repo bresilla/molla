@@ -696,20 +696,25 @@ fn normal_preparation_episode_suppression_and_force_gather_share_one_encoder() {
         config(RESIDENT_MANIFOLD_POINTS, 2, 8),
     )
     .unwrap();
-    let out = staging(device, 72);
+    let out = staging(device, 80);
+    let estimate = std::mem::offset_of!(NormalContactRow, normal_force) as u64 + 12;
     let mut encoder = device.create_command_encoder(&Default::default());
     for step in 0..2 {
         normal.encode_rows(&mut encoder, 0).unwrap();
         episodes.encode(&mut encoder);
         normal.encode_forces(&mut encoder, 0).unwrap();
-        encoder.copy_buffer_to_buffer(&status, 0, &out, step * 36, 4);
-        encoder.copy_buffer_to_buffer(normal.force_buffer(), 0, &out, step * 36 + 4, 32);
+        encoder.copy_buffer_to_buffer(&status, 0, &out, step * 40, 4);
+        encoder.copy_buffer_to_buffer(normal.force_buffer(), 0, &out, step * 40 + 4, 32);
+        encoder.copy_buffer_to_buffer(normal.row_buffer(), estimate, &out, step * 40 + 36, 4);
     }
     queue.submit([encoder.finish()]);
     let bytes = read(device, &out);
-    for (step, bytes) in bytes.chunks_exact(36).enumerate() {
+    // The impact step suppresses the explicit estimate k x = 10; the gather carries external loads only.
+    for (step, bytes) in bytes.chunks_exact(40).enumerate() {
         assert_eq!(bytemuck::pod_read_unaligned::<u32>(&bytes[..4]), 0);
-        let force = bytemuck::pod_read_unaligned::<GpuSpatialVector>(&bytes[4..]);
-        assert!((force.linear[1] - if step == 0 { 0. } else { 10. }).abs() < 1e-5);
+        let force = bytemuck::pod_read_unaligned::<GpuSpatialVector>(&bytes[4..36]);
+        assert_eq!(force.linear[1], 0.);
+        let normal = bytemuck::pod_read_unaligned::<f32>(&bytes[36..]);
+        assert!((normal - if step == 0 { 0. } else { 10. }).abs() < 1e-5);
     }
 }

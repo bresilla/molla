@@ -8,6 +8,10 @@ use molla_sim::{
     BodyFlags, BodyParams, CoefficientCombineRule, ContactMaterial, Contacts, FrictionCoefficients,
     ModelBuilder, ShapeFlags,
 };
+use molla_solvers::contact_response_gpu::{
+    ContactResponseConfig, ContactResponseState, ResidentContactResponse,
+};
+use molla_solvers::coulomb_disk_gpu::CoulombDiskConfig;
 use molla_solvers::normal_contact_gpu::{
     ContactStateBuffers, NormalContactRow, ResidentNormalContacts,
 };
@@ -43,7 +47,11 @@ fn read(device: &wgpu::Device, output: &wgpu::Buffer) -> Vec<u8> {
         .map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     rx.recv().unwrap().unwrap();
-    let data = output.slice(..).get_mapped_range().expect("mapped GPU buffer range").to_vec();
+    let data = output
+        .slice(..)
+        .get_mapped_range()
+        .expect("mapped GPU buffer range")
+        .to_vec();
     output.unmap();
     data
 }
@@ -141,9 +149,10 @@ fn normal_contact_faults_are_sticky_and_preparation_rejects_bad_inputs() {
             1_f32.to_bits(),
         ]),
     );
-    let output = staging(device, 8 * 36);
+    let output = staging(device, 9 * 36);
+    let eligible = staging(device, 4);
     let mut encoder = device.create_command_encoder(&Default::default());
-    for step in 0..8_u64 {
+    for step in 0..9_u64 {
         if step != 6 {
             encoder.clear_buffer(&status, 0, None);
         }
@@ -170,15 +179,26 @@ fn normal_contact_faults_are_sticky_and_preparation_rejects_bad_inputs() {
             encoder.clear_buffer(&force, 0, None);
             encoder.clear_buffer(&count, 0, None);
         }
+        if step == 8 {
+            encoder.copy_buffer_to_buffer(&constants, 4, &count, 0, 4);
+            encoder.copy_buffer_to_buffer(&constants, 20, &points, 12, 4);
+        }
         stage.encode(&mut encoder, 0).unwrap();
         encoder.copy_buffer_to_buffer(&status, 0, &output, step * 36, 4);
         encoder.copy_buffer_to_buffer(stage.force_buffer(), 0, &output, step * 36 + 4, 32);
+        if step == 8 {
+            encoder.copy_buffer_to_buffer(stage.row_buffer(), 44, &eligible, 0, 4);
+        }
     }
     queue.submit([encoder.finish()]);
     let words = read(device, &output);
+    assert_eq!(
+        bytemuck::pod_read_unaligned::<f32>(&read(device, &eligible)),
+        0.0
+    );
     for (step, bytes) in words.chunks_exact(36).enumerate() {
         let expected = match step {
-            0 | 7 => 0,
+            0 | 7 | 8 => 0,
             1 | 2 => CONTACT_FAULT_INPUT,
             _ => CONTACT_FAULT_NONFINITE,
         };
@@ -259,6 +279,7 @@ fn normal_contact_rows_and_com_wrenches_match_cpu_materials_and_boundaries() {
                         CoefficientCombineRule::Multiply,
                         CoefficientCombineRule::Max,
                     ][i % 4],
+                    ..ContactMaterial::default()
                 },
             )
             .unwrap();
@@ -387,7 +408,8 @@ fn normal_contact_rows_and_com_wrenches_match_cpu_materials_and_boundaries() {
     let output = read(device, &output);
     for (step, bytes) in output.chunks_exact(frame_bytes as usize).enumerate() {
         assert_eq!(bytemuck::pod_read_unaligned::<u32>(&bytes[..4]), 0);
-        let mut expected_forces = state.body_f.host().unwrap().to_vec();
+        // Body wrenches carry the external loads alone; rows act through the response.
+        let expected_forces = state.body_f.host().unwrap().to_vec();
         for (slot, bytes) in bytes[4..4 + row_bytes as usize]
             .chunks_exact(128)
             .enumerate()
@@ -422,7 +444,7 @@ fn normal_contact_rows_and_com_wrenches_match_cpu_materials_and_boundaries() {
                 &model,
                 &state,
                 &cpu,
-                &mut expected_forces,
+                &mut expected_forces.clone(),
             )
             .unwrap()
             .remove(0);
@@ -624,7 +646,41 @@ fn device_normal_forces_drive_featherstone_drop_and_settle_like_cpu() {
         64,
     )
     .unwrap();
-    let snapshot = staging(device, steps as u64 * 104);
+    gpu.prepare_gpu_coordinate_compensation(&states.each_ref())
+        .unwrap();
+    let step_size = buffer(device, queue, bytemuck::bytes_of(&(dt as f32)));
+    let response = ResidentContactResponse::new(
+        &engine,
+        &model,
+        &[
+            ContactResponseState {
+                input: &states[0],
+                predicted_rates: states[1].joint_qd.device_buffer().unwrap(),
+            },
+            ContactResponseState {
+                input: &states[1],
+                predicted_rates: states[0].joint_qd.device_buffer().unwrap(),
+            },
+        ],
+        normal.row_buffer(),
+        &[],
+        &step_size,
+        narrow.status_buffer(),
+        ContactResponseConfig {
+            row_capacity: 64 * RESIDENT_MANIFOLD_POINTS,
+            disks: CoulombDiskConfig {
+                island_capacity: 1,
+                contacts_per_island: 2 * RESIDENT_MANIFOLD_POINTS,
+                max_iterations: 8192,
+                velocity_tolerance: 1e-7,
+            },
+        },
+    )
+    .unwrap();
+    // Status, GPU solver status, pose, velocity and the box-plane pair's rows.
+    let rows = RESIDENT_MANIFOLD_POINTS as u64 * 128;
+    let frame = 72 + rows;
+    let snapshot = staging(device, steps as u64 * frame);
     for step in 0..steps {
         let side = step % 2;
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -655,7 +711,20 @@ fn device_normal_forces_drive_featherstone_drop_and_settle_like_cpu() {
         )
         .unwrap();
         let mut encoder = device.create_command_encoder(&Default::default());
-        let offset = step as u64 * 104;
+        response.encode(&mut encoder, side).unwrap();
+        response.encode_publish(&mut encoder, side).unwrap();
+        encoder.copy_buffer_to_buffer(
+            response.corrected_rates_buffer(),
+            0,
+            output_state.joint_qd.device_buffer().unwrap(),
+            0,
+            24,
+        );
+        queue.submit([encoder.finish()]);
+        gpu.drift_gpu(&model, input, &control, dt, output_state)
+            .unwrap();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let offset = step as u64 * frame;
         encoder.copy_buffer_to_buffer(narrow.status_buffer(), 0, &snapshot, offset, 4);
         encoder.copy_buffer_to_buffer(
             gpu.gpu_status_buffer().unwrap(),
@@ -678,7 +747,7 @@ fn device_normal_forces_drive_featherstone_drop_and_settle_like_cpu() {
             offset + 40,
             32,
         );
-        encoder.copy_buffer_to_buffer(normal.force_buffer(), 0, &snapshot, offset + 72, 32);
+        encoder.copy_buffer_to_buffer(normal.row_buffer(), 0, &snapshot, offset + 72, rows);
         queue.submit([encoder.finish()]);
     }
     let data = read(device, &snapshot);
@@ -686,7 +755,7 @@ fn device_normal_forces_drive_featherstone_drop_and_settle_like_cpu() {
     let mut peak_velocity_error = 0.0_f64;
     let mut peak_force = 0.0_f64;
     let mut minimum_height = 1.0_f64;
-    for (step, bytes) in data.chunks_exact(104).enumerate() {
+    for (step, bytes) in data.chunks_exact(frame as usize).enumerate() {
         assert_eq!(
             bytemuck::pod_read_unaligned::<[u32; 2]>(&bytes[..8]),
             [0; 2],
@@ -694,13 +763,16 @@ fn device_normal_forces_drive_featherstone_drop_and_settle_like_cpu() {
         );
         let pose = bytemuck::pod_read_unaligned::<GpuTransform>(&bytes[8..40]);
         let velocity = bytemuck::pod_read_unaligned::<GpuSpatialVector>(&bytes[40..72]);
-        let force = bytemuck::pod_read_unaligned::<GpuSpatialVector>(&bytes[72..104]);
+        let force: f64 = bytes[72..]
+            .chunks_exact(128)
+            .map(|b| bytemuck::pod_read_unaligned::<NormalContactRow>(b).normal_force[3] as f64)
+            .sum();
         peak_position_error =
             peak_position_error.max((vector(pose.position) - reference[step].0.position).length());
         peak_velocity_error =
             peak_velocity_error.max((vector(velocity.linear) - reference[step].1.linear).length());
         minimum_height = minimum_height.min(pose.position[1] as f64);
-        peak_force = peak_force.max(force.linear[1] as f64);
+        peak_force = peak_force.max(force);
         assert!(vector(velocity.angular).length() < 1e-4);
     }
     eprintln!(
@@ -710,8 +782,9 @@ fn device_normal_forces_drive_featherstone_drop_and_settle_like_cpu() {
     assert!(peak_velocity_error < 2e-3);
     assert!(minimum_height > 0.485 && minimum_height < 0.5);
     assert!(peak_force > 100.0);
-    let last =
-        bytemuck::pod_read_unaligned::<GpuSpatialVector>(&data[data.len() - 64..data.len() - 32]);
+    let last = bytemuck::pod_read_unaligned::<GpuSpatialVector>(
+        &data[data.len() - frame as usize + 40..data.len() - frame as usize + 72],
+    );
     assert!(vector(last.linear).length() < 2e-4);
     assert_eq!(lbvh.diagnostics().pair_readbacks, 0);
 }
@@ -719,7 +792,9 @@ fn device_normal_forces_drive_featherstone_drop_and_settle_like_cpu() {
 #[test]
 #[ignore = "requires GPU; run via make test-gpu"]
 fn resident_bounds_manifolds_and_normal_forces_chain_without_host_roundtrips() {
-    use molla_solvers::contact_islands_gpu::{ContactIslandConfig, ResidentContactIslands};
+    use molla_solvers::contact_islands_gpu::{
+        CONTACT_NORMAL_SLOT as NORMAL, ContactIslandConfig, ResidentContactIslands,
+    };
     let engine = Engine::new_gpu().unwrap();
     let device = engine.device().unwrap();
     let queue = engine.queue().unwrap();
@@ -808,7 +883,7 @@ fn resident_bounds_manifolds_and_normal_forces_chain_without_host_roundtrips() {
             articulation_count: 1,
             row_capacity: 64 * RESIDENT_MANIFOLD_POINTS,
             island_capacity: 1,
-            contacts_per_island: 4,
+            contacts_per_island: 2 * RESIDENT_MANIFOLD_POINTS,
         },
     )
     .unwrap();
@@ -863,24 +938,23 @@ fn resident_bounds_manifolds_and_normal_forces_chain_without_host_roundtrips() {
             0,
             "step={step}"
         );
-        let magnitude = 400.0 * (0.5_f64 - heights[step % 4]).max(0.0);
+        // Each of the four corners carries the explicit estimate k x; body wrenches keep the
+        // external load alone.
+        let magnitude = 100.0 * (0.5_f64 - heights[step % 4]).max(0.0);
         let force = bytemuck::pod_read_unaligned::<GpuSpatialVector>(&bytes[4..36]);
-        close(
-            vector(force.linear),
-            vector(external.linear) + Vec3::Y * magnitude,
-        );
-        close(
-            vector(force.angular),
-            vector(external.angular) + Vec3::new(0.2 * magnitude, 0.0, -0.1 * magnitude),
-        );
+        close(vector(force.linear), vector(external.linear));
+        close(vector(force.angular), vector(external.angular));
+        let row = bytemuck::pod_read_unaligned::<NormalContactRow>(&bytes[36..164]);
         if magnitude == 0.0 {
             assert!(bytes[36..164].iter().all(|&b| b == 0));
+        } else {
+            close(vector(row.force_on_b), Vec3::Y * magnitude);
         }
         let actual = bytemuck::pod_read_unaligned::<[u32; 7]>(&bytes[164..]);
         let expected = if magnitude == 0.0 {
             [0, 0, u32::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX]
         } else {
-            [1, 4, 0, 0, 1, 2, 3]
+            [1, 8, 0, NORMAL, 0, 1 | NORMAL, 1]
         };
         assert_eq!(actual, expected, "step={step}");
     }

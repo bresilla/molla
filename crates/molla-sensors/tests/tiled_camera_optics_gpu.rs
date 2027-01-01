@@ -19,7 +19,9 @@ use std::sync::Mutex;
 
 use molla_compute::Engine;
 use molla_math::{Real, Transform, Vec3};
-use molla_sensors::{CameraChannels, PhysicalOptics, TiledCamera, TiledCameraConfig};
+use molla_sensors::{
+    CameraChannels, CameraLight, CameraLights, PhysicalOptics, TiledCamera, TiledCameraConfig,
+};
 use molla_sim::{BodyParams, Model, ModelBuilder, State};
 
 static GPU_LOCK: Mutex<()> = Mutex::new(());
@@ -44,12 +46,20 @@ fn base_config() -> TiledCameraConfig {
         height: 64,
         fov_y_radians: 60f32.to_radians(),
         channels: CameraChannels::ALL,
+        depth: Default::default(),
         ambient: Vec3::new(0.1, 0.1, 0.1),
-        light_dir: Vec3::new(0.0, -1.0, 0.0).normalize(),
-        light_color: Vec3::new(0.9, 0.9, 0.9),
+        lights: CameraLights::one(CameraLight::directional(
+            Vec3::new(0.0, -1.0, 0.0).normalize(),
+            Vec3::new(0.9, 0.9, 0.9),
+        )),
         max_distance: 100.0,
         near: 0.05,
         optics: PhysicalOptics::default(),
+        intrinsics: None,
+        lens: Default::default(),
+        view_mask: u32::MAX,
+        noise: Default::default(),
+        shutter: Default::default(),
     }
 }
 

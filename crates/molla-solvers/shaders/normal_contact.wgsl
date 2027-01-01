@@ -7,7 +7,7 @@ struct Contact {
     endpoints: vec4<u32>, relative_velocity: vec4<f32>, surface_velocity: vec4<f32>,
     force_on_b: vec4<f32>, penalty: vec4<f32>,
 }
-struct Params { capacity: u32, bodies: u32, shapes: u32, points: u32, regularized: u32, pad0: u32, pad1: u32, pad2: u32 }
+struct Params { capacity: u32, bodies: u32, shapes: u32, points: u32, pad0: u32, pad1: u32, pad2: u32, pad3: u32 }
 
 @group(0) @binding(0) var<storage, read> pair_a: array<u32>;
 @group(0) @binding(1) var<storage, read> pair_b: array<u32>;
@@ -75,7 +75,7 @@ fn normal_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pb = manifold[slot * 4u + 2u];
     if (!finite(normal_depth) || !finite(pa) || !finite(pb)) { atomicOr(&status[0], NONFINITE); return; }
     let normal_scale = max(abs(normal_depth.x), max(abs(normal_depth.y), abs(normal_depth.z)));
-    if (bitcast<u32>(manifold[slot * 4u + 3u].x) != 1u || normal_scale == 0.0 || normal_depth.w < 0.0) {
+    if (bitcast<u32>(manifold[slot * 4u + 3u].x) != 1u || normal_scale == 0.0) {
         atomicOr(&status[0], INPUT); return;
     }
     let scaled_normal = normal_depth.xyz / normal_scale;
@@ -130,7 +130,7 @@ fn normal_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
     row.relative_velocity = vec4<f32>(relative, vn);
     row.surface_velocity = vec4<f32>(belt[1] - belt[0], 0.0);
     let enabled = (ma.tags.y & 3u) == 1u && (mb.tags.y & 3u) == 1u;
-    let acting = enabled && ma.tags.x != mb.tags.x && (dynamic[0] || dynamic[1]);
+    let acting = enabled && !track_override && ma.tags.x != mb.tags.x && (dynamic[0] || dynamic[1]) && normal_depth.w >= 0.0;
     if (acting) {
         row.coefficients.w = 1.0;
     }
@@ -142,19 +142,7 @@ fn normal_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
             atomicOr(&status[0], NONFINITE); return;
         }
         row.normal_force.w = magnitude;
-        var force_vec = normal * magnitude;
-        if (u.regularized != 0u && mu.y > 0.0 && magnitude > 0.0) {
-            let belt_vec = row.surface_velocity.xyz;
-            let tangent = relative - normal * vn + (belt_vec - normal * dot(belt_vec, normal));
-            let speed = length(tangent);
-            let eps = row.penalty.w;
-            let smooth_speed = select(speed, 0.5 * (speed * speed / eps + eps), speed < eps);
-            if (smooth_speed > 0.0) {
-                let gain = min(row.penalty.z, mu.y * magnitude / smooth_speed);
-                force_vec -= tangent * gain;
-            }
-        }
-        row.force_on_b = vec4<f32>(force_vec, 0.0);
+        row.force_on_b = vec4<f32>(normal * magnitude, 0.0);
     }
     if (!finite(row.normal_force) || !finite(row.force_on_b) || !finite(row.relative_velocity) || !finite(row.surface_velocity)) {
         atomicOr(&status[0], NONFINITE); return;
@@ -170,6 +158,7 @@ fn normal_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
+// Copies the validated external wrench of each body.
 @compute @workgroup_size(64)
 fn gather_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
     let body = gid.x;
@@ -178,25 +167,6 @@ fn gather_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
     forces[body] = total;
     if (body >= u.bodies || atomicLoad(&status[0]) != 0u) { return; }
     total = external_forces[body];
-    if ((bodies[body].tags.x & 3u) != 0u) {
-        if (!finite(total.linear) || !finite(total.angular)) { atomicOr(&status[0], NONFINITE); return; }
-        forces[body] = total;
-        return;
-    }
-    let com = poses[body].position.xyz + rotate(poses[body].rotation, bodies[body].com.xyz);
-    var node = atomicLoad(&heads[body]);
-    var visited = 0u;
-    while (node != NONE) {
-        if (node >= u.capacity * u.points * 2u || visited >= u.capacity * u.points * 2u) {
-            atomicOr(&status[0], INPUT); return;
-        }
-        let row = contacts[node / 2u];
-        let force = row.force_on_b.xyz * select(-1.0, 1.0, (node & 1u) == 1u);
-        total.linear = vec4<f32>(total.linear.xyz + force, 0.0);
-        total.angular = vec4<f32>(total.angular.xyz + cross(row.point_depth.xyz - com, force), 0.0);
-        node = links[node];
-        visited += 1u;
-    }
     if (!finite(total.linear) || !finite(total.angular)) { atomicOr(&status[0], NONFINITE); return; }
     forces[body] = total;
 }

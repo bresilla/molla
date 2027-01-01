@@ -52,7 +52,7 @@ unchanged — their pose / velocity are user-prescribed.
 ## Use cases
 
 - **Free-floating debris** that doesn't need collisions (test
-  fixtures, viewer demos, projectile motion).
+  fixtures, demos, projectile motion).
 - **Smoke-test integrator** against analytical trajectories (drop
   test, parabolic arc) — every parity test starts with a
   `SemiImplicitSolver` check.

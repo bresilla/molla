@@ -11,7 +11,7 @@ use molla_sensors::{
     AnnotationConfig, AnnotationProcessor, CameraBatch, CameraBatchOutputPool, CameraSpec,
     CloudFilter, CloudGrid, CloudGridConfig, CloudGridSpec, CloudProcessor, CloudProcessorConfig,
     CloudRaster, ContactSensor, FrameTarget, FrameTransformSensor, ImageProcessor,
-    ImageProcessorConfig, ImuMount, ImuSensor, LidarBatch, LidarPattern, LidarScan,
+    ImageProcessorConfig, ImuMount, ImuSensor, LidarBatch, LidarScan,
     PendingCloudGridInput, PendingCloudInput, PendingCloudJob, PendingCloudSource, Raycaster,
     ScanMetadata, SensorCommandBatch, SensorFramePool, SensorFramePoolConfig, SensorScene,
     ShapeLabel, TiledCameraConfig,
@@ -263,6 +263,7 @@ struct CameraChain {
 impl CameraChain {
     fn new(engine: &Engine) -> Self {
         let specs = std::array::from_fn::<_, 4, _>(|i| CameraSpec {
+            world: -1,
             sensor_id: i as u64,
             config: TiledCameraConfig {
                 width: 9,
@@ -432,16 +433,7 @@ impl RayChain {
         let mut scan = ScanMetadata::new(Vec3::new(0.0, 4.0, 0.0), 8, 32);
         scan.forward = Vec3::NEG_Y;
         scan.up = Vec3::Z;
-        let scans = [
-            LidarScan {
-                sensor_id: 2,
-                pattern: LidarPattern::Terrestrial(scan),
-            },
-            LidarScan {
-                sensor_id: 3,
-                pattern: LidarPattern::Terrestrial(scan),
-            },
-        ];
+        let scans = [LidarScan::grid(2, scan.clone()), LidarScan::grid(3, scan)];
         let l = self
             .lidar
             .encode_scene(

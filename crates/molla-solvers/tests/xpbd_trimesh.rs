@@ -40,7 +40,7 @@ fn sphere_settles_on_triangle() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(64);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
 
     for _ in 0..1000 {
         pipeline.collide(&model, &s_a, &mut contacts).unwrap();
@@ -83,7 +83,7 @@ fn sphere_on_trimesh_quad_floor() {
         Vec3::new(3.0, 0.0, 3.0),
         Vec3::new(-3.0, 0.0, 3.0),
     ];
-    mesh.indices = vec![[0, 1, 2], [0, 2, 3]];
+    mesh.indices = vec![[0, 2, 1], [0, 3, 2]];
     let mesh_id = b.add_mesh(mesh);
     b.add_shape_trimesh(BodyId::NONE, mesh_id, Transform::IDENTITY)
         .unwrap();
@@ -95,7 +95,7 @@ fn sphere_on_trimesh_quad_floor() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(64);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
 
     for _ in 0..1000 {
         pipeline.collide(&model, &s_a, &mut contacts).unwrap();

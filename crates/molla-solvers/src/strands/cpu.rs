@@ -10,7 +10,7 @@ pub struct ConstraintRow {
     pub compliance: Real,
 }
 
-fn rotation_vector(rotation: Quat) -> Vec3 {
+pub(super) fn rotation_vector(rotation: Quat) -> Vec3 {
     let mut q = rotation.normalize();
     if q.w < 0.0 {
         q = -q;
@@ -26,12 +26,49 @@ fn rotation_vector(rotation: Quat) -> Vec3 {
 
 /// Objective translation and principal rotation-vector residuals with exact Jacobians.
 pub fn bond_rows(bond: &Bond, a: &Fiber, b: &Fiber) -> [ConstraintRow; 6] {
-    let qa = a.motion.pose.rotation;
-    let ra = qa * (bond.anchors[0] - a.mass.local_com);
-    let rb = b.motion.pose.rotation * (bond.anchors[1] - b.mass.local_com);
-    let delta = b.center() + rb - a.center() - ra;
-    let translation = qa.conjugate() * delta - bond.rest_offset;
-    let error = qa.conjugate() * b.motion.pose.rotation * bond.rest_rotation.conjugate();
+    let weakening = (1.0 - bond.damage).max(1e-6);
+    frame_rows(
+        Frame {
+            rotation: a.motion.pose.rotation,
+            center: a.center(),
+            arm: a.motion.pose.rotation * (bond.anchors[0] - a.mass.local_com),
+        },
+        Frame {
+            rotation: b.motion.pose.rotation,
+            center: b.center(),
+            arm: b.motion.pose.rotation * (bond.anchors[1] - b.mass.local_com),
+        },
+        bond.rest_offset,
+        bond.rest_rotation,
+        bond.material.translation / weakening,
+        bond.material.rotation / weakening,
+    )
+}
+
+/// Body frame seen by a six-row joint: rotation, centre of mass and world anchor arm.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Frame {
+    pub rotation: Quat,
+    pub center: Vec3,
+    pub arm: Vec3,
+}
+
+/// Rows holding B's anchor at A's anchor plus `rest_offset` (A frame) and the relative
+/// rotation at `rest_rotation`, with per-axis compliances in A's frame.
+pub(super) fn frame_rows(
+    a: Frame,
+    b: Frame,
+    rest_offset: Vec3,
+    rest_rotation: Quat,
+    translation_compliance: Vec3,
+    rotation_compliance: Vec3,
+) -> [ConstraintRow; 6] {
+    let qa = a.rotation;
+    let ra = a.arm;
+    let rb = b.arm;
+    let delta = b.center + rb - a.center - ra;
+    let translation = qa.conjugate() * delta - rest_offset;
+    let error = qa.conjugate() * b.rotation * rest_rotation.conjugate();
     let vector = rotation_vector(error);
     let theta2 = vector.length_squared();
     let jacobian_term = if theta2 < 1e-6 {
@@ -41,7 +78,6 @@ pub fn bond_rows(bond: &Bond, a: &Fiber, b: &Fiber) -> [ConstraintRow; 6] {
         (1.0 - half / half.tan()) / theta2
     };
     let axes = [Vec3::X, Vec3::Y, Vec3::Z];
-    let weakening = (1.0 - bond.damage).max(1e-6);
     std::array::from_fn(|i| {
         let axis = axes[i % 3];
         if i < 3 {
@@ -50,7 +86,7 @@ pub fn bond_rows(bond: &Bond, a: &Fiber, b: &Fiber) -> [ConstraintRow; 6] {
                 value: translation[i],
                 linear: [-n, n],
                 angular: [n.cross(delta) - ra.cross(n), rb.cross(n)],
-                compliance: bond.material.translation[i] / weakening,
+                compliance: translation_compliance[i],
             }
         } else {
             let n = qa
@@ -61,7 +97,7 @@ pub fn bond_rows(bond: &Bond, a: &Fiber, b: &Fiber) -> [ConstraintRow; 6] {
                 value: vector[i - 3],
                 linear: [Vec3::ZERO; 2],
                 angular: [-n, n],
-                compliance: bond.material.rotation[i - 3] / weakening,
+                compliance: rotation_compliance[i - 3],
             }
         }
     })
@@ -181,6 +217,29 @@ pub struct StepReport {
     pub broken_bonds: Vec<u64>,
     pub bond_loads: Vec<(u64, Vec3, Vec3)>,
     pub elastic_energy: Real,
+    /// Energy torn away by joints with a fracture energy (J).
+    pub fracture_energy: Real,
+    /// Where the rest of the energy went; only summed by exact steps with rigid bodies.
+    pub losses: Losses,
+    /// How deep two fibers without a joint are inside each other at most (m); only found by exact steps.
+    pub overlap: Real,
+}
+
+/// Energy that leaves the motion and the bending in a step, each summed for itself (J). With the torn energy
+/// they account for what wood and bodies lose.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Losses {
+    /// Taken by the damping of the joints.
+    pub damping: Real,
+    /// Taken by contacts with bodies: friction, and pushes on parts that move apart.
+    pub contact: Real,
+    /// Taken by the time step itself: it is implicit, so a sudden change of speed or load is not elastic.
+    pub stepping: Real,
+    /// Taken by contacts between fibers and with the ground.
+    pub pieces: Real,
+    /// Bending energy that went with a softening joint beyond what tearing it takes, because a joint softens
+    /// only at the end of a step.
+    pub late: Real,
 }
 
 pub(super) fn rotate(fiber: &mut Fiber, delta: Vec3, center: Vec3) {
@@ -305,6 +364,12 @@ fn project_ground(fiber: &mut Fiber, height: Real, lambdas: &mut [Real]) -> Resu
     Ok(())
 }
 
+/// Energy of a fiber that moves and turns with these velocities (J).
+fn kinetic(fiber: &Fiber, linear: Vec3, angular: Vec3) -> Real {
+    let turned = fiber.motion.pose.rotation.conjugate() * angular;
+    0.5 * (fiber.mass.mass * linear.length_squared() + turned.dot(fiber.mass.inertia * turned))
+}
+
 fn damp(row: ConstraintRow, a: &mut Fiber, b: &mut Fiber, factor: Real) -> Result<()> {
     let (w, inertia) = weight(row, a, b)?;
     if w == 0.0 {
@@ -324,7 +389,21 @@ fn damp(row: ConstraintRow, a: &mut Fiber, b: &mut Fiber, factor: Real) -> Resul
 
 /// CPU reference step; errors leave the input graph and all motion unchanged.
 pub fn step_cpu(model: &mut StrandModel, config: StepConfig) -> Result<StepReport> {
+    step_inner(model, config, None)
+}
+
+/// CPU step with optional rigid proxies solved alongside the fibers.
+pub(super) fn step_inner(
+    model: &mut StrandModel,
+    config: StepConfig,
+    mut rigid: Option<&mut super::rigid::Coupled>,
+) -> Result<StepReport> {
     config.validate()?;
+    if model.bonds.iter().any(|b| b.strength.is_some()) {
+        return Err(invalid(
+            "only explicit strands know a strength by direction",
+        ));
+    }
     let grab_index = config
         .grab
         .map(|g| {
@@ -360,12 +439,28 @@ pub fn step_cpu(model: &mut StrandModel, config: StepConfig) -> Result<StepRepor
             super::contact::Contacts::detect(&next, margin, config.contact_exclusion_hops)
         })
         .transpose()?;
+    if let Some(rigid) = rigid.as_deref_mut() {
+        rigid.detect(&next, config.dt)?;
+        if let Some(contacts) = contacts.as_mut().filter(|_| rigid.exact) {
+            contacts.keep_overlaps(model);
+        }
+    }
     let iterations = config
         .coupled
         .map_or(config.iterations, |c| c.nonlinear_iterations);
     for iteration in 0..iterations {
         if config.coupled.is_some() {
-            super::coupled::project(&mut next, &mut lambdas, config.dt, grab, &mut grab_lambda)?;
+            let exact = rigid.as_deref_mut().filter(|r| r.exact);
+            let pieces = contacts.as_mut().filter(|_| exact.is_some());
+            super::coupled::project(
+                &mut next,
+                &mut lambdas,
+                config.dt,
+                grab,
+                &mut grab_lambda,
+                exact,
+                pieces,
+            )?;
         } else {
             for group in &next.colors {
                 for &j in group {
@@ -384,8 +479,13 @@ pub fn step_cpu(model: &mut StrandModel, config: StepConfig) -> Result<StepRepor
             }
         }
         for _ in 0..config.iterations.div_ceil(iterations) {
-            if let Some(contacts) = &mut contacts {
+            if let Some(contacts) = &mut contacts
+                && !rigid.as_deref().is_some_and(|r| r.exact)
+            {
                 contacts.project(&mut next)?;
+            }
+            if let Some(rigid) = rigid.as_deref_mut() {
+                rigid.project(&mut next, config.dt)?;
             }
             if let Some(height) = config.ground_height {
                 for (fiber, lambda) in next.fibers.iter_mut().zip(&mut ground_lambdas) {
@@ -425,6 +525,7 @@ pub fn step_cpu(model: &mut StrandModel, config: StepConfig) -> Result<StepRepor
             }
         }
     }
+    let motions = predicted.clone();
     for (fiber, (center, motion)) in next.fibers.iter_mut().zip(predicted) {
         if fiber.pin.is_some() {
             continue;
@@ -433,7 +534,32 @@ pub fn step_cpu(model: &mut StrandModel, config: StepConfig) -> Result<StepRepor
         let delta = fiber.motion.pose.rotation * motion.pose.rotation.conjugate();
         fiber.motion.angular_velocity += rotation_vector(delta) / config.dt;
     }
+    if let Some(rigid) = rigid.as_deref_mut() {
+        rigid.finish_positions(config.dt);
+    }
     let mut report = StepReport::default();
+    let measured = rigid.as_deref().is_some_and(|r| r.exact);
+    if let Some(rigid) = rigid.as_deref().filter(|r| r.exact) {
+        report.losses = rigid.losses(&next, config.dt);
+        for (fiber, (center, motion)) in next.fibers.iter().zip(&motions) {
+            if fiber.pin.is_none() {
+                let push = (fiber.center() - *center) / config.dt;
+                let turn = fiber.motion.angular_velocity - motion.angular_velocity;
+                report.losses.stepping += kinetic(fiber, push, turn);
+            }
+        }
+        if let Some(contacts) = &contacts {
+            report.losses.pieces -= contacts.work(&next, config.dt);
+            report.overlap = contacts.overlap(&next);
+        }
+        for (fiber, lambdas) in next.fibers.iter().zip(&ground_lambdas) {
+            for (vertex, lambda) in fiber.shape.vertices().iter().zip(lambdas) {
+                let r = fiber.motion.pose.transform_point(*vertex) - fiber.center();
+                let rate = fiber.motion.linear_velocity + fiber.motion.angular_velocity.cross(r);
+                report.losses.pieces -= lambda / config.dt * rate.y;
+            }
+        }
+    }
     for (j, bond) in next.bonds.iter_mut().enumerate() {
         if !bond.intact() {
             continue;
@@ -441,6 +567,16 @@ pub fn step_cpu(model: &mut StrandModel, config: StepConfig) -> Result<StepRepor
         let [ai, bi] = bond.fibers.map(|id| next.indices[&id]);
         let (a, b) = pair_mut(&mut next.fibers, ai, bi);
         let rows = bond_rows(bond, a, b);
+        if measured {
+            let [a, b] = [ai, bi].map(|i| &model.fibers[i]);
+            let before = bond_rows(bond, a, b);
+            // What the joint took from the motion, less what is stored in it.
+            for (axis, (r, b)) in rows.iter().zip(before).enumerate() {
+                let took = -lambdas[j][axis] / (config.dt * config.dt) * (r.value - b.value);
+                let stored = 0.5 * (r.value * r.value - b.value * b.value) / r.compliance;
+                report.losses.stepping += took - stored;
+            }
+        }
         report.elastic_energy += rows
             .iter()
             .map(|r| 0.5 * r.value * r.value / r.compliance)
@@ -450,21 +586,28 @@ pub fn step_cpu(model: &mut StrandModel, config: StepConfig) -> Result<StepRepor
         let torque =
             Vec3::new(lambdas[j][3], lambdas[j][4], lambdas[j][5]) / (config.dt * config.dt);
         report.bond_loads.push((bond.id, force, torque));
-        let section = (1.0 - bond.damage).max(1e-6);
-        let utilization = (force / (bond.material.force_limit * section))
-            .length()
-            .max((torque / (bond.material.torque_limit * section)).length());
-        if !force.is_finite() || !torque.is_finite() || !utilization.is_finite() {
+        let (damage, spent) = bond.damage_after(force, torque, config.dt);
+        if !force.is_finite() || !torque.is_finite() || !damage.is_finite() || !spent.is_finite() {
             return Err(invalid("bond loading overflow"));
         }
-        bond.damage = (bond.damage
-            + config.dt * bond.material.damage_rate * (utilization - 1.0).max(0.0))
-        .min(1.0);
+        if measured {
+            let share = 1.0 - (1.0 - damage) / (1.0 - bond.damage);
+            let bent = rows.iter().map(|r| 0.5 * r.value * r.value / r.compliance);
+            report.losses.late += share * bent.sum::<Real>() - spent;
+        }
+        bond.damage = damage;
+        report.fracture_energy += spent;
         if !bond.intact() {
             report.broken_bonds.push(bond.id);
             continue;
         }
     }
+    let moving = |model: &StrandModel| {
+        let each = model.fibers.iter().filter(|f| f.pin.is_none());
+        each.map(|f| kinetic(f, f.motion.linear_velocity, f.motion.angular_velocity))
+            .sum::<Real>()
+    };
+    let undamped = if measured { moving(&next) } else { 0.0 };
     for group in &next.colors {
         for &j in group {
             let bond = &next.bonds[j];
@@ -479,6 +622,10 @@ pub fn step_cpu(model: &mut StrandModel, config: StepConfig) -> Result<StepRepor
             }
         }
     }
+    if measured {
+        report.losses.damping = undamped - moving(&next);
+    }
+    let rubbing = if measured { moving(&next) } else { 0.0 };
     for (fiber, lambdas) in next.fibers.iter_mut().zip(ground_lambdas) {
         if fiber.pin.is_some() || config.friction == 0.0 {
             continue;
@@ -512,6 +659,12 @@ pub fn step_cpu(model: &mut StrandModel, config: StepConfig) -> Result<StepRepor
             config.dt,
             config.pair_restitution,
         )?;
+    }
+    if measured {
+        report.losses.pieces += rubbing - moving(&next);
+    }
+    if let Some(rigid) = rigid {
+        rigid.velocities(&mut next, config.dt)?;
     }
     if !report.elastic_energy.is_finite() {
         return Err(invalid("nonfinite elastic energy"));

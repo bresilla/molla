@@ -35,9 +35,9 @@ Each substep:
    - Cable bending hinges.
    - Particle self-collision via spatial hash.
 3. **Velocity recovery** — linear from `(p_new − p_old) / dt`, angular
-   from the small-rotation extracted from the quaternion delta.
-4. **Velocity projection** — restitution + Coulomb friction along
-   contact normals.
+   from the rotation vector of the quaternion delta.
+4. **Velocity projection** — restitution along contact normals, then
+   sliding, rolling and torsional friction on the last sweep.
 
 ## Per-body Jacobi projection
 
@@ -83,6 +83,66 @@ The CSR `body_contact_offsets` + `body_contact_indices` (built by the
 collision pipeline) gives each body O(1) access to its contact list,
 with the sign-bit trick `B_SIDE_BIT = 0x8000_0000` distinguishing the
 `a` / `b` side without per-body lookups.
+
+### Contact points between narrow phases
+
+A contact is found once and then used in every iteration and substep, so
+its point has to move with the shapes. How it moves depends on the shape:
+
+- **Hulls, boxes, meshes:** the point is fixed in the body.
+- **Balls and capsules:** the nearest point of the core (centre or axis
+  segment) moves with the body; the surface lies its distance further
+  along the contact normal. Spin does not carry the point around.
+- **Cylinders and cones:** the point follows the swing of the axis, not
+  the spin about it.
+
+A ball that spins at 40 rad/s on a frictionless floor keeps its spin for
+10 s to 1e-9 of it.
+
+### Friction
+
+A contact that sticks is held in the position pass by the two body points
+that touched first. The rest happens in the velocity pass: sliding,
+rolling and torsional friction, each at most its coefficient times the
+push that the contact took in the position pass, `λ_n / dt`. A ball
+pressed to the floor with three times its weight is braked four times as
+hard as by its weight alone.
+
+#### Known limits of friction
+
+**Hits.** At a hit the position pass takes only part of the falling
+speed, up to the surface. The velocity pass takes the rest as
+restitution, and no friction goes with that part. The published method
+has the same gap: its dynamic friction is bounded by the normal force of
+the position pass (Müller et al. 2020, eq. 30), and restitution follows
+as an impulse of its own (eq. 34). A smaller step does not close it.
+One body, one hit, no restitution, 12 iterations, 1/1920 s, against the
+exact impulse:
+
+| hit | spin off by | speed off by (of the speed before) |
+|-----|-------------|------------------------------------|
+| ball grips | 10.4 % | 1.6 % |
+| ball slides | 49.8 % | 4.3 % |
+| smooth box edge | 0.2 % | 0.3 % |
+| box edge grips | 11.7 % | 18.1 % |
+| box edge, slanted, trailing | 0.5 % | 6.6 % |
+| box edge, slanted, leading | 298 % | 47.5 % |
+| box edge slides | 1.0 % | 8.5 % |
+| box edge, spinning | 5.7 % | 1.7 % |
+
+Where the spin or path after a hit matters, use `RigidWorld`.
+
+**Creep.** A box pushed with 98 % of what friction can hold creeps by
+146 mm in 2 s (8 iterations, 1/240 s).
+
+**Momentum.** The share of a push is worked out per body, so two bodies
+that touch several others do not get equal and opposite parts. A free
+pile of eight cubes loses 6 to 10 % of its momentum.
+
+**Leaving a wall.** Overlap that is left when a press ends is pushed out
+in the next step. A 1 kg box pressed to a wall with 40 N and then pulled
+off is 8.4 mm ahead of free flight after 0.2 s at 4 iterations and
+1/240 s, 0.9 mm at 8.
 
 ## Distance, spring, cable bending
 
@@ -184,14 +244,13 @@ writes that the colouring guarantees are race-free.
 `with_substeps(n)` runs `n` inner substeps of `dt/n`, ping-ponging
 between `state_out` and a host-side scratch state. Each substep uses
 the same caller-supplied contact set — fine for slow-contact
-workloads (a Free-flying body on a static floor), but for fast-
+workloads (a Free-flying body on a static floor), and the forces of the
+input state act in every one of them. For fast-
 contact stacks the right pattern is external (collide + step in a
 loop). See `tests/xpbd_boxes.rs::external_substeps_box_stack` for the
 recommended pattern.
 
-## Differentiability (Stage 23.x)
+## Differentiability
 
-XPBD's position-projection passes are piecewise-differentiable through
-the soft Lagrangian formulation. The forward-mode tape records each
-constraint's projection; reverse pass walks contributions back through
-the Lagrange multipliers. See [XPBD adjoint](../autograd/xpbd_vbd.md).
+`XpbdSolver` has no adjoint. The solvers that do are listed in
+[Differentiable stepping](../autograd/differentiable.md).

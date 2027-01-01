@@ -1,6 +1,7 @@
 use super::{PointGrab, StrandModel, bond_rows, invalid};
 use molla_core::Result;
-use molla_math::{Quat, Real, Vec3, dense_solve::dense_chol_solve};
+use molla_math::dense_solve::Skyline;
+use molla_math::{Quat, Real, Vec3};
 
 #[derive(Clone, Copy, Debug)]
 pub struct CoupledConfig {
@@ -47,6 +48,8 @@ pub(super) fn project(
     dt: Real,
     grab: Option<PointGrab>,
     grab_lambda: &mut Vec3,
+    rigid: Option<&mut super::rigid::Coupled>,
+    pieces: Option<&mut super::contact::Contacts>,
 ) -> Result<()> {
     let n = model.fibers.len() * 6;
     if n > 4096 {
@@ -132,7 +135,14 @@ pub(super) fn project(
         }
     }
     let system = matrix.clone();
-    let mut delta = dense_chol_solve(&mut matrix, &rhs, n)?;
+    let skyline = Skyline::of(&matrix, n)?;
+    skyline.factor(&mut matrix)?;
+    if let Some(rigid) = rigid {
+        let factor = (&skyline, matrix.as_slice());
+        rigid.solve_contacts(model, dt, factor, &diagonal, &mut rhs, pieces)?;
+    }
+    let half = skyline.forward(&matrix, &rhs);
+    let mut delta = skyline.back(&matrix, &half);
     let mut residual: Real = 0.0;
     let mut scale: Real = 0.0;
     for (row, &value) in system.chunks_exact(n).zip(&rhs) {

@@ -2,7 +2,7 @@
 
 use super::RigidWorld;
 use super::{ConstraintReadings, DistanceBound};
-use crate::{FeatherstoneSolver, Solver};
+use crate::FeatherstoneSolver;
 use molla_compute::Engine;
 use molla_core::{Error, Result};
 use molla_math::{GpuSpatialVector, GpuTransform, Real, SpatialVector, Vec3};
@@ -15,25 +15,15 @@ use std::sync::Arc;
 
 #[path = "rigid_activation_gpu.rs"]
 mod activation;
+#[cfg(test)]
+#[path = "rigid_break_stop_tests.rs"]
+mod break_stop_tests;
 #[path = "rigid_contacts_gpu.rs"]
 mod contacts;
 #[path = "rigid_damping_gpu.rs"]
 mod damping;
 #[path = "rigid_momentum_gpu.rs"]
 mod momentum;
-#[path = "rigid_soil_gpu.rs"]
-mod soil;
-#[path = "rigid_soil_completion.rs"]
-mod soil_completion;
-pub use soil::{
-    MpmSoilBodyContactMotion, MpmSoilBodyImpulse, MpmSoilBodyWrench, MpmSoilContactMotionFrame,
-    MpmSoilFrameLoadObservation, MpmSoilFrameLoads, MpmSoilFrameProfile, MpmSoilMachineTiming,
-    MpmSoilMotionInfo, MpmSoilNewtonWork, MpmSoilReactionInfo, MpmSoilRuntimeStats,
-    MpmSoilSurfaceFrame, MpmSoilTransferInfo, MpmSoilWrenchFrame,
-};
-#[cfg(test)]
-#[path = "rigid_dynamics_parity_tests.rs"]
-mod dynamics_parity;
 #[cfg(test)]
 #[path = "rigid_paired_runtime_tests.rs"]
 mod paired_runtime_tests;
@@ -58,11 +48,61 @@ pub(super) struct RuntimeGpu {
     execution: crate::kernels::FeatherstoneExecution,
     paired_rates: bool,
     native_prediction: Option<(Real, u64)>,
-    soil: Option<soil::RuntimeSoil>,
-    #[cfg(test)]
-    dynamics_probe: Option<dynamics_parity::Probe>,
     #[cfg(test)]
     fail_after_substep: Option<usize>,
+    /// Finishes each substep on the device before the next one is dispatched.
+    #[cfg(test)]
+    wait_after_substep: bool,
+}
+
+/// Solves counted by how they ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct JointSolveCounts {
+    pub solved: u64,
+    /// Solves that ended short of their goal and still count.
+    pub unfinished: u64,
+    /// Largest error a solve ended with.
+    pub largest_error: f32,
+}
+
+impl JointSolveCounts {
+    /// Sums the four-word counts from `offset` to the end of `source`.
+    fn read(engine: &Engine, source: &wgpu::Buffer, offset: u64) -> Result<Self> {
+        let missing = || Error::Gpu("missing GPU device".into());
+        let device = engine.device().ok_or_else(missing)?;
+        let size = source.size() - offset;
+        let readback = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("runtime joint solve counts"),
+                size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }
+        );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(source, offset, &readback, 0, size);
+        (engine.queue().ok_or_else(missing)?).submit([encoder.finish()]);
+        map_read(device, &readback)?;
+        let mut total = Self::default();
+        for words in molla_core::gpu_readback!(readback.slice(..)).chunks_exact(16) {
+            let [solved, unfinished, error, _]: [f32; 4] = bytemuck::pod_read_unaligned(words);
+            total.solved += solved as u64;
+            total.unfinished += unfinished as u64;
+            total.largest_error = total.largest_error.max(error);
+        }
+        readback.unmap();
+        Ok(total)
+    }
+}
+
+/// How the solves over several joints ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GpuJointSolves {
+    /// Angle limits of joints that turn about several axes, with the angle past a limit in rad.
+    pub limits: JointSolveCounts,
+    /// Speed motors of one articulation solved together, with the speed error in rad/s or m/s.
+    pub motors: JointSolveCounts,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -130,16 +170,6 @@ struct Compiled {
 }
 
 impl Compiled {
-    fn native_mass(&self) -> Option<[&wgpu::Buffer; 2]> {
-        self.native_prediction
-            .as_ref()
-            .map(|p| p.each_ref().map(|p| p.mass_matrix()))
-    }
-    fn native_jacobians(&self) -> Option<[&wgpu::Buffer; 2]> {
-        self.native_prediction
-            .as_ref()
-            .map(|p| p.each_ref().map(|p| p.com_jacobians()))
-    }
     fn failure(&self, engine: &Engine, status: u32) -> Error {
         let detail = self
             .contacts
@@ -171,29 +201,6 @@ impl Compiled {
 
 const BREAK_STOP: u32 = 1 << 30;
 
-#[cfg(test)]
-fn trace_soil_runtime(stage: &str) {
-    if std::env::var_os("MOLLA_SOIL_RUNTIME_TRACE").is_some() {
-        eprintln!("soil runtime: {stage}");
-    }
-}
-
-#[cfg(test)]
-fn check_soil_submission(engine: &Engine, stage: &str) {
-    if std::env::var_os("MOLLA_SOIL_RUNTIME_GPU_CHECKPOINTS").is_some() {
-        eprintln!("soil GPU checkpoint: {stage} begin");
-        let result = engine.device().unwrap().poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(std::time::Duration::from_secs(5)),
-        });
-        if let Err(error) = result {
-            eprintln!("soil GPU checkpoint: {stage} failed: {error}");
-            std::process::exit(76);
-        }
-        eprintln!("soil GPU checkpoint: {stage} complete");
-    }
-}
-
 struct Segment {
     readings: ConstraintReadings,
     reactions: Option<crate::joint_reactions::ReactionFrame>,
@@ -212,6 +219,15 @@ fn unsupported(what: &str) -> Error {
 
 fn validate(scene: &RigidScene) -> Result<()> {
     crate::kinematic_motion::validate_gpu(scene.model())?;
+    if scene
+        .joints()
+        .any(|(_, joint)| joint.kind == molla_sim::JointType::Cable)
+    {
+        return Err(unsupported("cable joints"));
+    }
+    if scene.joint_equalities().next().is_some() {
+        return Err(unsupported("joint equalities"));
+    }
     if scene.loop_joints().any(|(id, j)| {
         crate::distance_constraints::enabled(scene, id, j)
             && j.kind != molla_sim::JointType::Distance
@@ -285,11 +301,19 @@ fn validate(scene: &RigidScene) -> Result<()> {
     if control.joint_motor_model.host()?.iter().any(|&v| v > 1) {
         return Err(unsupported("unknown motor model"));
     }
+    if model.angular_damping != 0.0 || model.linear_damping != 0.0 {
+        return Err(unsupported("global body damping"));
+    }
     Ok(())
 }
 
 fn validate_paired(scene: &RigidScene, capture: bool) -> Result<()> {
     let model = scene.model();
+    if model.body_count != 0 && model.joint_dof_total == 0 {
+        return Err(unsupported(
+            "paired rates for bodies that are all held by fixed joints",
+        ));
+    }
     if capture
         || scene.colliders().next().is_some()
         || scene.loop_joints().next().is_some()
@@ -332,7 +356,6 @@ impl RigidWorld {
             .ok_or_else(|| unsupported("missing GPU state"))?;
         if gpu.render_stamp.as_ref() != Some(&self.scene.dynamics_stamp())
             || compiled.stamp != self.scene.model_stamp()
-            || self.mpm_soil_stats().is_some_and(|soil| soil.faulted)
         {
             return Err(Error::Gpu(
                 "GPU body render state is not published for this scene".into(),
@@ -364,6 +387,51 @@ impl RigidWorld {
 
     pub fn gpu_contact_capacity(&self) -> Option<GpuContactCapacity> {
         self.gpu.as_ref().map(|gpu| gpu.contact_capacity)
+    }
+
+    /// Friction island solves since the contact stage compiled, by polish outcome; a
+    /// blocking readback, `None` before contacts compile.
+    pub fn gpu_friction_polish(
+        &self,
+    ) -> Result<Option<crate::coulomb_disk_gpu::FrictionPolishCounts>> {
+        let Some(gpu) = self.gpu.as_ref() else {
+            return Ok(None);
+        };
+        let Some(contacts) = gpu.compiled.as_ref().and_then(|c| c.contacts.as_ref()) else {
+            return Ok(None);
+        };
+        contacts.friction_polish(&gpu.engine).map(Some)
+    }
+
+    /// Solves over several joints since the scene compiled that may end short of their goal and
+    /// still count; a blocking readback, `None` before the first step on the GPU.
+    pub fn gpu_joint_solves(&self) -> Result<Option<GpuJointSolves>> {
+        let Some((gpu, compiled)) =
+            (self.gpu.as_ref()).and_then(|g| Some((g, g.compiled.as_ref()?)))
+        else {
+            return Ok(None);
+        };
+        let read = |counts: Option<(&wgpu::Buffer, u64)>| {
+            counts.map_or(Ok(JointSolveCounts::default()), |(buffer, offset)| {
+                JointSolveCounts::read(&gpu.engine, buffer, offset)
+            })
+        };
+        Ok(Some(GpuJointSolves {
+            limits: read(compiled.distance.as_ref().map(|d| d.limit_solve_counts()))?,
+            motors: read(self.solver.gpu_motor_solve_counts())?,
+        }))
+    }
+
+    /// Shape pairs whose contact search ended early since the contact stage compiled, summed
+    /// over the substeps. A blocking readback, `None` before contacts compile.
+    pub fn gpu_contact_searches(&self) -> Result<Option<molla_geometry::ContactSearchCounts>> {
+        let Some(gpu) = self.gpu.as_ref() else {
+            return Ok(None);
+        };
+        let Some(contacts) = gpu.compiled.as_ref().and_then(|c| c.contacts.as_ref()) else {
+            return Ok(None);
+        };
+        contacts.contact_searches(&gpu.engine).map(Some)
     }
 
     /// Construct GPU tree dynamics and supported external constraints; unsupported features return errors.
@@ -439,7 +507,7 @@ impl RigidWorld {
     }
 
     /// Constructs native force/direct-effort prediction with paired drift at a fixed substep.
-    /// Predictor storage covers both state parities; soil coupling borrows their mass matrices.
+    /// Predictor storage covers both state parities.
     pub fn from_scene_gpu_with_native_prediction(
         scene: RigidScene,
         engine: Arc<Engine>,
@@ -507,11 +575,10 @@ impl RigidWorld {
             execution,
             paired_rates,
             native_prediction,
-            soil: None,
-            #[cfg(test)]
-            dynamics_probe: None,
             #[cfg(test)]
             fail_after_substep: None,
+            #[cfg(test)]
+            wait_after_substep: false,
         };
         gpu.compile(&mut world.scene, &mut world.solver, false, false, &[], &[])?;
         gpu.render_stamp = Some(world.scene.dynamics_stamp());
@@ -520,7 +587,8 @@ impl RigidWorld {
     }
 
     pub(super) fn step_gpu(&mut self, dt: Real) -> Result<()> {
-        if !dt.is_finite() || dt <= 0.0 || !(dt as f32).is_finite() {
+        let device_dt = dt as f32;
+        if !dt.is_finite() || dt <= 0.0 || !device_dt.is_finite() || device_dt <= 0.0 {
             return Err(Error::Solver(
                 "step dt must be positive and finite on GPU".into(),
             ));
@@ -529,8 +597,15 @@ impl RigidWorld {
         if !self.solver.is_gpu() {
             return Err(Error::Solver("GPU runtime requires its GPU solver".into()));
         }
-        if let Some(soil) = &self.gpu.as_ref().unwrap().soil {
-            soil.validate_step(&self.scene)?;
+        match self.solver.integrator {
+            crate::Integrator::Euler => {}
+            crate::Integrator::Rk4 => return Err(unsupported("RK4 integration")),
+            crate::Integrator::SymplecticEuler => {
+                return Err(unsupported("symplectic Euler integration"));
+            }
+            crate::Integrator::ImplicitGyroscopic => {
+                return Err(unsupported("implicit gyroscopic integration"));
+            }
         }
         let mut sleeping = self.sleeping.clone();
         let configured = self.solver.substeps;
@@ -558,6 +633,12 @@ impl RigidWorld {
         let mut events = Vec::new();
         let mut contacts = Vec::new();
         let result = (|| {
+            self.gpu.as_ref().unwrap().check_frame(
+                &self.scene,
+                &self.solver,
+                dt,
+                self.reaction_readout,
+            )?;
             if !self.devices.is_empty() {
                 self.devices.before_step(&mut self.scene, dt)?;
             }
@@ -578,9 +659,6 @@ impl RigidWorld {
             while completed < substeps {
                 validate(&self.scene)?;
                 sleeping.refresh(&self.scene, &self.wheels);
-                if let Some(soil) = &self.gpu.as_ref().unwrap().soil {
-                    soil.wake(&self.scene, &mut sleeping);
-                }
                 let remaining = substeps - completed;
                 let has_host_geometry = self
                     .scene
@@ -592,27 +670,33 @@ impl RigidWorld {
                 let graph = self.islands()?;
                 let (mut selected, mut active) =
                     sleeping.selection(&self.scene, self.scene.state(), &graph)?;
+                let device_wheels = !self.wheels.is_empty()
+                    && track_step.is_empty()
+                    && !has_host_geometry
+                    && !self.devices.needs_forces()
+                    && held_wheels.is_empty()
+                    && !sleeping.any_valid(&self.scene, &self.wheels)
+                    && self.wheels.device_ready(&self.scene);
+                let host_wheels = !self.wheels.is_empty() && !device_wheels;
                 let needs_host_wrenches =
-                    self.devices.needs_forces() || !self.wheels.is_empty() || !track_step.is_empty();
+                    self.devices.needs_forces() || host_wheels || !track_step.is_empty();
                 if !selected.iter().any(|&s| s)
                     && !active.iter().any(|&a| a)
                     && !needs_host_wrenches
-                    && self.gpu.as_ref().unwrap().soil.is_none()
                 {
                     break;
                 }
-                let refreshed = if (!self.wheels.is_empty()
-                    || !track_step.is_empty()
-                    || has_host_geometry)
-                    && self.scene.model().joint_count != 0
-                {
-                    let mut state = self.scene.state().clone_host()?;
-                    molla_sim::eval_fk(self.scene.model(), &mut state)?;
-                    molla_sim::eval_body_velocities(self.scene.model(), &mut state)?;
-                    Some(state)
-                } else {
-                    None
-                };
+                let refreshed =
+                    if (!self.wheels.is_empty() || !track_step.is_empty() || has_host_geometry)
+                        && self.scene.model().joint_count != 0
+                    {
+                        let mut state = self.scene.state().clone_host()?;
+                        molla_sim::eval_fk(self.scene.model(), &mut state)?;
+                        molla_sim::eval_body_velocities(self.scene.model(), &mut state)?;
+                        Some(state)
+                    } else {
+                        None
+                    };
                 let eval_state = refreshed.as_ref().unwrap_or(self.scene.state());
                 let host_contacts_detected = !track_step.is_empty() || has_host_geometry;
                 if host_contacts_detected {
@@ -630,8 +714,7 @@ impl RigidWorld {
                 // tracks, allow batching up to 2 substeps as long as the explicit tyre
                 // segment stays within ~1/240 s (~4.17 ms); longer segments exceed the
                 // explicit brush-tyre stiffness/inertia stability limit on loaded wheels.
-                let substep_forces =
-                    !self.wheels.is_empty() || !track_step.is_empty() || has_host_geometry;
+                let substep_forces = host_wheels || !track_step.is_empty() || has_host_geometry;
                 let chunk = if !substep_forces {
                     remaining
                 } else if !self.wheels.is_empty()
@@ -696,12 +779,23 @@ impl RigidWorld {
                             segment_dt,
                             segment_dt / dt,
                         )?;
+                        self.devices.apply_springs(
+                            &self.scene,
+                            &mut crate::articulated_response::ArticulatedResponse::new(
+                                self.scene.model(),
+                                eval_state,
+                            ),
+                            &mut wrenches,
+                            segment_dt,
+                            segment_dt / dt,
+                        )?;
                     }
                     let mut woke_any = false;
                     for (index, wrench) in wrenches.iter().enumerate() {
                         if (wrench.linear != Vec3::ZERO || wrench.angular != Vec3::ZERO)
-                            && let Some(body) =
-                                self.scene.body_handle(molla_core::BodyId::from_index(index))
+                            && let Some(body) = self
+                                .scene
+                                .body_handle(molla_core::BodyId::from_index(index))
                         {
                             if !selected[index] {
                                 woke_any = true;
@@ -710,8 +804,7 @@ impl RigidWorld {
                         }
                     }
                     if woke_any {
-                        let (s, a) =
-                            sleeping.selection(&self.scene, eval_state, &graph)?;
+                        let (s, a) = sleeping.selection(&self.scene, eval_state, &graph)?;
                         selected = s;
                         active = a;
                     }
@@ -719,6 +812,17 @@ impl RigidWorld {
                 } else {
                     (None, None)
                 };
+                if device_wheels {
+                    let engine = self.gpu.as_ref().unwrap().engine.clone();
+                    self.wheels.begin_device_frame(
+                        &engine,
+                        &self.scene,
+                        eval_state,
+                        &wheel_step,
+                        chunk,
+                        sub_dt,
+                    )?;
+                }
                 let gpu = self.gpu.as_mut().unwrap();
                 let segment = gpu.step(
                     &mut self.scene,
@@ -735,7 +839,13 @@ impl RigidWorld {
                     &track_owners,
                     host_contacts_detected.then_some(&self.contacts),
                     refreshed.as_ref(),
+                    device_wheels.then_some(&mut self.wheels),
                 )?;
+                if device_wheels {
+                    let engine = gpu.engine.clone();
+                    self.wheels
+                        .end_device_frame(&engine, &mut wheel_step, segment.completed)?;
+                }
                 if let Some(pre) = pre_segment_devices
                     && segment.completed < chunk
                 {
@@ -749,12 +859,40 @@ impl RigidWorld {
                         actual_dt,
                         actual_dt / dt,
                     )?;
+                    self.devices.apply_springs(
+                        &self.scene,
+                        &mut crate::articulated_response::ArticulatedResponse::new(
+                            self.scene.model(),
+                            self.scene.state(),
+                        ),
+                        &mut discard,
+                        actual_dt,
+                        actual_dt / dt,
+                    )?;
                 }
                 upload_bytes += gpu.diagnostics.last_state_upload_bytes;
                 readback_bytes += gpu.diagnostics.last_state_readback_bytes;
-                let weight = (sub_dt * segment.completed as Real) / dt;
+                // Segment readings are averages over all substeps of the segment.
+                let weight = segment_dt / dt;
                 readings.accumulate(segment.readings, weight, dt);
-                contacts.extend(segment.contacts);
+                // Track-law contacts report the law force in place of the
+                // device rows, which leave them out of the solve.
+                let law = track_step.take_law_readings();
+                let pair = |r: &crate::penalty_contact::ContactForce| {
+                    let mut key = r.colliders.map(|c| c.map(|s| s.index()));
+                    key.sort();
+                    key
+                };
+                let owned: std::collections::BTreeSet<_> = law.iter().map(pair).collect();
+                contacts.extend(
+                    segment
+                        .contacts
+                        .into_iter()
+                        .filter(|r| !owned.contains(&pair(r))),
+                );
+                if segment.completed > 0 {
+                    contacts.extend(law);
+                }
                 if let Some(reactions) = segment.reactions {
                     for (owner, mean) in reactions.means {
                         let total = frame.means.entry(owner).or_default();
@@ -843,16 +981,6 @@ impl RigidWorld {
                 self.wheels.invalidate();
                 let gpu = self.gpu.as_mut().unwrap();
                 let failed_device = gpu.engine.check_device().is_err();
-                let soil_rollback = if failed_device {
-                    if let Some(soil) = &mut gpu.soil {
-                        soil.quarantine();
-                    }
-                    Ok(())
-                } else if let Some(soil) = &mut gpu.soil {
-                    soil.rollback(gpu.compiled.as_mut().map(|c| &mut c.states))
-                } else {
-                    Ok(())
-                };
                 if !failed_device {
                     if let Some((compiled, solver)) = original_gpu {
                         gpu.compiled = Some(compiled);
@@ -885,13 +1013,10 @@ impl RigidWorld {
                 gpu.diagnostics.model_compilations = compilations;
                 self.reaction_frame = crate::joint_reactions::ReactionFrame::default();
                 self.solver.publish_frame_readouts(Vec::new(), Vec::new());
-                return soil_rollback.and(Err(error));
+                return Err(error);
             }
         };
         let gpu = self.gpu.as_mut().unwrap();
-        if let Some(soil) = &mut gpu.soil {
-            soil.commit();
-        }
         if let Some(contacts) = gpu.compiled.as_mut().and_then(|c| c.contacts.as_mut()) {
             contacts.commit_episodes(&self.scene);
         }
@@ -923,7 +1048,9 @@ impl RigidWorld {
     }
 }
 
-fn canonical_shape_exclusions(pairs: &[(molla_core::ShapeId, molla_core::ShapeId)]) -> Vec<(u32, u32)> {
+fn canonical_shape_exclusions(
+    pairs: &[(molla_core::ShapeId, molla_core::ShapeId)],
+) -> Vec<(u32, u32)> {
     let mut exclusions: Vec<(u32, u32)> = pairs
         .iter()
         .map(|&(a, b)| (a.0.min(b.0), a.0.max(b.0)))
@@ -934,71 +1061,18 @@ fn canonical_shape_exclusions(pairs: &[(molla_core::ShapeId, molla_core::ShapeId
 }
 
 fn map_read(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<()> {
-    map_read_with_completion(device, buffer, None)
-}
-
-fn map_read_with_completion(
-    device: &wgpu::Device,
-    buffer: &wgpu::Buffer,
-    completion: Option<&soil_completion::CompletionDeadline<'_>>,
-) -> Result<()> {
     let (tx, rx) = std::sync::mpsc::channel();
     buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r);
     });
-    let mapping = if let Some(completion) = completion {
-        completion.poll(device)?;
-        completion.receive(&rx)?
-    } else {
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(e.to_string()))?;
-        rx.recv().map_err(|e| Error::Gpu(e.to_string()))?
-    };
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| Error::Gpu(e.to_string()))?;
+    let mapping = rx.recv().map_err(|e| Error::Gpu(e.to_string()))?;
     mapping.map_err(|e| Error::Gpu(e.to_string()))
 }
 
-fn defer_native_drift(native: bool, projected: bool, probe: bool) -> bool {
-    cfg!(feature = "deferred-native-drift") && native && projected && !probe
-}
-
-#[test]
-fn deferred_native_drift_selection() {
-    for native in [false, true] {
-        for projected in [false, true] {
-            for probe in [false, true] {
-                assert_eq!(
-                    defer_native_drift(native, projected, probe),
-                    cfg!(feature = "deferred-native-drift") && native && projected && !probe
-                );
-            }
-        }
-    }
-}
-
 impl RuntimeGpu {
-    fn has_prediction_probe(&self) -> bool {
-        #[cfg(test)]
-        {
-            self.dynamics_probe.is_some()
-        }
-        #[cfg(not(test))]
-        {
-            false
-        }
-    }
-
-    fn native_drift_deferred(&self) -> bool {
-        defer_native_drift(
-            self.compiled
-                .as_ref()
-                .is_some_and(|c| c.native_prediction.is_some()),
-            self.soil
-                .as_ref()
-                .is_some_and(|s| s.has_prepared_projection()),
-            self.has_prediction_probe(),
-        )
-    }
     fn compile(
         &mut self,
         scene: &mut RigidScene,
@@ -1093,15 +1167,15 @@ impl RuntimeGpu {
             )));
         }
         let mut created = created?;
+        // The world reads the stop status itself, break stops included.
+        let status = created.gpu_status_buffer().unwrap().clone();
+        created.set_gpu_status_buffer(&status)?;
         trace("featherstone validated");
         created.substeps = solver.substeps;
-        created.joint_damping = solver.joint_damping;
-        created.rigorous_d_solve = self.native_prediction.is_some() || solver.rigorous_d_solve;
         created.rigorous_distance = solver.rigorous_distance;
         created.stable_motor_feedback = solver.stable_motor_feedback;
         created.contact_impacts = solver.contact_impacts;
         created.momentum_transport = solver.momentum_transport;
-        created.regularized_friction = solver.regularized_friction;
         let mut states = [scene.state().clone_host()?, scene.state().clone_host()?];
         for state in &mut states {
             state.upload_to_device(device, queue)?;
@@ -1432,6 +1506,35 @@ impl RuntimeGpu {
         Ok((next, created, bind_groups))
     }
 
+    /// Rejects a frame the device cannot run: lost device, replaced solver, f32 substep
+    /// underflow, or a captured substep count beyond `u32`.
+    fn check_frame(
+        &self,
+        scene: &RigidScene,
+        solver: &FeatherstoneSolver,
+        dt: Real,
+        capture: bool,
+    ) -> Result<()> {
+        self.engine.check_device()?;
+        if self
+            .compiled
+            .as_ref()
+            .is_some_and(|c| solver.gpu_status_buffer() != Some(&c.solver_status))
+        {
+            return Err(Error::Solver("GPU runtime solver was replaced".into()));
+        }
+        let substeps = solver.substeps.max(1);
+        if (dt / substeps as Real) as f32 == 0.0 {
+            return Err(Error::Solver("GPU substep underflows f32".into()));
+        }
+        if (capture || scene.breakable_joints().next().is_some())
+            && u32::try_from(substeps).is_err()
+        {
+            return Err(Error::Gpu("reaction substep count overflow".into()));
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn step(
         &mut self,
@@ -1445,24 +1548,13 @@ impl RuntimeGpu {
         track_shape_owners: &[u32],
         host_contacts: Option<&Contacts>,
         refreshed_host: Option<&State>,
+        mut wheels: Option<&mut crate::wheel_forces::WheelForces>,
     ) -> Result<Segment> {
-        #[cfg(test)]
-        trace_soil_runtime("segment begin");
         let selected = selection.bodies;
         let active = selection.articulations;
-        self.engine.check_device()?;
-        if self
-            .compiled
-            .as_ref()
-            .is_some_and(|c| solver.gpu_status_buffer() != Some(&c.solver_status))
-        {
-            return Err(Error::Solver("GPU runtime solver was replaced".into()));
-        }
+        self.check_frame(scene, solver, dt, capture)?;
         let substeps = solver.substeps.max(1);
         let sub_dt = dt / substeps as Real;
-        if sub_dt as f32 == 0.0 {
-            return Err(Error::Solver("GPU substep underflows f32".into()));
-        }
         let mut native_substep_changed = false;
         let previous_native = self.native_prediction;
         if let Some((expected, budget)) = self.native_prediction
@@ -1474,7 +1566,7 @@ impl RuntimeGpu {
             self.native_prediction = Some((sub_dt, budget));
             native_substep_changed = true;
         }
-        if native_substep_changed
+        if (native_substep_changed
             || self.compiled.as_ref().is_none_or(|c| {
                 c.stamp != scene.model_stamp()
                     || c.extra_shape_exclusions != extra_shape_exclusions
@@ -1485,52 +1577,23 @@ impl RuntimeGpu {
                     || c.reactions
                         .as_ref()
                         .is_some_and(|r| r.substeps != solver.substeps.max(1))
-            })
-        {
-            if let Err(err) = self.compile(
+            }))
+            && let Err(err) = self.compile(
                 scene,
                 solver,
                 capture,
                 false,
                 extra_shape_exclusions,
                 track_shape_owners,
-            ) {
-                self.native_prediction = previous_native;
-                return Err(err);
-            }
+            )
+        {
+            self.native_prediction = previous_native;
+            return Err(err);
         }
         let device = self.engine.device().unwrap();
         let queue = self.engine.queue().unwrap();
         scene.upload_controls_to_device(device, queue)?;
-        let prediction_probe = self.has_prediction_probe();
         let compiled = self.compiled.as_mut().unwrap();
-        if let Some(soil) = &mut self.soil {
-            soil.prepare(&self.engine, scene, &compiled.states)?;
-            if soil.projection_config.is_some()
-                && (compiled.contacts.is_some()
-                    || compiled.distance.is_some()
-                    || compiled.reactions.is_some())
-            {
-                return Err(Error::Solver(
-                    "mass coupling cannot share a separate constraint solver".into(),
-                ));
-            }
-            soil.prepare_projection(
-                &self.engine,
-                scene,
-                &compiled.states,
-                solver,
-                compiled.native_mass(),
-                compiled.native_jacobians(),
-            )?;
-        }
-        let deferred_drift = defer_native_drift(
-            compiled.native_prediction.is_some(),
-            self.soil
-                .as_ref()
-                .is_some_and(|s| s.has_prepared_projection()),
-            prediction_probe,
-        );
         solver.set_gpu_active_articulations(active)?;
         if let Some(distance) = &mut compiled.distance {
             distance.set_active(queue, active)?;
@@ -1596,25 +1659,18 @@ impl RuntimeGpu {
             0,
             bytemuck::bytes_of(&0u32),
         );
-        #[cfg(test)]
-        trace_soil_runtime("controls and input uploaded");
         let configured = solver.substeps;
         let no_host_contacts = host_contacts.is_some_and(|c| c.count == 0);
-        let fast_no_contacts = no_host_contacts
-            && compiled.reactions.is_none()
-            && !solver.gpu_uses_paired_rates();
-        let regularized_only = solver.regularized_friction
-            && !solver.contact_impacts
-            && compiled.reactions.is_none()
-            && !solver.gpu_uses_paired_rates();
+        let fast_no_contacts =
+            no_host_contacts && compiled.reactions.is_none() && !solver.gpu_uses_paired_rates();
         #[cfg(test)]
-        let has_probe = self.dynamics_probe.is_some() || self.fail_after_substep.is_some();
+        let has_probe = self.fail_after_substep.is_some();
         #[cfg(not(test))]
         let has_probe = false;
         let single_batch = substeps >= 1
+            && wheels.is_none()
             && fast_no_contacts
             && !compiled.had_host_contacts
-            && self.soil.is_none()
             && compiled.native_prediction.is_none()
             && compiled.reactions.is_none()
             && !has_probe
@@ -1671,10 +1727,8 @@ impl RuntimeGpu {
                         compiled.contacts.as_ref().unwrap(),
                     )?;
                 }
-                if use_momentum {
-                    if let Some(momentum) = &compiled.momentum {
-                        momentum.prepare_with_correction(&self.engine, sub_dt, false);
-                    }
+                if use_momentum && let Some(momentum) = &compiled.momentum {
+                    momentum.prepare_with_correction(&self.engine, sub_dt, false);
                 }
                 if scene.model().joint_count != 0 && !skip_gpu_refresh {
                     let [input, scratch] = &mut compiled.states;
@@ -1715,10 +1769,11 @@ impl RuntimeGpu {
                 }
                 for i in 0..substeps {
                     let side = i % 2;
-                    if i > 0 && compiled.loops.is_none() {
-                        if let Some(damping) = &compiled.damping {
-                            damping.encode_restore(&mut encoder, &compiled.states[side])?;
-                        }
+                    if i > 0
+                        && compiled.loops.is_none()
+                        && let Some(damping) = &compiled.damping
+                    {
+                        damping.encode_restore(&mut encoder, &compiled.states[side])?;
                     }
                     if let Some(damping) = &compiled.damping {
                         damping.encode_dispatch(&mut encoder, side);
@@ -1739,16 +1794,19 @@ impl RuntimeGpu {
                     if let Some(loops) = &compiled.loops {
                         loops.encode_restore(&mut encoder, [input, output])?;
                     }
-                    if use_momentum {
-                        if let Some(contacts) = &compiled.contacts {
-                            if compiled.momentum.is_some() {
-                                contacts.encode_copy_projection_reference(&mut encoder, solver, input)?;
-                            }
-                        }
+                    if use_momentum
+                        && let Some(contacts) = &compiled.contacts
+                        && compiled.momentum.is_some()
+                    {
+                        contacts.encode_copy_projection_reference(&mut encoder, solver, input)?;
                     }
                     if let Some(distance) = &compiled.distance {
                         let shared_mass = compiled.loops.as_ref().map(|l| l.mass_buffer());
-                        distance.encode_dispatch_prepared_with_mass(&mut encoder, side, shared_mass)?;
+                        distance.encode_dispatch_prepared_with_mass(
+                            &mut encoder,
+                            side,
+                            shared_mass,
+                        )?;
                     }
                     if compiled.contacts.is_some() || compiled.distance.is_some() {
                         solver.encode_drift_gpu(
@@ -1760,10 +1818,8 @@ impl RuntimeGpu {
                             output,
                         )?;
                     }
-                    if use_momentum {
-                        if let Some(momentum) = &compiled.momentum {
-                            momentum.encode_profiled(&mut encoder, side, None);
-                        }
+                    if use_momentum && let Some(momentum) = &compiled.momentum {
+                        momentum.encode_profiled(&mut encoder, side, None);
                     }
                 }
                 let output = &compiled.states[substeps % 2];
@@ -1846,388 +1902,258 @@ impl RuntimeGpu {
             solver.substeps = configured;
             (res, None)
         } else {
-        if let Some(prediction) = &compiled.native_prediction {
-            let mut encoder = device.create_command_encoder(&Default::default());
-            for p in prediction {
-                p.reset_internal(&mut encoder);
-            }
-            queue.submit([encoder.finish()]);
-        }
-        if let Some(damping) = &mut compiled.damping {
-            damping.prepare_frame(&self.engine, scene, &compiled.states[0], sub_dt)?;
-        }
-        if let Some(contacts) = &mut compiled.contacts {
-            contacts.prepare_frame(
-                &self.engine,
-                solver,
-                &compiled.states,
-                scene,
-                substeps,
-                sub_dt,
-            )?;
-        } else if let Some(motion) = &mut compiled.motion {
-            motion.prepare_frame(&self.engine, solver, &compiled.states, scene.state())?;
-        }
-        if let Some(loops) = &mut compiled.loops {
-            loops.prepare_frame(&self.engine, scene, &compiled.states, active)?;
-        }
-        if let Some(activation) = &compiled.activation {
-            activation.prepare(
-                &self.engine,
-                scene,
-                &selection,
-                compiled.contacts.as_ref().unwrap(),
-            )?;
-        }
-        if let Some(soil) = &mut self.soil {
-            soil.begin(&self.engine, sub_dt as f32)?;
-            soil.begin_profile(queue, sub_dt as f32, substeps);
-        }
-        solver.substeps = 1;
-        if use_momentum {
-            if let Some(momentum) = &compiled.momentum {
-                momentum.prepare_with_correction(&self.engine, sub_dt, !fast_no_contacts);
-            }
-        }
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let result = (|| {
-            #[cfg(test)]
-            trace_soil_runtime("frame prepared; refreshing kinematics");
-            #[cfg(test)]
-            check_soil_submission(&self.engine, "frame preparation");
-            let refresh_start = self
-                .soil
-                .as_ref()
-                .and_then(|soil| soil.profile_host_start());
-            if scene.model().joint_count != 0 && !skip_gpu_refresh {
-                let [input, scratch] = &mut compiled.states;
-                solver.set_gpu_dispatch_timestamps(
-                    self.soil
-                        .as_mut()
-                        .and_then(|s| s.machine_timestamp("refresh", None)),
-                );
-                solver.refresh_gpu(scene.model(), input, scene.control(), scratch)?;
+            if let Some(prediction) = &compiled.native_prediction {
                 let mut encoder = device.create_command_encoder(&Default::default());
-                for (from, to) in [
-                    (
-                        scratch.body_q.device_buffer_current()?,
-                        input.body_q.device_buffer_current()?,
-                    ),
-                    (
-                        scratch.body_qd.device_buffer_current()?,
-                        input.body_qd.device_buffer_current()?,
-                    ),
-                    (
-                        solver.gpu_position_compensation_buffer(scratch)?,
-                        solver.gpu_position_compensation_buffer(input)?,
-                    ),
-                ] {
-                    encoder.copy_buffer_to_buffer(from, 0, to, 0, from.size());
-                }
-                if solver.gpu_uses_paired_rates() {
-                    let from = solver.gpu_body_velocity_compensation_buffer(scratch)?;
-                    let to = solver.gpu_body_velocity_compensation_buffer(input)?;
-                    encoder.copy_buffer_to_buffer(from, 0, to, 0, from.size());
+                for p in prediction {
+                    p.reset_internal(&mut encoder);
                 }
                 queue.submit([encoder.finish()]);
             }
-            if let Some(soil) = &mut self.soil {
-                soil.profile_host_end(soil::ProfileHostStage::Refresh, refresh_start);
+            if let Some(damping) = &mut compiled.damping {
+                damping.prepare_frame(&self.engine, scene, &compiled.states[0], sub_dt)?;
             }
-            #[cfg(test)]
-            check_soil_submission(&self.engine, "kinematic refresh");
-            for i in 0..substeps {
-                #[cfg(test)]
-                trace_soil_runtime(&format!("substep {i}/{substeps} begin"));
-                let mut next_had_host_contacts = compiled.had_host_contacts;
-                if let Some(contacts) = &compiled.contacts {
-                    if let Some(host) = host_contacts {
-                        if i == 0 {
-                            if fast_no_contacts && !next_had_host_contacts {
-                                // Previous step already cleared GPU contact rows/episodes and this
-                                // step has zero host contacts; skip redundant GPU contact passes.
-                            } else {
-                                contacts.upload_host_contacts(&self.engine, scene.model(), host)?;
+            if let Some(contacts) = &mut compiled.contacts {
+                contacts.prepare_frame(
+                    &self.engine,
+                    solver,
+                    &compiled.states,
+                    scene,
+                    substeps,
+                    sub_dt,
+                )?;
+            } else if let Some(motion) = &mut compiled.motion {
+                motion.prepare_frame(&self.engine, solver, &compiled.states, scene.state())?;
+            }
+            if let Some(loops) = &mut compiled.loops {
+                loops.prepare_frame(&self.engine, scene, &compiled.states, active)?;
+            }
+            if let Some(activation) = &compiled.activation {
+                activation.prepare(
+                    &self.engine,
+                    scene,
+                    &selection,
+                    compiled.contacts.as_ref().unwrap(),
+                )?;
+            }
+            solver.substeps = 1;
+            if use_momentum && let Some(momentum) = &compiled.momentum {
+                momentum.prepare_with_correction(&self.engine, sub_dt, !fast_no_contacts);
+            }
+            let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let result = (|| {
+                if scene.model().joint_count != 0 && !skip_gpu_refresh {
+                    let [input, scratch] = &mut compiled.states;
+                    solver.refresh_gpu(scene.model(), input, scene.control(), scratch)?;
+                    let mut encoder = device.create_command_encoder(&Default::default());
+                    for (from, to) in [
+                        (
+                            scratch.body_q.device_buffer_current()?,
+                            input.body_q.device_buffer_current()?,
+                        ),
+                        (
+                            scratch.body_qd.device_buffer_current()?,
+                            input.body_qd.device_buffer_current()?,
+                        ),
+                        (
+                            solver.gpu_position_compensation_buffer(scratch)?,
+                            solver.gpu_position_compensation_buffer(input)?,
+                        ),
+                    ] {
+                        encoder.copy_buffer_to_buffer(from, 0, to, 0, from.size());
+                    }
+                    if solver.gpu_uses_paired_rates() {
+                        let from = solver.gpu_body_velocity_compensation_buffer(scratch)?;
+                        let to = solver.gpu_body_velocity_compensation_buffer(input)?;
+                        encoder.copy_buffer_to_buffer(from, 0, to, 0, from.size());
+                    }
+                    queue.submit([encoder.finish()]);
+                }
+                for i in 0..substeps {
+                    let mut next_had_host_contacts = compiled.had_host_contacts;
+                    if let Some(contacts) = &compiled.contacts {
+                        if let Some(host) = host_contacts {
+                            if i == 0 {
+                                if fast_no_contacts && !next_had_host_contacts {
+                                    // Previous step already cleared GPU contact rows/episodes and this
+                                    // step has zero host contacts; skip redundant GPU contact passes.
+                                } else {
+                                    contacts.upload_host_contacts(
+                                        &self.engine,
+                                        scene.model(),
+                                        host,
+                                    )?;
+                                    contacts.predict_uploaded(
+                                        &self.engine,
+                                        i % 2,
+                                        compiled.activation.as_ref(),
+                                        solver.contact_impacts,
+                                    )?;
+                                    next_had_host_contacts = !fast_no_contacts;
+                                    if fast_no_contacts && substeps > 1 && compiled.loops.is_none()
+                                    {
+                                        let src =
+                                            compiled.states[0].body_f.device_buffer_current()?;
+                                        let dst =
+                                            compiled.states[1].body_f.device_buffer_current()?;
+                                        let mut encoder =
+                                            device.create_command_encoder(&Default::default());
+                                        encoder.copy_buffer_to_buffer(src, 0, dst, 0, src.size());
+                                        queue.submit([encoder.finish()]);
+                                    }
+                                }
+                            } else if !fast_no_contacts {
                                 contacts.predict_uploaded(
                                     &self.engine,
                                     i % 2,
                                     compiled.activation.as_ref(),
                                     solver.contact_impacts,
                                 )?;
-                                next_had_host_contacts = !fast_no_contacts;
-                                if fast_no_contacts && substeps > 1 && compiled.loops.is_none() {
-                                    let src = compiled.states[0].body_f.device_buffer_current()?;
-                                    let dst = compiled.states[1].body_f.device_buffer_current()?;
-                                    let mut encoder = device.create_command_encoder(&Default::default());
-                                    encoder.copy_buffer_to_buffer(src, 0, dst, 0, src.size());
-                                    queue.submit([encoder.finish()]);
-                                }
                             }
-                        } else if !fast_no_contacts {
-                            contacts.predict_uploaded(
+                        } else {
+                            next_had_host_contacts = true;
+                            contacts.predict(
                                 &self.engine,
                                 i % 2,
                                 compiled.activation.as_ref(),
                                 solver.contact_impacts,
                             )?;
                         }
+                    }
+                    compiled.had_host_contacts = next_had_host_contacts;
+                    if let Some(damping) = &compiled.damping {
+                        damping.dispatch(&self.engine, i % 2);
+                    }
+                    if let Some(loops) = &compiled.loops {
+                        loops.dispatch(&self.engine, i % 2, sub_dt);
+                    }
+                    let [a, b] = &mut compiled.states;
+                    let (input, output) = if i % 2 == 0 { (a, b) } else { (b, a) };
+                    if let Some(wheels) = wheels.as_mut() {
+                        wheels.dispatch_device(&self.engine, input, i)?;
+                    }
+                    if let Some(prediction) = &compiled.native_prediction {
+                        prediction[i % 2].step(
+                            solver,
+                            scene.model(),
+                            scene.control(),
+                            input,
+                            output,
+                            sub_dt,
+                        )?;
                     } else {
-                        next_had_host_contacts = true;
-                        contacts.predict(
-                            &self.engine,
-                            i % 2,
-                            compiled.activation.as_ref(),
-                            solver.contact_impacts,
+                        solver.step_unchecked(
+                            scene.model(),
+                            input,
+                            scene.control(),
+                            &Contacts::with_capacity(0),
+                            sub_dt,
+                            output,
                         )?;
                     }
-                }
-                compiled.had_host_contacts = next_had_host_contacts;
-                if let Some(damping) = &compiled.damping {
-                    damping.dispatch(&self.engine, i % 2);
-                }
-                if let Some(loops) = &compiled.loops {
-                    loops.dispatch(&self.engine, i % 2, sub_dt);
-                }
-                if let Some(soil) = &mut self.soil {
-                    let start = soil.profile_host_start();
-                    soil.before_step(
-                        &self.engine,
-                        scene,
-                        &mut compiled.states,
-                        i % 2,
-                        sub_dt as f32,
-                    )?;
-                    soil.profile_host_end(soil::ProfileHostStage::Soil, start);
-                }
-                #[cfg(test)]
-                check_soil_submission(&self.engine, "soil coupling");
-                let [a, b] = &mut compiled.states;
-                let (input, output) = if i % 2 == 0 { (a, b) } else { (b, a) };
-                #[cfg(test)]
-                trace_soil_runtime("soil submitted; machine dispatch begin");
-                let dynamics_start = self
-                    .soil
-                    .as_ref()
-                    .and_then(|soil| soil.profile_host_start());
-                let dynamics_timestamps = self
-                    .soil
-                    .as_mut()
-                    .filter(|_| scene.model().joint_count != 0)
-                    .and_then(|s| s.machine_timestamp("dynamics", Some(i)));
-                if let Some(prediction) = &compiled.native_prediction {
-                    let predict = if deferred_drift {
-                        crate::native_prediction_gpu::PreparedNativePrediction::rates_profiled
-                    } else {
-                        crate::native_prediction_gpu::PreparedNativePrediction::step_profiled
-                    };
-                    predict(
-                        &prediction[i % 2],
-                        solver,
-                        scene.model(),
-                        scene.control(),
-                        input,
-                        output,
-                        sub_dt,
-                        dynamics_timestamps,
-                    )?;
-                } else {
-                    solver.set_gpu_dispatch_timestamps(dynamics_timestamps);
-                    solver.step(
-                        scene.model(),
-                        input,
-                        scene.control(),
-                        &Contacts::with_capacity(0),
-                        sub_dt,
-                        output,
-                    )?;
-                }
-                #[cfg(test)]
-                if let Some(probe) = &mut self.dynamics_probe {
-                    assert!(compiled.distance.is_none() && active == [true]);
-                    probe.check(&self.engine, solver, scene, input, output, sub_dt)?;
-                }
-                if let Some(soil) = &mut self.soil {
-                    soil.profile_host_end(soil::ProfileHostStage::Dynamics, dynamics_start);
-                }
-                let projected = if let Some(soil) = &mut self.soil {
-                    let start = soil.profile_host_start();
-                    let projected = soil.after_prediction(
-                        &self.engine,
-                        &mut compiled.states,
-                        i % 2,
-                        sub_dt as f32,
-                    )?;
-                    soil.profile_host_end(soil::ProfileHostStage::Soil, start);
-                    projected
-                } else {
-                    false
-                };
-                debug_assert!(!deferred_drift || projected);
-                let [a, b] = &mut compiled.states;
-                let (input, output) = if i % 2 == 0 { (a, b) } else { (b, a) };
-                #[cfg(test)]
-                trace_soil_runtime("machine dispatched");
-                #[cfg(test)]
-                check_soil_submission(&self.engine, "machine dynamics");
-                let corrections_start = self
-                    .soil
-                    .as_ref()
-                    .and_then(|soil| soil.profile_host_start());
-                if projected {
-                    #[cfg(test)]
-                    if let Some(probe) = &mut self.dynamics_probe {
-                        probe.before_drift(&self.engine, solver, scene, input, output, sub_dt)?;
-                    }
-                    solver.set_gpu_dispatch_timestamps(
-                        self.soil
-                            .as_mut()
-                            .and_then(|s| s.machine_timestamp("soil-corrected-drift", Some(i))),
-                    );
-                    solver.drift_gpu(scene.model(), input, scene.control(), sub_dt, output)?;
-                    if deferred_drift {
-                        output.body_f.mark_device_dirty();
-                    }
-                    #[cfg(test)]
-                    if let Some(probe) = &mut self.dynamics_probe {
-                        probe.after_drift(&self.engine, solver, output, sub_dt)?;
-                    }
-                }
-                let copy_contacts = !no_host_contacts;
-                if let Some(contacts) = &mut compiled.contacts {
-                    if fast_no_contacts || regularized_only {
-                        if compiled.loops.is_some() || (use_momentum && compiled.momentum.is_some()) {
-                            let mut encoder = device.create_command_encoder(&Default::default());
+                    let copy_contacts = !no_host_contacts;
+                    if let Some(contacts) = &mut compiled.contacts {
+                        if fast_no_contacts {
+                            if compiled.loops.is_some()
+                                || (use_momentum && compiled.momentum.is_some())
+                            {
+                                let mut encoder =
+                                    device.create_command_encoder(&Default::default());
+                                if let Some(loops) = &compiled.loops {
+                                    loops.encode_restore(&mut encoder, [input, output])?;
+                                }
+                                if use_momentum && compiled.momentum.is_some() {
+                                    contacts.encode_copy_projection_reference(
+                                        &mut encoder,
+                                        solver,
+                                        input,
+                                    )?;
+                                }
+                                queue.submit([encoder.finish()]);
+                            }
+                            if let Some(distance) = &compiled.distance {
+                                distance.dispatch(&self.engine, i % 2, sub_dt, substeps, i)?;
+                            }
+                            solver.drift_gpu(
+                                scene.model(),
+                                input,
+                                scene.control(),
+                                sub_dt,
+                                output,
+                            )?;
+                        } else {
                             if let Some(loops) = &compiled.loops {
-                                loops.encode_restore(&mut encoder, [input, output])?;
+                                loops.restore(&self.engine, [input, output])?;
                             }
-                            if use_momentum && compiled.momentum.is_some() {
-                                contacts.encode_copy_projection_reference(
-                                    &mut encoder,
-                                    solver,
-                                    input,
-                                )?;
+                            if let Some(distance) = &compiled.distance {
+                                if distance.needs_contact_prediction() {
+                                    contacts.correct_with_prediction(
+                                        &self.engine,
+                                        distance,
+                                        i % 2,
+                                        sub_dt,
+                                        substeps,
+                                        i,
+                                        copy_contacts,
+                                    )?;
+                                } else {
+                                    distance.prepare_scalar_rows(
+                                        &self.engine,
+                                        i % 2,
+                                        sub_dt,
+                                        substeps,
+                                        i,
+                                    )?;
+                                    contacts.correct(&self.engine, i % 2, i, copy_contacts)?;
+                                }
+                            } else {
+                                contacts.correct(&self.engine, i % 2, i, copy_contacts)?;
                             }
-                            queue.submit([encoder.finish()]);
+                            contacts.drift(solver, scene, input, output, sub_dt)?;
                         }
-                        if let Some(distance) = &compiled.distance {
-                            distance.dispatch(&self.engine, i % 2, sub_dt, substeps, i)?;
-                        }
-                        solver.drift_gpu(scene.model(), input, scene.control(), sub_dt, output)?;
-                    } else {
+                    }
+                    if compiled.contacts.is_none() {
                         if let Some(loops) = &compiled.loops {
                             loops.restore(&self.engine, [input, output])?;
                         }
                         if let Some(distance) = &compiled.distance {
-                            if distance.needs_contact_prediction() {
-                                contacts.correct_with_prediction(
-                                    &self.engine,
-                                    distance,
-                                    i % 2,
-                                    sub_dt,
-                                    substeps,
-                                    i,
-                                    copy_contacts,
-                                )?;
-                            } else {
-                                distance.prepare_scalar_rows(
-                                    &self.engine,
-                                    i % 2,
-                                    sub_dt,
-                                    substeps,
-                                    i,
-                                )?;
-                                contacts.correct(&self.engine, i % 2, i, copy_contacts)?;
-                            }
-                        } else {
-                            contacts.correct(&self.engine, i % 2, i, copy_contacts)?;
+                            distance.dispatch(&self.engine, i % 2, sub_dt, substeps, i)?;
+                            solver.drift_gpu(
+                                scene.model(),
+                                input,
+                                scene.control(),
+                                sub_dt,
+                                output,
+                            )?;
                         }
-                        contacts.drift(solver, scene, input, output, sub_dt)?;
                     }
-                }
-                if compiled.contacts.is_none() {
-                    if let Some(loops) = &compiled.loops {
-                        loops.restore(&self.engine, [input, output])?;
-                    }
-                    if let Some(distance) = &compiled.distance {
-                        distance.dispatch(&self.engine, i % 2, sub_dt, substeps, i)?;
-                        solver.drift_gpu(scene.model(), input, scene.control(), sub_dt, output)?;
-                    }
-                }
-                let momentum_timestamps = if use_momentum && compiled.momentum.is_some() {
-                    self.soil
-                        .as_mut()
-                        .and_then(|s| s.machine_timestamp("momentum", Some(i)))
-                } else {
-                    None
-                };
-                if let Some(reactions) = &compiled.reactions {
-                    reactions.dispatch_before_halt(&self.engine, i % 2, sub_dt, i, |encoder| {
-                        if use_momentum {
-                            if let Some(momentum) = &compiled.momentum {
-                                momentum.encode_profiled(encoder, i % 2, momentum_timestamps.as_ref());
+                    if let Some(reactions) = &compiled.reactions {
+                        reactions.dispatch_before_halt(&self.engine, i % 2, sub_dt, i, |encoder| {
+                            if use_momentum && let Some(momentum) = &compiled.momentum {
+                                momentum.encode_profiled(encoder, i % 2, None);
                             }
-                        }
-                    });
-                } else if use_momentum {
-                    if let Some(momentum) = &compiled.momentum {
+                        });
+                    } else if use_momentum && let Some(momentum) = &compiled.momentum {
                         let mut encoder = device.create_command_encoder(&Default::default());
-                        momentum.encode_profiled(&mut encoder, i % 2, momentum_timestamps.as_ref());
+                        momentum.encode_profiled(&mut encoder, i % 2, None);
                         queue.submit([encoder.finish()]);
                     }
-                }
-                if let Some(soil) = &mut self.soil {
-                    soil.profile_host_end(soil::ProfileHostStage::Corrections, corrections_start);
                     #[cfg(test)]
-                    check_soil_submission(&self.engine, "momentum transport");
-                    let start = soil.profile_host_start();
-                    soil.after_step(&mut compiled.states)?;
-                    soil.profile_host_end(soil::ProfileHostStage::Restore, start);
+                    if self.fail_after_substep == Some(i) {
+                        self.fail_after_substep = None;
+                        return Err(Error::Solver("injected post-substep failure".into()));
+                    }
+                    #[cfg(test)]
+                    if self.wait_after_substep {
+                        device
+                            .poll(wgpu::PollType::wait_indefinitely())
+                            .map_err(|e| Error::Gpu(e.to_string()))?;
+                    }
                 }
-                #[cfg(test)]
-                if self.fail_after_substep == Some(i) {
-                    self.fail_after_substep = None;
-                    return Err(Error::Solver("injected post-substep failure".into()));
-                }
-            }
-            Ok(())
-        })();
-        solver.substeps = configured;
-        if let Some(soil) = &mut self.soil {
-            soil.profile_submissions_finished();
-        }
-        #[cfg(test)]
-        trace_soil_runtime("substeps submitted; waiting for dispatch validation");
-        let completion = self
-            .soil
-            .as_ref()
-            .map(|soil| {
-                soil_completion::CompletionDeadline::new(
-                    self.engine.device_health().unwrap(),
-                    soil.completion_timeout,
-                )
-            })
-            .transpose()?;
-        let validation = if let Some(completion) = &completion {
-            completion.wait(device, scope.pop())?
-        } else {
-            wait(device, scope.pop())?
-        };
-        #[cfg(test)]
-        trace_soil_runtime("dispatch validation completed");
-        (result, validation)
-        };
-        let completion = if single_batch {
-            None
-        } else {
-            self.soil
-                .as_ref()
-                .map(|soil| {
-                    soil_completion::CompletionDeadline::new(
-                        self.engine.device_health().unwrap(),
-                        soil.completion_timeout,
-                    )
-                })
-                .transpose()?
+                Ok(())
+            })();
+            solver.substeps = configured;
+            let validation = wait(device, scope.pop())?;
+            (result, validation)
         };
         result?;
         if let Some(error) = validation {
@@ -2256,7 +2182,7 @@ impl RuntimeGpu {
                 8,
             );
             queue.submit([encoder.finish()]);
-            map_read_with_completion(device, &compiled.break_readback, completion.as_ref())?;
+            map_read(device, &compiled.break_readback)?;
             let mapped = molla_core::gpu_readback!(compiled.break_readback.slice(..));
             let header = bytemuck::pod_read_unaligned::<[u32; 3]>(&mapped);
             drop(mapped);
@@ -2280,142 +2206,123 @@ impl RuntimeGpu {
             }
         }
         if !batched_readback {
-        let output = &compiled.states[substeps % 2];
-        let mut encoder = device.create_command_encoder(&Default::default());
-        if let Some(soil) = &self.soil {
-            soil.resolve_machine_profile(&mut encoder);
-        }
-        let buffers = [
-            solver.gpu_status_buffer().unwrap(),
-            output
-                .body_q
-                .device_buffer()
-                .unwrap_or(solver.gpu_status_buffer().unwrap()),
-            output
-                .body_qd
-                .device_buffer()
-                .unwrap_or(solver.gpu_status_buffer().unwrap()),
-            output
-                .joint_q
-                .device_buffer()
-                .unwrap_or(solver.gpu_status_buffer().unwrap()),
-            output
-                .joint_qd
-                .device_buffer()
-                .unwrap_or(solver.gpu_status_buffer().unwrap()),
-        ];
-        for (i, buffer) in buffers.into_iter().enumerate() {
-            let size = compiled.offsets[i + 1] - compiled.offsets[i];
-            if size != 0 {
-                encoder.copy_buffer_to_buffer(
-                    buffer,
-                    0,
-                    &compiled.readback,
-                    compiled.offsets[i],
-                    size,
-                );
-            }
-        }
-        if let Some(distance) = &compiled.distance {
-            let size = compiled.offsets[6] - compiled.offsets[5];
-            if size != 0 {
-                encoder.copy_buffer_to_buffer(
-                    &distance.samples,
-                    0,
-                    &compiled.readback,
-                    compiled.offsets[5],
-                    size,
-                );
-            }
-        }
-        if let Some(reactions) = &compiled.reactions {
-            for (section, buffer) in [(6, &reactions.means), (7, &reactions.samples)] {
-                let size = compiled.offsets[section + 1] - compiled.offsets[section];
+            let output = &compiled.states[substeps % 2];
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let buffers = [
+                solver.gpu_status_buffer().unwrap(),
+                output
+                    .body_q
+                    .device_buffer()
+                    .unwrap_or(solver.gpu_status_buffer().unwrap()),
+                output
+                    .body_qd
+                    .device_buffer()
+                    .unwrap_or(solver.gpu_status_buffer().unwrap()),
+                output
+                    .joint_q
+                    .device_buffer()
+                    .unwrap_or(solver.gpu_status_buffer().unwrap()),
+                output
+                    .joint_qd
+                    .device_buffer()
+                    .unwrap_or(solver.gpu_status_buffer().unwrap()),
+            ];
+            for (i, buffer) in buffers.into_iter().enumerate() {
+                let size = compiled.offsets[i + 1] - compiled.offsets[i];
                 if size != 0 {
                     encoder.copy_buffer_to_buffer(
                         buffer,
                         0,
                         &compiled.readback,
-                        compiled.offsets[section],
+                        compiled.offsets[i],
                         size,
                     );
                 }
             }
-            if event_count != 0 {
-                encoder.copy_buffer_to_buffer(
-                    &reactions.break_events,
-                    0,
-                    &compiled.readback,
-                    compiled.offsets[8],
-                    event_count * 112,
-                );
-            }
-        }
-        if let Some(activation) = &compiled.activation {
-            let size = compiled.offsets[10] - compiled.offsets[9];
-            if size != 0 {
-                encoder.copy_buffer_to_buffer(
-                    activation.body_mask(),
-                    0,
-                    &compiled.readback,
-                    compiled.offsets[9],
-                    size,
-                );
-            }
-        }
-        if compiled.residues().is_some() {
-            for (section, buffer) in [
-                (10, solver.gpu_position_compensation_buffer(output)?),
-                (11, solver.gpu_coordinate_compensation_buffer(output)?),
-            ] {
-                let size = compiled.offsets[section + 1] - compiled.offsets[section];
+            if let Some(distance) = &compiled.distance {
+                let size = compiled.offsets[6] - compiled.offsets[5];
                 if size != 0 {
                     encoder.copy_buffer_to_buffer(
-                        buffer,
+                        &distance.samples,
                         0,
                         &compiled.readback,
-                        compiled.offsets[section],
+                        compiled.offsets[5],
                         size,
                     );
                 }
             }
-        }
-        if solver.gpu_paired_velocity_delta_buffer().is_some() {
-            for (section, buffer) in [
-                (12, solver.gpu_paired_rates_buffer(output)?),
-                (13, solver.gpu_body_velocity_compensation_buffer(output)?),
-            ] {
-                let size = compiled.offsets[section + 1] - compiled.offsets[section];
+            if let Some(reactions) = &compiled.reactions {
+                for (section, buffer) in [(6, &reactions.means), (7, &reactions.samples)] {
+                    let size = compiled.offsets[section + 1] - compiled.offsets[section];
+                    if size != 0 {
+                        encoder.copy_buffer_to_buffer(
+                            buffer,
+                            0,
+                            &compiled.readback,
+                            compiled.offsets[section],
+                            size,
+                        );
+                    }
+                }
+                if event_count != 0 {
+                    encoder.copy_buffer_to_buffer(
+                        &reactions.break_events,
+                        0,
+                        &compiled.readback,
+                        compiled.offsets[8],
+                        event_count * 112,
+                    );
+                }
+            }
+            if let Some(activation) = &compiled.activation {
+                let size = compiled.offsets[10] - compiled.offsets[9];
                 if size != 0 {
                     encoder.copy_buffer_to_buffer(
-                        buffer,
+                        activation.body_mask(),
                         0,
                         &compiled.readback,
-                        compiled.offsets[section],
+                        compiled.offsets[9],
                         size,
                     );
                 }
             }
+            if compiled.residues().is_some() {
+                for (section, buffer) in [
+                    (10, solver.gpu_position_compensation_buffer(output)?),
+                    (11, solver.gpu_coordinate_compensation_buffer(output)?),
+                ] {
+                    let size = compiled.offsets[section + 1] - compiled.offsets[section];
+                    if size != 0 {
+                        encoder.copy_buffer_to_buffer(
+                            buffer,
+                            0,
+                            &compiled.readback,
+                            compiled.offsets[section],
+                            size,
+                        );
+                    }
+                }
+            }
+            if solver.gpu_paired_velocity_delta_buffer().is_some() {
+                for (section, buffer) in [
+                    (12, solver.gpu_paired_rates_buffer(output)?),
+                    (13, solver.gpu_body_velocity_compensation_buffer(output)?),
+                ] {
+                    let size = compiled.offsets[section + 1] - compiled.offsets[section];
+                    if size != 0 {
+                        encoder.copy_buffer_to_buffer(
+                            buffer,
+                            0,
+                            &compiled.readback,
+                            compiled.offsets[section],
+                            size,
+                        );
+                    }
+                }
+            }
+            queue.submit([encoder.finish()]);
         }
-        queue.submit([encoder.finish()]);
-        }
-        let (tx, rx) = std::sync::mpsc::channel();
-        compiled
-            .readback
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-        let mapping = if let Some(completion) = &completion {
-            completion.poll(device)?;
-            completion.receive(&rx)?
-        } else {
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::Gpu(e.to_string()))?;
-            rx.recv().map_err(|e| Error::Gpu(e.to_string()))?
-        };
-        mapping.map_err(|e| Error::Gpu(e.to_string()))?;
+        map_read(device, &compiled.readback)?;
         let mapped = molla_core::gpu_readback!(compiled.readback.slice(..));
         let status = bytemuck::pod_read_unaligned::<u32>(&mapped[..4]);
         let mut next = scene.state().clone_host()?;
@@ -2544,14 +2451,6 @@ impl RuntimeGpu {
         drop(mapped);
         compiled.readback.unmap();
         if status & !BREAK_STOP != 0 {
-            if let (Some(soil), Some(completion)) = (&self.soil, &completion)
-                && let Some(detail) = soil.fault_detail(&self.engine, completion)?
-            {
-                return Err(Error::Solver(format!(
-                    "GPU rigid runtime solver fault {}; {detail}",
-                    status & !BREAK_STOP
-                )));
-            }
             return Err(compiled.failure(&self.engine, status & !BREAK_STOP));
         }
         paired_decode?;
@@ -2611,14 +2510,14 @@ impl RuntimeGpu {
                 return Err(Error::Solver("nonfinite GPU cone reaction".into()));
             }
         }
-        let skip_contact_readback = host_contacts.is_some_and(|c| c.count == 0) || regularized_only;
+        let skip_contact_readback = host_contacts.is_some_and(|c| c.count == 0);
         let contacts = if skip_contact_readback {
             Vec::new()
         } else {
             compiled
                 .contacts
                 .as_ref()
-                .map(|contacts| contacts.readings(&self.engine, completed, sub_dt, completion.as_ref()))
+                .map(|contacts| contacts.readings(&self.engine, completed, sub_dt))
                 .transpose()?
                 .unwrap_or_default()
         };

@@ -2,33 +2,40 @@
 
 The Makefile at the repository root is the canonical entry point for
 building, testing, and running. GPU-touching targets go through the
-`RUN_WITH` wrapper (default `nixVulkan`) so the `wgpu` Vulkan loader is
-reachable from the nix devShell; outside the devShell, override it with
-`RUN_WITH=` (empty) to run plain `cargo`.
+`RUN_WITH` wrapper. It is empty on NixOS, where the devShell Vulkan
+loader finds the host driver in `/run/opengl-driver`, and `nixVulkan`
+on other hosts.
 
 ## Quick reference
 
 | Target                 | What it does                                                        |
 |------------------------|---------------------------------------------------------------------|
-| `make build` / `b`     | `cargo build -p molla_viewer` (the viewer pulls in every crate)     |
+| `make build` / `b`     | `cargo build $(APP_TARGET)`                                         |
 | `make compile` / `c`   | `cargo clean` then build                                            |
-| `make run` / `r`       | `nixVulkan cargo run -p molla_viewer`                               |
-| `make test` / `t`      | `cargo test -p molla_viewer` (viewer suite; skips `#[ignore]` GPU)  |
+| `make run` / `r`       | `nixVulkan cargo run $(APP_TARGET)`                                 |
+| `make test` / `t`      | `cargo test $(APP_TARGET)` (skips `#[ignore]` GPU tests)            |
 | `make test-gpu`        | One GPU test lane: `P=<crate> T=<test-file> A=<extra args>`         |
 | `make test-all`        | `cargo test --workspace --all-targets`                              |
-| `make check`           | `cargo check -p molla_viewer`                                       |
+| `make check`           | `cargo check $(APP_TARGET)`                                         |
 | `make check-all`       | `cargo check --workspace --all-targets`                             |
 | `make harden`          | The full gate: whitespace check, `fmt --check`, no-default-features build+test, `clippy --all-features -D warnings`, all-feature tests |
 | `make bench`           | `nixVulkan cargo bench`                                             |
-| `make docs`            | Build the mdBook into `docs/`                                       |
+| `make docs`            | Build this mdBook into `docs/`                                      |
 | `make clean`           | `cargo clean`                                                       |
 
-There is no `make fmt` target — run `cargo fmt --all` directly (or rely
-on `make harden`, which checks formatting).
+There is no `make fmt` target. Format only the changed files with
+`make fmt-files FILES='crates/<crate>/src/<file>.rs ...'`, never
+`cargo fmt --all`; `make fmt-check` and `make harden` check formatting.
 
-Useful variables: `RUN_WITH=` (drop the nixVulkan wrapper), `RUN_WITH=nixGL`
-(OpenGL instead of Vulkan), `APP_PKG=<pkg>` (build/run/test a different
-package), `BACKEND=x11` (display backend; `.envrc` auto-detects).
+Useful variables: `APP_PKG=<pkg>` (the package that `build`, `run`, `test`
+and `check` act on; `APP_TARGET` defaults to `-p $(APP_PKG)`), `RUN_WITH=`
+(drop the nixVulkan wrapper), `RUN_WITH=nixGL` (OpenGL instead of Vulkan),
+`BACKEND=x11` (display backend; `.envrc` auto-detects). For the umbrella
+crate:
+
+```bash
+make test APP_PKG=molla
+```
 
 ## The two cargo modes
 
@@ -105,20 +112,16 @@ Paired CPU-vs-GPU benches (suffix `_cpu_vs_gpu`) print side-by-side
 reports in one criterion group so you can eyeball the wall-clock
 ratio at matched problem sizes.
 
-## Running the viewer
+## Running examples
 
 ```bash
-make run
+cargo run -p molla --example step_scene
+make examples-list
+make example NAME=apple_tree
 ```
 
-For an optimised build, run cargo directly:
-
-```bash
-nixVulkan cargo run -p molla_viewer --release
-```
-
-The viewer recognises hotkeys for the marquee scenes — see
-[`viewer/overview.md`](./../viewer/overview.md).
+`step_scene` needs no GPU. The `examples/` runner and its examples
+are listed in [Examples](../examples/overview.md).
 
 ## Common gotchas
 
@@ -130,5 +133,5 @@ The viewer recognises hotkeys for the marquee scenes — see
   tests must go through `make test-gpu` (or a manual `nixVulkan`
   prefix) so a real adapter is reachable.
 - **Long initial build** — first compile pulls ~400 Mb of
-  dependencies (Bevy, wgpu, egui, glam, criterion, ...). Subsequent
+  dependencies (wgpu, egui, glam, criterion, ...). Subsequent
   incremental builds are fast.

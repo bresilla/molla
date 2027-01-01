@@ -20,7 +20,7 @@
 //!    For each DOF: `q̈_k = (u_k − U_k · a_p) / D_k`, accumulating
 //!    `a_i = a_p + Σ_k S_k · q̈_k + c_i`.
 //!
-//! Then symplectic Euler integrates `q̇` and `q`. Final FK pass
+//! Then the selected [`Integrator`] advances `q̇` and `q`. Final FK pass
 //! refreshes `body_q` for downstream consumers.
 //!
 //! Supported joint types: Revolute, Prismatic (1-DOF), Ball (3 angular
@@ -37,8 +37,8 @@ use crate::math::{
     spatial_cross_dual,
 };
 use crate::sim::{
-    BodyFlags, Contacts, Control, JointTargetMode, JointType, Model, State, eval_body_velocities,
-    eval_fk,
+    BodyFlags, Contacts, Control, EqualityType, JointTargetMode, JointType, Model, State,
+    eval_body_velocities, eval_fk,
 };
 
 use super::Solver;
@@ -55,6 +55,27 @@ mod singular_root;
 
 #[path = "featherstone_integrate.rs"]
 mod integration;
+
+#[path = "featherstone_carry.rs"]
+mod carry;
+#[path = "featherstone_rk4.rs"]
+mod rk4;
+pub(crate) use rk4::Trace as StagedTrace;
+
+#[path = "featherstone_gyroscopic.rs"]
+mod gyroscopic;
+pub use gyroscopic::ImplicitStats;
+
+#[path = "featherstone_symplectic.rs"]
+mod symplectic;
+pub use symplectic::{SymplecticSettings, SymplecticStats};
+
+#[path = "featherstone_checks.rs"]
+mod checks;
+#[path = "featherstone_refine.rs"]
+mod refine;
+pub use refine::RefineStats;
+pub(crate) use refine::Refinement;
 
 /// Maximum DOFs in any single joint — Free/Distance/D6 hit 6.
 pub(crate) const MAX_JOINT_DOFS: usize = 6;
@@ -87,6 +108,72 @@ pub struct GpuBackend {
 pub struct JointEffort {
     pub drive: Real,
     pub brake: Real,
+    /// Gains of the implicit drive and brake rows that ended inside their bounds.
+    pub(crate) drive_gain: Real,
+    pub(crate) brake_gain: Real,
+    /// Laws of the implicit drive and brake rows, for row solves that follow.
+    pub(crate) drive_law: Option<crate::joint_drives::DriveLaw>,
+    pub(crate) brake_law: Option<crate::joint_drives::DriveLaw>,
+}
+
+/// Time integration of the articulated CPU substep.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Integrator {
+    /// Semi-implicit Euler: rates from the substep acceleration, then coordinates from the new rates.
+    #[default]
+    Euler,
+    /// Classic fourth-order Runge-Kutta over four dynamics evaluations per substep.
+    Rk4,
+    /// First-order symplectic Euler in joint momentum `p = M(q)·q̇`: the variational integrator
+    /// of the left-point discrete Lagrangian `h·L(q_n, ξ)`, with `ξ = (q_{n+1} − q_n)/h` on scalar
+    /// and translation coordinates and `ξ = log(R_{n+1}·R_nᵀ)/h` on ball and free rotations.
+    /// Each substep solves `M(q_n)·ξ = D(ξ)·(p_n + h·(∂L/∂q(q_n, ξ) + f_n))` by quasi-Newton
+    /// iteration, where `D` is `dexp_{h·ω}ᵀ` on each rotation and identity elsewhere, moves the
+    /// coordinates with `ξ` (rotations by the exponential map) and stores the rates
+    /// `M(q_{n+1})⁻¹·p_{n+1}`. Applied and constraint forces `f_n` come from one Euler
+    /// evaluation at the start of the substep. Iteration controls are
+    /// [`FeatherstoneSolver::symplectic`]; counters are [`FeatherstoneSolver::symplectic_stats`].
+    /// CPU only.
+    SymplecticEuler,
+    /// [`Integrator::Euler`] with the whole velocity-product bias `C(q, q̇)·q̇` (Coriolis,
+    /// centrifugal and gyroscopic terms) taken at the end-of-substep rates. Each substep solves
+    /// `M(q_n)·(q̇⁺ − q̇*) + h·Σᵢ Sᵢᵀ·(Iᵢ·aᵢ⁺ + vᵢ⁺ ×* Iᵢ·vᵢ⁺) = 0` for every articulation by
+    /// Newton iteration, where `q̇*` is the Euler rate without that bias, `Sᵢ` maps joint rates
+    /// to the spatial velocity `vᵢ` of body `i`, `Iᵢ` is its spatial inertia at `q_n` and `aᵢ`
+    /// is its acceleration at zero joint accelerations. A solve converges when the
+    /// kinetic-energy norm of its Newton correction is at most `1e-12` of that of the rates. A
+    /// solve that does not converge in 16 iterations retries as two half steps, up to three
+    /// deep; a piece that still fails keeps its starting rates, dropping the velocity-product
+    /// bias over that piece, and counts as a fallback, so a substep whose every piece fails
+    /// keeps `q̇*`. The step never returns an error for non-convergence. The
+    /// step cannot add kinetic energy where the joint velocity products do no work: a single
+    /// body on a fixed-base hinge, slider or ball joint, and a body on a free joint whose
+    /// centre of mass sits at the joint. With momentum transport, the runtime moves each
+    /// floating articulation to its start momentum plus the substep's external impulses,
+    /// read from the bias-free rates `q̇*` and the impulses applied after the solve, so world
+    /// momentum is kept exactly and a free body's kinetic energy is bounded by
+    /// `|L|²/(2·I_min)` rather than by its start. Everything else is as
+    /// [`Integrator::Euler`]. Counters are [`FeatherstoneSolver::implicit_stats`]. CPU only.
+    ImplicitGyroscopic,
+}
+
+impl Integrator {
+    /// Every integrator.
+    pub const ALL: [Self; 4] = [
+        Self::Euler,
+        Self::Rk4,
+        Self::SymplecticEuler,
+        Self::ImplicitGyroscopic,
+    ];
+
+    /// Whether the integrator's own update conserves the momentum of a free
+    /// articulation, so runtime corrections keep it rather than rebuild it.
+    pub(crate) fn conserves_momentum(self) -> bool {
+        match self {
+            Self::Euler | Self::Rk4 | Self::ImplicitGyroscopic => false,
+            Self::SymplecticEuler => true,
+        }
+    }
 }
 
 /// Forward-dynamics solver for articulated rigid bodies.
@@ -98,35 +185,49 @@ pub struct FeatherstoneSolver {
     joint_efforts: Vec<JointEffort>,
     /// Per-DOF efforts of the latest substep.
     substep_efforts: Vec<JointEffort>,
-    /// Joint-space damping coefficient (1/s) applied to `joint_qd`
-    /// each step. Helps keep long-running pendulums numerically calm.
-    pub joint_damping: Real,
+    /// Stages and end rates of the latest RK4 or implicit gyroscopic substep.
+    rk4_trace: StagedTrace,
+    row_stats: crate::rigid_rows::RowSolveStats,
     /// Number of substeps per outer `step` call. Each substep advances
     /// `dt/substeps`. Default 1.
     pub substeps: usize,
-    /// Feedback gains use a per-DOF effective-inertia backward-Euler denominator.
+    /// Position and velocity drives act implicitly, solved with the brakes in one
+    /// bounded joint solve per articulation.
     pub stable_motor_feedback: bool,
-    /// Stage 17.1 polish: when `true`, the backward ABA pass builds the
-    /// full per-joint `D = S^T · I^A · S` matrix and solves
-    /// `D · q̈ = u_tau` via dense Cholesky instead of the v1 sequential
-    /// rank-1 deflation. Required for asymmetric Free-joint inertias
-    /// (e.g. CoM offset cross-couples linear/angular DOFs); for joints
-    /// where `D` is already diagonal (Ball, Revolute, decoupled Free)
-    /// the two paths agree to roundoff. Default `false` for backwards
-    /// compatibility.
-    pub rigorous_d_solve: bool,
     /// Solve radial bounds and caps through coupled anchor effective mass.
     /// Enabled by default; false selects the standalone position-clamp path.
     pub rigorous_distance: bool,
-    /// Contact friction as a regularized force beside each penalty normal, as
-    /// before the exact Coulomb solve, instead of that solve. Default `false`.
-    pub regularized_friction: bool,
     /// Move each unrestricted floating articulation to the world momentum its
-    /// substep impulses imply after the runtime corrections. Default `true`.
+    /// substep impulses imply after the runtime corrections; under an
+    /// integrator whose own update conserves momentum, such as
+    /// [`Integrator::SymplecticEuler`], keep the momentum of that update plus
+    /// the corrections' impulses. Default `true`.
     pub momentum_transport: bool,
     /// Arrest each new contact with a velocity impact and a position projection
     /// after the substep, beside its penalty force. Default `true`.
     pub contact_impacts: bool,
+    /// Time integration of the CPU backend; the GPU backend steps [`Integrator::Euler`] only.
+    pub integrator: Integrator,
+    /// Rate `Ω` (rad/s) above which [`Integrator::Euler`] refines an articulation's substep, or
+    /// `None` for the plain Euler step. The substep's velocity-product error
+    /// `e = h·(a(q, v + ½·h·a) − a(q, v))` is held against `(Ω·h)²·max(|v|, h·|a|)` in the
+    /// kinetic-energy norm, without the part of the centre of mass of a floating articulation.
+    /// An articulation above it is integrated over the substep by fourth-order Runge-Kutta
+    /// steps with that error per substep, its joint torques and external forces held, and its
+    /// stops act at the pose it reaches. One below it steps as plain Euler, bit for bit, and so
+    /// does one that 64 steps do not carry over the substep or with a ball or free joint that
+    /// turns past half a turn in it; both count as [`RefineStats::exhausted`].
+    /// While a contact pushes on the articulation, `e` also has to exceed the tolerance with the
+    /// part of `a` that comes from `v` alone in place of `a`.
+    /// `None` by default; [`RigidWorld`](crate::rigid_world::RigidWorld) sets 20. CPU only: the
+    /// GPU backend always takes the plain step. Counters are [`Self::refine_stats`].
+    pub refine_above: Option<Real>,
+    /// Fixed-point controls of [`Integrator::SymplecticEuler`].
+    pub symplectic: SymplecticSettings,
+    symplectic_stats: SymplecticStats,
+    implicit_stats: ImplicitStats,
+    refinement: refine::Refinement,
+    checks: checks::StepChecks,
     backend: FeatherstoneBackend,
 }
 
@@ -141,25 +242,25 @@ impl FeatherstoneSolver {
     #[must_use]
     pub fn new_cpu() -> Self {
         Self {
-            joint_damping: 0.0,
             substeps: 1,
             stable_motor_feedback: false,
-            rigorous_d_solve: false,
             rigorous_distance: true,
-            regularized_friction: false,
             momentum_transport: true,
             contact_impacts: true,
+            integrator: Integrator::Euler,
+            symplectic: SymplecticSettings::default(),
+            symplectic_stats: SymplecticStats::default(),
+            implicit_stats: ImplicitStats::default(),
             backend: FeatherstoneBackend::Cpu,
             contact_forces: Vec::new(),
             joint_efforts: Vec::new(),
             substep_efforts: Vec::new(),
+            rk4_trace: StagedTrace::default(),
+            refine_above: None,
+            refinement: refine::Refinement::default(),
+            checks: checks::StepChecks::default(),
+            row_stats: crate::rigid_rows::RowSolveStats::default(),
         }
-    }
-
-    /// Backwards-compat shim — same as [`Self::new_cpu`].
-    #[must_use]
-    pub fn new() -> Self {
-        Self::new_cpu()
     }
 
     /// GPU backend. Caller must already have uploaded `model` /
@@ -242,9 +343,7 @@ impl FeatherstoneSolver {
         crate::kinematic_motion::validate_gpu_layout(model)?;
         let kernel =
             crate::kernels::FeatherstoneKernel::new_cached_for_external_prediction(engine, model)?;
-        let mut solver = Self::from_gpu_kernel(device, queue, model, kernel);
-        solver.rigorous_d_solve = true;
-        Ok(solver)
+        Ok(Self::from_gpu_kernel(device, queue, model, kernel))
     }
 
     /// Construct articulated dynamics on the caller's matching device and queue.
@@ -272,14 +371,15 @@ impl FeatherstoneSolver {
             None
         };
         Self {
-            joint_damping: 0.0,
             substeps: 1,
             stable_motor_feedback: false,
-            rigorous_d_solve: false,
             rigorous_distance: true,
-            regularized_friction: false,
             momentum_transport: true,
             contact_impacts: true,
+            integrator: Integrator::Euler,
+            symplectic: SymplecticSettings::default(),
+            symplectic_stats: SymplecticStats::default(),
+            implicit_stats: ImplicitStats::default(),
             backend: FeatherstoneBackend::Gpu(GpuBackend {
                 device,
                 queue,
@@ -289,17 +389,23 @@ impl FeatherstoneSolver {
             contact_forces: Vec::new(),
             joint_efforts: Vec::new(),
             substep_efforts: Vec::new(),
+            rk4_trace: StagedTrace::default(),
+            refine_above: None,
+            refinement: refine::Refinement::default(),
+            checks: checks::StepChecks::default(),
+            row_stats: crate::rigid_rows::RowSolveStats::default(),
         }
     }
 
-    /// Integrate input coordinates using output velocities without evaluating dynamics.
+    /// Integrate input coordinates using output velocities without evaluating
+    /// dynamics; returns the residuals of the joint stop reactions.
     pub fn drift_cpu(
         &self,
         model: &Model,
         state_in: &State,
         dt: Real,
         state_out: &mut State,
-    ) -> Result<()> {
+    ) -> Result<crate::RowSolveStats> {
         self.drift_cpu_selected(model, state_in, dt, state_out, None)
     }
 
@@ -310,7 +416,7 @@ impl FeatherstoneSolver {
         dt: Real,
         state_out: &mut State,
         selected: Option<&[bool]>,
-    ) -> Result<()> {
+    ) -> Result<crate::RowSolveStats> {
         self.drift_cpu_mode(model, state_in, dt, state_out, selected, false)
     }
 
@@ -322,7 +428,8 @@ impl FeatherstoneSolver {
         state_out: &mut State,
         selected: Option<&[bool]>,
         external_scalar_bounds: bool,
-    ) -> Result<()> {
+    ) -> Result<crate::RowSolveStats> {
+        let mut stats = crate::RowSolveStats::default();
         if !dt.is_finite() || dt <= 0.0 {
             return Err(Error::Solver("invalid articulated drift timestep".into()));
         }
@@ -351,16 +458,15 @@ impl FeatherstoneSolver {
                 if selected.is_some_and(|mask| !mask[art]) {
                     continue;
                 }
-                crate::joint_limits::react_scalar_stops(
+                stats.absorb(crate::joint_limits::react_scalar_stops(
                     model,
                     state_out,
                     art,
                     &mut acceleration,
                     dt,
-                    0.0,
                     self.rigorous_distance,
                     &mut mass,
-                )?;
+                )?);
             }
         }
         let starts = model.articulation_start.host()?;
@@ -382,7 +488,6 @@ impl FeatherstoneSolver {
                 &qd_in,
                 &acceleration,
                 dt,
-                0.0,
                 self.rigorous_distance,
                 external_scalar_bounds || mixed,
                 true,
@@ -390,6 +495,18 @@ impl FeatherstoneSolver {
                 &mut qd,
             )?;
         }
+        let selected_joints = selected.map(|mask| {
+            let mut joints = vec![true; model.joint_count];
+            for (art, &active) in mask.iter().enumerate() {
+                if model.articulation_count == 0 {
+                    joints.fill(active);
+                } else {
+                    joints[starts[art] as usize..starts[art + 1] as usize].fill(active);
+                }
+            }
+            joints
+        });
+        apply_joint_equalities(model, &mut q, &mut qd, selected_joints.as_deref())?;
         state_out.joint_q.host_mut()?.copy_from_slice(&q);
         state_out.joint_qd.host_mut()?.copy_from_slice(&qd);
         drift_kinematic(model, state_in, dt, state_out)?;
@@ -413,7 +530,7 @@ impl FeatherstoneSolver {
                 }
             }
         }
-        Ok(())
+        Ok(stats)
     }
 
     #[cfg(feature = "gpu")]
@@ -501,7 +618,7 @@ impl FeatherstoneSolver {
         }
     }
 
-    /// Per-body xyz translation residues in vec4<f32>; checkpoint with body poses.
+    /// Per-body xyz translation residues in `vec4<f32>`; checkpoint with body poses.
     #[cfg(feature = "gpu")]
     pub fn gpu_position_compensation_buffer(&self, state: &State) -> Result<&wgpu::Buffer> {
         match &self.backend {
@@ -628,23 +745,6 @@ impl FeatherstoneSolver {
     }
 
     #[cfg(feature = "gpu")]
-    pub(crate) fn set_gpu_dispatch_timestamps(
-        &mut self,
-        timestamps: Option<(wgpu::QuerySet, [u32; 2])>,
-    ) {
-        if let FeatherstoneBackend::Gpu(gpu) = &mut self.backend {
-            gpu.kernel.set_dispatch_timestamps(timestamps);
-        }
-    }
-
-    #[cfg(feature = "gpu")]
-    pub(crate) fn set_gpu_dispatch_end_timestamp(&mut self, query: wgpu::QuerySet, index: u32) {
-        if let FeatherstoneBackend::Gpu(gpu) = &mut self.backend {
-            gpu.kernel.set_dispatch_end_timestamp(query, index);
-        }
-    }
-
-    #[cfg(feature = "gpu")]
     pub(crate) fn encode_refresh_gpu(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -680,6 +780,7 @@ impl FeatherstoneSolver {
         state_out: &mut State,
     ) -> Result<()> {
         crate::require_no_elastic_elements(model)?;
+        self.require_gpu_integration(model)?;
         self.contact_forces.clear();
         if !dt.is_finite() || dt <= 0.0 {
             return Err(crate::core::Error::Solver(
@@ -688,18 +789,6 @@ impl FeatherstoneSolver {
         }
         if control.joint_motor_model.host()?.iter().any(|&m| m > 1) {
             return Err(crate::core::Error::Solver("unknown GPU motor model".into()));
-        }
-        if !self.rigorous_d_solve
-            && control
-                .joint_motor_model
-                .host()?
-                .iter()
-                .zip(control.joint_target_mode.host()?)
-                .any(|(&model, &mode)| model == 1 && (1..=3).contains(&mode))
-        {
-            return Err(crate::core::Error::Solver(
-                "GPU acceleration motors require rigorous dynamics".into(),
-            ));
         }
         if control
             .joint_motor_max_force
@@ -728,9 +817,7 @@ impl FeatherstoneSolver {
                     state_in,
                     control,
                     &Contacts::with_capacity(0),
-                    self.joint_damping as f32,
                     dt,
-                    self.rigorous_d_solve,
                     self.rigorous_distance,
                     state_out,
                     None,
@@ -822,15 +909,7 @@ impl FeatherstoneSolver {
         }
     }
 
-    /// Per-DOF joint damping coefficient (`τ_damp = -d · qd`),
-    /// applied uniformly across all joints. Defaults to `0.0`.
-    #[must_use]
-    pub fn with_damping(mut self, d: Real) -> Self {
-        self.joint_damping = d;
-        self
-    }
-
-    /// Enable effective-inertia stabilization; GPU drives require rigorous dynamics.
+    /// Enable effective-inertia stabilization of velocity drives.
     #[must_use]
     pub fn with_stable_motor_feedback(mut self, enabled: bool) -> Self {
         self.stable_motor_feedback = enabled;
@@ -845,16 +924,34 @@ impl FeatherstoneSolver {
         self
     }
 
-    /// Stage 17.1: enable the rigorous dense-Cholesky `D`-matrix solve
-    /// for multi-DOF joints (Free / Distance / D6 / Ball). The default
-    /// path uses Stage 17's sequential rank-1 deflation, which is exact
-    /// only when `D` is diagonal. Toggle this on for Free joints whose
-    /// inertia matrix is non-trivially coupled (e.g. CoM offset cross-
-    /// couples linear and angular DOFs).
+    /// Select the time integration of the CPU backend.
     #[must_use]
-    pub fn with_rigorous_d_solve(mut self, on: bool) -> Self {
-        self.rigorous_d_solve = on;
+    pub fn with_integrator(mut self, integrator: Integrator) -> Self {
+        self.integrator = integrator;
         self
+    }
+
+    /// Select the rate above which Euler substeps are refined, [`Self::refine_above`].
+    #[must_use]
+    pub fn with_refine_above(mut self, rate: Option<Real>) -> Self {
+        self.refine_above = rate;
+        self
+    }
+
+    /// Rejects what the GPU backend does not integrate: integrators other than Euler and global
+    /// body damping.
+    pub(crate) fn require_gpu_integration(&self, model: &Model) -> Result<()> {
+        if self.integrator != Integrator::Euler {
+            return Err(Error::Solver(
+                "GPU Featherstone integrates with Euler only".into(),
+            ));
+        }
+        if model.angular_damping != 0.0 || model.linear_damping != 0.0 {
+            return Err(Error::Solver(
+                "GPU Featherstone does not apply global body damping".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Select coupled radial response or standalone position clamping.
@@ -864,17 +961,7 @@ impl FeatherstoneSolver {
         self
     }
 
-    /// In-place setter for [`Self::with_rigorous_d_solve`] — the
-    /// `with_*` variant consumes `self` (for builder chains), this one
-    /// flips the flag on an already-built solver (used by viewer UI
-    /// toggles, e.g. the Quadrotor scene's "rigorous" pane).
-    pub fn set_rigorous_d_solve(&mut self, on: bool) {
-        self.rigorous_d_solve = on;
-    }
-
-    /// In-place setter for [`Self::with_rigorous_distance`] — see
-    /// [`Self::set_rigorous_d_solve`] for the `with_*` vs `set_*`
-    /// convention rationale.
+    /// In-place setter for [`Self::with_rigorous_distance`].
     pub fn set_rigorous_distance(&mut self, on: bool) {
         self.rigorous_distance = on;
     }
@@ -908,7 +995,8 @@ impl FeatherstoneSolver {
         }
     }
 
-    /// Sticky GPU scalar-stop failure bit 32; no state readback is performed.
+    /// Sticky GPU stop status word. A failed [`Solver::step`] is reported as an error by the first
+    /// step after it finishes on the GPU, and every step fails until [`Self::reset_gpu_status`].
     #[cfg(feature = "gpu")]
     pub fn gpu_status_buffer(&self) -> Option<&wgpu::Buffer> {
         match &self.backend {
@@ -925,11 +1013,31 @@ impl FeatherstoneSolver {
         }
     }
 
+    /// Counts of [`crate::kernels::FeatherstoneKernel::motor_solve_counts`].
+    #[cfg(feature = "gpu")]
+    pub(crate) fn gpu_motor_solve_counts(&self) -> Option<(&wgpu::Buffer, u64)> {
+        match &self.backend {
+            FeatherstoneBackend::Gpu(gpu) => gpu.kernel.motor_solve_counts(),
+            FeatherstoneBackend::Cpu => None,
+        }
+    }
+
     #[cfg(feature = "gpu")]
     pub(crate) fn gpu_bind_groups_created(&self) -> Option<u64> {
         match &self.backend {
             FeatherstoneBackend::Gpu(gpu) => Some(gpu.kernel.bind_groups_created()),
             FeatherstoneBackend::Cpu => None,
+        }
+    }
+
+    /// Clears the GPU stop status and any failure a step has reported, so stepping resumes.
+    #[cfg(feature = "gpu")]
+    pub fn reset_gpu_status(&mut self) -> Result<()> {
+        match &mut self.backend {
+            FeatherstoneBackend::Gpu(gpu) => gpu.kernel.reset_status(&gpu.device, &gpu.queue),
+            FeatherstoneBackend::Cpu => Err(crate::core::Error::Solver(
+                "GPU status requires GPU Featherstone".into(),
+            )),
         }
     }
 
@@ -963,50 +1071,6 @@ impl FeatherstoneSolver {
             _ => None,
         }
     }
-
-    /// Stage 23.1 — same as [`Self::step`], but records the per-step
-    /// inputs on a [`crate::autograd::Tape`] for later backward replay
-    /// against [`crate::autograd::FeatherstoneRevoluteChain::reverse`].
-    /// `chain` must mirror the model's articulation 0 (a serial revolute
-    /// chain — multi-DOF joints aren't supported by the v1 adjoint, see
-    /// [`crate::autograd::featherstone_adjoint`] doc).
-    ///
-    /// `q_id` / `qd_id` / `tau_id` must be tape ids whose values were
-    /// seeded from the corresponding host buffers via
-    /// [`crate::autograd::Tape::alloc`]. The function evaluates the
-    /// step on the host (so `state_out` ends up populated for the
-    /// downstream rendering / sensors), then emits the three TapeOp
-    /// chunks via
-    /// [`crate::autograd::record_featherstone_step`].
-    ///
-    /// Returns `(q_new_id, qd_new_id, ee_id)` — the tape ids the caller
-    /// can chain into a downstream loss.
-    #[cfg(feature = "autograd")]
-    pub fn step_with_tape(
-        &mut self,
-        model: &Model,
-        state_in: &State,
-        control: &Control,
-        contacts: &Contacts,
-        dt: Real,
-        state_out: &mut State,
-        tape: &mut crate::autograd::Tape,
-        chain: &crate::autograd::FeatherstoneRevoluteChain,
-        q_id: crate::autograd::TapeId,
-        qd_id: crate::autograd::TapeId,
-        tau_id: crate::autograd::TapeId,
-    ) -> Result<(
-        crate::autograd::TapeId,
-        crate::autograd::TapeId,
-        crate::autograd::TapeId,
-    )> {
-        // Forward step into state_out for the downstream sim consumers
-        // (rendering, sensors). The tape recorder runs the adjoint-side
-        // forward independently against the captured chain.
-        self.step(model, state_in, control, contacts, dt, state_out)?;
-        let ids = crate::autograd::record_featherstone_step(tape, chain, q_id, qd_id, tau_id);
-        Ok(ids)
-    }
 }
 
 impl Solver for FeatherstoneSolver {
@@ -1020,6 +1084,35 @@ impl Solver for FeatherstoneSolver {
         state_out: &mut State,
     ) -> Result<()> {
         crate::require_no_elastic_elements(model)?;
+        let consumes = if self.is_gpu() {
+            crate::Consumes {
+                joints: &crate::ALL_JOINT_TYPES,
+                equalities: &[],
+                contacts: false,
+            }
+        } else {
+            crate::Consumes {
+                joints: &crate::ALL_JOINT_TYPES,
+                equalities: &[EqualityType::Joint],
+                contacts: true,
+            }
+        };
+        self.checks.consumable(model, contacts, consumes)?;
+        self.step_unchecked(model, state_in, control, contacts, dt, state_out)
+    }
+}
+
+impl FeatherstoneSolver {
+    /// [`Solver::step`] without its input check, for callers that solve equality rows themselves.
+    pub(crate) fn step_unchecked(
+        &mut self,
+        model: &Model,
+        state_in: &State,
+        control: &Control,
+        contacts: &Contacts,
+        dt: Real,
+        state_out: &mut State,
+    ) -> Result<()> {
         self.contact_forces.clear();
         if !dt.is_finite() || dt <= 0.0 {
             return Err(crate::core::Error::Solver(
@@ -1056,9 +1149,62 @@ impl Solver for FeatherstoneSolver {
 }
 
 impl FeatherstoneSolver {
+    /// Counters of the [`Integrator::SymplecticEuler`] substeps this solver has taken.
+    #[must_use]
+    pub fn symplectic_stats(&self) -> SymplecticStats {
+        self.symplectic_stats
+    }
+
+    /// Counters of the [`Integrator::ImplicitGyroscopic`] articulation solves this solver has
+    /// run.
+    #[must_use]
+    pub fn implicit_stats(&self) -> ImplicitStats {
+        self.implicit_stats
+    }
+
+    /// Counters of the substeps [`Self::refine_above`] has checked and refined.
+    #[must_use]
+    pub fn refine_stats(&self) -> RefineStats {
+        self.refinement.stats
+    }
+
+    /// Articulations refined in the latest substep.
+    pub(crate) fn refinement(&self) -> &Refinement {
+        &self.refinement
+    }
+
+    /// Whether runtime corrections transport floating momentum after a substep.
+    pub(crate) fn transports_momentum(&self) -> bool {
+        self.momentum_transport && !self.integrator.conserves_momentum()
+    }
+
+    /// Whether runtime corrections keep the integrator's floating momentum.
+    pub(crate) fn anchors_momentum(&self) -> bool {
+        self.momentum_transport && self.integrator.conserves_momentum()
+    }
+
+    /// Stages and end rates of the latest RK4 or implicit gyroscopic substep,
+    /// when it recorded them.
+    pub(crate) fn staged_trace(&self) -> Option<&StagedTrace> {
+        (matches!(
+            self.integrator,
+            Integrator::Rk4 | Integrator::ImplicitGyroscopic
+        ) && !self.rk4_trace.stages.is_empty())
+        .then_some(&self.rk4_trace)
+    }
+
+    /// Friction row solves since the last call.
+    pub(crate) fn take_row_stats(&mut self) -> crate::rigid_rows::RowSolveStats {
+        std::mem::take(&mut self.row_stats)
+    }
+
     /// Contact samples from every substep of the latest step; impulses sum over time.
     pub fn contact_forces(&self) -> &[crate::penalty_contact::ContactForce] {
         &self.contact_forces
+    }
+
+    pub(crate) fn set_contact_forces(&mut self, forces: Vec<crate::penalty_contact::ContactForce>) {
+        self.contact_forces = forces;
     }
 
     pub(crate) fn publish_frame_readouts(
@@ -1251,7 +1397,7 @@ impl FeatherstoneSolver {
         for substep in 0..n {
             // Momentum transport shifts poses off their coordinates; the step reads
             // them from the coordinates, so the mass the forces seed matches it.
-            if substep > 0 && self.momentum_transport {
+            if substep > 0 && self.transports_momentum() {
                 eval_fk(model, &mut scratch)?;
             }
             tracing::debug_span!("collision").in_scope(|| {
@@ -1297,6 +1443,9 @@ impl FeatherstoneSolver {
                 crate::joint_mass::MassSeed::new(model)
             };
             constraints(self, &scratch, state_out, sub_dt, &response)?;
+            for reading in &mut self.contact_forces {
+                reading.normal_impulse = reading.normal_force * sub_dt;
+            }
             state_out.body_f.host_mut()?.copy_from_slice(&persistent);
             samples.append(&mut self.contact_forces);
             self.accumulate_efforts(&mut efforts, 1.0 / n as Real);
@@ -1317,23 +1466,249 @@ impl FeatherstoneSolver {
         dt: Real,
         selected: Option<&[bool]>,
         seed: Option<&crate::joint_mass::MassSeed<'_>>,
+        loops: &[crate::loop_forces::LoopRow],
     ) -> Result<crate::distance_constraints::ConstraintReadings> {
+        let mask: Vec<_> = (0..scene.model().articulation_count)
+            .map(|art| selected.is_none_or(|mask| mask[art]))
+            .collect();
+        let integrated = self.integrated(scene.model(), input, output, dt, &mask)?;
+        // Held implicit rows resist the correction as `dt·gain` on their rate.
+        let implicit: Option<Vec<Real>> = (self.substep_efforts.len()
+            == scene.model().joint_dof_total
+            && self
+                .substep_efforts
+                .iter()
+                .any(|e| e.drive_gain > 0.0 || e.brake_gain > 0.0))
+        .then(|| {
+            self.substep_efforts
+                .iter()
+                .map(|e| dt * (e.drive_gain + e.brake_gain))
+                .collect()
+        });
+        let before = output.joint_qd.host()?.to_vec();
         let mut readings = crate::mixed_constraints::apply(
             scene,
             input,
             output,
             dt,
-            !self.regularized_friction,
             &mut self.contact_forces,
             selected,
             seed,
+            implicit.as_deref(),
+            &self.substep_efforts,
+            loops,
         )?;
-        self.drift_cpu_mode(scene.model(), input, dt, output, selected, true)?;
+        if implicit.is_some() || !readings.couplings.is_empty() {
+            // Their torques follow the corrected rates, or the coupled rows' impulses.
+            let coupled: std::collections::BTreeSet<usize> =
+                readings.couplings.iter().map(|(row, _)| row.dof).collect();
+            let after = output.joint_qd.host()?;
+            for (dof, effort) in self.substep_efforts.iter_mut().enumerate() {
+                if implicit.is_none() || coupled.contains(&dof) {
+                    continue;
+                }
+                let change = after[dof] - before[dof];
+                effort.drive -= effort.drive_gain * change;
+                effort.brake -= effort.brake_gain * change;
+            }
+            crate::joint_drives::absorb(&mut self.substep_efforts, &readings.couplings, dt);
+            self.joint_efforts.clone_from(&self.substep_efforts);
+        }
+        readings.rows.absorb(self.drift_cpu_mode(
+            scene.model(),
+            input,
+            dt,
+            output,
+            selected,
+            true,
+        )?);
+        if let Some(integrated) = &integrated {
+            integrated.restore(scene.model(), output)?;
+        }
         crate::distance_constraints::refresh_readings(scene, output, &mut readings)?;
         Ok(readings)
     }
 
-    pub(crate) fn correct_impact_cpu(
+    /// For integrators other than Euler and for refined Euler substeps, the poses and rates
+    /// `output` holds for the articulations in `mask`, after scaling each one's rates in
+    /// `output` so their kinetic energy at `input`'s pose equals that at the
+    /// pose from which the Euler map of the rates over `dt` reaches `output`'s
+    /// pose; `None` when no articulation qualifies. A floating articulation scales
+    /// only the part of its rates that carries no momentum at `input`'s pose.
+    fn integrated(
+        &self,
+        model: &Model,
+        input: &State,
+        output: &mut State,
+        dt: Real,
+        mask: &[bool],
+    ) -> Result<Option<Integrated>> {
+        let mask: Vec<bool> = mask
+            .iter()
+            .enumerate()
+            .map(|(art, &on)| {
+                on && (self.integrator != Integrator::Euler || self.refinement.of(art).is_some())
+            })
+            .collect();
+        if !mask.contains(&true) {
+            return Ok(None);
+        }
+        let q = output.joint_q.host()?.to_vec();
+        let qd = output.joint_qd.host()?.to_vec();
+        let back: Vec<Real> = qd.iter().map(|rate| -rate).collect();
+        let zeros = vec![0.0; qd.len()];
+        let starts = model.articulation_start.host()?;
+        let dofs = model.joint_dof_offset.host()?;
+        let mut origin = input.clone_host()?;
+        {
+            let mut base = origin.joint_q.host()?.to_vec();
+            let mut unused = back.clone();
+            for art in (0..mask.len()).filter(|&art| mask[art]) {
+                integration::integrate(
+                    model,
+                    starts[art] as usize..starts[art + 1] as usize,
+                    &q,
+                    &back,
+                    &zeros,
+                    dt,
+                    self.rigorous_distance,
+                    true,
+                    false,
+                    &mut base,
+                    &mut unused,
+                )?;
+            }
+            origin.joint_q.host_mut()?.copy_from_slice(&base);
+        }
+        eval_fk(model, &mut origin)?;
+        let mut start = crate::joint_mass::JointMass::new(model, input);
+        let mut reached = crate::joint_mass::JointMass::new(model, &origin);
+        let energy = |matrix: &[Real], rates: &[Real]| {
+            let n = rates.len();
+            (0..n)
+                .map(|i| rates[i] * (0..n).map(|j| matrix[i * n + j] * rates[j]).sum::<Real>())
+                .sum::<Real>()
+        };
+        let floating = crate::rigid_momentum::floating_articulations(model)?;
+        let mut scaled = qd.clone();
+        for art in (0..mask.len()).filter(|&art| mask[art]) {
+            let span = dofs[starts[art] as usize] as usize..dofs[starts[art + 1] as usize] as usize;
+            let rates = &qd[span.clone()];
+            let matrix = start.matrix(art)?;
+            let n = rates.len();
+            // Root rates that carry the articulation's momentum rigidly at the start pose.
+            let mut locked = vec![0.0; n];
+            if floating.get(art).copied().unwrap_or(false) && n >= 6 {
+                let root: Vec<Real> = (0..36).map(|k| matrix[(k / 6) * n + k % 6]).collect();
+                let momentum: Vec<Real> = (0..6)
+                    .map(|i| (0..n).map(|j| matrix[i * n + j] * rates[j]).sum())
+                    .collect();
+                locked[..6]
+                    .copy_from_slice(&crate::rigid_impulse::solve_mass(&root, &momentum, 6)?);
+            }
+            let moving: Vec<Real> = rates.iter().zip(&locked).map(|(v, l)| v - l).collect();
+            let at_start = energy(matrix, &moving);
+            let at_origin = energy(reached.matrix(art)?, rates) - energy(matrix, &locked);
+            if at_start > 1e-12 * energy(matrix, rates) && at_origin.is_finite() {
+                let scale = (at_origin.max(0.) / at_start).sqrt();
+                for ((rate, lock), motion) in scaled[span].iter_mut().zip(&locked).zip(&moving) {
+                    *rate = lock + scale * motion;
+                }
+            }
+        }
+        output.joint_qd.host_mut()?.copy_from_slice(&scaled);
+        eval_body_velocities(model, output)?;
+        Ok(Some(Integrated {
+            mask: mask.to_vec(),
+            q,
+            qd,
+            scaled,
+        }))
+    }
+
+    /// Corrects one substep of the articulations in `selected`: the resting
+    /// rows, then the impacts of new contacts. An impact whose response does
+    /// not converge leaves its articulations to the resting rows, solved again
+    /// from the integrator's end state together with the others. Returns the
+    /// readings and the impact's position reference.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn correct_substep_cpu(
+        &mut self,
+        cache: &mut crate::rigid_impact::ImpactCache,
+        scene: &molla_sim::runtime::RigidScene,
+        input: &State,
+        output: &mut State,
+        dt: Real,
+        seed: &crate::joint_mass::MassSeed<'_>,
+        common: bool,
+        selected: Option<&[bool]>,
+        loops: &[crate::loop_forces::LoopRow],
+    ) -> Result<(
+        crate::distance_constraints::ConstraintReadings,
+        Option<State>,
+    )> {
+        let resting = cache.resting_selection(scene, selected)?;
+        let saved = if cache.selection().contains(&true) {
+            Some((
+                output.clone_host()?,
+                self.contact_forces.clone(),
+                cache.clone(),
+                (self.substep_efforts.clone(), self.joint_efforts.clone()),
+            ))
+        } else {
+            None
+        };
+        let mut readings = self.correct_resting_cpu(
+            scene,
+            input,
+            output,
+            dt,
+            Some(&resting),
+            seed,
+            common,
+            loops,
+        )?;
+        match self.correct_impact_cpu(cache, scene, input, output, dt, &mut readings, selected)? {
+            Impact::Applied(reference) => return Ok((readings, Some(*reference))),
+            Impact::Absent => return Ok((readings, None)),
+            Impact::Stalled => {}
+        }
+        let (state, forces, before, (substep, efforts)) = saved.ok_or_else(|| {
+            Error::Solver("stalled impact without impacting articulations".into())
+        })?;
+        *cache = before;
+        output.copy_host_from(&state)?;
+        self.contact_forces = forces;
+        self.substep_efforts = substep;
+        self.joint_efforts = efforts;
+        let mut readings =
+            self.correct_resting_cpu(scene, input, output, dt, selected, seed, common, loops)?;
+        readings.rows.stalled_impacts += 1;
+        Ok((readings, None))
+    }
+
+    /// The deferred rows of the articulations in `selected`: the common solve,
+    /// or the distance rows alone.
+    #[allow(clippy::too_many_arguments)]
+    fn correct_resting_cpu(
+        &mut self,
+        scene: &molla_sim::runtime::RigidScene,
+        input: &State,
+        output: &mut State,
+        dt: Real,
+        selected: Option<&[bool]>,
+        seed: &crate::joint_mass::MassSeed<'_>,
+        common: bool,
+        loops: &[crate::loop_forces::LoopRow],
+    ) -> Result<crate::distance_constraints::ConstraintReadings> {
+        if common {
+            self.correct_mixed_cpu(scene, input, output, dt, selected, Some(seed), loops)
+        } else {
+            crate::distance_constraints::apply_selected(scene, self, input, output, dt, selected)
+        }
+    }
+
+    fn correct_impact_cpu(
         &mut self,
         cache: &mut crate::rigid_impact::ImpactCache,
         scene: &molla_sim::runtime::RigidScene,
@@ -1342,25 +1717,42 @@ impl FeatherstoneSolver {
         dt: Real,
         readings: &mut crate::distance_constraints::ConstraintReadings,
         selected: Option<&[bool]>,
-    ) -> Result<Option<State>> {
+    ) -> Result<Impact> {
         if cache.apply(
             scene,
             input,
             output,
             dt,
-            self.regularized_friction,
             &mut self.contact_forces,
             readings,
+            &mut self.substep_efforts,
             selected,
         )? {
+            self.joint_efforts.clone_from(&self.substep_efforts);
             let model = scene.model();
             let mut projected = input.clone_host()?;
             projected.joint_qd.host_mut()?.fill(0.);
             projected.body_qd.host_mut()?.fill(SpatialVector::ZERO);
             let rows = cache.position_rows(scene, &projected, selected)?;
             let drives = cache.position_drives(scene, selected)?;
-            crate::rigid_impulse::apply_impact_with_drives(model, &mut projected, &rows, &drives)
-                .map_err(|e| Error::Solver(format!("runtime impact position correction: {e}")))?;
+            match crate::rigid_impulse::apply_impact_with_drives(
+                model,
+                &mut projected,
+                &rows,
+                &drives,
+            ) {
+                Ok(_) => {}
+                Err(Error::Solver(message)) if message.contains("did not converge") => {
+                    // The impact stands and its bodies stay where they are.
+                    projected.joint_qd.host_mut()?.fill(0.);
+                    readings.rows.stalled_moves += 1;
+                }
+                Err(e) => {
+                    return Err(Error::Solver(format!(
+                        "runtime impact position correction: {e}"
+                    )));
+                }
+            }
             let mut q = input.joint_q.host()?.to_vec();
             let mut rates = projected.joint_qd.host()?.to_vec();
             let acceleration = vec![0.; model.joint_dof_total];
@@ -1376,7 +1768,6 @@ impl FeatherstoneSolver {
                     projected.joint_qd.host()?,
                     &acceleration,
                     1.,
-                    0.,
                     self.rigorous_distance,
                     true,
                     false,
@@ -1395,11 +1786,35 @@ impl FeatherstoneSolver {
                 .copy_from_slice(input.body_qd.host()?);
             eval_fk(model, &mut projected)?;
             eval_body_velocities(model, &mut projected)?;
-            self.drift_cpu_mode(model, &projected, dt, output, selected, true)?;
+            // Coupled angular stops react to the impact rates from the projected rotations.
+            let mut reacted = projected.clone_host()?;
+            reacted
+                .joint_qd
+                .host_mut()?
+                .copy_from_slice(output.joint_qd.host()?);
+            let impacting: Vec<_> = (0..model.articulation_count)
+                .map(|art| cache.selection()[art] && selected.is_none_or(|mask| mask[art]))
+                .collect();
+            readings
+                .rows
+                .absorb(crate::mixed_constraints::react_angular_stops(
+                    scene,
+                    &reacted,
+                    output,
+                    dt,
+                    Some(&impacting),
+                )?);
+            readings
+                .rows
+                .absorb(self.drift_cpu_mode(model, &projected, dt, output, selected, true)?);
             crate::distance_constraints::refresh_readings(scene, output, readings)?;
-            return Ok(Some(projected));
+            return Ok(Impact::Applied(Box::new(projected)));
         }
-        Ok(None)
+        Ok(if cache.stalled() {
+            Impact::Stalled
+        } else {
+            Impact::Absent
+        })
     }
 
     fn step_inner(
@@ -1435,52 +1850,37 @@ impl FeatherstoneSolver {
         defer_constraints: bool,
     ) -> Result<()> {
         self.contact_forces.clear();
-        if self.is_gpu() && control.joint_motor_model.host()?.iter().any(|&m| m > 1) {
-            return Err(crate::core::Error::Solver("unknown GPU motor model".into()));
+        if self.is_gpu() {
+            self.require_gpu_integration(model)?;
         }
-        if self.is_gpu()
-            && !self.rigorous_d_solve
-            && control
-                .joint_motor_model
-                .host()?
-                .iter()
-                .zip(control.joint_target_mode.host()?)
-                .any(|(&model, &mode)| model == 1 && (1..=3).contains(&mode))
-        {
-            return Err(crate::core::Error::Solver(
-                "GPU acceleration motors require rigorous dynamics".into(),
-            ));
-        }
-        if self.is_gpu()
-            && control
-                .joint_motor_max_force
-                .host()?
-                .iter()
-                .any(|cap| cap.is_nan() || *cap < 0.0)
-        {
-            return Err(crate::core::Error::Solver(
-                "motor-only caps must be nonnegative and not NaN".into(),
-            ));
+        #[cfg(feature = "gpu")]
+        if self.is_gpu() {
+            self.checks.motors(control)?;
         }
         match &mut self.backend {
             FeatherstoneBackend::Cpu => {
                 cpu_step(
+                    self.integrator,
+                    &self.symplectic,
+                    &mut self.symplectic_stats,
+                    &mut self.implicit_stats,
                     model,
                     state_in,
                     control,
                     contacts,
                     dt,
                     state_out,
-                    self.joint_damping,
                     self.stable_motor_feedback,
-                    self.rigorous_d_solve,
                     self.rigorous_distance,
                     &mut self.contact_forces,
                     &mut self.substep_efforts,
                     None,
                     mass_seed,
                     defer_constraints,
-                    self.regularized_friction,
+                    &mut self.row_stats,
+                    self.momentum_transport.then_some(&mut self.rk4_trace),
+                    self.refine_above,
+                    &mut self.refinement,
                 )?;
                 for reading in &mut self.contact_forces {
                     reading.sample_dt = dt;
@@ -1521,9 +1921,7 @@ impl FeatherstoneSolver {
                     state_in,
                     control,
                     contacts,
-                    self.joint_damping as f32,
                     dt,
-                    self.rigorous_d_solve,
                     self.rigorous_distance,
                     state_out,
                     muscle_buf,
@@ -1675,26 +2073,122 @@ pub(crate) fn build_motion_subspace(
     }
 }
 
-/// One Featherstone substep. `mass_seed` brings matrices recorded at `state_in`
-/// and takes back every matrix the step used there.
+/// One Featherstone substep with `integrator`. `mass_seed` brings matrices recorded
+/// at `state_in` and takes back every matrix the step used there.
 #[allow(clippy::too_many_arguments)]
 fn cpu_step<'m>(
+    integrator: Integrator,
+    symplectic: &SymplecticSettings,
+    symplectic_stats: &mut SymplecticStats,
+    implicit_stats: &mut ImplicitStats,
     model: &'m Model,
     state_in: &State,
     control: &Control,
     contacts: &Contacts,
     dt: Real,
     state_out: &mut State,
-    joint_damping: Real,
     stable_motor_feedback: bool,
-    rigorous_d_solve: bool,
     rigorous_distance: bool,
     contact_forces: &mut Vec<crate::penalty_contact::ContactForce>,
     efforts: &mut Vec<JointEffort>,
     activation: Option<&activation::ActiveSet>,
     mass_seed: &mut crate::joint_mass::MassSeed<'m>,
     defer_constraints: bool,
-    regularized_friction: bool,
+    row_stats: &mut crate::rigid_rows::RowSolveStats,
+    recorded: Option<&mut StagedTrace>,
+    refine_above: Option<Real>,
+    refinement: &mut Refinement,
+) -> Result<()> {
+    refinement.records.clear();
+    if refine_above.is_some_and(|rate| !rate.is_finite() || rate <= 0.0) {
+        return Err(Error::Solver(
+            "refine_above must be positive and finite".into(),
+        ));
+    }
+    match integrator {
+        Integrator::Euler | Integrator::ImplicitGyroscopic => cpu_euler_step(
+            model,
+            state_in,
+            control,
+            contacts,
+            dt,
+            state_out,
+            stable_motor_feedback,
+            rigorous_distance,
+            contact_forces,
+            efforts,
+            activation,
+            mass_seed,
+            defer_constraints,
+            row_stats,
+            (integrator == Integrator::ImplicitGyroscopic).then_some((implicit_stats, recorded)),
+            refine_above
+                .filter(|_| integrator == Integrator::Euler)
+                .map(|rate| (rate, refinement)),
+        ),
+        Integrator::Rk4 => rk4::step(
+            &rk4::Stages {
+                model,
+                control,
+                contacts,
+                dt,
+                stable_motor_feedback,
+                rigorous_distance,
+                activation,
+                defer_constraints,
+            },
+            state_in,
+            state_out,
+            contact_forces,
+            efforts,
+            mass_seed,
+            recorded,
+        ),
+        Integrator::SymplecticEuler => symplectic::step(
+            &rk4::Stages {
+                model,
+                control,
+                contacts,
+                dt,
+                stable_motor_feedback,
+                rigorous_distance,
+                activation,
+                defer_constraints,
+            },
+            symplectic,
+            symplectic_stats,
+            state_in,
+            state_out,
+            contact_forces,
+            efforts,
+            mass_seed,
+        ),
+    }
+}
+
+/// One semi-implicit Euler substep. `implicit`, when given, solves the
+/// velocity-product bias implicitly, counts the solves, and records into its
+/// trace the bias-free stage at zero rates and the rates the solve ends at.
+/// `refine`, when given, refines the articulations it finds too fast above its
+/// rate and records them.
+#[allow(clippy::too_many_arguments)]
+fn cpu_euler_step<'m>(
+    model: &'m Model,
+    state_in: &State,
+    control: &Control,
+    contacts: &Contacts,
+    dt: Real,
+    state_out: &mut State,
+    stable_motor_feedback: bool,
+    rigorous_distance: bool,
+    contact_forces: &mut Vec<crate::penalty_contact::ContactForce>,
+    efforts: &mut Vec<JointEffort>,
+    activation: Option<&activation::ActiveSet>,
+    mass_seed: &mut crate::joint_mass::MassSeed<'m>,
+    defer_constraints: bool,
+    row_stats: &mut crate::rigid_rows::RowSolveStats,
+    implicit: Option<(&mut ImplicitStats, Option<&mut StagedTrace>)>,
+    refine: Option<(Real, &mut Refinement)>,
 ) -> Result<()> {
     efforts.clear();
     efforts.resize(model.joint_dof_total, JointEffort::default());
@@ -1706,16 +2200,16 @@ fn cpu_step<'m>(
             contacts,
             dt,
             state_out,
-            joint_damping,
             stable_motor_feedback,
-            rigorous_d_solve,
             rigorous_distance,
             contact_forces,
             efforts,
             activation,
             mass_seed,
             defer_constraints,
-            regularized_friction,
+            row_stats,
+            implicit,
+            refine,
         )
     } else {
         cpu_step_inner::<true>(
@@ -1725,16 +2219,16 @@ fn cpu_step<'m>(
             contacts,
             dt,
             state_out,
-            joint_damping,
             stable_motor_feedback,
-            rigorous_d_solve,
             rigorous_distance,
             contact_forces,
             efforts,
             activation,
             mass_seed,
             defer_constraints,
-            regularized_friction,
+            row_stats,
+            implicit,
+            refine,
         )
     }
 }
@@ -1746,18 +2240,22 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     contacts: &Contacts,
     dt: Real,
     state_out: &mut State,
-    joint_damping: Real,
     stable_motor_feedback: bool,
-    rigorous_d_solve: bool,
     rigorous_distance: bool,
     contact_forces: &mut Vec<crate::penalty_contact::ContactForce>,
     efforts: &mut [JointEffort],
     activation: Option<&activation::ActiveSet>,
     mass_seed: &mut crate::joint_mass::MassSeed<'m>,
     defer_constraints: bool,
-    regularized_friction: bool,
+    row_stats: &mut crate::rigid_rows::RowSolveStats,
+    mut implicit: Option<(&mut ImplicitStats, Option<&mut StagedTrace>)>,
+    refine: Option<(Real, &mut Refinement)>,
 ) -> Result<()> {
     let setup_span = tracing::debug_span!("aba_setup").entered();
+    if let Some((_, Some(trace))) = implicit.as_mut() {
+        trace.stages.clear();
+        trace.rates.clear();
+    }
     if model.joint_count == 0 {
         state_out.copy_host_from(state_in)?;
         for (i, &flags) in model.body_flags.host()?.iter().enumerate() {
@@ -1774,35 +2272,8 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     let mut q_in = state_in.joint_q.host()?.to_vec();
     let mut qd_in = state_in.joint_qd.host()?.to_vec();
 
-    // ── Pre-step: apply mimic constraints (q_a = c0 + c1·q_b) ──
-    if model.mimic_count > 0 {
-        let m_a = model.mimic_joint_a.host()?;
-        let m_b = model.mimic_joint_b.host()?;
-        let m_c0 = model.mimic_c0.host()?;
-        let m_c1 = model.mimic_c1.host()?;
-        let m_en = model.mimic_enabled.host()?;
-        let coord_off = model.joint_coord_offset.host()?;
-        let dof_off = model.joint_dof_offset.host()?;
-        for c in 0..model.mimic_count {
-            if m_en[c] == 0 {
-                continue;
-            }
-            let a = m_a[c] as usize;
-            let b = m_b[c] as usize;
-            if a >= model.joint_count || b >= model.joint_count {
-                continue;
-            }
-            if activation.is_some_and(|active| !active.joints[a]) {
-                continue;
-            }
-            let coord_a = coord_off[a] as usize;
-            let coord_b = coord_off[b] as usize;
-            let dof_a = dof_off[a] as usize;
-            let dof_b = dof_off[b] as usize;
-            q_in[coord_a] = m_c0[c] + m_c1[c] * q_in[coord_b];
-            qd_in[dof_a] = m_c1[c] * qd_in[dof_b];
-        }
-    }
+    let active_joints = activation.map(|active| active.joints.as_slice());
+    apply_joint_equalities(model, &mut q_in, &mut qd_in, active_joints)?;
     state_out.joint_q.host_mut()?.copy_from_slice(&q_in);
     state_out.joint_qd.host_mut()?.copy_from_slice(&qd_in);
     state_out
@@ -1875,12 +2346,9 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     let body_q = state_out.body_q.host()?.to_vec();
     let mut body_f_in = state_in.body_f.host()?.to_vec();
     crate::body_wrenches::add_control(control, &mut body_f_in)?;
+    crate::body_wrenches::add_global_damping(model, state_out, dt, &mut body_f_in)?;
     crate::joint_compliance::apply(model, state_out, &motor_inertias, dt, &mut body_f_in)?;
-    *contact_forces = if regularized_friction {
-        crate::penalty_contact::eval_penalty_contacts(model, state_out, contacts, &mut body_f_in)?
-    } else {
-        crate::penalty_contact::eval_normal_contacts(model, state_out, contacts, &mut body_f_in)?
-    };
+    *contact_forces = crate::penalty_contact::eval_normal_contacts(model, state_out, contacts)?;
     if let Some(active) = activation {
         active.filter_readings(model, contact_forces)?;
         if !active.joints.iter().any(|&selected| selected) {
@@ -1941,14 +2409,32 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     } else {
         model.joint_count
     };
+    let implicit_on = implicit.is_some();
+    let refine_rate = refine.as_ref().map(|(rate, _)| *rate);
+    // Per-DOF rates before and after the implicit solve, when recorded.
+    let mut bias_rates: Vec<(Real, Real)> = if matches!(implicit, Some((_, Some(_)))) {
+        qd_in.iter().map(|&rate| (rate, rate)).collect()
+    } else {
+        Vec::new()
+    };
     // ── Per-articulation outer loop ─────────────────────────────────
     let step_articulations = |articulations: std::ops::Range<usize>,
                               q_dd: &mut [Real],
                               q_new: &mut [Real],
                               qd_new: &mut [Real],
                               efforts: &mut [JointEffort],
-                              joint_mass: &mut crate::joint_mass::JointMass<'_>|
-     -> Result<()> {
+                              joint_mass: &mut crate::joint_mass::JointMass<'_>,
+                              bias_rates: &mut [(Real, Real)]|
+     -> Result<(
+        crate::RowSolveStats,
+        ImplicitStats,
+        Option<refine::Refiner>,
+    )> {
+        let mut refiner = refine_rate.map(refine::Refiner::new);
+        let mut stats = crate::RowSolveStats::default();
+        let mut implicit_stats = ImplicitStats::default();
+        let mut implicit_inertia = Vec::new();
+        let mut implicit_translation: Vec<Option<(usize, [Vec3; 3])>> = Vec::new();
         let mut v_body = JointScratch::<_, LOCAL>::new(scratch_len, SpatialVector::ZERO);
         let mut c_term = JointScratch::<_, LOCAL>::new(scratch_len, SpatialVector::ZERO);
         let mut i_a = JointScratch::<_, LOCAL>::new(scratch_len, SpatialMatrix6::ZERO);
@@ -1966,6 +2452,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
         let mut l_chol_per_joint =
             JointScratch::<_, LOCAL>::new(scratch_len, [0.0_f64; MAX_JOINT_DOFS * MAX_JOINT_DOFS]);
         let mut a_body = JointScratch::<_, LOCAL>::new(scratch_len, SpatialVector::ZERO);
+        let mut drive_rows = Vec::new();
         for art in articulations {
             if activation.is_some_and(|active| !active.articulations[art]) {
                 continue;
@@ -1975,9 +2462,14 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
             if j_begin == j_end {
                 continue;
             }
-            let rigorous_d_solve = rigorous_d_solve
-                || crate::joint_limits::has_mixed_stops(model, j_begin..j_end, rigorous_distance)?;
             let spatial_origin = body_q[joint_child[j_begin] as usize].position;
+            implicit_inertia.clear();
+            implicit_inertia.resize(
+                if implicit_on { j_end - j_begin } else { 0 },
+                SpatialMatrix6::ZERO,
+            );
+            implicit_translation.clear();
+            implicit_translation.resize(implicit_inertia.len(), None);
 
             v_body.reset(j_begin, j_end);
             c_term.reset(j_begin, j_end);
@@ -1991,6 +2483,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
             u_tau_per_dof.reset(j_begin, j_end);
             l_chol_per_joint.reset(j_begin, j_end);
             a_body.reset(j_begin, j_end);
+            drive_rows.clear();
             let mut root_applied_tau = [0.0; MAX_JOINT_DOFS];
 
             // ── Pass 1: forward kinematics + body kinematics ─────────────────
@@ -2068,6 +2561,16 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                     let translation = motion_frame.rotation
                         * Vec3::new(qd_in[dof_idx], qd_in[dof_idx + 1], qd_in[dof_idx + 2]);
                     c_term[j].linear -= v_j.angular.cross(translation);
+                    if implicit_on {
+                        implicit_translation[j - j_begin] = Some((
+                            dof_idx,
+                            [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| motion_frame.rotation * axis),
+                        ));
+                    }
+                }
+                if implicit_on && body_flags[child] & (BodyFlags::FIXED | BodyFlags::KINEMATIC) == 0
+                {
+                    c_term[j] = SpatialVector::ZERO;
                 }
 
                 // World-axis spatial inertia about the articulation origin.
@@ -2092,7 +2595,16 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                 let f_ext_lin = ext_com.linear;
                 let f_ext_ang = ext_com.angular + com_world.cross(ext_com.linear);
                 let f_ext = SpatialVector::new(f_ext_lin, f_ext_ang);
-                let bias = spatial_cross_dual(v_i, i_s.mul_sv(v_i));
+                let bias = if implicit_on
+                    && body_flags[child] & (BodyFlags::FIXED | BodyFlags::KINEMATIC) == 0
+                {
+                    SpatialVector::ZERO
+                } else {
+                    spatial_cross_dual(v_i, i_s.mul_sv(v_i))
+                };
+                if implicit_on {
+                    implicit_inertia[j - j_begin] = i_s;
+                }
                 let p_init = bias - f_grav - f_ext;
                 i_a[j] = i_s;
                 p_a[j] = p_init;
@@ -2158,61 +2670,29 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                             }
                             JointTargetMode::Effort => pos_t,
                         };
-                        let scale = if mode != JointTargetMode::Effort
-                            && motor_models.get(dof_g) == Some(&1)
-                        {
+                        let acceleration_model = motor_models.get(dof_g) == Some(&1);
+                        let feedback = (1..=3).contains(&(mode as u32));
+                        // Stable feedback drives and brakes act in the joint solve;
+                        // the rest is explicit and part of the load it sees.
+                        let implicit = stable_motor_feedback && feedback;
+                        let scale = if feedback && acceleration_model {
                             motor_inertias[dof_g]
                         } else {
                             1.0
                         };
-                        let inertia = motor_inertias[dof_g];
+                        let cap = motor_max_force
+                            .get(dof_g)
+                            .copied()
+                            .unwrap_or(Real::INFINITY);
                         let damping = brake_damping.get(dof_g).copied().unwrap_or(0.0);
-                        let brake_load = if damping > 0.0 && inertia > 0.0 {
-                            damping * dt / inertia
-                        } else {
+                        let drive_torque = if implicit {
                             0.0
-                        };
-                        // The generalised force the rest of the subtree, gravity
-                        // and contacts put on this DOF.
-                        let load = -sv_dot(s_k, p_a[j])
-                            + control_force.get(dof_g).copied().unwrap_or(0.0);
-                        // Backward Euler over drive and brake together under that
-                        // load; the brake takes −c·q̇⁺ of the predicted rate, the
-                        // drive the rest.
-                        let implicit_drive = if stable_motor_feedback
-                            && (1..=3).contains(&(mode as u32))
-                            && inertia > 0.0
-                        {
-                            let stiffness = if mode == JointTargetMode::Velocity {
-                                0.0
-                            } else {
-                                kp
-                            };
-                            let drive_load = (kd + stiffness * dt) * scale * dt / inertia;
-                            let total = ((drive - stiffness * dt * qd_now) * scale
-                                - damping * qd_now
-                                - (drive_load + brake_load) * load)
-                                / (1.0 + drive_load + brake_load);
-                            total + damping * (qd_now + dt / inertia * (total + load))
                         } else {
-                            drive * scale
-                        };
-                        let drive_torque = clamp_or_passthrough(
-                            implicit_drive,
-                            motor_max_force
-                                .get(dof_g)
-                                .copied()
-                                .unwrap_or(Real::INFINITY),
-                        );
-                        let brake_torque = if brake_load > 0.0 {
-                            -damping * (qd_now + dt / inertia * (drive_torque + load))
-                                / (1.0 + brake_load)
-                        } else {
-                            0.0
+                            clamp_or_passthrough(drive * scale, cap)
                         };
                         efforts[dof_g] = JointEffort {
                             drive: drive_torque,
-                            brake: brake_torque,
+                            ..JointEffort::default()
                         };
                         let mu = joint_friction.get(dof_g).copied().unwrap_or(0.0);
                         let friction_torque = -mu * qd_now;
@@ -2294,22 +2774,54 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                             };
                         let tau_raw = control_force.get(dof_g).copied().unwrap_or(0.0)
                             + drive_torque
-                            + brake_torque
                             + friction_torque
                             + cable_torque
                             + muscle_torque;
-                        let tau_app = clamp_or_passthrough(
-                            tau_raw,
-                            effort_limit.get(dof_g).copied().unwrap_or(Real::NAN),
-                        );
+                        let effort = effort_limit.get(dof_g).copied().unwrap_or(Real::NAN);
+                        let tau_app = clamp_or_passthrough(tau_raw, effort);
+                        // Joint solve rows keep the total inside the effort limit.
+                        let room = if effort.is_finite() {
+                            [-effort - tau_app, effort - tau_app]
+                        } else {
+                            [Real::NEG_INFINITY, Real::INFINITY]
+                        };
+                        let locked = limit_lower
+                            .get(dof_g)
+                            .zip(limit_upper.get(dof_g))
+                            .is_some_and(|(lo, hi)| (hi - lo).abs() < 1e-12);
+                        if implicit
+                            && !locked
+                            && let Some(row) = crate::joint_drives::DriveRow::drive(
+                                dof_g,
+                                mode,
+                                q_now,
+                                [kp, kd],
+                                [pos_t, vel_t],
+                                acceleration_model,
+                                [room[0].max(-cap.abs()), room[1].min(cap.abs())],
+                                dt,
+                            )
+                        {
+                            drive_rows.push(row);
+                        }
+                        if damping > 0.0 && !locked {
+                            drive_rows.push(crate::joint_drives::DriveRow {
+                                dof: dof_g,
+                                gain: damping,
+                                target: 0.0,
+                                acceleration: false,
+                                brake: true,
+                                bounds: room,
+                            });
+                        }
                         u_tau_per_dof[j][k] = tau_app - sv_dot(s_k, p_a[j]);
                         if j == j_begin {
                             root_applied_tau[k] = tau_app;
                         }
                     }
 
-                    if rigorous_d_solve && n_dof > 1 {
-                        // Stage 17.1 rigorous path — full dense Cholesky on D.
+                    if n_dof > 1 {
+                        // Multi-DOF joint: dense Cholesky on D.
                         //   U_block = I^A · S        (6 × n_dof)
                         //   D       = S^T · U_block  (n_dof × n_dof)
                         //   I^a     = I^A − U · D^{-1} · U^T (6×6, full block-deflate)
@@ -2356,10 +2868,8 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                                 let kj = active_idx[aj];
                                 let mut d_ij = sv_dot(s_ki, u_per_dof[j][kj]);
                                 if ai == aj {
-                                    d_ij += joint_armature
-                                        .get(dof_idx + ki)
-                                        .copied()
-                                        .unwrap_or(0.0);
+                                    d_ij +=
+                                        joint_armature.get(dof_idx + ki).copied().unwrap_or(0.0);
                                 }
                                 d_mat[ai * n_act + aj] = d_ij;
                             }
@@ -2454,8 +2964,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                             }
                         }
                     } else {
-                        // v1 sequential rank-1 deflation (default — exact when
-                        // D is diagonal, approximate but stable when not).
+                        // Single-DOF joint: scalar rank-1 deflation.
                         apply_rank1_backward(
                             j,
                             n_dof,
@@ -2528,7 +3037,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                     let dof_idx = joint_dof_offset[j] as usize;
                     let mut s_qdd = SpatialVector::ZERO;
 
-                    if rigorous_d_solve && n_dof > 1 {
+                    if n_dof > 1 {
                         // Build active list + RHS vector `r_k = u_tau_k − U_k^T · a_p`.
                         let mut active_idx: [usize; MAX_JOINT_DOFS] = [0; MAX_JOINT_DOFS];
                         let mut n_act: usize = 0;
@@ -2596,8 +3105,67 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                 }
             }
 
+            if implicit_on {
+                let first = joint_dof_offset[j_begin] as usize;
+                let last = joint_dof_offset[j_end] as usize;
+                let joints: Vec<gyroscopic::Joint> = (j_begin..j_end)
+                    .map(|j| {
+                        let child = joint_child[j] as usize;
+                        let parent = joint_parent[j];
+                        let prescribed = if body_flags[child] & BodyFlags::FIXED != 0 {
+                            Some(SpatialVector::ZERO)
+                        } else if body_flags[child] & BodyFlags::KINEMATIC != 0 {
+                            Some(v_body[j])
+                        } else {
+                            None
+                        };
+                        let dof_idx = joint_dof_offset[j] as usize;
+                        gyroscopic::Joint {
+                            parent: (j_begin..j)
+                                .rev()
+                                .find(|&k| {
+                                    parent >= 0 && joint_child[k] as usize == parent as usize
+                                })
+                                .map(|k| k - j_begin),
+                            axes: (0..dof_count[j])
+                                .filter(|&k| prescribed.is_none() && dof_active[j][k])
+                                .map(|k| (dof_idx + k - first, s_cols[j][k]))
+                                .collect(),
+                            translation: implicit_translation[j - j_begin]
+                                .map(|(dof, axes)| (dof - first, axes)),
+                            inertia: implicit_inertia[j - j_begin],
+                            prescribed,
+                        }
+                    })
+                    .collect();
+                let start: Vec<Real> = (first..last).map(|i| qd_in[i] + dt * q_dd[i]).collect();
+                let mut end = None;
+                if !gyroscopic::negligible(&joints, &start, &mut implicit_stats) {
+                    let mass = joint_mass.matrix(art)?;
+                    if mass.len() == start.len() * start.len() {
+                        let rates = gyroscopic::implicit_rates(
+                            &joints,
+                            mass,
+                            &start,
+                            dt,
+                            &mut implicit_stats,
+                        );
+                        for (i, &rate) in rates.iter().enumerate() {
+                            q_dd[first + i] = (rate - qd_in[first + i]) / dt;
+                        }
+                        end = Some(rates);
+                    }
+                }
+                if !bias_rates.is_empty() {
+                    for (i, &rate) in start.iter().enumerate() {
+                        bias_rates[first + i] = (rate, end.as_ref().map_or(rate, |end| end[i]));
+                    }
+                }
+            }
+
             drop(acceleration_span);
             let limits_span = tracing::debug_span!("aba_constraints").entered();
+            let mut singular = false;
             if j_end == j_begin + 1
                 && let Some(acceleration) = singular_root::acceleration(
                     model,
@@ -2611,24 +3179,69 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
             {
                 let first = joint_dof_offset[j_begin] as usize;
                 q_dd[first..first + acceleration.len()].copy_from_slice(&acceleration);
+                singular = true;
             }
 
-            if stable_motor_feedback {
-                crate::joint_drives::react_velocity_drives(
-                    model, control, state_out, art, q_dd, efforts, dt, joint_mass,
-                )?;
+            crate::joint_drives::solve(
+                model,
+                state_out,
+                art,
+                &drive_rows,
+                q_dd,
+                efforts,
+                dt,
+                joint_mass,
+            )?;
+            if let Some(refiner) = refiner.as_mut().filter(|_| !singular) {
+                let pass = refine::Pass {
+                    model,
+                    joints: j_begin..j_end,
+                    poses: &body_q,
+                    origin: spatial_origin,
+                    axes: &s_cols,
+                    active: &dof_active,
+                    counts: &dof_count,
+                    velocities: &v_body,
+                    products: &c_term,
+                };
+                if refiner.trips(&pass, &qd_in, q_dd, dt)?
+                    && refiner.refine(
+                        model,
+                        state_out,
+                        art,
+                        j_begin..j_end,
+                        &body_f_in,
+                        contact_forces,
+                        &q_in,
+                        &qd_in,
+                        q_dd,
+                        dt,
+                        q_new,
+                        qd_new,
+                    )?
+                {
+                    stats.absorb(refiner.stop(
+                        model,
+                        j_begin..j_end,
+                        dt,
+                        !defer_constraints,
+                        rigorous_distance,
+                        q_new,
+                        qd_new,
+                    )?);
+                    continue;
+                }
             }
             if !defer_constraints {
-                crate::joint_limits::react_scalar_stops(
+                stats.absorb(crate::joint_limits::react_scalar_stops(
                     model,
                     state_out,
                     art,
                     q_dd,
                     dt,
-                    joint_damping,
                     rigorous_distance,
                     joint_mass,
-                )?;
+                )?);
             }
 
             // ── Integrate q, q̇ for joints in this articulation ──────────────
@@ -2641,7 +3254,6 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                 &qd_in,
                 q_dd,
                 dt,
-                joint_damping,
                 rigorous_distance,
                 defer_constraints
                     || crate::joint_limits::has_mixed_stops(
@@ -2655,21 +3267,33 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
             )?;
             drop(integration_span);
         } // end per-articulation outer loop
-        Ok(())
+        Ok((stats, implicit_stats, refiner))
     };
     let mut q_new: Vec<Real> = q_in.clone();
     let mut qd_new: Vec<Real> = qd_in.clone();
     let mut q_dd = vec![0.0_f64; model.joint_dof_total];
     drop(setup_span);
+    let mut implicit_total = ImplicitStats::default();
+    let mut refinement = refine.map(|(_, refinement)| refinement);
+    let mut keep_refined = |part: Option<refine::Refiner>| {
+        if let (Some(total), Some(part)) = (&mut refinement, part) {
+            total.stats.absorb(part.stats);
+            total.records.extend(part.records);
+        }
+    };
     if parts.is_empty() {
-        step_articulations(
+        let (rows, implicit_part, refined_part) = step_articulations(
             0..art_count,
             &mut q_dd,
             &mut q_new,
             &mut qd_new,
             efforts,
             &mut joint_mass,
+            &mut bias_rates,
         )?;
+        row_stats.absorb(rows);
+        implicit_total.absorb(implicit_part);
+        keep_refined(refined_part);
     } else {
         let stepped = molla_geometry::parallel::map_parts(
             parts.iter().cloned().zip(masses.drain(..)).collect(),
@@ -2678,6 +3302,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                 let mut q_new = q_new.clone();
                 let mut qd_new = qd_new.clone();
                 let mut efforts = efforts.to_vec();
+                let mut bias_rates = bias_rates.clone();
                 let stepped = step_articulations(
                     part,
                     &mut q_dd,
@@ -2685,13 +3310,30 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                     &mut qd_new,
                     &mut efforts,
                     &mut mass,
+                    &mut bias_rates,
                 );
-                (mass, stepped.map(|()| (q_dd, q_new, qd_new, efforts)))
+                (
+                    mass,
+                    stepped.map(|stats| (q_dd, q_new, qd_new, efforts, bias_rates, stats)),
+                )
             },
         );
         for (part, (mass, stepped)) in parts.iter().zip(stepped) {
-            let (part_q_dd, part_q_new, part_qd_new, part_efforts) = stepped?;
+            let (
+                part_q_dd,
+                part_q_new,
+                part_qd_new,
+                part_efforts,
+                part_bias_rates,
+                (rows, implicit_part, refined_part),
+            ) = stepped?;
+            row_stats.absorb(rows);
+            implicit_total.absorb(implicit_part);
+            keep_refined(refined_part);
             let (dofs, coords) = part_spans(model, part)?;
+            if !bias_rates.is_empty() {
+                bias_rates[dofs.clone()].copy_from_slice(&part_bias_rates[dofs.clone()]);
+            }
             q_dd[dofs.clone()].copy_from_slice(&part_q_dd[dofs.clone()]);
             qd_new[dofs.clone()].copy_from_slice(&part_qd_new[dofs.clone()]);
             efforts[dofs.clone()].copy_from_slice(&part_efforts[dofs]);
@@ -2699,28 +3341,52 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
             joint_mass.absorb(mass);
         }
     }
+    if let Some((stats, recorded)) = implicit {
+        stats.absorb(implicit_total);
+        // The bias-free stage at zero rates and the rates the solve ends at.
+        if let Some(trace) = recorded {
+            trace.stages.push(rk4::Stage {
+                q: q_in.clone(),
+                qd: vec![0.0; qd_in.len()],
+                acceleration: bias_rates
+                    .iter()
+                    .zip(&qd_in)
+                    .map(|(&(start, _), &rate)| (start - rate) / dt)
+                    .collect(),
+                weight: 1.0,
+                drift: 1.0,
+            });
+            trace.rates = bias_rates.iter().map(|&(_, end)| end).collect();
+        }
+    }
     joint_mass.export(mass_seed)?;
 
     if !defer_constraints
-        && !regularized_friction
-        && crate::contact_friction::apply(model, state_out, &mut qd_new, dt, contact_forces)?
+        && let Some(stats) = crate::contact_friction::apply(
+            model,
+            state_out,
+            &mut qd_new,
+            dt,
+            contact_forces,
+            efforts,
+        )?
     {
+        row_stats.absorb(stats);
         let corrected = qd_new.clone();
         let mut post_acceleration = vec![0.0; corrected.len()];
         if crate::joint_limits::has_mixed_stops(model, 0..model.joint_count, rigorous_distance)? {
             state_out.joint_qd.host_mut()?.copy_from_slice(&corrected);
             let mut mass = crate::joint_mass::JointMass::new(model, state_out);
             for art in 0..model.articulation_count.max(1) {
-                crate::joint_limits::react_scalar_stops(
+                row_stats.absorb(crate::joint_limits::react_scalar_stops(
                     model,
                     state_out,
                     art,
                     &mut post_acceleration,
                     dt,
-                    0.,
                     rigorous_distance,
                     &mut mass,
-                )?;
+                )?);
             }
         }
         for art in 0..model.articulation_count.max(1) {
@@ -2729,6 +3395,20 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
             } else {
                 art_start[art] as usize..art_start[art + 1] as usize
             };
+            if let Some(record) = refinement.as_ref().and_then(|refined| refined.of(art)) {
+                refine::carry(
+                    model,
+                    state_out,
+                    record,
+                    range,
+                    dt,
+                    rigorous_distance,
+                    &corrected,
+                    &mut q_new,
+                    &mut qd_new,
+                )?;
+                continue;
+            }
             let mixed =
                 crate::joint_limits::has_mixed_stops(model, range.clone(), rigorous_distance)?;
             integration::integrate(
@@ -2738,7 +3418,6 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                 &corrected,
                 &post_acceleration,
                 dt,
-                0.0,
                 rigorous_distance,
                 mixed,
                 true,
@@ -2749,6 +3428,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     }
 
     let _finalize_span = tracing::debug_span!("aba_finalize").entered();
+    apply_joint_equalities(model, &mut q_new, &mut qd_new, active_joints)?;
     state_out.joint_q.host_mut()?.copy_from_slice(&q_new);
     state_out.joint_qd.host_mut()?.copy_from_slice(&qd_new);
     drift_kinematic(model, state_in, dt, state_out)?;
@@ -2769,6 +3449,83 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
         .body_f
         .host_mut()?
         .copy_from_slice(state_in.body_f.host()?);
+    Ok(())
+}
+
+/// `state` with its joint coordinates advanced `dt` at its own rates and its
+/// body poses evaluated there.
+pub(crate) fn coast(model: &Model, state: &State, dt: Real) -> Result<State> {
+    let mut out = state.clone_host()?;
+    let mut q = state.joint_q.host()?.to_vec();
+    let mut rates = state.joint_qd.host()?.to_vec();
+    integration::integrate(
+        model,
+        0..model.joint_count,
+        state.joint_q.host()?,
+        state.joint_qd.host()?,
+        &vec![0.; model.joint_dof_total],
+        dt,
+        false,
+        true,
+        false,
+        &mut q,
+        &mut rates,
+    )?;
+    out.joint_q.host_mut()?.copy_from_slice(&q);
+    eval_fk(model, &mut out)?;
+    Ok(out)
+}
+
+/// Driver-authoritative joint coupling (the driver gets no reaction force):
+/// for each enabled `EqualityType::Joint` row in order, `q[driven] = poly(q[driver])`
+/// and `qd[driven] = poly'(q[driver]) * qd[driver]`. Rows whose driven joint is
+/// inactive in `active_joints` are skipped.
+pub(crate) fn apply_joint_equalities(
+    model: &Model,
+    q: &mut [Real],
+    qd: &mut [Real],
+    active_joints: Option<&[bool]>,
+) -> Result<()> {
+    if model.equality_count == 0 {
+        return Ok(());
+    }
+    let count = model.equality_count;
+    let kinds = model.equality_type.host()?;
+    let enabled = model.equality_enabled.host()?;
+    let drivers = model.equality_joint_driver.host()?;
+    let driven = model.equality_joint_driven.host()?;
+    let coefficients = model.equality_polycoef.host()?;
+    if [kinds.len(), enabled.len(), drivers.len(), driven.len()]
+        .into_iter()
+        .any(|len| len < count)
+        || coefficients.len() < count * 5
+    {
+        return Err(Error::Solver("joint equality arrays are incomplete".into()));
+    }
+    let coord_offset = model.joint_coord_offset.host()?;
+    let dof_offset = model.joint_dof_offset.host()?;
+    for row in 0..count {
+        if enabled[row] == 0 || kinds[row] != EqualityType::Joint as u32 {
+            continue;
+        }
+        let (Ok(target), Ok(source)) =
+            (usize::try_from(driven[row]), usize::try_from(drivers[row]))
+        else {
+            continue;
+        };
+        if target >= model.joint_count || source >= model.joint_count {
+            continue;
+        }
+        if active_joints.is_some_and(|active| !active[target]) {
+            continue;
+        }
+        let c = &coefficients[row * 5..row * 5 + 5];
+        let x = q[coord_offset[source] as usize];
+        let value = (((c[4] * x + c[3]) * x + c[2]) * x + c[1]) * x + c[0];
+        let slope = ((4.0 * c[4] * x + 3.0 * c[3]) * x + 2.0 * c[2]) * x + c[1];
+        q[coord_offset[target] as usize] = value;
+        qd[dof_offset[target] as usize] = slope * qd[dof_offset[source] as usize];
+    }
     Ok(())
 }
 
@@ -2878,6 +3635,111 @@ fn project_angular_limits(
     (rotation, velocity)
 }
 
+/// What one substep's impact correction did.
+enum Impact {
+    /// No new contact asked for an impact.
+    Absent,
+    /// The impact applied; holds the poses its position correction reached.
+    Applied(Box<State>),
+    /// The velocity response did not converge.
+    Stalled,
+}
+
+/// The poses and rates an integrator other than Euler reached for the
+/// articulations in `mask`, and the rates deferred corrections start from.
+struct Integrated {
+    mask: Vec<bool>,
+    q: Vec<Real>,
+    qd: Vec<Real>,
+    scaled: Vec<Real>,
+}
+
+impl Integrated {
+    /// Puts back the reached poses and rates of the articulations whose
+    /// corrected rates in `output` still equal the scaled ones and whose
+    /// reached poses keep their joint limits.
+    fn restore(&self, model: &Model, output: &mut State) -> Result<()> {
+        let starts = model.articulation_start.host()?;
+        let dofs = model.joint_dof_offset.host()?;
+        let coords = model.joint_coord_offset.host()?;
+        let mut limited = self.q.clone();
+        let mut restored = false;
+        {
+            let rates = output.joint_qd.host()?.to_vec();
+            let (mut poses, mut speeds) = (output.joint_q.host()?.to_vec(), rates.clone());
+            for art in (0..self.mask.len()).filter(|&art| self.mask[art]) {
+                let (first, last) = (starts[art] as usize, starts[art + 1] as usize);
+                let span = dofs[first] as usize..dofs[last] as usize;
+                let place = coords[first] as usize..coords[last] as usize;
+                if rates[span.clone()] != self.scaled[span.clone()] {
+                    continue;
+                }
+                project_into_limits(model, first..last, &mut limited)?;
+                if limited[place.clone()] == self.q[place.clone()] {
+                    poses[place.clone()].copy_from_slice(&self.q[place]);
+                    speeds[span.clone()].copy_from_slice(&self.qd[span]);
+                    restored = true;
+                }
+            }
+            if restored {
+                output.joint_q.host_mut()?.copy_from_slice(&poses);
+                output.joint_qd.host_mut()?.copy_from_slice(&speeds);
+            }
+        }
+        if restored {
+            eval_fk(model, output)?;
+            eval_body_velocities(model, output)?;
+        }
+        Ok(())
+    }
+}
+
+/// Moves the limited coordinates of `joints` in `q` into their limits.
+fn project_into_limits(
+    model: &Model,
+    joints: std::ops::Range<usize>,
+    q: &mut [Real],
+) -> Result<()> {
+    let kinds = model.joint_type.host()?;
+    let enabled = model.joint_enabled.host()?;
+    let coords = model.joint_coord_offset.host()?;
+    let dofs = model.joint_dof_offset.host()?;
+    let lower = model.joint_limit_lower.host()?;
+    let upper = model.joint_limit_upper.host()?;
+    let clamp = |value: Real, dof: usize| value.max(lower[dof]).min(upper[dof]);
+    let rotate = |q: &mut [Real], dof: usize| {
+        if (dof..dof + 3).any(|k| lower[k].is_finite() || upper[k].is_finite()) {
+            let rotation = Quat::from_xyzw(q[0], q[1], q[2], q[3]);
+            let (rotation, _) =
+                project_angular_limits(rotation, Vec3::ZERO, dof, lower, upper, None);
+            q.copy_from_slice(&rotation.to_array());
+        }
+    };
+    for joint in joints.filter(|&joint| enabled[joint] != 0) {
+        let (c, d) = (coords[joint] as usize, dofs[joint] as usize);
+        match joint_type_from_u32(kinds[joint]) {
+            JointType::Revolute | JointType::Prismatic => q[c] = clamp(q[c], d),
+            JointType::Ball => rotate(&mut q[c..c + 4], d),
+            JointType::D6 => {
+                for k in 0..3 {
+                    q[c + k] = clamp(q[c + k], d + k);
+                }
+                rotate(&mut q[c + 3..c + 7], d + 3);
+            }
+            JointType::Distance => {
+                let position = Vec3::from_slice(&q[c..c + 3]);
+                let length = position.length();
+                let bounded = if upper[d] == 0. { 0. } else { clamp(length, d) };
+                if bounded != length && length > 1e-12 {
+                    q[c..c + 3].copy_from_slice(&(position * (bounded / length)).to_array());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Fewest squared articulation DOFs worth splitting a step across the pool.
 const MIN_PARALLEL_WEIGHT: usize = 1024;
 
@@ -2964,7 +3826,7 @@ fn part_spans(
     ))
 }
 
-/// Compute 1 / (M^-1)[i,i] for active feedback motors and joint springs.
+/// Compute 1 / (M^-1)[i,i] for explicit acceleration-model motors and joint springs.
 fn effective_drive_inertias(
     model: &Model,
     control: &Control,
@@ -2999,14 +3861,13 @@ fn drive_inertias_of(
     let models = control.joint_motor_model.host()?;
     let modes = control.joint_target_mode.host()?;
     let compliance = model.joint_compliance.host()?;
-    let brakes = control.joint_damping.host()?;
     let requested = |dof: usize| {
-        ((stable_feedback || models.get(dof) == Some(&1))
+        (!stable_feedback
+            && models.get(dof) == Some(&1)
             && modes.get(dof).is_some_and(|m| (1..=3).contains(m)))
             || compliance
                 .get(dof)
                 .is_some_and(|c| c.enabled != 0 && c.natural_frequency > 0.0)
-            || brakes.get(dof).is_some_and(|&c| c > 0.0)
     };
     if !(0..model.joint_dof_total).any(requested) {
         return Ok(());
@@ -3476,9 +4337,10 @@ mod tests {
                     .host_mut()
                     .unwrap()
                     .fill(JointTargetMode::Velocity as u32);
+                control.joint_motor_model.host_mut().unwrap().fill(1);
                 let mut cache = crate::joint_mass::JointMass::new(&model, &state);
                 let result =
-                    effective_drive_inertias(&model, &control, true, &mut cache, None).unwrap();
+                    effective_drive_inertias(&model, &control, false, &mut cache, None).unwrap();
                 let mass = crate::mass_matrix(&model, &state, 0).unwrap();
                 let shared = cache.factor(0, 5).unwrap();
                 for (i, actual) in result.iter().enumerate() {
@@ -3494,7 +4356,7 @@ mod tests {
                     );
                 }
                 assert_eq!(
-                    effective_drive_inertias(&model, &control, false, &mut cache, None).unwrap(),
+                    effective_drive_inertias(&model, &control, true, &mut cache, None).unwrap(),
                     vec![1.0; 5]
                 );
             }
@@ -3521,8 +4383,9 @@ mod tests {
             .host_mut()
             .unwrap()
             .fill(JointTargetMode::Velocity as u32);
+        control.joint_motor_model.host_mut().unwrap().fill(1);
         let mut cache = crate::joint_mass::JointMass::new(&model, &state);
-        let actual = effective_drive_inertias(&model, &control, true, &mut cache, None).unwrap();
+        let actual = effective_drive_inertias(&model, &control, false, &mut cache, None).unwrap();
         let mass = crate::mass_matrix(&model, &state, 0).unwrap();
         let mut compact = vec![0.0; 25];
         for i in 0..5 {
@@ -3568,7 +4431,7 @@ mod tests {
 
         let control = model.control();
         let contacts = Contacts::with_capacity(0);
-        let mut solver = FeatherstoneSolver::new();
+        let mut solver = FeatherstoneSolver::new_cpu();
 
         let dt = 0.001_f64;
         let period =
@@ -3629,7 +4492,7 @@ mod tests {
         s_a.joint_q.host_mut().unwrap()[1] = -0.2;
         let control = model.control();
         let contacts = Contacts::with_capacity(0);
-        let mut solver = FeatherstoneSolver::new();
+        let mut solver = FeatherstoneSolver::new_cpu();
 
         let body_q0: Vec<_> = {
             let mut tmp = model.state().unwrap();
@@ -3705,7 +4568,7 @@ mod tests {
         s_a.joint_qd.host_mut().unwrap()[0] = 5.0;
         let control = model.control();
         let contacts = Contacts::with_capacity(0);
-        let mut solver = FeatherstoneSolver::new();
+        let mut solver = FeatherstoneSolver::new_cpu();
 
         let mut max_q = -Real::INFINITY;
         let mut min_q = Real::INFINITY;
@@ -3762,7 +4625,7 @@ mod tests {
         control.joint_target_kd.host_mut().unwrap()[0] = 20.0;
 
         let contacts = Contacts::with_capacity(0);
-        let mut solver = FeatherstoneSolver::new();
+        let mut solver = FeatherstoneSolver::new_cpu();
         for _ in 0..3000 {
             solver
                 .step(&model, &s_a, &control, &contacts, 0.001, &mut s_b)
@@ -3803,7 +4666,7 @@ mod tests {
         s_a.joint_q.host_mut().unwrap()[0] = 0.5;
         let control = model.control();
         let contacts = Contacts::with_capacity(0);
-        let mut solver = FeatherstoneSolver::new();
+        let mut solver = FeatherstoneSolver::new_cpu();
         for _ in 0..5000 {
             solver
                 .step(&model, &s_a, &control, &contacts, 0.001, &mut s_b)
@@ -3842,7 +4705,7 @@ mod tests {
         sa.joint_q.host_mut().unwrap()[0] = 0.3;
         let ctl = single.control();
         let contacts = Contacts::with_capacity(0);
-        let mut solver_single = FeatherstoneSolver::new();
+        let mut solver_single = FeatherstoneSolver::new_cpu();
         for _ in 0..500 {
             solver_single
                 .step(&single, &sa, &ctl, &contacts, 0.001, &mut sb)
@@ -3890,7 +4753,7 @@ mod tests {
         sa.joint_q.host_mut().unwrap()[0] = 0.3;
         sa.joint_q.host_mut().unwrap()[1] = -0.2;
         let ctl = model.control();
-        let mut solver = FeatherstoneSolver::new();
+        let mut solver = FeatherstoneSolver::new_cpu();
         for _ in 0..500 {
             solver
                 .step(&model, &sa, &ctl, &contacts, 0.001, &mut sb)
@@ -3933,7 +4796,7 @@ mod tests {
             s_a.joint_q.host_mut().unwrap()[0] = 0.5;
             let control = model.control();
             let contacts = Contacts::with_capacity(0);
-            let mut solver = FeatherstoneSolver::new().with_substeps(substeps);
+            let mut solver = FeatherstoneSolver::new_cpu().with_substeps(substeps);
             for _ in 0..1000 {
                 solver
                     .step(&model, &s_a, &control, &contacts, 0.005, &mut s_b)
@@ -3949,9 +4812,9 @@ mod tests {
         assert!(drift < 0.05, "substep result diverged: {drift}");
     }
 
-    /// Mimic constraint (`q_a = c0 + c1·q_b`).
+    /// Joint equality row (`q_driven = -q_driver`).
     #[test]
-    fn mimic_constraint_couples_two_joints() {
+    fn joint_equality_couples_two_joints() {
         let mut b = ModelBuilder::new();
         let l0 = b.add_body(BodyParams::new().with_spatial_inertia(SpatialInertia {
             mass: 1.0,
@@ -3982,7 +4845,8 @@ mod tests {
                 V3::Z,
             )
             .unwrap();
-        b.add_mimic_constraint(driven, driver, 0.0, -1.0).unwrap();
+        b.add_equality_joint(driven, driver, [0.0, -1.0, 0.0, 0.0, 0.0])
+            .unwrap();
 
         let model = b.build().unwrap();
         let mut s_a = model.state().unwrap();
@@ -3990,7 +4854,7 @@ mod tests {
         s_a.joint_q.host_mut().unwrap()[0] = 0.5;
         let control = model.control();
         let contacts = Contacts::with_capacity(0);
-        let mut solver = FeatherstoneSolver::new();
+        let mut solver = FeatherstoneSolver::new_cpu();
         for _ in 0..200 {
             solver
                 .step(&model, &s_a, &control, &contacts, 0.001, &mut s_b)
@@ -4000,8 +4864,8 @@ mod tests {
         let q = s_a.joint_q.host().unwrap();
         let drift = (q[0] + q[1]).abs();
         assert!(
-            drift < 1e-3,
-            "mimic broke: driver={} driven={} sum={drift}",
+            drift < 1e-12,
+            "joint equality broke: driver={} driven={} sum={drift}",
             q[0],
             q[1]
         );
@@ -4032,7 +4896,7 @@ mod tests {
         s_a.joint_q.host_mut().unwrap()[0] = 0.5;
         let control = model.control();
         let contacts = Contacts::with_capacity(0);
-        let mut solver = FeatherstoneSolver::new();
+        let mut solver = FeatherstoneSolver::new_cpu();
         for _ in 0..1000 {
             solver
                 .step(&model, &s_a, &control, &contacts, 0.001, &mut s_b)
@@ -4068,7 +4932,7 @@ mod tests {
         let mut s_b = model.state().unwrap();
         let control = model.control();
         let contacts = Contacts::with_capacity(0);
-        let mut solver = FeatherstoneSolver::new();
+        let mut solver = FeatherstoneSolver::new_cpu();
         for _ in 0..200 {
             solver
                 .step(&model, &s_a, &control, &contacts, 0.005, &mut s_b)
@@ -4098,7 +4962,7 @@ mod tests {
         let mut s_b = model.state().unwrap();
         let control = model.control();
         let contacts = Contacts::with_capacity(0);
-        let mut solver = FeatherstoneSolver::new();
+        let mut solver = FeatherstoneSolver::new_cpu();
 
         let dt = 0.001_f64;
         let n_steps = 100;
@@ -4151,7 +5015,7 @@ mod tests {
         q[3] = tilt.w;
         let control = model.control();
         let contacts = Contacts::with_capacity(0);
-        let mut solver = FeatherstoneSolver::new().with_damping(0.1);
+        let mut solver = FeatherstoneSolver::new_cpu();
 
         let dt = 0.001_f64;
         let mut max_y = -Real::INFINITY;
@@ -4194,7 +5058,7 @@ mod tests {
         s_a.body_f.host_mut().unwrap()[0] = SpatialVector::new(f, V3::ZERO);
         let control = model.control();
         let contacts = Contacts::with_capacity(0);
-        let mut solver = FeatherstoneSolver::new();
+        let mut solver = FeatherstoneSolver::new_cpu();
         for _ in 0..200 {
             // body_f is zeroed at end of each step; re-apply.
             s_a.body_f.host_mut().unwrap()[0] = SpatialVector::new(f, V3::ZERO);
@@ -4226,7 +5090,7 @@ mod tests {
         let mut s_b = model.state().unwrap();
         let control = model.control();
         let contacts = Contacts::with_capacity(0);
-        let mut solver = FeatherstoneSolver::new();
+        let mut solver = FeatherstoneSolver::new_cpu();
 
         for _ in 0..200 {
             solver

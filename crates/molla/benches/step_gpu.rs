@@ -1,13 +1,8 @@
-//! Stage 2 GPU benchmark: cost per `SemiImplicitSolver::step` on the GPU.
+//! Cost per `SemiImplicitSolver::step` on the GPU for free spheres.
 //!
 //! ```bash
-//! make bench-gpu
-//! # or:
-//! cargo bench -p molla --bench step_gpu --features gpu
+//! nixVulkan cargo bench -p molla --bench step_gpu
 //! ```
-//!
-//! The DoD for stage 2 is 1k spheres at >= 1 kHz on a 2020-era discrete
-//! GPU, i.e. < 1 ms per step.
 
 #![cfg(feature = "gpu")]
 

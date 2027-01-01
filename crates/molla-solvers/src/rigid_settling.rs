@@ -1,15 +1,29 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use molla_core::{Error, Result};
+use molla_core::{Error, Pack, Result, Unpack};
 use molla_math::{Real, SpatialVector};
+use molla_sim::State;
 use molla_sim::joint_control::JointAxis;
 use molla_sim::runtime::{BodyActivationStamp, BodyHandle, RigidScene};
 
 use super::RigidWorld;
+use super::saved::Order;
 use crate::rigid_islands::RigidIsland;
 use crate::wheel_forces::WheelForces;
 
+/// What a force callback asked for in one step, by body; bodies it left alone are absent.
+pub(super) type Loads = BTreeMap<BodyHandle, SpatialVector>;
+
 /// Automatic sleep thresholds in metres/second, radians/second and seconds.
+///
+/// A [`RigidWorld::step_with_forces`] callback runs every step for all bodies, sleeping
+/// ones at zero speed. A group rests on the loads the callback gave when its quiet time
+/// began. It wakes, or its quiet time starts again, once a load differs from those by
+/// enough to bring the body to a sleep speed within the quiet time.
+///
+/// Limits: a body that only static friction holds can be set sliding by a smaller change
+/// than that, and then stays asleep. Worlds with tracks or devices that need forces, and
+/// callback steps with breakable joints, keep every body awake.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SleepSettings {
     pub linear_speed: Real,
@@ -31,6 +45,7 @@ impl Default for SleepSettings {
 struct QuietWindow {
     island: RigidIsland,
     elapsed: Real,
+    rest: Loads,
     watched: BTreeMap<BodyHandle, BodyActivationStamp>,
     wheels: (std::sync::Arc<()>, u64),
 }
@@ -39,11 +54,58 @@ struct QuietWindow {
 pub(super) struct Settling {
     settings: Option<SleepSettings>,
     windows: BTreeMap<BodyHandle, QuietWindow>,
+    applied: Loads,
 }
 
 impl Settling {
     pub(super) fn clear_windows(&mut self) {
         self.windows.clear();
+    }
+
+    pub(super) fn enabled(&self) -> bool {
+        self.settings.is_some()
+    }
+
+    pub(super) fn set_applied(&mut self, loads: Loads) {
+        self.applied = loads;
+    }
+
+    /// The last step's callback loads on these bodies.
+    pub(super) fn applied_to(&self, bodies: &[BodyHandle]) -> Loads {
+        bodies
+            .iter()
+            .filter_map(|body| self.applied.get(body).map(|&load| (*body, load)))
+            .collect()
+    }
+
+    /// Whether the change of load would bring one of the bodies to a sleep speed in the quiet time.
+    pub(super) fn disturbed(
+        &self,
+        scene: &RigidScene,
+        bodies: &[BodyHandle],
+        rest: &Loads,
+        now: &Loads,
+    ) -> Result<bool> {
+        let Some(settings) = self.settings else {
+            return Ok(false);
+        };
+        let inverse_masses = scene.model().body_inv_mass.host()?;
+        let inverse_inertias = scene.model().body_inv_inertia.host()?;
+        let poses = scene.state().body_q.host()?;
+        Ok(bodies.iter().any(|body| {
+            let [from, to] =
+                [rest, now].map(|loads| loads.get(body).copied().unwrap_or(SpatialVector::ZERO));
+            if from == to {
+                return false;
+            }
+            let i = scene.body_index(*body).expect("resting body").index();
+            let linear = (to.linear - from.linear) * inverse_masses[i];
+            let torque = poses[i].rotation.inverse() * (to.angular - from.angular);
+            let angular = inverse_inertias[i] * torque;
+            let held = linear.length() * settings.quiet_time <= settings.linear_speed
+                && angular.length() * settings.quiet_time <= settings.angular_speed;
+            !held
+        }))
     }
 
     pub(super) fn reset_bodies(&mut self, bodies: &[BodyHandle]) {
@@ -56,6 +118,7 @@ impl Settling {
         scene: &RigidScene,
         wheels: &WheelForces,
         island: &RigidIsland,
+        rest: Loads,
     ) {
         let Some(settings) = self.settings else {
             return;
@@ -76,6 +139,7 @@ impl Settling {
             QuietWindow {
                 island: island.clone(),
                 elapsed: settings.quiet_time,
+                rest,
                 watched,
                 wheels: wheels.activation_stamp(),
             },
@@ -116,6 +180,7 @@ impl RigidWorld {
         }
         self.settling.settings = settings;
         self.settling.clear_windows();
+        self.settling.applied.clear();
         Ok(())
     }
 
@@ -174,13 +239,26 @@ impl RigidWorld {
             if !quiet {
                 continue;
             }
-            let previous = self
+            let mut previous = self
                 .settling
                 .windows
                 .get(&root)
-                .filter(|window| window.island == *island && !changed.contains(&root))
-                .map_or(0.0, |window| window.elapsed);
-            let elapsed = previous + dt;
+                .filter(|window| window.island == *island && !changed.contains(&root));
+            if let Some(window) = previous
+                && self.settling.disturbed(
+                    &self.scene,
+                    &island.bodies,
+                    &window.rest,
+                    &self.settling.applied,
+                )?
+            {
+                previous = None;
+            }
+            let (before, rest) = match previous {
+                Some(window) => (window.elapsed, window.rest.clone()),
+                None => (0.0, self.settling.applied_to(&island.bodies)),
+            };
+            let elapsed = before + dt;
             if elapsed >= settings.quiet_time {
                 ready.push(root);
             }
@@ -189,6 +267,7 @@ impl RigidWorld {
                 QuietWindow {
                     island: island.clone(),
                     elapsed,
+                    rest,
                     watched: BTreeMap::new(),
                     wheels: self.wheels.activation_stamp(),
                 },
@@ -196,6 +275,9 @@ impl RigidWorld {
         }
         if !ready.is_empty() {
             self.sleep_bodies(&ready)?;
+            for root in ready {
+                self.sleeping.rest_on(root, windows[&root].rest.clone());
+            }
         }
         windows.retain(|&root, window| {
             if self.is_sleeping(root) {
@@ -213,6 +295,32 @@ impl RigidWorld {
         self.settling.windows = windows;
         Ok(())
     }
+}
+
+/// Runs a force callback on a clean buffer, so that its loads are known apart from the others.
+pub(super) fn gather(
+    scene: &RigidScene,
+    state: &State,
+    dt: Real,
+    loads: &mut Vec<SpatialVector>,
+    forces: &mut impl FnMut(&RigidScene, &State, Real, &mut [SpatialVector]) -> Result<()>,
+) -> Result<()> {
+    loads.clear();
+    loads.resize(scene.model().body_count, SpatialVector::ZERO);
+    forces(scene, state, dt, loads)
+}
+
+pub(super) fn by_body(scene: &RigidScene, loads: &[SpatialVector]) -> Loads {
+    if loads.iter().all(|load| *load == SpatialVector::ZERO) {
+        return Loads::new();
+    }
+    scene
+        .bodies()
+        .filter_map(|(body, _)| {
+            let load = *loads.get(scene.body_index(body)?.index())?;
+            (load != SpatialVector::ZERO).then_some((body, load))
+        })
+        .collect()
 }
 
 fn commanded(mode: u32, velocity: Real, position: Real, damping: Real, cap: Real) -> bool {
@@ -267,4 +375,75 @@ fn driven_bodies(scene: &RigidScene) -> Result<BTreeSet<BodyHandle>> {
         }
     }
     Ok(bodies)
+}
+
+impl Settling {
+    /// How long each group has been quiet, and the loads it rests on.
+    pub(super) fn save(&self, order: &Order, pack: &mut Pack) {
+        order.put_loads(pack, &self.applied);
+        pack.whole(self.windows.len() as u64);
+        for window in self.windows.values() {
+            let island = &window.island;
+            order.put_bodies(pack, island.bodies.iter());
+            order.put_bodies(pack, island.boundaries.iter());
+            pack.whole(island.articulations.len() as u64);
+            for &articulation in &island.articulations {
+                pack.whole(articulation as u64);
+            }
+            pack.reals(&[window.elapsed]);
+            order.put_loads(pack, &window.rest);
+            order.put_bodies(pack, window.watched.keys());
+        }
+    }
+
+    /// Take the windows of [`Self::save`] as running in `scene`; the settings stay.
+    pub(super) fn restore(
+        &mut self,
+        scene: &RigidScene,
+        wheels: &WheelForces,
+        order: &Order,
+        unpack: &mut Unpack<'_>,
+    ) -> Result<()> {
+        self.applied = order.loads(unpack)?;
+        self.windows.clear();
+        for _ in 0..unpack.whole()? {
+            let bodies = order.bodies(unpack)?;
+            let boundaries = order.bodies(unpack)?;
+            let articulations = (0..unpack.whole()?)
+                .map(|_| Ok(unpack.whole()? as usize))
+                .collect::<Result<Vec<_>>>()?;
+            let [elapsed] = unpack.reals()?;
+            let rest = order.loads(unpack)?;
+            let watched = watched(scene, order.bodies(unpack)?);
+            let root = *bodies
+                .first()
+                .ok_or_else(|| Error::Solver("saved quiet group without bodies".into()))?;
+            self.windows.insert(
+                root,
+                QuietWindow {
+                    island: RigidIsland {
+                        bodies,
+                        articulations,
+                        boundaries,
+                    },
+                    elapsed,
+                    rest,
+                    watched,
+                    wheels: wheels.activation_stamp(),
+                },
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The present stamps of `bodies`: a later edit of one of them shows as a difference.
+pub(super) fn watched(
+    scene: &RigidScene,
+    bodies: Vec<BodyHandle>,
+) -> BTreeMap<BodyHandle, BodyActivationStamp> {
+    bodies
+        .into_iter()
+        .filter_map(|body| Some((body, scene.activation_stamp(body)?)))
+        .collect()
 }

@@ -4,9 +4,9 @@ use molla_compute::Engine;
 use molla_core::BodyId;
 use molla_math::{Quat, Real, Transform, Vec3};
 use molla_sensors::{
-    CameraBatch, CameraBatchLimits, CameraChannels as Ch, CameraImage, CameraSpec,
-    DeviceSnapshotConfig, DeviceSnapshotPool, PhysicalOptics, SensorScene, SensorSceneOptions,
-    TiledCamera, TiledCameraConfig,
+    CameraBatch, CameraBatchLimits, CameraChannels as Ch, CameraImage, CameraLight, CameraLights,
+    CameraSpec, DeviceSnapshotConfig, DeviceSnapshotPool, PhysicalOptics, SensorScene,
+    SensorSceneOptions, TiledCamera, TiledCameraConfig,
     readback::{ReadbackConfig, ReadbackFrame, ReadbackRing, ReadbackStamp, ReadbackTicket},
 };
 use molla_sim::{BodyParams, Model, ModelBuilder, State, TriMesh};
@@ -61,7 +61,7 @@ fn specs() -> Vec<CameraSpec> {
         width: 13,
         height: 9,
         ambient: Vec3::ONE,
-        light_color: Vec3::ZERO,
+        lights: CameraLights::NONE,
         ..Default::default()
     };
     let b = TiledCameraConfig {
@@ -70,8 +70,7 @@ fn specs() -> Vec<CameraSpec> {
         fov_y_radians: 0.55,
         near: 9.0,
         ambient: Vec3::splat(0.15),
-        light_color: Vec3::new(0.4, 0.7, 1.0),
-        light_dir: -Vec3::Z,
+        lights: CameraLights::one(CameraLight::directional(-Vec3::Z, Vec3::new(0.4, 0.7, 1.0))),
         optics: PhysicalOptics {
             lens_diameter_m: 0.3,
             focal_distance_m: 1.5,
@@ -82,21 +81,25 @@ fn specs() -> Vec<CameraSpec> {
     };
     vec![
         CameraSpec {
+            world: -1,
             sensor_id: 91,
             config: a,
             pose: Transform::new(Vec3::Z * 3.0, Quat::IDENTITY),
         },
         CameraSpec {
+            world: -1,
             sensor_id: 7,
             config: b,
             pose: Transform::new(Vec3::new(0.2, 0.1, 3.0), Quat::from_rotation_y(0.1)),
         },
         CameraSpec {
+            world: -1,
             sensor_id: 53,
             config: a,
             pose: Transform::new(Vec3::new(1.2, 0.0, 3.0), Quat::IDENTITY),
         },
         CameraSpec {
+            world: -1,
             sensor_id: 0,
             config: TiledCameraConfig {
                 width: 5,
@@ -319,7 +322,7 @@ fn reconfiguration_preserves_queued_images_but_invalidates_old_receipts() {
         .try_capture(&[image.readback_source(Ch::DEPTH).unwrap()], stamp)
         .unwrap()
         .unwrap();
-    for channel in [Ch::NONE, Ch::ALL, Ch(32)] {
+    for channel in [Ch::NONE, Ch::ALL, Ch(Ch::ALL.0 + 1)] {
         assert!(image.readback_source(channel).is_err());
     }
     for time in [f64::NAN, f64::INFINITY, -0.1] {
@@ -432,4 +435,49 @@ fn empty_batches_disabled_groups_and_foreign_engines_have_explicit_behavior() {
     assert!(batch.reconfigure(&foreign, &specs).is_err());
     assert_eq!(batch.stats(), before);
     assert_eq!(batch.layouts(), layouts);
+}
+
+#[test]
+#[ignore = "needs a real GPU"]
+fn an_empty_world_draws_the_background_and_a_stale_world_is_refused() {
+    let _lock = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let engine = Engine::new_gpu().expect("GPU required");
+    let config = specs()[0].config;
+    let mut camera = TiledCamera::new(&engine, config, 1).unwrap();
+    camera.set_camera_pose(0, specs()[0].pose).unwrap();
+    let mut images = |model: &Model, state: &State, scene: Option<&SensorScene>| {
+        match scene {
+            Some(scene) => camera.dispatch_scene(&engine, scene, state)?,
+            None => camera.dispatch(&engine, model, state)?,
+        }
+        Ok::<_, molla_core::Error>((
+            camera.download_depth(&engine)?.to_vec(),
+            camera.download_color(&engine)?.to_vec(),
+            camera.download_shape_index(&engine)?.to_vec(),
+        ))
+    };
+
+    let mut model = ModelBuilder::new().build().unwrap();
+    let mut state = model.state().unwrap();
+    let scene = SensorScene::from_model(&engine, &model, SensorSceneOptions::default()).unwrap();
+    let expected = images(&model, &state, Some(&scene)).unwrap();
+    assert!(expected.2.iter().all(|&shape| shape == u32::MAX));
+    assert_eq!(images(&model, &state, None).unwrap(), expected);
+    let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+    model.upload_to_device(device, queue).unwrap();
+    state.upload_to_device(device, queue).unwrap();
+    assert_eq!(images(&model, &state, None).unwrap(), expected);
+
+    let mut builder = ModelBuilder::new();
+    builder
+        .add_shape_sphere(BodyId::NONE, 0.7, Transform::IDENTITY)
+        .unwrap();
+    let mut model = builder.build().unwrap();
+    let state = model.state().unwrap();
+    assert!(images(&model, &state, None).is_err());
+    model.upload_to_device(device, queue).unwrap();
+    let (_, _, shapes) = images(&model, &state, None).unwrap();
+    assert!(shapes.contains(&0) && shapes.contains(&u32::MAX));
+    model.shape_color.host_mut().unwrap()[0] = Vec3::X;
+    assert!(images(&model, &state, None).is_err());
 }

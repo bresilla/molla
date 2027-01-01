@@ -437,3 +437,62 @@ fn gpu_runtime_ball_partial_limits_and_caps_preserve_physical_response_and_react
         true,
     );
 }
+
+fn tilted_ball(tilt: f64, cap: Option<f64>) -> (RigidWorld, molla_sim::runtime::BodyHandle) {
+    let mut scene = RigidScene::new().unwrap();
+    scene.set_gravity(Vec3::ZERO).unwrap();
+    let body = scene
+        .insert_body(BodyDesc {
+            params: BodyParams::new()
+                .with_pose(Transform::from_rotation(Quat::from_rotation_x(tilt))),
+            additional_mass: Some(MassProperties {
+                mass: 2.,
+                local_com: Vec3::ZERO,
+                inertia: Mat3::from_cols(
+                    Vec3::new(3., 0.2, 0.3),
+                    Vec3::new(0.2, 4., 0.4),
+                    Vec3::new(0.3, 0.4, 5.),
+                ),
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let joint = scene
+        .insert_joint(JointDesc {
+            parent: None,
+            child: body,
+            kind: JointType::Ball,
+            axis: Vec3::X,
+            frame_parent: Transform::IDENTITY,
+            frame_child: Transform::IDENTITY,
+        })
+        .unwrap();
+    for axis in [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ] {
+        scene
+            .set_joint_limits(joint, axis, Some([-0.3, 0.3]))
+            .unwrap();
+        scene.set_joint_velocity_limit(joint, axis, cap).unwrap();
+    }
+    (RigidWorld::from_scene(scene).unwrap(), body)
+}
+
+#[test]
+fn a_ball_held_outside_its_limits_by_zero_caps_steps_on_and_reports() {
+    let (mut world, body) = tilted_ball(0.5, Some(0.));
+    let start = world.scene.body_pose(body).unwrap().rotation;
+    for step in 0..10 {
+        world.step(0.01).unwrap();
+        let stats = world.row_stats();
+        println!("held step {step}: {stats:?}");
+        assert!(!stats.converged() && stats.solves > 0, "{stats:?}");
+        assert!(stats.residual > 0.5 && stats.residual < 1., "{stats:?}");
+        let rotation = world.scene.body_pose(body).unwrap().rotation;
+        assert!(rotation.angle_between(start) < 1e-9, "{rotation:?}");
+    }
+    let (mut world, _) = tilted_ball(0.5, None);
+    world.step(0.01).unwrap();
+    let stats = world.row_stats();
+    println!("free: {stats:?}");
+    assert!(stats.converged() && stats.solves > 0, "{stats:?}");
+    assert!(stats.residual <= 1e-10, "{stats:?}");
+}

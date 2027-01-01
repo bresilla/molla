@@ -5,7 +5,7 @@ that the narrow phase will probe for actual contact. molla ships
 three CPU broad phases plus a GPU one. All four produce the same
 pair set (modulo order) — they're benchmarked head-to-head and
 parity-tested against brute force in
-`crates/molla/src/geometry/bvh.rs:332-371`.
+`crates/molla-geometry/src/bvh.rs:332-371`.
 
 | Algorithm | Source | Default | When to prefer |
 |-----------|--------|---------|----------------|
@@ -145,3 +145,28 @@ the "about to touch" zone). This is what hooks the **continuous
 collision detection** in [`vt_ccd`](./soft_contact.md) into the
 broad phase — the CCD pre-pass inflates AABBs by the swept-volume
 extent so the narrow-phase sees fast-moving pairs as candidates.
+
+## Speculative distance for moving bodies
+
+After `CollisionPipeline::set_speculative_time(h)`, `measure_shape_speeds`
+gives each shape a closing speed `|v| + |ω|·r + |g|·h`. Here `r` is the
+distance from the body's centre of mass to the farthest corner of the
+shape's AABB. A pair keeps contacts up to `speculative_distance` =
+`h·(speed_a + speed_b)` apart, and `broad_reach` widens the broad phase by
+twice the fastest shape. The `|ω|·r` term covers the far end of a
+spinning slender body swinging in during the step.
+
+Other engines treat spin differently:
+
+- **Box2D v3** keeps `B2_SPECULATIVE_DISTANCE` constant. In
+  `b2FinalizeBodiesTask`, `|v| + |ω|·maxExtent` only decides whether a
+  body is fast enough for the continuous solve (`b2SolveContinuous`).
+  `b2IntegratePositionsTask` clamps rotation per step to
+  `B2_MAX_ROTATION`.
+- **Rapier**: `is_moving_fast` tests `(|v| + |ω|·max_extent)·dt` against
+  half the CCD thickness. The soft-CCD prediction distance in
+  `narrow_phase/pair_update.rs` uses linear velocities only.
+- **Jolt** keeps `mSpeculativeContactDistance` constant at 0.02 m.
+  `EMotionQuality::LinearCast` casts the shape at its starting rotation,
+  so spin is not covered. `mMaxAngularVelocity` caps spin at
+  0.25π·60 rad/s.

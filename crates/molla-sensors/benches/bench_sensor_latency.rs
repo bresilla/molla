@@ -13,7 +13,7 @@ use molla_compute::Engine;
 use molla_core::BodyId;
 use molla_math::{GpuTransform, Real, Transform, Vec3};
 use molla_sensors::{
-    LidarBatch, LidarPattern, LidarScan, ScanMetadata, SensorCommandBatch, SensorFramePool,
+    LidarBatch, LidarScan, ScanMetadata, SensorCommandBatch, SensorFramePool,
     SensorFramePoolConfig, SensorScene,
     readback::{ReadbackConfig, ReadbackRing},
 };
@@ -450,9 +450,9 @@ fn run(
                 10.0,
                 (tile / side) as f64 * 10.0,
             );
-            LidarScan {
-                sensor_id: i as u64,
-                pattern: LidarPattern::Terrestrial(ScanMetadata {
+            LidarScan::grid(
+                i as u64,
+                ScanMetadata {
                     forward: Vec3::NEG_Y,
                     up: Vec3::Z,
                     theta_range: (1.2, 1.9),
@@ -461,8 +461,8 @@ fn run(
                     beam_divergence: 0.003,
                     max_distance: 30.0,
                     ..ScanMetadata::new(origin, rows, columns)
-                }),
-            }
+                },
+            )
         })
         .collect();
     let mut sensor = LidarBatch::new(engine, case.mounts as usize, rays).unwrap();

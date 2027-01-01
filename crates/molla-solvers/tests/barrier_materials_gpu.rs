@@ -64,12 +64,12 @@ fn spring_free_membranes_and_solids_follow_cpu_material_trajectories() {
                     offset: 0.0,
                 }],
                 BarrierParams {
-                    gravity: Vec3::ZERO,
                     max_newton_iters: 40,
                     ..Default::default()
                 },
             )
             .unwrap()
+            .with_gravity(Vec3::ZERO)
             .with_triangles(triangles.clone())
             .with_elastic_elements(vec![element.clone()])
             .unwrap();
@@ -87,7 +87,7 @@ fn spring_free_membranes_and_solids_follow_cpu_material_trajectories() {
                 &triangles,
                 &[],
                 &pins,
-                &[element.clone()],
+                std::slice::from_ref(&element),
                 BarrierGpuParams {
                     gravity: [0.0; 3],
                     max_newton_iters: 40,
@@ -150,7 +150,7 @@ fn solid_material_drop_keeps_contact_and_positive_orientation() {
         &triangles,
         &[],
         &[],
-        &[element.clone()],
+        std::slice::from_ref(&element),
         BarrierGpuParams::default(),
     )
     .unwrap();
@@ -191,7 +191,7 @@ fn material_overflow_is_transactional_and_invalid_setup_allocates_nothing() {
             &[],
             &[],
             &[],
-            &[element.clone()],
+            std::slice::from_ref(&element),
             BarrierGpuParams::default(),
         )
         .is_err()
@@ -277,10 +277,13 @@ fn material_resource_profile(strain_limit: Option<f64>) {
             .map(|t| {
                 let e = ElasticElement::membrane(&rest, *t, 0.01, material).unwrap();
                 if let Some(strain) = strain_limit {
-                    e.with_strain_limit(molla_math::constitutive::MembraneStrainLimit {
-                        strain,
-                        shrink: [1.0; 2],
-                    }, 0.02 * rest.len() as f64 / triangles.len() as f64)
+                    e.with_strain_limit(
+                        molla_math::constitutive::MembraneStrainLimit {
+                            strain,
+                            shrink: [1.0; 2],
+                        },
+                        0.02 * rest.len() as f64 / triangles.len() as f64,
+                    )
                     .unwrap()
                 } else {
                     e

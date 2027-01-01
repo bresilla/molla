@@ -449,13 +449,12 @@ pub struct Model {
     ///   compute this once at build time as `det(Dm) / 6`; pre-storing
     ///   avoids the determinant in the hot loop.
     pub tet_rest_volume: Buffer<Real>,
-    /// Per-tet first Lamé parameter `μ` (shear modulus, N/m²). The
-    /// builder converts the user's `(E, ν)` (Young's modulus + Poisson
-    /// ratio) into Lamé via the standard formulas. One value per tet
-    /// so multi-material meshes (Stage 20.3) can mix soft + stiff
-    /// elements within a single `TetMeshId`.
+    /// Per-tet `molla_math::constitutive::ElasticModel` selector.
+    pub tet_model: Buffer<u32>,
+    /// Per-tet shear coefficient `mu` of the tet's elastic model (Pa).
     pub tet_mu: Buffer<Real>,
-    /// Per-tet second Lamé parameter `λ` (N/m²).
+    /// Per-tet volumetric coefficient `lambda` of the tet's elastic model (Pa);
+    /// stable Neo-Hookean tets store `lambda_lame + mu`.
     pub tet_lambda: Buffer<Real>,
     /// Per-tet shear and bulk viscosity on total Green strain (Pa s).
     pub tet_viscosity: Buffer<crate::TetViscosity>,
@@ -512,8 +511,8 @@ pub struct Model {
     pub soft_surfaces: Vec<crate::SoftSurface>,
     /// Flat tri list across every soft surface. Indexed by
     /// `SoftSurface.tri_offset..tri_offset + tri_count`. CPU-only
-    /// in v1; the GPU mirror is uploaded by [`Self::upload_to_device`]
-    /// into [`Self::soft_surface_tris_gpu`] (Stage 33.2).
+    /// in v1; the GPU mirror is uploaded by `Self::upload_to_device` (`gpu` feature)
+    /// into `Self::soft_surface_tris_gpu` (Stage 33.2).
     pub soft_surface_tris: Vec<[u32; 3]>,
     /// Stage 33.1 — flat edge list across every soft surface. Each
     /// entry is `[min_vert_id, max_vert_id]` (unique undirected edge);
@@ -522,21 +521,13 @@ pub struct Model {
     /// without re-deriving them per substep.
     pub soft_surface_edges: Vec<[u32; 2]>,
 
-    /// Stage 33.3 — per-vertex incident-tri set, CSR-encoded.
-    /// `soft_vertex_incident_tris[soft_vertex_incident_tris_offsets[v]..v+1]`
-    /// gives the **global** triangle indices (into
-    /// `soft_surface_tris`) that touch particle `v`. The VT contact
-    /// gather uses this for self-collision adjacency filtering: when
-    /// the vertex's surface has `self_collision = true`, candidate
-    /// tris on the same surface that are in this set are skipped
-    /// (they would always be in contact since the vertex is one of
-    /// the triangle's corners). Length =
-    /// `particle_count + 1`.
-    pub soft_vertex_incident_tris_offsets: Vec<u32>,
-    /// Stage 33.3 — flat global tri-id payload for the per-vertex
-    /// incident-tri CSR. See
-    /// [`Self::soft_vertex_incident_tris_offsets`].
-    pub soft_vertex_incident_tris: Vec<u32>,
+    /// Per-particle CSR offsets into [`Self::soft_vertex_ring`], `particle_count + 1` long.
+    pub soft_vertex_ring_offsets: Vec<u32>,
+    /// Sorted particles within the self-contact rings of each particle, excluding itself.
+    pub soft_vertex_ring: Vec<u32>,
+    /// Whether the rings were left at their default, which a solver applies only when its
+    /// contact margin reaches the rest distance of the primitives they keep apart.
+    pub soft_ring_auto: bool,
     /// Stage 33.2 — GPU mirror of [`Self::soft_surface_tris`]. Each
     /// triangle is stored as a `vec4<u32>` (`x=v0, y=v1, z=v2,
     /// w=tri_surface_owner`) — the surface owner is folded in so the
@@ -565,6 +556,61 @@ pub struct Model {
     pub vertex_adjacent_tets_offsets: Buffer<u32>,
     /// Flat `(tet_id, v_order)` pairs.
     pub vertex_adjacent_tets: Buffer<u32>,
+
+    // ── Cloth membranes, hinges and stretch limits ─────────────────
+    /// Number of membrane triangles.
+    pub membrane_count: usize,
+    /// Flat `membrane_count * 3` particle indices.
+    pub membrane_indices: Buffer<u32>,
+    /// Per-membrane inverse rest basis in the triangle's rest frame (third column zero).
+    pub membrane_inverse_rest: Buffer<Mat3>,
+    /// Per-membrane rest area times thickness (m^3).
+    pub membrane_measure: Buffer<Real>,
+    /// Per-membrane `molla_math::constitutive::ElasticModel` selector.
+    pub membrane_model: Buffer<u32>,
+    /// Per-membrane shear coefficient (Pa).
+    pub membrane_mu: Buffer<Real>,
+    /// Per-membrane volumetric coefficient (Pa).
+    pub membrane_lambda: Buffer<Real>,
+    /// Viscosity of every membrane (Pa s).
+    pub membrane_viscosity: Buffer<Real>,
+    /// Per-vertex CSR offsets into `vertex_adjacent_membranes`.
+    pub vertex_adjacent_membranes_offsets: Buffer<u32>,
+    /// Flat `(membrane, order)` pairs.
+    pub vertex_adjacent_membranes: Buffer<u32>,
+    /// Number of dihedral bending hinges. Bending energy is
+    /// `1/2 sum_ij K_ij (theta_i - rest_i)(theta_j - rest_j)` with `K_ii = hinge_stiffness`
+    /// and the off-diagonal `K_ij` in the hinge coupling CSR.
+    pub hinge_count: usize,
+    /// Flat `hinge_count * 4` particle indices `[opposite0, opposite1, edge0, edge1]`.
+    pub hinge_indices: Buffer<u32>,
+    /// Per-hinge stiffness `K_ii` (N m / rad^2).
+    pub hinge_stiffness: Buffer<Real>,
+    /// Per-hinge rest dihedral angle (rad).
+    pub hinge_rest_angle: Buffer<Real>,
+    /// Per-hinge CSR offsets into `hinge_coupling_hinges`.
+    pub hinge_coupling_offsets: Buffer<u32>,
+    /// Hinges sharing a triangle with the row hinge.
+    pub hinge_coupling_hinges: Buffer<u32>,
+    /// Coupling `K_ij` of each CSR entry (N m / rad^2).
+    pub hinge_coupling_stiffness: Buffer<Real>,
+    /// Per-vertex CSR offsets into `vertex_adjacent_hinges`.
+    pub vertex_adjacent_hinges_offsets: Buffer<u32>,
+    /// Flat `(hinge, order)` pairs.
+    pub vertex_adjacent_hinges: Buffer<u32>,
+    /// Number of edge stretch limits (cloth edges and springs with `max_stretch < 1`).
+    pub stretch_limit_count: usize,
+    /// Flat `stretch_limit_count * 2` particle indices in batch order.
+    pub stretch_limit_indices: Buffer<u32>,
+    /// Per-limit rest length (m).
+    pub stretch_limit_rest: Buffer<Real>,
+    /// Per-limit largest strain.
+    pub stretch_limit_max: Buffer<Real>,
+    /// Per-limit side that moves: 1 only the second particle, 2 only the first, 0 both by inverse mass.
+    pub stretch_limit_upstream: Buffer<u32>,
+    /// Batch CSR over the stretch limits, ordered outward from pinned particles; limits of one
+    /// batch share no particle.
+    pub stretch_limit_batch_offsets: Buffer<u32>,
 
     // ── Rigid bodies ────────────────────────────────────────────────
     /// Number of rigid bodies.
@@ -642,6 +688,12 @@ pub struct Model {
     pub shape_torsional_friction: Buffer<Real>,
     /// Per-shape restitution. Same `NaN` sentinel + max-rule as friction.
     pub shape_restitution: Buffer<Real>,
+    /// Per-shape contact margin (m): contacts act once the surfaces are
+    /// closer than the larger margin of the pair. Missing entries are 0.
+    pub shape_margin: Vec<Real>,
+    /// Per-shape contact gap (m): contacts are reported, inactive, out to
+    /// the larger margin plus the larger gap of the pair. Missing entries are 0.
+    pub shape_gap: Vec<Real>,
     /// Triangle-mesh storage. `ShapeGeometry::TriMesh { mesh_id }`
     /// references entries here.
     pub meshes: Vec<TriMesh>,
@@ -669,7 +721,7 @@ pub struct Model {
     // ── Per-shape visual material (Stage 14 — camera sensors) ──────
     /// Per-shape base RGB colour, in linear space. Default white
     /// `(1, 1, 1)`. Consumed by the GPU camera-trace kernel
-    /// ([`crate::sensors::TiledCamera`]); ignored by collision /
+    /// (`molla_sensors::TiledCamera`); ignored by collision /
     /// dynamics. Length = `shape_count`.
     pub shape_color: Buffer<Vec3>,
     /// Per-shape PBR-style metallic factor in `[0, 1]`. Default `0`.
@@ -681,10 +733,10 @@ pub struct Model {
     /// `0.5`. Same status as `shape_metallic`. Length = `shape_count`.
     pub shape_roughness: Buffer<Real>,
 
-    // ── Equality constraints (CONNECT / WELD) ──────────────────────
+    // ── Equality constraints (CONNECT / WELD / JOINT) ──────────────
     /// Number of equality constraints.
     pub equality_count: usize,
-    /// Per-constraint type — `EqualityType::{Connect, Weld}` as `u32`.
+    /// Per-constraint type — [`super::EqualityType`] as `u32`.
     pub equality_type: Buffer<u32>,
     /// Per-constraint body A index (-1 = world).
     pub equality_body_a: Buffer<i32>,
@@ -699,43 +751,19 @@ pub struct Model {
     pub equality_relative_rotation: Buffer<molla_math::Quat>,
     /// Per-constraint enabled flag (1 = active).
     pub equality_enabled: Buffer<u32>,
-    /// Per-constraint world index (defaults to body A's world).
-    pub equality_constraint_world: Buffer<i32>,
-    /// Per-constraint driver joint index — only consulted when
-    /// `equality_type[c] == EqualityType::JointMimic` (Stage 32).
-    /// `-1` for non-mimic constraints. Length = `equality_count`.
-    pub equality_mimic_driver_joint: Buffer<i32>,
-    /// Per-constraint driven joint index — see
-    /// [`Self::equality_mimic_driver_joint`]. Length = `equality_count`.
-    pub equality_mimic_driven_joint: Buffer<i32>,
-    /// Per-constraint polynomial coefficients (5 per slot; flat layout):
-    ///
-    /// ```text
-    /// q_driven = poly[0] + poly[1]·q_dr + poly[2]·q_dr²
-    ///          + poly[3]·q_dr³ + poly[4]·q_dr⁴
-    /// ```
-    ///
-    /// Only consulted when `equality_type` for the slot equals
-    /// `EqualityType::JointMimic`. Length = `equality_count * 5`.
-    /// Linear-mimic (gripper) is `[0, 1, 0, 0, 0]` after offset;
-    /// linear with bias `c0 + c1·q` is `[c0, c1, 0, 0, 0]`. Stage 32.
-    pub equality_mimic_poly: Buffer<Real>,
-
-    // ── Mimic constraints (q_a = c0 + c1 · q_b) ────────────────────
-    /// Number of mimic constraints.
-    pub mimic_count: usize,
-    /// Per-mimic driven joint index (the one whose q is overridden).
-    pub mimic_joint_a: Buffer<i32>,
-    /// Per-mimic driver joint index (the one whose q is read).
-    pub mimic_joint_b: Buffer<i32>,
-    /// Per-mimic constant offset.
-    pub mimic_c0: Buffer<Real>,
-    /// Per-mimic linear coefficient.
-    pub mimic_c1: Buffer<Real>,
-    /// Per-mimic enabled flag.
-    pub mimic_enabled: Buffer<u32>,
-    /// Per-mimic world index (defaults to driver joint's world).
-    pub mimic_constraint_world: Buffer<i32>,
+    /// Per-constraint world index (body A's world for Connect/Weld, the
+    /// driven joint's world for Joint).
+    pub equality_world: Buffer<i32>,
+    /// Per-constraint driver joint index for `EqualityType::Joint`
+    /// rows, `-1` otherwise. Length = `equality_count`.
+    pub equality_joint_driver: Buffer<i32>,
+    /// Per-constraint driven joint index for `EqualityType::Joint`
+    /// rows, `-1` otherwise. Length = `equality_count`.
+    pub equality_joint_driven: Buffer<i32>,
+    /// Per-constraint polynomial coefficients, 5 per row (flat):
+    /// `q_driven = c0 + c1·q_driver + c2·q_driver² + c3·q_driver³ + c4·q_driver⁴`.
+    /// Read only for `EqualityType::Joint` rows. Length = `equality_count * 5`.
+    pub equality_polycoef: Buffer<Real>,
 
     // ── Joints ──────────────────────────────────────────────────────
     /// Number of joints.
@@ -813,11 +841,6 @@ pub struct Model {
     /// articulation tree, or -1 for a root. Length = `joint_count`.
     /// Currently informational; future tree traversals consume it.
     pub joint_ancestor: Buffer<i32>,
-    /// Per-DOF stiffness (N·m/rad or N/m). Distinct from
-    /// `Control.joint_target_kp` — `target_ke` is a static joint
-    /// property used by Featherstone for spring-style joint drives;
-    /// `target_kp` is the per-step PD gain. Length = `joint_dof_total`.
-    pub joint_target_ke: Buffer<Real>,
 
     // ── Cable joints (Stage 39E) ────────────────────────────────────
     // Per-joint static parameters consulted only when joint type is
@@ -866,7 +889,7 @@ pub struct Model {
     /// `muscle_count`.
     pub muscle_v_max: Buffer<Real>,
     /// Per-muscle filtered activation, `a ∈ [0, 1]`. Updated each
-    /// step by [`crate::actuators::update_muscle_activation`] from
+    /// step by `molla_actuators::update_muscle_activation` from
     /// the neural drive in `muscle_excitation`. Length =
     /// `muscle_count`.
     pub muscle_activation: Buffer<Real>,
@@ -900,12 +923,10 @@ pub struct Model {
     pub gravity: Buffer<Vec3>,
 
     // ── Global solver knobs ─────────────────────────────────────────
-    /// Angular damping coefficient applied each step (1/s).
+    /// Angular damping coefficient (1/s) on body spin. Default 0.
     pub angular_damping: Real,
-    /// Linear damping coefficient applied to body velocities each step
-    /// (1/s). Models air drag / rolling resistance crudely:
-    /// `v *= exp(-linear_damping · dt)`. Default 0 — keeps existing
-    /// tests bit-identical.
+    /// Linear damping coefficient (1/s) on body and particle velocities,
+    /// a crude air drag. Default 0.
     pub linear_damping: Real,
     /// Velocity cap applied to particles (m/s) for stability.
     pub particle_velocity_max: Real,
@@ -918,6 +939,10 @@ pub struct Model {
     /// Default restitution applied to fresh contacts when shapes
     /// don't carry a per-shape material.
     pub default_restitution: Real,
+
+    // ── Modelling layer: sites, keyframes, tendons, actuators, passive ──
+    /// Sites, keyframes, tendons, actuators and passive force parameters.
+    pub layer: crate::layer::ModelLayer,
 }
 
 impl Model {
@@ -1153,6 +1178,7 @@ impl Model {
             tet_indices: Buffer::from_vec(Vec::new(), s),
             tet_dm_inv: Buffer::from_vec(Vec::new(), s),
             tet_rest_volume: Buffer::from_vec(Vec::new(), s),
+            tet_model: Buffer::from_vec(Vec::new(), s),
             tet_mu: Buffer::from_vec(Vec::new(), s),
             tet_lambda: Buffer::from_vec(Vec::new(), s),
             tet_viscosity: Buffer::from_vec(Vec::new(), s),
@@ -1165,11 +1191,9 @@ impl Model {
             tet_mesh_offsets: Buffer::from_vec(vec![0u32], s),
             soft_surfaces: Vec::new(),
             soft_surface_tris: Vec::new(),
-            // Stage 33.3 — empty CSR (single sentinel offset). When no
-            // soft surfaces exist, the per-vertex incident set is
-            // empty for every particle.
-            soft_vertex_incident_tris_offsets: vec![0u32],
-            soft_vertex_incident_tris: Vec::new(),
+            soft_vertex_ring_offsets: vec![0u32],
+            soft_vertex_ring: Vec::new(),
+            soft_ring_auto: true,
             // Stage 33.1 — empty edge list when no soft surfaces.
             soft_surface_edges: Vec::new(),
             #[cfg(feature = "gpu")]
@@ -1178,6 +1202,31 @@ impl Model {
             soft_surfaces_gpu: None,
             vertex_adjacent_tets_offsets: Buffer::from_vec(vec![0u32], s),
             vertex_adjacent_tets: Buffer::from_vec(Vec::new(), s),
+            membrane_count: 0,
+            membrane_indices: Buffer::from_vec(Vec::new(), s),
+            membrane_inverse_rest: Buffer::from_vec(Vec::new(), s),
+            membrane_measure: Buffer::from_vec(Vec::new(), s),
+            membrane_model: Buffer::from_vec(Vec::new(), s),
+            membrane_mu: Buffer::from_vec(Vec::new(), s),
+            membrane_lambda: Buffer::from_vec(Vec::new(), s),
+            membrane_viscosity: Buffer::from_vec(Vec::new(), s),
+            vertex_adjacent_membranes_offsets: Buffer::from_vec(vec![0u32], s),
+            vertex_adjacent_membranes: Buffer::from_vec(Vec::new(), s),
+            hinge_count: 0,
+            hinge_indices: Buffer::from_vec(Vec::new(), s),
+            hinge_stiffness: Buffer::from_vec(Vec::new(), s),
+            hinge_rest_angle: Buffer::from_vec(Vec::new(), s),
+            hinge_coupling_offsets: Buffer::from_vec(vec![0u32], s),
+            hinge_coupling_hinges: Buffer::from_vec(Vec::new(), s),
+            hinge_coupling_stiffness: Buffer::from_vec(Vec::new(), s),
+            vertex_adjacent_hinges_offsets: Buffer::from_vec(vec![0u32], s),
+            vertex_adjacent_hinges: Buffer::from_vec(Vec::new(), s),
+            stretch_limit_count: 0,
+            stretch_limit_indices: Buffer::from_vec(Vec::new(), s),
+            stretch_limit_rest: Buffer::from_vec(Vec::new(), s),
+            stretch_limit_max: Buffer::from_vec(Vec::new(), s),
+            stretch_limit_upstream: Buffer::from_vec(Vec::new(), s),
+            stretch_limit_batch_offsets: Buffer::from_vec(vec![0u32], s),
 
             body_count: 0,
             body_mass: Buffer::from_vec(Vec::new(), s),
@@ -1203,6 +1252,8 @@ impl Model {
             shape_rolling_friction: Buffer::from_vec(Vec::new(), s),
             shape_torsional_friction: Buffer::from_vec(Vec::new(), s),
             shape_restitution: Buffer::from_vec(Vec::new(), s),
+            shape_margin: Vec::new(),
+            shape_gap: Vec::new(),
             meshes: Vec::new(),
             hulls: Vec::new(),
             heightfields: Vec::new(),
@@ -1222,18 +1273,10 @@ impl Model {
             equality_anchor_b: Buffer::from_vec(Vec::new(), s),
             equality_relative_rotation: Buffer::from_vec(Vec::new(), s),
             equality_enabled: Buffer::from_vec(Vec::new(), s),
-            equality_constraint_world: Buffer::from_vec(Vec::new(), s),
-            equality_mimic_driver_joint: Buffer::from_vec(Vec::new(), s),
-            equality_mimic_driven_joint: Buffer::from_vec(Vec::new(), s),
-            equality_mimic_poly: Buffer::from_vec(Vec::new(), s),
-
-            mimic_count: 0,
-            mimic_joint_a: Buffer::from_vec(Vec::new(), s),
-            mimic_joint_b: Buffer::from_vec(Vec::new(), s),
-            mimic_c0: Buffer::from_vec(Vec::new(), s),
-            mimic_c1: Buffer::from_vec(Vec::new(), s),
-            mimic_enabled: Buffer::from_vec(Vec::new(), s),
-            mimic_constraint_world: Buffer::from_vec(Vec::new(), s),
+            equality_world: Buffer::from_vec(Vec::new(), s),
+            equality_joint_driver: Buffer::from_vec(Vec::new(), s),
+            equality_joint_driven: Buffer::from_vec(Vec::new(), s),
+            equality_polycoef: Buffer::from_vec(Vec::new(), s),
 
             joint_count: 0,
             joint_type: Buffer::from_vec(Vec::new(), s),
@@ -1265,7 +1308,6 @@ impl Model {
             joint_motion_flags: Buffer::from_vec(Vec::new(), s),
             joint_reversed: Buffer::from_vec(Vec::new(), s),
             joint_ancestor: Buffer::from_vec(Vec::new(), s),
-            joint_target_ke: Buffer::from_vec(Vec::new(), s),
             joint_cable_stiffness_linear: Buffer::from_vec(Vec::new(), s),
             joint_cable_stiffness_bend: Buffer::from_vec(Vec::new(), s),
             joint_cable_damping_linear: Buffer::from_vec(Vec::new(), s),
@@ -1297,6 +1339,8 @@ impl Model {
             contact_margin: 0.01,
             default_friction: 0.5,
             default_restitution: 0.0,
+
+            layer: crate::layer::ModelLayer::default(),
         }
     }
 
@@ -1317,6 +1361,27 @@ impl Model {
     pub fn set_soft_surface_self_collision(&mut self, surface_id: usize, enable: bool) {
         if let Some(s) = self.soft_surfaces.get_mut(surface_id) {
             s.self_collision = enable;
+        }
+    }
+
+    /// Whether soft surfaces can touch: two of them, or one that collides with itself.
+    #[must_use]
+    pub fn has_soft_contact(&self) -> bool {
+        self.soft_surfaces.len() >= 2 || self.soft_surfaces.iter().any(|s| s.self_collision)
+    }
+
+    /// Whether particle `u` lies within the self-contact rings of `v`, `v` itself excluded.
+    #[must_use]
+    pub fn soft_ring_contains(&self, v: u32, u: u32) -> bool {
+        let (lo, hi) = (
+            self.soft_vertex_ring_offsets.get(v as usize),
+            self.soft_vertex_ring_offsets.get(v as usize + 1),
+        );
+        match (lo, hi) {
+            (Some(&lo), Some(&hi)) => self.soft_vertex_ring[lo as usize..hi as usize]
+                .binary_search(&u)
+                .is_ok(),
+            _ => false,
         }
     }
 
@@ -1390,6 +1455,7 @@ impl Model {
         up!(tet_indices);
         up!(tet_dm_inv);
         up!(tet_rest_volume);
+        up!(tet_model);
         up!(tet_mu);
         up!(tet_lambda);
         up!(tet_viscosity);
@@ -1401,6 +1467,28 @@ impl Model {
         up!(tet_mesh_offsets);
         up!(vertex_adjacent_tets_offsets);
         up!(vertex_adjacent_tets);
+        up!(membrane_indices);
+        up!(membrane_inverse_rest);
+        up!(membrane_measure);
+        up!(membrane_model);
+        up!(membrane_mu);
+        up!(membrane_lambda);
+        up!(membrane_viscosity);
+        up!(vertex_adjacent_membranes_offsets);
+        up!(vertex_adjacent_membranes);
+        up!(hinge_indices);
+        up!(hinge_stiffness);
+        up!(hinge_rest_angle);
+        up!(hinge_coupling_offsets);
+        up!(hinge_coupling_hinges);
+        up!(hinge_coupling_stiffness);
+        up!(vertex_adjacent_hinges_offsets);
+        up!(vertex_adjacent_hinges);
+        up!(stretch_limit_indices);
+        up!(stretch_limit_rest);
+        up!(stretch_limit_max);
+        up!(stretch_limit_upstream);
+        up!(stretch_limit_batch_offsets);
         up!(body_mass);
         up!(body_inv_mass);
         up!(body_inertia);
@@ -1440,13 +1528,11 @@ impl Model {
         up!(joint_motion_flags);
         up!(joint_reversed);
         up!(joint_ancestor);
-        up!(joint_target_ke);
         up!(shape_collision_group);
         up!(shape_color);
         up!(shape_metallic);
         up!(shape_roughness);
-        // Equality + mimic constraint arrays — added when the GPU
-        // `XpbdEqualityKernel` replaced the host-side shim.
+        // Connect/Weld rows read by the GPU `XpbdEqualityKernel`.
         up!(equality_type);
         up!(equality_body_a);
         up!(equality_body_b);
@@ -1454,14 +1540,6 @@ impl Model {
         up!(equality_anchor_b);
         up!(equality_relative_rotation);
         up!(equality_enabled);
-        // Joint-mimic (Stage 32): per-equality driver/driven joint
-        // indices + 5-coeff polynomial. Only consulted by the GPU
-        // `project_joint_mimic` entry point when the slot's
-        // `equality_type == JointMimic`. The joint coord/dof offsets
-        // were already uploaded above as part of the joint section.
-        up!(equality_mimic_driver_joint);
-        up!(equality_mimic_driven_joint);
-        up!(equality_mimic_poly);
         // Stage 39E — cable spring/damper coefficients. Always
         // uploaded so the Featherstone GPU shader's bind-group layout
         // is uniform across scenes (buffers are zeros for non-cable

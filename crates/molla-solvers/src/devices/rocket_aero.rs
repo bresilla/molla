@@ -23,6 +23,7 @@ use molla_core::{Error, Result};
 use molla_math::{Real, SpatialVector, Vec3};
 use molla_sim::State;
 use molla_sim::runtime::{BodyHandle, BodyKind, RigidScene};
+use molla_wind::Wind;
 
 use super::rocket::RocketPropulsion;
 
@@ -33,10 +34,10 @@ pub struct AeroBodyId(pub u64);
 pub struct AeroSurfaceId(pub u64);
 
 /// Atmospheric wind shear + deterministic multi-sine Dryden-like turbulence model.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WindField {
-    /// Mean ground-level horizontal wind vector (m/s, world frame).
-    pub surface_wind: Vec3,
+    /// Wind over the ground: a velocity (m/s, world frame) or a field.
+    pub surface_wind: Wind,
     /// Jet-stream peak wind vector near `jet_altitude_m` (m/s, world frame).
     pub jet_stream_wind: Vec3,
     /// Peak jet-stream altitude (m; typically ~11,000 m).
@@ -54,7 +55,7 @@ impl WindField {
 
     pub fn boca_chica_moderate() -> Self {
         Self {
-            surface_wind: Vec3::new(6.0, 0.0, -3.5),
+            surface_wind: Vec3::new(6.0, 0.0, -3.5).into(),
             jet_stream_wind: Vec3::new(28.0, 0.0, 10.0),
             jet_altitude_m: 11_500.0,
             jet_sigma_m: 3_500.0,
@@ -65,8 +66,8 @@ impl WindField {
     /// Mean atmospheric wind profile (surface wind + Gaussian altitude jet stream).
     /// Continuous stochastic turbulence (`gust_amplitude_mps`) is driven by the stateful
     /// MIL-F-8785C Dryden filter inside [`RocketAero`].
-    pub fn wind_at(&self, _pos_world: Vec3, altitude_m: Real, _time_s: Real) -> Vec3 {
-        let mut w = self.surface_wind;
+    pub fn wind_at(&self, position: Vec3, altitude_m: Real, time_s: Real) -> Vec3 {
+        let mut w = self.surface_wind.at(position, time_s);
         if self.jet_sigma_m > 1.0 {
             let z = (altitude_m - self.jet_altitude_m) / self.jet_sigma_m;
             w += self.jet_stream_wind * (-0.5 * z * z).exp();
@@ -241,7 +242,8 @@ impl DrydenFilter {
             let sq_dt = dt.sqrt();
             // 1st-order Dryden longitudinal gust u_g
             let nu = self.next_normal();
-            self.u_g += (-omega_u * self.u_g) * dt + sigma_mps * (2.0 * omega_u).sqrt() * nu * sq_dt;
+            self.u_g +=
+                (-omega_u * self.u_g) * dt + sigma_mps * (2.0 * omega_u).sqrt() * nu * sq_dt;
             // 2nd-order Dryden lateral gust v_g (horizontal Z) & vertical gust w_g (Y, 0.5x amplitude)
             let nv = self.next_normal();
             let v_acc = -2.0 * zeta * omega_vw * self.v_dot - omega_vw * omega_vw * self.v_g
@@ -297,11 +299,15 @@ impl RocketAero {
         self.wind = wind;
     }
 
-    pub fn wind(&self) -> WindField {
-        self.wind
+    pub fn wind(&self) -> &WindField {
+        &self.wind
     }
 
-    pub fn insert_body(&mut self, scene: &RigidScene, mut spec: AeroBodySpec) -> Result<AeroBodyId> {
+    pub fn insert_body(
+        &mut self,
+        scene: &RigidScene,
+        mut spec: AeroBodySpec,
+    ) -> Result<AeroBodyId> {
         if scene.body(spec.body).is_none() {
             return Err(Error::Build("aero body is missing".into()));
         }
@@ -312,7 +318,9 @@ impl RocketAero {
             || !spec.length_m.is_finite()
             || spec.length_m <= 0.0
         {
-            return Err(Error::Build("invalid rocket aero body specification".into()));
+            return Err(Error::Build(
+                "invalid rocket aero body specification".into(),
+            ));
         }
         spec.axis_local = spec.axis_local.normalize();
         self.next_body += 1;
@@ -374,12 +382,17 @@ impl RocketAero {
             .surfaces
             .get_mut(&id)
             .ok_or_else(|| Error::Build("no such aero surface".into()))?;
-        s.cmd_deflection_rad = deflection_rad.clamp(s.spec.min_deflection_rad, s.spec.max_deflection_rad);
+        s.cmd_deflection_rad =
+            deflection_rad.clamp(s.spec.min_deflection_rad, s.spec.max_deflection_rad);
         Ok(())
     }
 
     /// Sets both the commanded and instantaneous surface deflection (for scenario initialization).
-    pub fn set_surface_deflection(&mut self, id: AeroSurfaceId, deflection_rad: Real) -> Result<()> {
+    pub fn set_surface_deflection(
+        &mut self,
+        id: AeroSurfaceId,
+        deflection_rad: Real,
+    ) -> Result<()> {
         if !deflection_rad.is_finite() {
             return Err(Error::Build("surface deflection must be finite".into()));
         }
@@ -492,8 +505,8 @@ impl RocketAero {
                 ab.reading.pifs_cp_shift_m = 0.0;
                 continue;
             }
-            let mut wind_w =
-                rockets.corotating_atmosphere_velocity(com_w) + self.wind.wind_at(com_w, alt_m, self.time_s);
+            let mut wind_w = rockets.corotating_atmosphere_velocity(com_w)
+                + self.wind.wind_at(com_w, alt_m, self.time_s);
             // Add stateful MIL-F-8785C Dryden stochastic turbulence (fades cleanly above 25 km)!
             let turb_alt_scale = (-alt_m / 18_000.0).exp();
             wind_w += self.dryden.gust_world() * turb_alt_scale;
@@ -566,7 +579,8 @@ impl RocketAero {
             }
 
             // Axial aerodynamic force along body axis (opposes axial velocity component).
-            let f_axial_mag = q * s_ref * cd_axial_base * cos_a * cos_a.abs() * srp_factor * pifs_drag_scale;
+            let f_axial_mag =
+                q * s_ref * cd_axial_base * cos_a * cos_a.abs() * srp_factor * pifs_drag_scale;
             let f_axial_w = -axis_w * f_axial_mag;
 
             // Hoerner / Jorgensen crossflow normal force (continuous 0°..180° + Knudsen free-molecular bridge!).
@@ -579,7 +593,12 @@ impl RocketAero {
             let f_normal_w = if v_perp_mag > 1e-6 {
                 let n_dir = -v_perp / v_perp_mag; // Opposes crossflow velocity
                 // Exact Munk-Jones potential slender-body term (`dC_N/dα = 2` -> `1.0 * sin(2α)`) + viscous crossflow:
-                let f_pot = q * s_ref * 1.0 * (2.0 * aoa).sin().abs() * (0.5 * aoa).cos().abs() * (1.0 - fm_blend);
+                let f_pot = q
+                    * s_ref
+                    * 1.0
+                    * (2.0 * aoa).sin().abs()
+                    * (0.5 * aoa).cos().abs()
+                    * (1.0 - fm_blend);
                 let f_visc = q * s_plan * 0.88 * cd_n * sin_a * sin_a;
                 n_dir * (f_pot + f_visc)
             } else {
@@ -600,7 +619,8 @@ impl RocketAero {
                 let f_rms = 0.045 * q * s_ref * buffet_env;
                 f_buffet_w = (e1 * self.dryden.buffet_x + e2 * self.dryden.buffet_z) * f_rms;
                 // Applied near the forward interstage / ogive shoulder (`+0.32 L`)!
-                let buffet_pt_w = bp.transform_point(ab.spec.axis_local * (0.32 * ab.spec.length_m));
+                let buffet_pt_w =
+                    bp.transform_point(ab.spec.axis_local * (0.32 * ab.spec.length_m));
                 tau_buffet_w = (buffet_pt_w - com_w).cross(f_buffet_w);
             }
 
@@ -673,10 +693,8 @@ impl RocketAero {
             let mach = speed / atmo.speed_of_sound_mps.max(100.0);
 
             // Rotate surface normal by current deflection angle `δ` about `hinge_axis_local`.
-            let rot_d = molla_math::Quat::from_axis_angle(
-                surf.spec.hinge_axis_local,
-                surf.deflection_rad,
-            );
+            let rot_d =
+                molla_math::Quat::from_axis_angle(surf.spec.hinge_axis_local, surf.deflection_rad);
             let n_w = (bp.rotation * (rot_d * surf.spec.normal_local)).normalize();
             let v_hat = v_local_w / speed;
             let sin_local = v_hat.dot(n_w).clamp(-1.0, 1.0); // Positive when air strikes `+n_w` face
@@ -687,7 +705,9 @@ impl RocketAero {
                 AeroSurfaceKind::BodyFlap => {
                     // Flat-plate high-AoA crossflow: F_n = q S C_N,max sin(α) |sin(α)| + linear lift term
                     let mach_boost = 1.0 + 0.18 * ((mach - 0.8) / 1.2).clamp(0.0, 1.0);
-                    surf.spec.cn_max * mach_boost * (0.35 * sin_local + 0.65 * sin_local * sin_local.abs())
+                    surf.spec.cn_max
+                        * mach_boost
+                        * (0.35 * sin_local + 0.65 * sin_local * sin_local.abs())
                 }
                 AeroSurfaceKind::GridFin => {
                     // Titanium grid fin: high slope at subsonic/supersonic, classic transonic choking dip
