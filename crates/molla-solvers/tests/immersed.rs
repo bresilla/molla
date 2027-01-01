@@ -118,6 +118,7 @@ fn a_bird_at_rest_in_still_water_stays_at_rest() {
         body: id,
         pose: Transform::IDENTITY,
         shape,
+        drag: Vec3::ZERO,
     };
     world
         .devices
@@ -284,6 +285,7 @@ fn a_ball_floats_at_its_draught() {
         body: id,
         pose: Transform::IDENTITY,
         shape: hull(Vec3::splat(radius)),
+        drag: Vec3::ZERO,
     };
     world
         .devices

@@ -48,6 +48,9 @@ pub struct HullSpec {
     /// Ellipsoid frame in the body frame.
     pub pose: Transform,
     pub shape: ShapeFluid,
+    /// Drag coefficient along each axis on the area the ellipsoid shows there, on top of the
+    /// coefficients of `shape`.
+    pub drag: Vec3,
 }
 
 /// Load on a strip or hull over the last step, world axes, about its centre.
@@ -168,11 +171,11 @@ fn hull_wet(axes: Vec3, place: &Transform, level: Real) -> (Real, Vec3) {
 }
 
 /// Bounds on the damping of a hull: drag and lift on each axis, and turning.
-fn hull_damping(shape: &ShapeFluid, density: Real, speed: Real, spin: Real) -> SpatialMatrix6 {
-    let (a, c) = (shape.semi_axes, &shape.coefficients);
+fn hull_damping(spec: &HullSpec, density: Real, speed: Real, spin: Real) -> SpatialMatrix6 {
+    let (a, c) = (spec.shape.semi_axes, &spec.shape.coefficients);
     let faces = Vec3::new(a.y * a.z, a.z * a.x, a.x * a.y) * PI;
-    let linear =
-        faces * (c.blunt_drag + c.slender_drag) + Vec3::splat(faces.max_element() * c.kutta_lift);
+    let linear = faces * (spec.drag * 0.5 + Vec3::splat(c.blunt_drag + c.slender_drag))
+        + Vec3::splat(faces.max_element() * c.kutta_lift);
     let arms = Vec3::new(a.y.max(a.z), a.z.max(a.x), a.x.max(a.y));
     let angular = arms.powf(5.0) * (c.angular_drag + c.blunt_drag);
     SpatialMatrix6::diagonal(linear * density * speed, angular * density * spin)
@@ -198,6 +201,9 @@ impl Immersed {
     pub fn insert_hull(&mut self, scene: &RigidScene, spec: HullSpec) -> Result<HullId> {
         if scene.body(spec.body).is_none() {
             return Err(Error::Build("hull body is missing".into()));
+        }
+        if !spec.drag.is_finite() || spec.drag.min_element() < 0.0 {
+            return Err(Error::Build("hull drag must not be negative".into()));
         }
         self.next += 1;
         let id = HullId(self.next);
@@ -298,12 +304,7 @@ impl Immersed {
             let added =
                 SpatialMatrix6::diagonal(spec.shape.virtual_mass, spec.shape.virtual_inertia);
             let air = aero.wind_at(spec.body, m.place.position) * (1.0 - wet);
-            let bound = hull_damping(
-                &spec.shape,
-                density,
-                (m.velocity - air).length(),
-                m.spin.length(),
-            );
+            let bound = hull_damping(spec, density, (m.velocity - air).length(), m.spin.length());
             add(spec.body, &spec.pose, [added.scale(density), bound])?;
             let before = aero.medium(part.wet.unwrap_or(wet))[0];
             part.growth = added.scale((density - before).max(0.0));
@@ -397,12 +398,15 @@ impl Immersed {
             };
             let load = ellipsoid_fluid(&spec.shape, m.place.rotation, m.velocity, m.spin, &flow);
             let to = m.place.rotation.conjugate();
+            let through = to * (m.velocity - wind);
+            let faces = Vec3::new(axes.y * axes.z, axes.z * axes.x, axes.x * axes.y) * PI;
+            let drag = spec.drag * faces * through * (-0.5 * density * through.length());
             let growth = std::mem::replace(&mut part.growth, SpatialMatrix6::ZERO);
             let entry = growth
                 .mul_sv(SpatialVector::new(to * (m.velocity - wind), to * m.spin))
                 .scale(1.0 / sub_dt);
             let load = SpatialVector::new(
-                load.linear - m.place.rotation * entry.linear,
+                load.linear + m.place.rotation * (drag - entry.linear),
                 load.angular - m.place.rotation * entry.angular,
             );
             let power = load.linear.dot(m.velocity - wind) + load.angular.dot(m.spin);

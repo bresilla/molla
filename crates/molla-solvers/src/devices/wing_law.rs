@@ -38,7 +38,7 @@ pub struct WingLaw {
     pub profile_drag: Real,
     /// Share of a laminar plate's skin friction.
     pub friction: Real,
-    /// Circulation from a turn about a quarter chord, per `rho c^2 omega`.
+    /// Circulation from a turn about mid chord, per `c^2 omega`.
     pub rotation: Real,
     /// Share and rate per half chord of travel of the two parts of the lift that come late.
     pub wake: [[Real; 2]; 2],
@@ -85,7 +85,7 @@ impl WingLaw {
     /// Dickinson, Lehmann and Sane (1999) measured, `C_L = 0.225 + 1.58 sin(2.13 a - 7.2)` and
     /// `C_D = 1.92 - 1.55 cos(2.04 a - 9.82)` in degrees, in the `sin a cos a` and `sin^2 a` form
     /// of Dickson and Dickinson (2004). The rotation is that of Sane and Dickinson (2002) for a
-    /// turn about a quarter chord, the delay that of Ayancik and Mulleners (2022).
+    /// turn about mid chord, the delay that of Ayancik and Mulleners (2022).
     #[must_use]
     pub fn flapping(aspect_ratio: Real) -> Self {
         Self {
@@ -97,7 +97,7 @@ impl WingLaw {
             drag: 3.10,
             profile_drag: 0.01,
             friction: 1.0,
-            rotation: 0.5 * PI,
+            rotation: 0.25 * PI,
             wake: wake(aspect_ratio),
             delay: 4.24,
         }
@@ -199,19 +199,13 @@ impl WingLaw {
         let arm = 0.25 * along - munk;
         let centre = chord * arm;
 
-        // Coefficients and circulation from turning at the quarter chord, each load at right
-        // angles to the motion of its own point.
-        let quarter = 0.25 * chord * along;
-        let ahead = velocity.y + quarter * spin.z;
-        let (cos, sin) = direction(velocity.x, ahead);
-        let [lift, drag] = self.coefficients(sin, cos, separated, friction);
-        let pace = velocity.x.hypot(ahead);
+        let pace = velocity.x.hypot(velocity.y);
         let pressure = 0.5 * density * area * pace;
         // Downwash that makes the circulation, the part that turning adds, and what the wake
         // still holds back.
         let gain = 0.5 * self.slope * density * area;
         let steady = lift * pace / self.slope;
-        let turned = 2.0 * self.rotation * chord * spin.z * cos.abs() / self.slope;
+        let turned = 2.0 * self.rotation * chord * spin.z * along.abs() / self.slope;
         let mut held = 0.0;
         for ([share, rate], caught) in self.wake.into_iter().zip(&mut flow.caught) {
             let goal = share * (steady + turned);
@@ -224,7 +218,7 @@ impl WingLaw {
         let late = late.clamp(-self.slope, self.slope);
         let drag = drag + (1.0 - separated) * self.induced * late * late;
         let (vx, vy) = (velocity.x, velocity.y + spin.z * centre);
-        let added = carried * plate_added_mass(chord, span)[0] * velocity.y;
+        let added = carried * plate_added_mass(chord, span)[0] * (velocity.y + held * along);
         let force = Vec3::new(
             -up * vy - pressure * drag * vx,
             up * vx - pressure * drag * vy,
@@ -232,17 +226,17 @@ impl WingLaw {
         );
         let back = (up + turning) * held;
         let swung = Vec3::new(
-            -turning * ahead - back * cos,
-            turning * velocity.x + back * sin,
+            -turning * velocity.y - back * along,
+            turning * velocity.x + back * down,
             0.0,
         );
         let broad = self.drag + self.profile_drag;
         let swirl = 0.5 * density * broad * chord.powi(3) * area / 32.0 * spin.z.abs();
         StripLoad {
             force: force + swung + Vec3::X * added * spin.z,
-            moment: centre * force.y + quarter * swung.y - swirl * spin.z - added * velocity.x,
+            moment: centre * force.y - swirl * spin.z - added * velocity.x,
             centre,
-            angle: sin.atan2(cos),
+            angle: down.atan2(along),
             damping: [
                 pressure * drag,
                 pressure * (self.slope.max(2.0 * self.lift) + broad),
