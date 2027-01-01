@@ -481,23 +481,7 @@ impl TireForceKernel {
         );
         encoder.copy_buffer_to_buffer(&output, 0, &stage, 0, bytes);
         queue.submit(std::iter::once(encoder.finish()));
-        let slice = stage.slice(..);
-        let (sender, receiver) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            sender.send(r).ok();
-        });
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("tire_forces poll: {e:?}")))?;
-        receiver
-            .recv()
-            .map_err(|e| Error::Gpu(format!("tire_forces readback: {e:?}")))?
-            .map_err(|e| Error::Gpu(format!("tire_forces map: {e:?}")))?;
-        let data = molla_core::gpu_readback!(slice);
-        let evals = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
-        stage.unmap();
-        Ok(evals)
+        molla_compute::read_mapped(device, &stage, ..)
     }
 }
 

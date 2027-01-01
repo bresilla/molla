@@ -602,8 +602,8 @@ impl ConvexIslandSolver {
         encoder.copy_buffer_to_buffer(&storage[4], 0, &result_read, 0, sizes[4]);
         encoder.copy_buffer_to_buffer(&storage[6], 0, &stats_read, 0, sizes[6]);
         queue.submit([encoder.finish()]);
-        let values = floats(&read(device, &result_read)?);
-        let stats = floats(&read(device, &stats_read)?);
+        let values: Vec<f32> = molla_compute::read_mapped(device, &result_read, ..)?;
+        let stats: Vec<f32> = molla_compute::read_mapped(device, &stats_read, ..)?;
         let total_nv: usize = islands.iter().map(ConvexIsland::nv).sum();
         let mut out = Vec::with_capacity(islands.len());
         let (mut qacc_at, mut force_at) = (0usize, total_nv);
@@ -631,13 +631,6 @@ impl ConvexIslandSolver {
         }
         Ok(out)
     }
-}
-
-fn floats(bytes: &[u8]) -> Vec<f32> {
-    bytes
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect()
 }
 
 fn storage_usage() -> wgpu::BufferUsages {
@@ -668,22 +661,6 @@ fn buffer(
             mapped_at_creation: false,
         }
     )
-}
-
-fn read(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<Vec<u8>> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    buffer
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, move |r| drop(tx.send(r)));
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| Error::Gpu(format!("convex island readback: {e}")))?;
-    rx.recv()
-        .map_err(|e| Error::Gpu(format!("convex island readback: {e}")))?
-        .map_err(|e| Error::Gpu(format!("convex island readback: {e}")))?;
-    let bytes = molla_core::gpu_readback!(buffer.slice(..)).to_vec();
-    buffer.unmap();
-    Ok(bytes)
 }
 
 /// A loose rigid body read by the device row builder of [`ResidentConvexWorlds`].
@@ -1169,9 +1146,9 @@ impl ResidentConvexWorlds {
             encoder.copy_buffer_to_buffer(from, 0, to, 0, from.size());
         }
         queue.submit([encoder.finish()]);
-        let headers: Vec<u32> = bytemuck::pod_collect_to_vec(&read(device, &reads[0])?);
-        let values = floats(&read(device, &reads[1])?);
-        let stats = floats(&read(device, &reads[2])?);
+        let headers: Vec<u32> = molla_compute::read_mapped(device, &reads[0], ..)?;
+        let values: Vec<f32> = molla_compute::read_mapped(device, &reads[1], ..)?;
+        let stats: Vec<f32> = molla_compute::read_mapped(device, &reads[2], ..)?;
         Ok((0..w)
             .map(|i| {
                 let ne = headers[24 * i + 1] as usize;

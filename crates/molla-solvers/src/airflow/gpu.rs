@@ -1,6 +1,6 @@
 use super::{AirConfig, AirForces, AirState, invalid};
 use molla_compute::Engine;
-use molla_core::{Error, Result};
+use molla_core::Result;
 use molla_math::Vec3;
 use std::sync::Arc;
 
@@ -326,22 +326,7 @@ impl GpuAir {
         );
         commands.clear_buffer(&self.buffers[9], 0, None);
         engine.queue().unwrap().submit([commands.finish()]);
-        let slice = self.boundary_staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        self.owner
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(30)),
-            })
-            .map_err(|e| Error::Gpu(e.to_string()))?;
-        rx.recv_timeout(std::time::Duration::from_secs(30))
-            .map_err(|e| Error::Gpu(e.to_string()))?
-            .map_err(|e| Error::Gpu(e.to_string()))?;
-        let lanes: Vec<i32> = bytemuck::cast_slice(&molla_core::gpu_readback!(slice)).to_vec();
-        self.boundary_staging.unmap();
+        let lanes: Vec<i32> = molla_compute::read_mapped(&self.owner, &self.boundary_staging, ..)?;
         let vector = |k: usize| {
             Vec3::new(lanes[k] as f64, lanes[k + 1] as f64, lanes[k + 2] as f64) * REACTION_QUANTUM
         };
@@ -504,23 +489,8 @@ impl GpuAir {
         commands.copy_buffer_to_buffer(&self.buffers[1], 0, &self.staging, 0, n * 16);
         commands.copy_buffer_to_buffer(&self.buffers[3], 0, &self.staging, n * 16, n * 4);
         engine.queue().unwrap().submit([commands.finish()]);
-        let slice = self.staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        self.owner
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(30)),
-            })
-            .map_err(|e| Error::Gpu(e.to_string()))?;
-        rx.recv_timeout(std::time::Duration::from_secs(30))
-            .map_err(|e| Error::Gpu(e.to_string()))?
-            .map_err(|e| Error::Gpu(e.to_string()))?;
-        let result = (|| {
-            let bytes = molla_core::gpu_readback!(slice);
-            let floats: &[f32] = bytemuck::cast_slice(&bytes);
+        molla_compute::with_mapped(&self.owner, &self.staging, .., |bytes| {
+            let floats: &[f32] = bytemuck::cast_slice(bytes);
             finite(floats)?;
             let velocity = floats[..n as usize * 4]
                 .chunks_exact(4)
@@ -533,9 +503,7 @@ impl GpuAir {
                 pressure,
                 drive: self.drive,
             })
-        })();
-        self.staging.unmap();
-        result
+        })?
     }
 
     /// Read local velocities without transferring the full air grid to the host.
@@ -571,35 +539,14 @@ impl GpuAir {
             let size = chunk.len() as u64 * 16;
             commands.copy_buffer_to_buffer(&self.buffers[7], 0, &self.sample_staging, 0, size);
             queue.submit([commands.finish()]);
-            let slice = self.sample_staging.slice(..size);
-            let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            slice.map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-            self.owner
-                .poll(wgpu::PollType::Wait {
-                    submission_index: None,
-                    timeout: Some(std::time::Duration::from_secs(30)),
-                })
-                .map_err(|e| Error::Gpu(e.to_string()))?;
-            rx.recv_timeout(std::time::Duration::from_secs(30))
-                .map_err(|e| Error::Gpu(e.to_string()))?
-                .map_err(|e| Error::Gpu(e.to_string()))?;
-            let valid = {
-                let bytes = molla_core::gpu_readback!(slice);
-                let values: &[f32] = bytemuck::cast_slice(&bytes);
-                let valid = finite(values);
-                if valid.is_ok() {
-                    result.extend(
-                        values
-                            .chunks_exact(4)
-                            .map(|v| Vec3::new(v[0] as f64, v[1] as f64, v[2] as f64)),
-                    );
-                }
-                valid
-            };
-            self.sample_staging.unmap();
-            valid?;
+            let values: Vec<f32> =
+                molla_compute::read_mapped(&self.owner, &self.sample_staging, ..size)?;
+            finite(&values)?;
+            result.extend(
+                values
+                    .chunks_exact(4)
+                    .map(|v| Vec3::new(v[0] as f64, v[1] as f64, v[2] as f64)),
+            );
         }
         Ok(result)
     }

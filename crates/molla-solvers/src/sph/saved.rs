@@ -4,7 +4,7 @@ use molla_compute::Engine;
 use molla_core::{Error, Pack, Result, Unpack};
 use molla_math::{Quat, SpatialVector};
 
-use super::{BodyCoupling, CTRL_WORDS, SphSimulation, map_blocking};
+use super::{BodyCoupling, CTRL_WORDS, SphSimulation};
 use crate::rigid_world::saved::{put_vec, vec};
 
 fn invalid(what: &str) -> Error {
@@ -74,8 +74,7 @@ impl SphSimulation {
             });
             encoder.copy_buffer_to_buffer(buffer, 0, &stage, 0, bytes);
             queue.submit(std::iter::once(encoder.finish()));
-            pack.bytes(&map_blocking(&device, &stage, bytes)?);
-            stage.unmap();
+            molla_compute::with_mapped(&device, &stage, ..bytes, |data| pack.bytes(data))?;
         }
         Ok(pack.finish())
     }

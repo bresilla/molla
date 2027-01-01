@@ -620,20 +620,9 @@ impl WheelForces {
         }
         encoder.copy_buffer_to_buffer(&frame.transients, 0, &stage, sample_bytes, slip_bytes);
         queue.submit([encoder.finish()]);
-        let slice = stage.slice(..sample_bytes + slip_bytes);
-        let (sender, receiver) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            sender.send(r).ok();
-        });
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("wheel_forces poll: {e:?}")))?;
-        receiver
-            .recv()
-            .map_err(|e| Error::Gpu(format!("wheel_forces readback: {e:?}")))?
-            .map_err(|e| Error::Gpu(format!("wheel_forces map: {e:?}")))?;
-        let data = molla_core::gpu_readback!(slice);
-        let bytes: &[u8] = &data;
+        let words: Vec<u32> =
+            molla_compute::read_mapped(device, &stage, ..sample_bytes + slip_bytes)?;
+        let bytes: &[u8] = bytemuck::cast_slice(&words);
         let samples: &[GpuSample] = bytemuck::cast_slice(&bytes[..sample_bytes as usize]);
         let slips: &[[f32; 2]] = bytemuck::cast_slice(&bytes[sample_bytes as usize..]);
         for substep in 0..completed {
@@ -656,8 +645,6 @@ impl WheelForces {
                 },
             );
         }
-        drop(data);
-        stage.unmap();
         frame.stage = Some(stage);
         self.device.spare = Some(frame);
         Ok(())

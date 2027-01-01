@@ -178,8 +178,7 @@ fn immovable_contact_endpoint_receives_reaction_load_without_predictor_force() {
         32,
     );
     queue.submit([encoder.finish()]);
-    map_read(device, &output).unwrap();
-    let bytes = molla_core::gpu_readback!(output.slice(..));
+    let bytes: Vec<u8> = molla_compute::read_mapped(device, &output, ..).unwrap();
     let actual: SpatialVector =
         bytemuck::pod_read_unaligned::<GpuSpatialVector>(&bytes[..32]).into();
     let predictor: SpatialVector =
@@ -193,8 +192,6 @@ fn immovable_contact_endpoint_receives_reaction_load_without_predictor_force() {
         "{actual:?} != {expected:?}"
     );
     assert_eq!(predictor, SpatialVector::ZERO);
-    drop(bytes);
-    output.unmap();
     assert_eq!(
         world.scene.body_pose(ground).unwrap(),
         Transform::from_translation(published_position)
