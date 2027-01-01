@@ -31,7 +31,7 @@ pub const CELL: f32 = 0.04;
 /// A column is two cells and three grains wide.
 const SPACING: f32 = 0.08 / 3.0;
 const WIDE: f64 = 0.08;
-const COLUMNS: [usize; 2] = [300, 48];
+const COLUMNS: [usize; 2] = [360, 48];
 /// Where the rear axle starts, m.
 pub const START: f64 = 3.9;
 const SPEED: f64 = 1.6;
@@ -45,8 +45,10 @@ fn exchanges() -> f64 {
 fn steps() -> f64 {
     set("LIVE_STEPS", 60.0)
 }
+/// Cohesion of the grains, Pa. Fitted: with cells of 4 cm and steps this long, soil of 12 kPa pulls
+/// too little, and with 28 kPa both shares pull the 13.0 kN of the fine film at 19 cm.
 fn cohesion() -> f32 {
-    set("LIVE_COH", 12e3) as f32
+    set("LIVE_COH", 28e3) as f32
 }
 const SOIL: Color32 = Color32::from_rgb(178, 84, 58);
 pub const LIVE: [Color32; 1] = [SOIL];
@@ -72,11 +74,11 @@ fn grains() -> GranularMaterial {
     }
 }
 
-/// The same soil under the wheels: firm, so that a tread goes in by about a centimetre.
+/// The same soil under the wheels. Its firmness is fitted to the 1.3 cm deep treads of the fine film.
 fn firm() -> BekkerSoil {
     BekkerSoil {
         k_c: 0.0,
-        k_phi: 4.2e6,
+        k_phi: set("LIVE_KPHI", 1.8e7),
         cohesion: 12e3,
         ..BekkerSoil::loam()
     }
