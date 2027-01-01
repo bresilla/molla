@@ -24,7 +24,9 @@ use std::f64::consts::FRAC_PI_2;
 use std::time::Instant;
 
 pub const SURFACE: f64 = 0.52;
-const FLOOR: f64 = 0.24;
+fn floor() -> f64 {
+    set("LIVE_FLOOR", 0.24)
+}
 pub const CELL: f32 = 0.04;
 /// A column is two cells and three grains wide.
 const SPACING: f32 = 0.08 / 3.0;
@@ -214,12 +216,14 @@ impl Live {
         cfg.cell_size = CELL;
         cfg.max_particles = 1 << 18;
         cfg.redo_steps = false;
-        cfg.block_capacity = 4096;
+        cfg.block_capacity = set("LIVE_BLOCKS", 4096.0) as u32;
         cfg.max_substep = 4e-3;
+        cfg.cfl = set("LIVE_CFL", 0.45) as f32;
+        cfg.sort_interval = set("LIVE_SORT", 16.0) as u32;
         let material = grains();
         let mut sand = Sand::new(cfg, material)?;
         let field = field()?;
-        let mut config = WorkedConfig::new(CELL, SPACING, FLOOR);
+        let mut config = WorkedConfig::new(CELL, SPACING, floor());
         config.block = 3;
         config.margin = 0.12;
         config.reach = 0.4;

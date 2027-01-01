@@ -147,6 +147,7 @@ fn build() -> Result<Box<dyn Scene>> {
             GranularLink::new(body, ColliderShape::Grid { sdf })
                 .with_local(Transform::from_translation(*tip))
                 .with_friction(0.4)
+                .with_tight(set("LIVE_TIGHT", 1.0) > 0.0)
         };
         let around = |tip: &Vec3| {
             let low = Vec3::new(-LONG, 0.0, 0.0);
@@ -333,6 +334,10 @@ impl Scene for LivePlough {
         self.log.push([live.time, pull, deep]);
         if self.log.len().is_multiple_of(30) && std::env::var_os("LIVE_LOG").is_some() {
             live.tell(0.5);
+            if set("LIVE_PROFILE", 0.0) > 0.0 {
+                let step = live.sand.world.stable_substep();
+                eprintln!("{:?}", live.sand.world.profile_substeps(step, 32)?);
+            }
             eprintln!(
                 "         mean pull {:.1} kN, {} of {} grains through the boards",
                 self.mean(1, 0.5),
