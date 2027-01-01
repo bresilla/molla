@@ -3,6 +3,9 @@
 /// Columns along a side of a tile.
 pub const TILE: usize = 32;
 pub(crate) const CELLS: usize = TILE * TILE;
+const LAYER_BITS: u32 = 3;
+/// Most steps of crumbled soil that a column counts.
+pub(crate) const STEPS: u32 = (1 << (16 - LAYER_BITS)) - 1;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Tile {
@@ -20,8 +23,10 @@ pub(crate) struct Tile {
     pub ground: [u32; CELLS],
     /// Units of loose soil on top.
     pub cover: [u32; CELLS],
-    /// Given layer that names the kind of the loose soil.
-    pub cover_layer: [u8; CELLS],
+    /// Given layer that names the kind of the loose soil, in the lowest [`LAYER_BITS`], and how
+    /// much at the top of the firm soil has crumbled before it was pressed, in steps of the
+    /// field's own size.
+    pub top: [u16; CELLS],
     /// Columns whose slopes have to be looked at, one bit each.
     pub hot: Marks,
     /// Whether the field lists this tile as holding hot columns.
@@ -29,6 +34,8 @@ pub(crate) struct Tile {
     /// Columns at work in the present round, and those that take no part.
     pub queued: Marks,
     pub closed: Marks,
+    /// Columns whose soil was dug out and has not come back.
+    pub dug: Marks,
 }
 
 /// One bit per column of a tile.
@@ -43,6 +50,10 @@ impl Marks {
         let new = *row & bit == 0;
         *row |= bit;
         new
+    }
+
+    pub fn clear(&mut self, cell: usize) {
+        self.0[cell / TILE] &= !(1 << (cell % TILE));
     }
 
     pub fn get(&self, cell: usize) -> bool {
@@ -69,6 +80,30 @@ impl Marks {
 }
 
 impl Tile {
+    /// Given layer that names the kind of the loose soil.
+    pub fn layer(&self, cell: usize) -> u8 {
+        (self.top[cell] & ((1 << LAYER_BITS) - 1)) as u8
+    }
+
+    pub fn set_layer(&mut self, cell: usize, layer: u8) {
+        self.top[cell] = self.top[cell] >> LAYER_BITS << LAYER_BITS | u16::from(layer);
+    }
+
+    /// Units at the top of the firm soil that have crumbled, to half a `step`.
+    pub fn broken(&self, cell: usize, step: u32) -> u32 {
+        (u32::from(self.top[cell] >> LAYER_BITS) * step).min(self.ground[cell])
+    }
+
+    pub fn set_broken(&mut self, cell: usize, units: u32, step: u32) {
+        let steps = (units.saturating_add(step / 2) / step).min(STEPS) as u16;
+        self.top[cell] = steps << LAYER_BITS | u16::from(self.layer(cell));
+    }
+
+    /// Whether soil may neither leave nor enter a column.
+    pub fn is_shut(&self, cell: usize) -> bool {
+        self.closed.get(cell) || self.dug.get(cell)
+    }
+
     pub fn new(key: u32, units: u32) -> Self {
         Self {
             key,
@@ -78,11 +113,12 @@ impl Tile {
             creep: [0.0; CELLS],
             ground: [units; CELLS],
             cover: [0; CELLS],
-            cover_layer: [0; CELLS],
+            top: [0; CELLS],
             hot: Marks::default(),
             restless: false,
             queued: Marks::default(),
             closed: Marks::default(),
+            dug: Marks::default(),
         }
     }
 }

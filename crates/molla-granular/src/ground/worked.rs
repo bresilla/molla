@@ -120,13 +120,41 @@ struct Sample {
 type Pressures = BTreeMap<(Column, i32), (Mat3, u32)>;
 
 /// Grains by column, as places from its middle.
-type Stacks = BTreeMap<Column, Vec<[f64; 3]>>;
+type Stacks = BTreeMap<Column, Stack>;
 
-/// Cells of frozen ground kept under the grains: the reach of a grid node.
+/// Cells of frozen ground kept under the grains, the reach of a grid node. Without it the lowest
+/// crumbled grains see too little soil around them and settle a little whenever they wake.
 const REACH: f32 = 1.5;
 
+#[derive(Clone, Debug, Default)]
+struct Stack {
+    places: Vec<[f64; 3]>,
+    /// Grains that have lost more than half of their cohesion.
+    crumbled: u32,
+}
+
+/// Place and size of the field's columns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Grid {
+    origin: [f64; 2],
+    spacing: f64,
+    size: [usize; 2],
+}
+
+impl Grid {
+    fn of(field: &Field) -> Self {
+        Self {
+            origin: field.origin(),
+            spacing: field.spacing(),
+            size: field.size(),
+        }
+    }
+}
+
+/// The blocks of a field that are grains. The field stays with its owner, so that wheels can
+/// work on the same one between the steps.
 pub struct Worked {
-    field: Field,
+    grid: Grid,
     config: WorkedConfig,
     grain_units: u32,
     awake: BTreeMap<TileKey, Block>,
@@ -147,7 +175,7 @@ fn around(key: TileKey) -> impl Iterator<Item = TileKey> {
 }
 
 impl Worked {
-    pub fn new(field: Field, config: WorkedConfig, material: &GranularMaterial) -> Result<Self> {
+    pub fn new(field: &Field, config: WorkedConfig, material: &GranularMaterial) -> Result<Self> {
         let wrong = |what: &str| Err(Error::Build(format!("worked field: {what}")));
         let whole = |v: f64| (v - v.round()).abs() < 1e-3 && v.round() >= 1.0;
         let wide = field.spacing();
@@ -184,7 +212,7 @@ impl Worked {
         }
         Ok(Self {
             grain_units: units.round() as u32,
-            field,
+            grid: Grid::of(field),
             config,
             awake: BTreeMap::new(),
             pending: BTreeSet::new(),
@@ -193,16 +221,6 @@ impl Worked {
             counts: WorkedCounts::default(),
             moving: 0,
         })
-    }
-
-    /// The columns. Those of woken blocks end at the floor.
-    pub fn field(&self) -> &Field {
-        &self.field
-    }
-
-    /// The columns, to be worked on between steps. Columns of woken blocks should be left alone.
-    pub fn field_mut(&mut self) -> &mut Field {
-        &mut self.field
     }
 
     pub fn config(&self) -> &WorkedConfig {
@@ -218,9 +236,9 @@ impl Worked {
         self.grain_units
     }
 
-    /// Soil in columns and grains together, units.
-    pub fn total(&self) -> u64 {
-        self.field.total() + self.moving as u64 * u64::from(self.grain_units)
+    /// Soil in the columns of `field` and in grains together, units.
+    pub fn total(&self, field: &Field) -> u64 {
+        field.total() + self.moving as u64 * u64::from(self.grain_units)
     }
 
     pub fn awake(&self) -> impl Iterator<Item = TileKey> + '_ {
@@ -229,7 +247,7 @@ impl Worked {
 
     /// Width of a block, m.
     pub fn side(&self) -> f64 {
-        self.field.spacing() * self.config.block as f64
+        self.grid.spacing * self.config.block as f64
     }
 
     /// Whether the point lies over a block of grains.
@@ -242,45 +260,31 @@ impl Worked {
         TileKey { z, x }
     }
 
-    /// Columns of woken blocks, in order: slopes must not slip into them.
-    pub fn closed(&self) -> Vec<Column> {
-        let mut out: Vec<Column> = self
-            .awake
-            .values()
-            .flat_map(|b| b.dug.iter().map(Dug::column))
-            .collect();
-        out.sort_unstable();
-        out
-    }
-
     /// Columns of a block, row by row; nothing if it is not wholly in the field.
     fn columns(&self, key: TileKey) -> Vec<Column> {
         let n = self.config.block as i64;
-        let first = [key.x, key.z].into_iter().zip(self.field.origin());
+        let first = [key.x, key.z].into_iter().zip(self.grid.origin);
         let first: Vec<i64> = first
             .map(|(k, o)| {
-                let corner = (o - 0.5 * self.field.spacing()) / self.side();
+                let corner = (o - 0.5 * self.grid.spacing) / self.side();
                 (i64::from(k) - corner.round() as i64) * n
             })
             .collect();
-        let size = self.field.size().map(|n| n as i64);
+        let size = self.grid.size.map(|n| n as i64);
         if (0..2).any(|a| first[a] < 0 || first[a] + n > size[a]) {
             return Vec::new();
         }
         (0..n * n)
-            .filter_map(|c| {
-                let (i, k) = (first[0] + c % n, first[1] + c / n);
-                self.field.column(i as usize, k as usize)
-            })
+            .map(|c| Column((((first[1] + c / n) * size[0]) + first[0] + c % n) as u32))
             .collect()
     }
 
     /// Slope of the surface over a column, over up to `reach` columns to each side. Woken columns
     /// end at the floor and do not count.
-    fn slope(&self, c: Column, reach: usize) -> [f32; 2] {
-        let steps = self.field.steps(c).map(|n| n as i64);
+    fn slope(&self, field: &Field, c: Column, reach: usize) -> [f32; 2] {
+        let steps = field.steps(c).map(|n| n as i64);
         std::array::from_fn(|axis| {
-            let mut ends = [(0, self.field.surface(c)); 2];
+            let mut ends = [(0, field.surface(c)); 2];
             for (end, sign) in ends.iter_mut().zip([-1, 1]) {
                 for n in 1..=reach as i64 {
                     let mut at = steps;
@@ -288,52 +292,59 @@ impl Worked {
                     let [Ok(i), Ok(k)] = at.map(usize::try_from) else {
                         break;
                     };
-                    let Some(next) = self.field.column(i, k) else {
+                    let Some(next) = field.column(i, k) else {
                         break;
                     };
-                    let [x, z] = self.field.position(next);
+                    let [x, z] = field.position(next);
                     if self.is_awake(x, z) {
                         break;
                     }
-                    *end = (sign * n, self.field.surface(next));
+                    *end = (sign * n, field.surface(next));
                 }
             }
             let [a, b] = ends;
-            let way = (b.0 - a.0).max(1) as f64 * self.field.spacing();
+            let way = (b.0 - a.0).max(1) as f64 * self.grid.spacing;
             ((b.1 - a.1) / way) as f32
         })
     }
 
     /// Grains of a column as it is now. Their places depend on the seed, the column and their
     /// rank from the top, so a column at rest beside grains shows the ones it would wake with.
-    fn grains_of(&self, c: Column, material: &GranularMaterial) -> Sample {
-        let (cfg, wide) = (&self.config, self.field.spacing());
+    fn grains_of(&self, field: &Field, c: Column, material: &GranularMaterial) -> Sample {
+        let (cfg, wide) = (&self.config, self.grid.spacing);
         let mut layers = Vec::new();
-        self.field.above(c, cfg.floor, &mut layers);
+        field.above(c, cfg.floor, &mut layers);
         let above: u64 = layers.iter().map(|l| u64::from(l.units)).sum();
         let g = u64::from(self.grain_units);
-        let most = self.field.units(c) / g;
+        let most = field.units(c) / g;
         let count = ((above + g / 2) / g).min(most);
         let deep = cfg.floor - f64::from(REACH * cfg.cell);
-        self.field.above(c, deep, &mut layers);
+        field.above(c, deep, &mut layers);
         let all: u64 = layers.iter().map(|l| u64::from(l.units)).sum();
         let all = (all / g).max(count);
+        let torn = material.tear_strain.unwrap_or(0.0);
+        let crumbled = (field.crumbled(c) + g / 2) / g;
 
         let fine = (wide / f64::from(cfg.spacing)).round() as u64;
         let round = fine * fine;
         let strides: Vec<u64> = (1..=round).filter(|s| gcd(*s, round) == 1).collect();
-        let [x, z] = self.field.position(c);
+        let [x, z] = field.position(c);
         let corner = [x - 0.5 * wide, z - 0.5 * wide];
-        let top = self.field.surface(c);
+        let top = field.surface(c);
         let heavy = g as f64 * UNIT_MASS * f64::from(cfg.gravity) / (wide * wide);
         let load = (heavy * all as f64) as f32;
         let shape = if load > 0.0 {
-            weight_stress(load, self.slope(c, 2), material) * (1.0 / load)
+            let soil = if crumbled > 0 {
+                material.torn(torn)
+            } else {
+                *material
+            };
+            weight_stress(load, self.slope(field, c, 2), &soil) * (1.0 / load)
         } else {
             Mat3::ZERO
         };
         // The surface tilts within the column, so that a flank has no steps.
-        let tilt = self.slope(c, 1).map(|s| s.clamp(-1.0, 1.0));
+        let tilt = self.slope(field, c, 1).map(|s| s.clamp(-1.0, 1.0));
         let (mut layer, mut before, mut depth) = (0, 0.0, 0.0);
         let mut grains = Vec::with_capacity(all as usize);
         for r in 0..all {
@@ -362,7 +373,7 @@ impl Worked {
                 ),
                 stress: shape * (heavy * (r as f64 + 0.5)) as f32,
                 volume_gain: 0.0,
-                plastic: 0.0,
+                plastic: if r < crumbled { torn } else { 0.0 },
                 material: cfg.material,
                 variation: 0,
                 tag: cfg.tag,
@@ -378,11 +389,11 @@ impl Worked {
     }
 
     /// Mean stress in every cell of the columns that `host` holds grains of.
-    fn pressures(&self, host: &impl GrainHost) -> Result<Pressures> {
+    fn pressures(&self, field: &Field, host: &impl GrainHost) -> Result<Pressures> {
         let mut out = Pressures::new();
         for g in host.stresses()? {
             let p = g.position;
-            if let Some(c) = self.field.nearest(f64::from(p.x), f64::from(p.z)) {
+            if let Some(c) = field.nearest(f64::from(p.x), f64::from(p.z)) {
                 let all = out.entry((c, self.layer(p.y))).or_insert((Mat3::ZERO, 0));
                 all.0 += g.stress;
                 all.1 += 1;
@@ -395,10 +406,10 @@ impl Worked {
     }
 
     /// Blocks at rest that moving grains push sideways by more than the limit.
-    fn pushed(&self, host: &impl GrainHost) -> Result<Vec<TileKey>> {
+    fn pushed(&self, field: &Field, host: &impl GrainHost) -> Result<Vec<TileKey>> {
         let material = self.material(host)?;
         let rest = material.poisson / (1.0 - material.poisson);
-        let pressures = self.pressures(host)?;
+        let pressures = self.pressures(field, host)?;
         let n = self.config.block;
         let mut out = Vec::new();
         for key in self.awake.keys() {
@@ -439,15 +450,21 @@ impl Worked {
 
     /// Grains that a column at rest would wake with, from the top down to `depth` below its
     /// surface.
-    pub fn resting_grains(&self, c: Column, depth: f32, material: &GranularMaterial) -> Vec<Grain> {
-        let mut grains = self.grains_of(c, material).grains;
-        let low = self.field.surface(c) as f32 - depth;
+    pub fn resting_grains(
+        &self,
+        field: &Field,
+        c: Column,
+        depth: f32,
+        material: &GranularMaterial,
+    ) -> Vec<Grain> {
+        let mut grains = self.grains_of(field, c, material).grains;
+        let low = field.surface(c) as f32 - depth;
         grains.retain(|g| g.position.y >= low);
         grains
     }
 
     /// Blocks within `margin` of the box of `d`.
-    fn near(&self, d: &Disturber, margin: f32) -> Vec<TileKey> {
+    fn near(&self, field: &Field, d: &Disturber, margin: f32) -> Vec<TileKey> {
         let m = f64::from(margin);
         let at = |x: f32, z: f32, s: f64| self.block_of(f64::from(x) + s * m, f64::from(z) + s * m);
         let first = at(d.min[0], d.min[2], -1.0);
@@ -455,7 +472,7 @@ impl Worked {
         (first.z..=last.z)
             .flat_map(|z| (first.x..=last.x).map(move |x| TileKey { z, x }))
             .filter(|k| {
-                let high = self.columns(*k).into_iter().map(|c| self.field.surface(c));
+                let high = self.columns(*k).into_iter().map(|c| field.surface(c));
                 self.awake.contains_key(k)
                     || f64::from(d.min[1]) - m <= high.fold(f64::NEG_INFINITY, f64::max)
             })
@@ -464,11 +481,11 @@ impl Worked {
 
     /// Whether a block lies beyond a side of the field that a wall stands at.
     fn is_walled(&self, key: TileKey) -> bool {
-        let wide = self.field.spacing();
+        let wide = self.grid.spacing;
         [key.x, key.z].into_iter().enumerate().any(|(a, k)| {
-            let from = self.field.origin()[a] - 0.5 * wide;
+            let from = self.grid.origin[a] - 0.5 * wide;
             let middle = (f64::from(k) + 0.5) * self.side();
-            let inside = middle > from && middle < from + wide * self.field.size()[a] as f64;
+            let inside = middle > from && middle < from + wide * self.grid.size[a] as f64;
             self.config.walls[a] && !inside
         })
     }
@@ -483,12 +500,25 @@ impl Worked {
         })
     }
 
+    fn knows(&self, field: &Field) -> Result<()> {
+        if Grid::of(field) == self.grid {
+            return Ok(());
+        }
+        Err(Error::Solver("worked field: this is another field".into()))
+    }
+
     /// Turns the blocks near `tools` into grains. Call before every step.
-    pub fn wake(&mut self, host: &mut impl GrainHost, tools: &[Disturber]) -> Result<()> {
+    pub fn wake(
+        &mut self,
+        field: &mut Field,
+        host: &mut impl GrainHost,
+        tools: &[Disturber],
+    ) -> Result<()> {
+        self.knows(field)?;
         let extent = host.extent();
         let mut want = BTreeSet::new();
         for d in tools {
-            want.extend(self.near(d, self.config.margin));
+            want.extend(self.near(field, d, self.config.margin));
         }
         want.retain(|k| !self.awake.contains_key(k) && !self.is_walled(*k));
         if want
@@ -514,14 +544,15 @@ impl Worked {
             return Ok(());
         }
         let material = self.material(host)?;
+        let columns = &*field;
         let made: Vec<(TileKey, Vec<(Column, Sample)>)> = want
             .into_iter()
             .map(|k| (k, self.columns(k)))
             .collect::<Vec<_>>()
             .into_par_iter()
-            .map(|(k, columns)| {
-                let of = |c| (c, self.grains_of(c, &material));
-                (k, columns.into_iter().map(of).collect())
+            .map(|(k, block)| {
+                let of = |c| (c, self.grains_of(columns, c, &material));
+                (k, block.into_iter().map(of).collect())
             })
             .collect();
         let mut all = Vec::new();
@@ -553,12 +584,12 @@ impl Worked {
         self.moving += all.len();
         for (key, digs, mut block) in blocks {
             for (c, units) in digs {
-                block.dug.push(self.field.dig(c, units, self.config.floor)?);
+                block.dug.push(field.dig(c, units, self.config.floor)?);
             }
             self.awake.insert(key, block);
             self.counts.woken += 1;
         }
-        self.set_border(host)
+        self.set_border(field, host)
     }
 
     fn material(&self, host: &impl GrainHost) -> Result<GranularMaterial> {
@@ -568,7 +599,14 @@ impl Worked {
 
     /// Turns quiet blocks back into columns and notes blocks that moving grains have reached.
     /// Call after every step of `dt` seconds.
-    pub fn rest(&mut self, host: &mut impl GrainHost, tools: &[Disturber], dt: f32) -> Result<()> {
+    pub fn rest(
+        &mut self,
+        field: &mut Field,
+        host: &mut impl GrainHost,
+        tools: &[Disturber],
+        dt: f32,
+    ) -> Result<()> {
+        self.knows(field)?;
         if host.moving() != self.moving {
             return Err(Error::Solver(format!(
                 "worked field: {} grains were given to the solver and it holds {}",
@@ -624,12 +662,16 @@ impl Worked {
             }
         }
         if !self.awake.is_empty() {
-            self.pending.extend(self.pushed(host)?);
+            self.pending.extend(self.pushed(field, host)?);
         }
         self.pending.retain(|k| !self.awake.contains_key(k));
+        if look.renew && !self.awake.is_empty() {
+            // Others may have moved the columns beside the grains.
+            self.set_border(field, host)?;
+        }
         let mut near = BTreeSet::new();
         for d in tools {
-            near.extend(self.near(d, self.config.margin + self.config.reserve));
+            near.extend(self.near(field, d, self.config.margin + self.config.reserve));
         }
         let settled = |k: &TileKey| {
             let b = self.awake.get(k);
@@ -638,23 +680,30 @@ impl Worked {
         let ready =
             |k: &&TileKey| !near.contains(k) && settled(k) && around(**k).all(|n| settled(&n));
         let resting: Vec<TileKey> = self.awake.keys().filter(ready).copied().collect();
-        self.put_away(host, &owners, &resting, false)
+        self.put_away(field, host, &owners, &resting, false)
     }
 
     /// Turns all grains back into columns, whether they move or not. With `anew` even
     /// untouched blocks are measured and counted.
-    pub fn rest_all(&mut self, host: &mut impl GrainHost, anew: bool) -> Result<()> {
+    pub fn rest_all(
+        &mut self,
+        field: &mut Field,
+        host: &mut impl GrainHost,
+        anew: bool,
+    ) -> Result<()> {
+        self.knows(field)?;
         let all: Vec<TileKey> = self.awake.keys().copied().collect();
         let owners = Owners {
             side: self.side(),
             slack: f32::INFINITY,
             awake: all.clone(),
         };
-        self.put_away(host, &owners, &all, anew)
+        self.put_away(field, host, &owners, &all, anew)
     }
 
     fn put_away(
         &mut self,
+        field: &mut Field,
         host: &mut impl GrainHost,
         owners: &Owners,
         resting: &[TileKey],
@@ -663,6 +712,7 @@ impl Worked {
         if resting.is_empty() {
             return Ok(());
         }
+        let material = self.material(host)?;
         let taken = host.take(owners, resting)?;
         self.moving -= taken.iter().map(Vec::len).sum::<usize>();
         let mut stacks = BTreeMap::new();
@@ -672,16 +722,16 @@ impl Worked {
             };
             if !anew && self.is_untouched(&block, &grains) {
                 for dug in &block.dug {
-                    self.field.bury(dug)?;
+                    field.bury(dug)?;
                 }
                 self.counts.untouched += 1;
                 continue;
             }
-            self.stack(*key, &block, &grains, &mut stacks);
+            self.stack(*key, &block, &grains, &material, &mut stacks);
             self.counts.packed += 1;
         }
-        self.pack(&stacks)?;
-        self.set_border(host)
+        self.pack(field, &stacks)?;
+        self.set_border(field, host)
     }
 
     fn is_untouched(&self, block: &Block, grains: &[Grain]) -> bool {
@@ -694,43 +744,63 @@ impl Worked {
     }
 
     /// Sorts the grains of a block into its columns.
-    fn stack(&self, key: TileKey, block: &Block, grains: &[Grain], stacks: &mut Stacks) {
+    fn stack(
+        &self,
+        key: TileKey,
+        block: &Block,
+        grains: &[Grain],
+        material: &GranularMaterial,
+        stacks: &mut Stacks,
+    ) {
         let n = self.config.block;
-        let wide = self.field.spacing();
+        let wide = self.grid.spacing;
         let corner = [key.x, key.z].map(|k| f64::from(k) * self.side());
-        let mut columns = vec![Vec::new(); n * n];
+        let mut columns = vec![Stack::default(); n * n];
         for g in grains {
             let p = [g.position.x, g.position.z].map(f64::from);
             let at: [f64; 2] = std::array::from_fn(|a| (p[a] - corner[a]) / wide);
             let [i, k] = at.map(|v| (v.max(0.0) as usize).min(n - 1));
             let off = |v: f64, n: usize| (v - n as f64 - 0.5) * wide;
-            columns[k * n + i].push([off(at[0], i), f64::from(g.position.y), off(at[1], k)]);
+            let of = &mut columns[k * n + i];
+            of.places
+                .push([off(at[0], i), f64::from(g.position.y), off(at[1], k)]);
+            of.crumbled += u32::from(material.cohesion_left(g.plastic) < 0.5);
         }
         stacks.extend(block.dug.iter().map(Dug::column).zip(columns));
     }
 
     /// Counts the grains of every column into it and gives it their height.
-    fn pack(&mut self, stacks: &Stacks) -> Result<()> {
+    fn pack(&self, field: &mut Field, stacks: &Stacks) -> Result<()> {
         // Heights tell the tilt of every column, and that its height: twice is enough.
-        let level = |(c, s): (&Column, &Vec<_>)| (*c, self.height_of(s, [0.0; 2]));
+        let level = |(c, s): (&Column, &Stack)| (*c, self.height_of(&s.places, [0.0; 2]));
         let mut heights: BTreeMap<Column, f64> = stacks.iter().map(level).collect();
         for _ in 0..2 {
-            let of = |(c, s): (&Column, &Vec<_>)| (*c, self.height_of(s, self.tilt(&heights, *c)));
+            let of = |(c, s): (&Column, &Stack)| {
+                (
+                    *c,
+                    self.height_of(&s.places, self.tilt(field, &heights, *c)),
+                )
+            };
             heights = stacks.iter().map(of).collect();
         }
         for ((c, stack), height) in stacks.iter().zip(heights.values()) {
-            let units = stack.len() as u64 * u64::from(self.grain_units);
+            let units = stack.places.len() as u64 * u64::from(self.grain_units);
             let units = u32::try_from(units)
                 .map_err(|_| Error::Solver("worked field: too many grains in a column".into()))?;
-            self.field.fill(*c, units, height.max(self.config.floor))?;
+            field.fill(
+                *c,
+                units,
+                stack.crumbled * self.grain_units,
+                height.max(self.config.floor),
+            )?;
         }
         Ok(())
     }
 
     /// Slope over a column of grains, whose surfaces lie at `heights`. Columns at rest beside it
     /// count, grains that still move do not.
-    fn tilt(&self, heights: &BTreeMap<Column, f64>, c: Column) -> [f64; 2] {
-        let steps = self.field.steps(c).map(|v| v as i64);
+    fn tilt(&self, field: &Field, heights: &BTreeMap<Column, f64>, c: Column) -> [f64; 2] {
+        let steps = field.steps(c).map(|v| v as i64);
         std::array::from_fn(|axis| {
             let height = |sign: i64| {
                 let mut next = steps;
@@ -738,23 +808,23 @@ impl Worked {
                 let [Ok(i), Ok(k)] = next.map(usize::try_from) else {
                     return None;
                 };
-                let c = self.field.column(i, k)?;
-                let [x, z] = self.field.position(c);
-                let rests = || (!self.is_awake(x, z)).then(|| self.field.surface(c));
+                let c = field.column(i, k)?;
+                let [x, z] = field.position(c);
+                let rests = || (!self.is_awake(x, z)).then(|| field.surface(c));
                 heights.get(&c).copied().or_else(rests)
             };
             let (a, b) = (height(-1), height(1));
             let way = (i32::from(a.is_some()) + i32::from(b.is_some())).max(1);
             let own = heights[&c];
             let rise = b.unwrap_or(own) - a.unwrap_or(own);
-            (rise / (f64::from(way) * self.field.spacing())).clamp(-1.0, 1.0)
+            (rise / (f64::from(way) * self.grid.spacing)).clamp(-1.0, 1.0)
         })
     }
 
     /// Height over the middle of a column of grains, given by their places from that middle,
     /// under a surface with this tilt.
     fn height_of(&self, stack: &[[f64; 3]], tilt: [f64; 2]) -> f64 {
-        let wide = self.field.spacing();
+        let wide = self.grid.spacing;
         let spacing = f64::from(self.config.spacing);
         let round = (wide / spacing).round().powi(2) as usize;
         if stack.len() < 2 * round {
@@ -769,21 +839,21 @@ impl Worked {
     }
 
     /// Hands the solver the columns at rest and the frozen grains under the others.
-    fn set_border(&self, host: &mut impl GrainHost) -> Result<()> {
+    fn set_border(&self, field: &Field, host: &mut impl GrainHost) -> Result<()> {
         if self.awake.is_empty() && host.moving() == 0 {
             return host.set_border(HeldGround::new([0.0; 2], self.config.cell, [0, 0]), &[]);
         }
         let cell = f64::from(self.config.cell);
-        let wide = self.field.spacing();
+        let wide = self.grid.spacing;
         let [low, high] = host.extent();
-        let size = self.field.size();
+        let size = self.grid.size;
         let first: [f64; 2] = std::array::from_fn(|a| {
-            let corner = self.field.origin()[a] - 0.5 * wide;
+            let corner = self.grid.origin[a] - 0.5 * wide;
             let in_box = ((f64::from(low[a]) - corner) / cell - 1e-3).ceil().max(0.0);
             corner + in_box * cell
         });
         let cells: [usize; 2] = std::array::from_fn(|a| {
-            let end = self.field.origin()[a] + (size[a] as f64 - 0.5) * wide;
+            let end = self.grid.origin[a] + (size[a] as f64 - 0.5) * wide;
             ((end.min(f64::from(high[a])) - first[a]) / cell + 1e-3)
                 .floor()
                 .max(0.0) as usize
@@ -792,8 +862,8 @@ impl Worked {
         for (n, top) in solid.tops.iter_mut().enumerate() {
             let x = first[0] + ((n % cells[0]) as f64 + 0.5) * cell;
             let z = first[1] + ((n / cells[0]) as f64 + 0.5) * cell;
-            if let Some(c) = self.field.nearest(x, z) {
-                *top = self.field.surface(c) as f32;
+            if let Some(c) = field.nearest(x, z) {
+                *top = field.surface(c) as f32;
             }
         }
         let mut edge: Vec<Grain> = Vec::new();

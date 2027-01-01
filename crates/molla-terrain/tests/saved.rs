@@ -84,7 +84,7 @@ fn a_damaged_or_foreign_state_changes_nothing() {
     layout[0] = 9;
     assert!(b.restore(&layout).is_err());
     let mut kind = saved.clone();
-    kind[56 + 24 + 28] = 200;
+    kind[56 + 24 + 28] = 7;
     assert!(b.restore(&kind).is_err());
     same(&b, &before);
     assert!(field(0.2).restore(&saved).is_err());

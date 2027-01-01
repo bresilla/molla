@@ -6,9 +6,9 @@ use crate::ground::Surface;
 use crate::tile::{CELLS, Marks, TILE, Tile};
 use crate::{Field, Ledger};
 
-const LAYOUT: u64 = 1;
+const LAYOUT: u64 = 2;
 /// Bytes of one column.
-const COLUMN: usize = 29;
+const COLUMN: usize = 30;
 
 /// FNV-1a over the bytes.
 fn sum(bytes: &[u8]) -> u64 {
@@ -30,16 +30,18 @@ fn next<const N: usize>(bytes: &mut &[u8]) -> [u8; N] {
 
 impl Tile {
     fn pack(&self, out: &mut Pack) {
-        let mut bytes = Vec::with_capacity(CELLS * COLUMN + CELLS / 8);
+        let mut bytes = Vec::with_capacity(CELLS * COLUMN + TILE * 8);
         for c in 0..CELLS {
             bytes.extend(self.level[c].to_le_bytes());
             bytes.extend(self.plastic[c].to_le_bytes());
             bytes.extend(self.creep[c].to_le_bytes());
             bytes.extend(self.ground[c].to_le_bytes());
             bytes.extend(self.cover[c].to_le_bytes());
-            bytes.push(self.cover_layer[c]);
+            bytes.extend(self.top[c].to_le_bytes());
         }
-        bytes.extend(self.hot.rows().iter().flat_map(|row| row.to_le_bytes()));
+        for marks in [self.hot, self.dug] {
+            bytes.extend(marks.rows().iter().flat_map(|row| row.to_le_bytes()));
+        }
         out.whole(u64::from(self.key));
         out.whole(self.changed);
         out.bytes(&bytes);
@@ -53,7 +55,7 @@ impl Tile {
         let mut tile = Box::new(Self::new(key as u32, 0));
         tile.changed = from.whole()?;
         let mut bytes = from.bytes()?;
-        if bytes.len() != CELLS * COLUMN + TILE * 4 {
+        if bytes.len() != CELLS * COLUMN + TILE * 8 {
             return Err(broken("has a tile of another size"));
         }
         for c in 0..CELLS {
@@ -62,14 +64,17 @@ impl Tile {
             tile.creep[c] = f32::from_le_bytes(next(&mut bytes));
             tile.ground[c] = u32::from_le_bytes(next(&mut bytes));
             tile.cover[c] = u32::from_le_bytes(next(&mut bytes));
-            [tile.cover_layer[c]] = next(&mut bytes);
+            tile.top[c] = u16::from_le_bytes(next(&mut bytes));
             let finite = tile.level[c].is_finite() && tile.plastic[c].is_finite();
-            if !finite || !tile.creep[c].is_finite() || usize::from(tile.cover_layer[c]) >= layers {
+            if !finite || !tile.creep[c].is_finite() || usize::from(tile.layer(c)) >= layers {
                 return Err(broken("has a column that cannot be"));
             }
         }
-        let rows = std::array::from_fn(|_| u32::from_le_bytes(next(&mut bytes)));
-        tile.hot = Marks::from_rows(rows);
+        for marks in [&mut tile.hot, &mut tile.dug] {
+            *marks = Marks::from_rows(std::array::from_fn(|_| {
+                u32::from_le_bytes(next(&mut bytes))
+            }));
+        }
         Ok(tile)
     }
 }

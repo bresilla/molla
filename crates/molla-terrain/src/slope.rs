@@ -102,14 +102,19 @@ impl Field {
         for &(c, weight) in to {
             let part = (u64::from(units) * u64::from(weight) / sum) as u32;
             let (t, cell) = self.open(c)?;
-            if part > 0 && self.tiles[t].cover[cell].checked_add(part).is_some() {
+            let tile = &self.tiles[t];
+            let fits = tile.cover[cell].checked_add(part).is_some() && !tile.dug.get(cell);
+            if part > 0 && fits {
                 self.lay(t, cell, part, layer as u8);
                 moved += part;
             }
         }
         let kind = self.stack.layers[layer].kind;
         self.ledger.changed_kind += self.stack.others(have - moved, have, kind);
-        self.tiles[t].ground[cell] = have - moved;
+        let tile = &mut self.tiles[t];
+        let broken = tile.broken(cell, self.stack.step);
+        tile.ground[cell] = have - moved;
+        tile.set_broken(cell, broken.saturating_sub(moved), self.stack.step);
         Ok(moved)
     }
 
@@ -119,7 +124,7 @@ impl Field {
     }
 
     /// Lets soil slip for at most `rounds` rounds around the columns that have changed. The
-    /// columns `closed` neither give nor take; they are looked at again once they are open.
+    /// columns `closed` and dug ones neither give nor take; they are looked at again once they are open.
     pub fn settle(&mut self, slope: &Slope, closed: &[Column], rounds: usize) -> Result<Settled> {
         if !slope.is_valid() {
             return Err(Error::Solver("invalid slope of soil".into()));
@@ -200,7 +205,7 @@ impl Field {
         let mut waiting = Vec::new();
         for &(t, cell) in &work {
             let (t, c) = (t as usize, usize::from(cell));
-            if self.tiles[t].closed.get(c) {
+            if self.tiles[t].is_shut(c) {
                 continue;
             }
             let (parts, given, held) = self.leave(t, c, slope.wall, steep, &mut out.excess);
@@ -212,7 +217,7 @@ impl Field {
             }
             let tile = &self.tiles[t];
             let layer = if tile.cover[c] > 0 {
-                tile.cover_layer[c]
+                tile.layer(c)
             } else {
                 self.stack.top(tile.ground[c]) as u8
             };
@@ -236,7 +241,7 @@ impl Field {
             let tile = &mut self.tiles[t as usize];
             tile.restless = false;
             let hot = std::mem::take(&mut tile.hot);
-            waiting.extend(hot.iter().filter(|&c| tile.closed.get(c)).map(|c| (t, c)));
+            waiting.extend(hot.iter().filter(|&c| tile.is_shut(c)).map(|c| (t, c)));
         }
         for (t, c) in waiting {
             self.heat(t as usize, c);
@@ -254,7 +259,7 @@ impl Field {
             if units > loose {
                 let had = tile.ground[c];
                 if loose > 0 {
-                    let kind = self.stack.layers[usize::from(tile.cover_layer[c])].kind;
+                    let kind = self.stack.layers[usize::from(tile.layer(c))].kind;
                     self.ledger.changed_kind += self.stack.others(had - (units - loose), had, kind);
                 } else {
                     let kind = self.stack.layers[self.stack.top(had)].kind;
@@ -283,7 +288,7 @@ impl Field {
         let firm = tile.level[c] - tile.plastic[c];
         let surface = firm + self.cover_height(t, c);
         let layer = if tile.cover[c] > 0 {
-            usize::from(tile.cover_layer[c])
+            usize::from(tile.layer(c))
         } else {
             self.stack.top(tile.ground[c])
         };
@@ -302,7 +307,7 @@ impl Field {
                 self.given(Column((k * self.size[0] + i) as u32))
             } else {
                 let o = &self.tiles[other as usize];
-                closed = o.closed.get(cell);
+                closed = o.is_shut(cell);
                 o.level[cell] - o.plastic[cell] + self.cover_height(other as usize, cell)
             };
             standing[n] = firm > low && firm - low <= wall;
@@ -354,7 +359,7 @@ impl Field {
             let tile = &mut self.tiles[t];
             tile.changed = self.change;
             let mut parts = [(0u32, 0u8); MAX_LAYERS + 1];
-            parts[0] = (tile.cover[c], tile.cover_layer[c]);
+            parts[0] = (tile.cover[c], tile.layer(c));
             let mut n = 0;
             for f in group {
                 if n == 0 || parts[n].1 != f.layer {

@@ -65,6 +65,7 @@ fn shade(a: u32, b: u32) -> u32 {
 /// The field, its grains and the blade in it.
 struct Bed {
     sand: Sand,
+    field: Field,
     worked: Worked,
     total: u64,
     /// Most units that columns and grains together were off at any step.
@@ -113,28 +114,28 @@ fn blade(t: f64) -> Collider {
         .with_friction(0.4)
 }
 
-fn field() -> Result<Field> {
+/// A field with a raked surface, uneven by a few millimetres.
+pub(super) fn raked(size: [usize; 2], top: f64, wide: f64) -> Result<Field> {
     let layer = Layer {
-        thickness: TOP,
+        thickness: top,
         density: 1600.0,
         loose_density: 1450.0,
         kind: 0,
     };
-    // A raked surface, uneven by a few millimetres.
     let wave = |x: f64, z: f64| {
         0.004 * (7.0 * x + 2.0 * (3.0 * z).sin()).sin() + 0.003 * (11.0 * z - 4.0 * x).cos()
     };
-    let every = (0..COLUMNS[0] * COLUMNS[1]).map(|n| {
-        let (i, k) = (n % COLUMNS[0], n / COLUMNS[0]);
+    let every = (0..size[0] * size[1]).map(|n| {
+        let (i, k) = (n % size[0], n / size[0]);
         let rough = 0.003 * (chance(i as i64, k as i64) - 0.5);
-        TOP + wave(i as f64 * WIDE, k as f64 * WIDE) + rough
+        top + wave(i as f64 * wide, k as f64 * wide) + rough
     });
     let ground = Ground {
         surface: Surface::Every(every.collect()),
         layers: vec![layer],
     };
-    let origin = [0.5 * WIDE, 0.5 * WIDE - 0.5 * length(1)];
-    Ok(Field::new(origin, WIDE, COLUMNS, ground)?)
+    let origin = [0.5 * wide, 0.5 * wide * (1.0 - size[1] as f64)];
+    Ok(Field::new(origin, wide, size, ground)?)
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -172,29 +173,36 @@ impl Bed {
         config.walls = [true; 2];
         config.seed = 7;
         config.margin = margin.unwrap_or(config.margin);
-        let worked = Worked::new(field()?, config, &material)?;
+        let field = raked(COLUMNS, TOP, WIDE)?;
+        let worked = Worked::new(&field, config, &material)?;
         Ok(Self {
             sand: Sand::new(cfg, material)?,
-            total: worked.total(),
+            total: worked.total(&field),
             worked,
+            field,
             off: 0,
             push: Vec::new(),
         })
     }
 
     fn book(&mut self) {
-        self.off = self.off.max(self.worked.total().abs_diff(self.total));
+        self.off = self
+            .off
+            .max(self.worked.total(&self.field).abs_diff(self.total));
     }
 
     fn step(&mut self, t: f64, dt: f64) -> Result<()> {
-        self.worked.wake(&mut self.sand.world, &tools(t)?)?;
+        let near = tools(t)?;
+        self.worked
+            .wake(&mut self.field, &mut self.sand.world, &near)?;
         self.book();
         self.sand.world.set_colliders(&[blade(t)])?;
         self.sand.world.step(dt as f32)?;
         let push = -f64::from(self.sand.world.read_wrenches()?[0].force[0]);
         self.push.push((SPEED * (t + dt), push));
         let near = tools(t + dt)?;
-        self.worked.rest(&mut self.sand.world, &near, dt as f32)?;
+        self.worked
+            .rest(&mut self.field, &mut self.sand.world, &near, dt as f32)?;
         self.book();
         self.sand.read_after(dt)
     }
@@ -207,6 +215,79 @@ impl Bed {
     }
 }
 
+fn all(field: &Field) -> impl Iterator<Item = Column> + use<> {
+    (0..(field.size()[0] * field.size()[1]) as u32).map(Column)
+}
+
+fn is_awake(field: &Field, worked: &Worked, c: Column) -> bool {
+    let [x, z] = field.position(c);
+    worked.is_awake(x, z)
+}
+
+/// Tops of the columns at rest, and their sides where the next one is lower.
+pub(super) fn draw_columns(canvas: &mut Canvas, field: &Field, worked: &Worked, from: f64) {
+    let half = 0.5 * field.spacing();
+    for c in all(field) {
+        let [x, z] = field.position(c);
+        if x < from || worked.is_awake(x, z) {
+            continue;
+        }
+        let [i, k] = field.steps(c);
+        let y = field.surface(c);
+        // Soil that was pressed looks darker.
+        let pressed = (field.footing(c).plastic / 0.08).clamp(0.0, 1.0);
+        let shade = 0.05 + 0.13 * chance(i as i64 + 31, k as i64) + 0.2 * pressed;
+        let colour = palette::mix(COLUMN, palette::GRAPHITE, shade);
+        let p = |dx: f64, dz: f64, y: f64| Vec3::new(x + dx * half, y, z + dz * half);
+        let inside = p(0.0, 0.0, y - 0.1);
+        let top = [(-0.96, -0.96), (0.96, -0.96), (0.96, 0.96), (-0.96, 0.96)];
+        canvas.quad(top.map(|(a, b)| p(a, b, y)), inside, colour);
+        let gap = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+        let dark = palette::mix(colour, palette::GRAPHITE, 0.55);
+        canvas.quad(gap.map(|(a, b)| p(a, b, y - 0.012)), inside, dark);
+        let side = palette::mix(colour, palette::GRAPHITE, 0.25);
+        for (di, dk) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
+            let next = (i as i64 + di, k as i64 + dk);
+            let next = (next.0 >= 0 && next.1 >= 0)
+                .then(|| field.column(next.0 as usize, next.1 as usize))
+                .flatten();
+            let low = match next {
+                Some(n) if !is_awake(field, worked, n) => field.surface(n).min(y) - 0.004,
+                _ => y - 0.06,
+            };
+            let (a, b) = (0.96 * di as f64, 0.96 * dk as f64);
+            let (u, v) = (0.96 * dk as f64, 0.96 * di as f64);
+            let wall = [
+                p(a - u, b - v, y),
+                p(a + u, b + v, y),
+                p(a + u, b + v, low),
+                p(a - u, b - v, low),
+            ];
+            canvas.quad(wall, inside, side);
+        }
+    }
+}
+
+/// Grains that the columns at rest up to `to` would wake with, near their surface.
+fn resting(field: &Field, worked: &Worked, to: f64) -> Vec<Particle> {
+    let material = GranularMaterial::dry_sand();
+    all(field)
+        .filter(|c| field.position(*c)[0] < to && !is_awake(field, worked, *c))
+        .flat_map(|c| {
+            let grains = worked.resting_grains(field, c, 3.0 * CELL, &material);
+            let numbered = grains.into_iter().enumerate();
+            numbered.map(move |(n, g)| Particle {
+                position: g.position.to_array(),
+                velocity: [0.0; 3],
+                material: MaterialId(0),
+                tag: shade(c.0, n as u32),
+                id: u32::MAX - 4096 * c.0 - n as u32,
+                variation: 0,
+            })
+        })
+        .collect()
+}
+
 impl FieldBlade {
     fn holds(&self) -> bool {
         self.time >= HOLD && self.held < HELD
@@ -215,76 +296,6 @@ impl FieldBlade {
     /// Place along the field up to which everything is drawn as sand.
     fn front(&self) -> f64 {
         length(0) * (self.held - SWEEP[0]) / (SWEEP[1] - SWEEP[0])
-    }
-
-    fn is_awake(&self, c: Column) -> bool {
-        let [x, z] = self.bed.worked.field().position(c);
-        self.bed.worked.is_awake(x, z)
-    }
-
-    /// Tops of the columns at rest, and their sides where the next one is lower.
-    fn draw_columns(&self, canvas: &mut Canvas, from: f64) {
-        let field = self.bed.worked.field();
-        let half = 0.5 * WIDE;
-        for c in (0..(COLUMNS[0] * COLUMNS[1]) as u32).map(Column) {
-            let [x, z] = field.position(c);
-            if x < from || self.is_awake(c) {
-                continue;
-            }
-            let [i, k] = field.steps(c);
-            let y = field.surface(c);
-            let shade = 0.05 + 0.13 * chance(i as i64 + 31, k as i64);
-            let colour = palette::mix(COLUMN, palette::GRAPHITE, shade);
-            let p = |dx: f64, dz: f64, y: f64| Vec3::new(x + dx * half, y, z + dz * half);
-            let inside = p(0.0, 0.0, y - 0.1);
-            let top = [(-0.96, -0.96), (0.96, -0.96), (0.96, 0.96), (-0.96, 0.96)];
-            canvas.quad(top.map(|(a, b)| p(a, b, y)), inside, colour);
-            let gap = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
-            let dark = palette::mix(colour, palette::GRAPHITE, 0.55);
-            canvas.quad(gap.map(|(a, b)| p(a, b, y - 0.012)), inside, dark);
-            let side = palette::mix(colour, palette::GRAPHITE, 0.25);
-            for (di, dk) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
-                let next = (i as i64 + di, k as i64 + dk);
-                let next = (next.0 >= 0 && next.1 >= 0)
-                    .then(|| field.column(next.0 as usize, next.1 as usize))
-                    .flatten();
-                let low = match next {
-                    Some(n) if !self.is_awake(n) => field.surface(n).min(y) - 0.004,
-                    _ => y - 0.06,
-                };
-                let (a, b) = (0.96 * di as f64, 0.96 * dk as f64);
-                let (u, v) = (0.96 * dk as f64, 0.96 * di as f64);
-                let wall = [
-                    p(a - u, b - v, y),
-                    p(a + u, b + v, y),
-                    p(a + u, b + v, low),
-                    p(a - u, b - v, low),
-                ];
-                canvas.quad(wall, inside, side);
-            }
-        }
-    }
-
-    /// Grains that the columns at rest up to `to` would wake with, near their surface.
-    fn resting(&self, to: f64) -> Vec<Particle> {
-        let material = GranularMaterial::dry_sand();
-        let field = self.bed.worked.field();
-        (0..(COLUMNS[0] * COLUMNS[1]) as u32)
-            .map(Column)
-            .filter(|c| field.position(*c)[0] < to && !self.is_awake(*c))
-            .flat_map(|c| {
-                let grains = self.bed.worked.resting_grains(c, 3.0 * CELL, &material);
-                let numbered = grains.into_iter().enumerate();
-                numbered.map(move |(n, g)| Particle {
-                    position: g.position.to_array(),
-                    velocity: [0.0; 3],
-                    material: MaterialId(0),
-                    tag: shade(c.0, n as u32),
-                    id: u32::MAX - 4096 * c.0 - n as u32,
-                    variation: 0,
-                })
-            })
-            .collect()
     }
 
     fn panel(&self) -> Panel {
@@ -317,11 +328,11 @@ impl FieldBlade {
     }
 
     fn height(&self, x: std::ops::Range<f64>, z: std::ops::Range<f64>) -> f64 {
-        let field = self.bed.worked.field();
+        let field = &self.bed.field;
         let (mut sum, mut n) = (0.0, 0);
-        for c in (0..(COLUMNS[0] * COLUMNS[1]) as u32).map(Column) {
+        for c in all(field) {
             let at = field.position(c);
-            if x.contains(&at[0]) && z.contains(&at[1]) && !self.is_awake(c) {
+            if x.contains(&at[0]) && z.contains(&at[1]) && !is_awake(field, &self.bed.worked, c) {
                 sum += field.surface(c) - field.given(c);
                 n += 1;
             }
@@ -390,13 +401,13 @@ impl Scene for FieldBlade {
             );
         }
         let front = self.front();
-        self.draw_columns(canvas, front);
+        draw_columns(canvas, &self.bed.field, &self.bed.worked, front);
         let view = GrainView {
             colors: &[SOIL[0], SOIL[1], SOIL[2], SOIL[3], LIVE],
             hidden: &[[0, 0], [0, 1], [1, 0], [2, 0], [2, 1]],
             ..Default::default()
         };
-        let mut all = self.resting(front);
+        let mut all = resting(&self.bed.field, &self.bed.worked, front);
         all.extend(self.bed.sand.grains.iter().map(|g| Particle {
             tag: if f64::from(g.position[0]) < front {
                 shade(g.id, 0)

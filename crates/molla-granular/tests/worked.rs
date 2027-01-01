@@ -25,7 +25,7 @@ fn field(size: [usize; 2]) -> Field {
     Field::new([0.5 * WIDE; 2], WIDE, size, ground).unwrap()
 }
 
-fn worked(field: Field, change: impl Fn(&mut WorkedConfig)) -> (Worked, CpuGranular) {
+fn worked(field: Field, change: impl Fn(&mut WorkedConfig)) -> (Worked, Field, CpuGranular) {
     let [nx, nz] = field.size().map(|n| (n as f64 * WIDE) as f32);
     let sand = GranularMaterial::dry_sand();
     let mut config = WorkedConfig::new(CELL, SPACING, FLOOR);
@@ -39,7 +39,8 @@ fn worked(field: Field, change: impl Fn(&mut WorkedConfig)) -> (Worked, CpuGranu
     solver.cell_size = CELL;
     solver.max_particles = 1_000_000;
     (
-        Worked::new(field, config, &sand).unwrap(),
+        Worked::new(&field, config, &sand).unwrap(),
+        field,
         CpuGranular::new(solver, sand),
     )
 }
@@ -79,44 +80,44 @@ fn rutted() -> Field {
 
 #[test]
 fn soil_that_no_tool_moves_rests_as_it_was() {
-    let (mut w, mut sim) = worked(field([24, 12]), |_| {});
-    let before = columns(w.field());
-    let total = w.total();
+    let (mut w, mut f, mut sim) = worked(field([24, 12]), |_| {});
+    let before = columns(&f);
+    let total = w.total(&f);
     let near = [tool(0.6, 0.3)];
     for step in 0..60 {
         let tools = if step < 30 { &near[..] } else { &[] };
-        w.wake(&mut sim, tools).unwrap();
-        assert_eq!(w.total(), total);
+        w.wake(&mut f, &mut sim, tools).unwrap();
+        assert_eq!(w.total(&f), total);
         for _ in 0..40 {
             sim.substep(DT, 0.0);
         }
-        w.rest(&mut sim, tools, 40.0 * DT).unwrap();
-        assert_eq!(w.total(), total);
+        w.rest(&mut f, &mut sim, tools, 40.0 * DT).unwrap();
+        assert_eq!(w.total(&f), total);
     }
     let counts = w.counts();
     assert!(counts.woken > 0, "{counts:?}");
     assert_eq!(counts.untouched, counts.woken, "{counts:?}");
     assert_eq!(w.awake().count(), 0);
-    assert!(columns(w.field()) == before);
+    assert!(columns(&f) == before);
 }
 
 #[test]
 fn packing_anew_keeps_heights_and_mass() {
     for (name, f) in [("flat", field([24, 12])), ("rutted", rutted())] {
-        let (mut w, mut sim) = worked(f, |_| {});
-        let before = columns(w.field());
-        let total = w.total();
+        let (mut w, mut f, mut sim) = worked(f, |_| {});
+        let before = columns(&f);
+        let total = w.total(&f);
         for round in 1..=10 {
-            w.wake(&mut sim, &[tool(0.6, 0.3)]).unwrap();
+            w.wake(&mut f, &mut sim, &[tool(0.6, 0.3)]).unwrap();
             for _ in 0..40 {
                 sim.substep(DT, 0.0);
             }
-            w.rest_all(&mut sim, true).unwrap();
-            assert_eq!(w.total(), total);
+            w.rest_all(&mut f, &mut sim, true).unwrap();
+            assert_eq!(w.total(&f), total);
             if round != 1 && round != 10 {
                 continue;
             }
-            let after = columns(w.field());
+            let after = columns(&f);
             let off: Vec<f64> = before
                 .iter()
                 .zip(&after)
@@ -132,12 +133,12 @@ fn packing_anew_keeps_heights_and_mass() {
 
 #[test]
 fn pressed_soil_stays_pressed() {
-    let (mut w, mut sim) = worked(rutted(), |_| {});
-    w.wake(&mut sim, &[tool(0.6, 0.3)]).unwrap();
+    let (mut w, mut f, mut sim) = worked(rutted(), |_| {});
+    w.wake(&mut f, &mut sim, &[tool(0.6, 0.3)]).unwrap();
     let lane = Column(5 * 24 + 12);
     assert!(w.is_awake(0.625, 0.275));
-    w.rest_all(&mut sim, true).unwrap();
-    let plastic = w.field().footing(lane).plastic;
+    w.rest_all(&mut f, &mut sim, true).unwrap();
+    let plastic = f.footing(lane).plastic;
     println!("pressed by {:.3} mm after, 30 mm before", 1e3 * plastic);
     assert!((plastic - 0.03).abs() < 0.25 * f64::from(SPACING));
 }
@@ -167,19 +168,19 @@ const LOOK: usize = 40;
 const STEADY: usize = 80;
 
 fn plough(blade: Blade, seed: u32, everywhere: bool) -> Pass {
-    let (mut w, mut sim) = worked(field([60, 4]), |c| {
+    let (mut w, mut f, mut sim) = worked(field([60, 4]), |c| {
         c.walls = [true; 2];
         c.seed = seed;
         c.margin = if everywhere { 10.0 } else { 10.0 * CELL };
     });
-    let total = w.total();
+    let total = w.total(&f);
     let half = [0.03, 0.15, 0.2];
     let shape = ColliderShape::Box { half_extents: half };
     let mut plate = Collider::new(shape, [START, 0.17, 0.1]);
     let mut pass = Pass {
         draught: Vec::new(),
         changes: Vec::new(),
-        field: w.field().clone(),
+        field: f.clone(),
         held: 0,
     };
     let dt = LOOK as f32 * DT;
@@ -196,8 +197,8 @@ fn plough(blade: Blade, seed: u32, everywhere: bool) -> Pass {
             load_rate: 0.0,
         }];
         let before = w.counts();
-        w.wake(&mut sim, &tools).unwrap();
-        assert_eq!(w.total(), total, "after waking, look {look}");
+        w.wake(&mut f, &mut sim, &tools).unwrap();
+        assert_eq!(w.total(&f), total, "after waking, look {look}");
         pass.held += sim.particles.len();
         sim.colliders = vec![plate];
         let mut push = 0.0;
@@ -209,16 +210,16 @@ fn plough(blade: Blade, seed: u32, everywhere: bool) -> Pass {
         for a in 0..3 {
             plate.position[a] += plate.linear_velocity[a] * dt;
         }
-        w.rest(&mut sim, &tools, dt).unwrap();
-        assert_eq!(w.total(), total, "after resting, look {look}");
+        w.rest(&mut f, &mut sim, &tools, dt).unwrap();
+        assert_eq!(w.total(&f), total, "after resting, look {look}");
         if w.counts() != before {
             pass.changes.push(look);
         }
     }
     println!("{:?}", w.counts());
-    w.rest_all(&mut sim, true).unwrap();
-    assert_eq!(w.total(), total);
-    pass.field = w.field().clone();
+    w.rest_all(&mut f, &mut sim, true).unwrap();
+    assert_eq!(w.total(&f), total);
+    pass.field = f.clone();
     pass
 }
 
@@ -295,7 +296,7 @@ fn a_fast_shallow_blade_feels_no_seam() {
 /// Presses a plate 10 mm into woken ground and lifts it, twice; in between the ground turns into
 /// columns and back. Returns the depths at which the push reached 600 N.
 fn press_twice() -> [f32; 2] {
-    let (mut w, mut sim) = worked(field([24, 4]), |c| {
+    let (mut w, mut f, mut sim) = worked(field([24, 4]), |c| {
         c.walls = [true; 2];
         c.margin = 10.0;
     });
@@ -305,7 +306,7 @@ fn press_twice() -> [f32; 2] {
     let (speed, limit) = (0.05, 600.0);
     let mut out = [0.0; 2];
     for out in &mut out {
-        w.wake(&mut sim, &near).unwrap();
+        w.wake(&mut f, &mut sim, &near).unwrap();
         let (mut low, mut before) = (0.0, [0.0; 2]);
         for (way, until) in [(-1.0, -0.01), (1.0, 0.03)] {
             while (until - low) * way > 0.0 {
@@ -326,7 +327,7 @@ fn press_twice() -> [f32; 2] {
                 before = [low, push];
             }
         }
-        w.rest_all(&mut sim, true).unwrap();
+        w.rest_all(&mut f, &mut sim, true).unwrap();
     }
     out
 }
@@ -343,7 +344,7 @@ fn woken_ground_carries_a_plate_as_given_ground_does() {
 /// Soil that has crumbled takes its density from the grid, also right beside columns at rest.
 #[test]
 fn crumbled_soil_beside_columns_stands_still() {
-    let (mut w, mut sim) = worked(field([24, 12]), |_| {});
+    let (mut w, mut f, mut sim) = worked(field([24, 12]), |_| {});
     sim.materials[0] = GranularMaterial {
         cohesion: 2000.0,
         tensile_strength: 500.0,
@@ -351,7 +352,7 @@ fn crumbled_soil_beside_columns_stands_still() {
         loose_density: Some(0.8),
         ..sim.materials[0]
     };
-    w.wake(&mut sim, &[tool(0.6, 0.3)]).unwrap();
+    w.wake(&mut f, &mut sim, &[tool(0.6, 0.3)]).unwrap();
     for p in &mut sim.particles {
         p.plastic = 1.0;
     }
@@ -363,4 +364,118 @@ fn crumbled_soil_beside_columns_stands_still() {
     let way = ways.map(|(p, x)| p.x.distance(*x)).fold(0.0, f32::max);
     println!("farthest way of a grain {:.4} cells", way / CELL);
     assert!(way < w.config().still * CELL, "{} cells", way / CELL);
+}
+
+/// Firm soil with 3 kPa of cohesion, which crumbles.
+fn firm() -> GranularMaterial {
+    GranularMaterial {
+        youngs: 2e6,
+        cohesion: 3000.0,
+        tensile_strength: 1000.0,
+        tear_strain: Some(0.5),
+        loose_density: Some(0.8),
+        ..GranularMaterial::dry_sand()
+    }
+}
+
+/// Firm soil in a short strip, crumbled or not, that turned into columns and back `times` times.
+/// Returns its mean push on a blade, N, and the heights of its columns before that.
+fn shear(crumbled: bool, times: usize) -> (f64, Vec<f64>) {
+    let (mut w, mut f, mut sim) = worked(field([24, 4]), |c| {
+        c.walls = [true; 2];
+        c.margin = 10.0;
+    });
+    sim.materials[0] = firm();
+    let near = [tool(0.6, 0.1)];
+    w.wake(&mut f, &mut sim, &near).unwrap();
+    if crumbled {
+        for p in &mut sim.particles {
+            p.plastic = 1.0;
+        }
+    }
+    let mut heights = Vec::new();
+    for _ in 0..times {
+        for _ in 0..LOOK {
+            sim.substep(DT, 0.0);
+        }
+        w.rest_all(&mut f, &mut sim, true).unwrap();
+        heights = (0..96).map(|c| f.surface(Column(c))).collect();
+        w.wake(&mut f, &mut sim, &near).unwrap();
+    }
+    let half = [0.03, 0.15, 0.2];
+    let shape = ColliderShape::Box { half_extents: half };
+    let mut plate = Collider::new(shape, [0.3, 0.17, 0.1]);
+    let (mut push, mut n) = (0.0, 0);
+    for look in 0..80 {
+        let down = plate.position[1] > half[1] - 0.08;
+        plate.linear_velocity = [0.5, if down { -0.8 } else { 0.0 }, 0.0];
+        sim.colliders = vec![plate];
+        for k in 0..LOOK {
+            sim.substep(DT, k as f32 * DT);
+            if look >= 30 {
+                push -= f64::from(sim.impulses[0].x);
+                n += 1;
+            }
+        }
+        for a in 0..3 {
+            plate.position[a] += plate.linear_velocity[a] * LOOK as f32 * DT;
+        }
+    }
+    (push / (f64::from(n) * f64::from(DT)), heights)
+}
+
+#[test]
+#[ignore = "minutes"]
+fn crumbled_and_firm_soil_stay_what_they_are() {
+    let (loose, _) = shear(true, 0);
+    let (firm, _) = shear(false, 0);
+    println!("push {firm:.0} N in firm soil, {loose:.0} N once it has crumbled");
+    assert!(firm > 1.3 * loose);
+    for (crumbled, given) in [(true, loose), (false, firm)] {
+        let (push, heights) = shear(crumbled, 10);
+        let off = heights.iter().map(|h| h.abs() / f64::from(SPACING));
+        let (sum, worst) = off.fold((0.0, 0.0f64), |(s, w), h| (s + h, w.max(h)));
+        let mean = sum / heights.len() as f64;
+        println!("crumbled {crumbled}: {push:.0} N after ten times as columns");
+        println!("height off by {mean:.3} spacings, {worst:.3} at most");
+        assert!((push / given - 1.0).abs() < 0.05, "{push} {given}");
+        assert!(mean < 0.05 && worst < 0.25, "{mean} {worst}");
+    }
+}
+
+/// Needs the frozen grains under the floor.
+#[test]
+fn crumbled_soil_keeps_its_height() {
+    for alone in [false, true] {
+        let (mut w, mut f, mut sim) = worked(field([24, if alone { 4 } else { 12 }]), |c| {
+            if alone {
+                c.walls = [true; 2];
+                c.margin = 10.0;
+            }
+        });
+        sim.materials[0] = firm();
+        let near = [tool(0.6, if alone { 0.1 } else { 0.3 })];
+        w.wake(&mut f, &mut sim, &near).unwrap();
+        for p in &mut sim.particles {
+            p.plastic = 1.0;
+        }
+        let all = (0..(f.size()[0] * f.size()[1]) as u32).map(Column);
+        let woken: Vec<Column> = all.filter(|c| f.is_dug(*c)).collect();
+        for _ in 0..10 {
+            for _ in 0..LOOK {
+                sim.substep(DT, 0.0);
+            }
+            w.rest_all(&mut f, &mut sim, true).unwrap();
+            w.wake(&mut f, &mut sim, &near).unwrap();
+            assert!(sim.particles.iter().all(|p| p.plastic > 0.0));
+        }
+        w.rest_all(&mut f, &mut sim, true).unwrap();
+        let off = woken
+            .iter()
+            .map(|c| f.surface(*c).abs() / f64::from(SPACING));
+        let (sum, worst) = off.fold((0.0, 0.0f64), |(s, w), h| (s + h, w.max(h)));
+        let mean = sum / woken.len() as f64;
+        println!("height off by {mean:.3} spacings, {worst:.3} at most");
+        assert!(mean < 0.05 && worst < 0.25, "{mean} {worst}");
+    }
 }

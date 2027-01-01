@@ -3,6 +3,8 @@
 use molla_core::{Error, Result};
 use molla_math::Real;
 
+use crate::tile::STEPS;
+
 use crate::UNIT_MASS;
 
 /// Most given layers of a field.
@@ -112,6 +114,8 @@ pub(crate) struct Stack {
     pub loose: Vec<Real>,
     pub total: u32,
     pub depth: Real,
+    /// Units in which crumbled soil is counted: a whole column has no more than fit.
+    pub step: u32,
 }
 
 impl Stack {
@@ -152,8 +156,10 @@ impl Stack {
             return bad("too much soil in one column");
         }
         let units: Vec<u32> = units.into_iter().map(|u| u as u32).collect();
+        let total: u32 = units.iter().sum();
         Ok(Self {
-            total: units.iter().sum(),
+            total,
+            step: total.div_ceil(STEPS),
             depth: layers.iter().map(|l| l.thickness).sum(),
             firm: layers
                 .iter()

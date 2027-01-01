@@ -152,7 +152,7 @@ impl Field {
 
     pub(crate) fn cover_height(&self, t: usize, cell: usize) -> Real {
         let tile = &self.tiles[t];
-        Real::from(tile.cover[cell]) * self.stack.loose[usize::from(tile.cover_layer[cell])]
+        Real::from(tile.cover[cell]) * self.stack.loose[usize::from(tile.layer(cell))]
     }
 
     pub fn surface(&self, c: Column) -> Real {
@@ -192,7 +192,7 @@ impl Field {
                     plastic: if tile.cover[cell] == 0 {
                         firm
                     } else {
-                        let layer = usize::from(tile.cover_layer[cell]);
+                        let layer = usize::from(tile.layer(cell));
                         firm - Real::from(tile.cover[cell]) * self.stack.firm[layer]
                     },
                     creep: Real::from(tile.creep[cell]),
@@ -210,6 +210,15 @@ impl Field {
     pub fn cover(&self, c: Column) -> Real {
         self.find(c)
             .map_or(0.0, |(t, cell)| self.cover_height(t, cell))
+    }
+
+    /// Units at the top of a column that have been dug up, pushed aside or crumbled, pressed
+    /// again since or not.
+    pub fn crumbled(&self, c: Column) -> u64 {
+        self.find(c).map_or(0, |(t, cell)| {
+            let tile = &self.tiles[t];
+            u64::from(tile.cover[cell]) + u64::from(tile.broken(cell, self.stack.step))
+        })
     }
 
     /// Density that the uppermost firm soil has as given, kg/m³.
@@ -232,7 +241,7 @@ impl Field {
             out.push(ColumnLayer {
                 thickness: self.cover_height(t, cell),
                 units: self.tiles[t].cover[cell],
-                kind: self.stack.layers[usize::from(self.tiles[t].cover_layer[cell])].kind,
+                kind: self.stack.layers[usize::from(self.tiles[t].layer(cell))].kind,
                 loose: true,
             });
         }
@@ -396,8 +405,10 @@ impl Field {
         let tile = &mut self.tiles[t];
         tile.plastic[cell] = plastic;
         if loose > 0 {
-            let kind = self.stack.layers[usize::from(tile.cover_layer[cell])].kind;
+            let kind = self.stack.layers[usize::from(tile.layer(cell))].kind;
+            let broken = tile.broken(cell, self.stack.step) + loose;
             tile.ground[cell] = sum;
+            tile.set_broken(cell, broken, self.stack.step);
             tile.cover[cell] = 0;
             self.ledger.changed_kind += self.stack.others(firm, sum, kind);
         }
@@ -419,7 +430,7 @@ impl Field {
     pub(crate) fn lay(&mut self, t: usize, cell: usize, units: u32, layer: u8) {
         self.heat(t, cell);
         let tile = &mut self.tiles[t];
-        let have = (tile.cover[cell], tile.cover_layer[cell]);
+        let have = (tile.cover[cell], tile.layer(cell));
         self.ledger.changed_kind += self.stack.mix(tile, cell, &[have, (units, layer)]);
     }
 
@@ -457,7 +468,9 @@ impl Field {
     pub(crate) fn lower(&mut self, t: usize, cell: usize, units: u32) {
         let tile = &mut self.tiles[t];
         let before = tile.ground[cell];
+        let broken = tile.broken(cell, self.stack.step);
         tile.ground[cell] = before - units;
+        tile.set_broken(cell, broken.saturating_sub(units), self.stack.step);
         if units > 0 {
             tile.level[cell] -= self.stack.height(before) - self.stack.height(before - units);
         }
@@ -507,7 +520,7 @@ impl Stack {
             return 0;
         };
         tile.cover[cell] = total as u32;
-        tile.cover_layer[cell] = self.of_kind(best).unwrap_or(0) as u8;
+        tile.set_layer(cell, self.of_kind(best).unwrap_or(0) as u8);
         total - of(best)
     }
 }

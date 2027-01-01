@@ -73,7 +73,7 @@ fn filling_takes_the_measured_height() {
         let c = Column(c);
         let n = units(&f, c);
         f.dig(c, n, FLOOR).unwrap();
-        f.fill(c, n, surface).unwrap();
+        f.fill(c, n, 0, surface).unwrap();
         assert!((f.surface(c) - surface).abs() < 1e-7, "{}", f.surface(c));
         assert_eq!(f.total(), total);
     }
@@ -90,6 +90,35 @@ fn a_column_gives_no_more_than_it_has() {
     let all = f.units(Column(0)) as u32;
     let total = f.total();
     assert!(f.dig(Column(0), all + 1, FLOOR).is_err());
-    assert!(f.fill(Column(0), u32::MAX, 0.0).is_err());
+    assert!(f.fill(Column(0), u32::MAX, 0, 0.0).is_err());
     assert_eq!(f.total(), total);
+}
+
+#[test]
+fn crumbled_soil_is_remembered() {
+    let mut f = field();
+    // It is counted in steps of a part in 8191 of a whole column.
+    let off = f.units(Column(9)) / 8000;
+    let pushed = f.push(Column(9), 500_000, &[(Column(10), 1)]).unwrap();
+    assert!(f.crumbled(Column(10)).abs_diff(u64::from(pushed)) <= off);
+    assert_eq!(f.crumbled(Column(9)), 0);
+    // Pressed again it is firm but has still crumbled, and goes first when soil is taken.
+    f.press(Column(10), 0.0).unwrap();
+    assert_eq!(f.cover(Column(10)), 0.0);
+    assert!(f.crumbled(Column(10)).abs_diff(u64::from(pushed)) <= off);
+    let mut other = field();
+    other.restore(&f.save()).unwrap();
+    assert!(other.crumbled(Column(10)).abs_diff(u64::from(pushed)) <= off);
+    let n = units(&f, Column(10));
+    let before = state(&f, Column(10));
+    let dug = f.dig(Column(10), n, FLOOR).unwrap();
+    assert_eq!(f.crumbled(Column(10)), 0);
+    f.bury(&dug).unwrap();
+    assert!(f.crumbled(Column(10)).abs_diff(u64::from(pushed)) <= off);
+    assert_eq!(state(&f, Column(10)), before);
+    f.dig(Column(10), n, FLOOR).unwrap();
+    f.fill(Column(10), n, 300_000, 0.0).unwrap();
+    assert!(f.crumbled(Column(10)).abs_diff(300_000) <= off);
+    f.take(Column(10), 100_000).unwrap();
+    assert!(f.crumbled(Column(10)).abs_diff(200_000) <= off);
 }
