@@ -1,3 +1,4 @@
+| `make test-granular-tight` | tight bodies: nothing through beside the edges, a thin layer, momentum, sand at rest, and the card against the processor |
 # Granular media
 
 `molla-granular` (re-exported as `molla::granular`) simulates sand, soil,
@@ -388,6 +389,42 @@ where a board four cells thick keeps 1.05. An earlier count gave 1.7 after 31 ce
 a lower lid on the box and over another range of heights. The blade also needs 14 % more
 force than the board. Counting the way a grain is put back as compression takes away only
 a third of it (1.37 over cells 31 to 40), so the cause is open.
+
+### Tools that hold sand at their edges
+
+Within one and a half cells of an edge an ordinary collider lets sand slip through, however thick it
+is. `Collider::with_tight(true)` stops that for a box, a disc or a distance grid. A grain that comes
+in remembers the face it came in by. Its speed deeper into the body is taken down the more, the
+nearer it is to half a cell, or to the middle of a thin body, and the body gets the momentum it
+loses. Nothing is moved back, and a grain that wants to leave may.
+
+Slowing alone lets a layer grow in the body without end: the grains are squeezed between the face and
+the depth they may reach, and their record of strain misses it, so no pressure keeps more soil
+out. The squeeze is therefore added to the record, and while the grains by their record would take
+more room than there is, they are pressed together at the pace at which the body moves by a cell.
+
+On the reference solver, a blade four cells thick and twelve wide, its edge 5.55 cells deep in dry
+sand, cells of 2 cm, 1.4 m/s; the layer in cells over the whole face, one run each:
+
+| cells of travel | 10 | 40 | 80 | 120 | 160 |
+|---|---|---|---|---|---|
+| ordinary | 1.53 | 2.60 | 3.28 | 3.78 | 3.90 |
+| tight | 0.66 | 0.84 | 0.88 | 0.99 | 1.05 |
+
+The layer still grows by about 7 % over the second half, while the heap ahead grows by a quarter.
+The density in the cell ahead reaches 1.10. About a fifth of
+the grains in the layer stay for more than 40 cells of travel, against 31 % in the ordinary blade.
+
+In firm soil the layer stays at 0.8 to 0.9 cells, but the cell ahead is looser than at an ordinary
+blade, 0.77 to 0.88 against 0.92 to 0.95. Why is open.
+
+| check | ordinary | tight |
+|---|---|---|
+| sand through a blade 2.8 cells thick, beside its edges | 6.4 % | none |
+| push of sand at rest on a wall and a floor | 7.274 and 36.450 N | the same within 0.001 % |
+| momentum and turn of sand and body together | | kept to rounding |
+
+It is off by default, and nothing changes where no body is tight.
 
 ### Boards and shares in firm soil
 
