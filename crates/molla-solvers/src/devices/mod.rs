@@ -18,6 +18,7 @@ mod aero;
 mod belts;
 mod connectors;
 mod copter;
+mod flap_drives;
 mod fluids;
 mod immersed;
 mod motors;
@@ -40,6 +41,7 @@ pub use aero::{AIR_DENSITY, AIR_VISCOSITY, Aero, DragId, DragReading, DragSpec, 
 pub use belts::{BeltId, BeltReading, BeltSpec, Belts};
 pub use connectors::{ConnectorId, ConnectorKind, ConnectorReading, ConnectorSpec, Connectors};
 pub use copter::{CopterCommand, CopterId, CopterLimits, CopterReading, CopterSpec, Copters};
+pub use flap_drives::{FlapDriveId, FlapDriveReading, FlapDriveSpec, FlapDrives};
 pub use fluids::{FluidId, FluidReading, FluidShape, FluidSpec, Fluids};
 pub use immersed::{HullId, HullSpec, Immersed, ImmersedReading, StripId, StripSpec};
 pub use motors::{MotorKey, MotorReading, MotorSpec, Motors};
@@ -268,6 +270,7 @@ pub struct Devices {
     pub vehicle_airs: VehicleAirs,
     pub fluids: Fluids,
     pub immersed: Immersed,
+    pub flap_drives: FlapDrives,
     pub thrusters: Thrusters,
     pub reaction_wheels: ReactionWheels,
     pub orbital: Orbital,
@@ -298,6 +301,7 @@ impl Devices {
             && !self.vehicle_airs.active()
             && !self.fluids.active()
             && !self.immersed.active()
+            && self.flap_drives.is_empty()
             && self.thrusters.is_empty()
             && self.reaction_wheels.is_empty()
             && !self.orbital.active()
@@ -317,6 +321,7 @@ impl Devices {
             || self.vehicle_airs.active()
             || self.fluids.active()
             || self.immersed.active()
+            || !self.flap_drives.is_empty()
             || self.thrusters.active()
             || self.reaction_wheels.active()
             || self.orbital.active()
@@ -349,6 +354,7 @@ impl Devices {
         self.aero.before_step(dt);
         self.vehicle_airs.before_step();
         self.fluids.before_step();
+        self.flap_drives.before_step();
         self.immersed.before_step(scene, &self.aero, dt)?;
         Ok(())
     }
@@ -370,6 +376,8 @@ impl Devices {
         self.vehicle_airs
             .apply(scene, state, wrenches, weight, &wind)?;
         self.fluids.apply(scene, state, wrenches, weight, &wind)?;
+        self.flap_drives
+            .apply(scene, state, wrenches, sub_dt, weight)?;
         self.immersed
             .apply(scene, &self.aero, state, wrenches, sub_dt, weight)?;
         self.aero.apply(scene, state, wrenches, weight)?;
