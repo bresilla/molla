@@ -279,7 +279,7 @@ fn draft_pass() {
         c.seed = var("SEED", 1.0) as u32;
         c.rest_time = var("REST", 0.25);
         c.reserve = var("RESERVE", 2.0) * CELL;
-        c.push_share = Some(var("SHARE", 0.1));
+        c.push_share = var("SHARE", 1.0);
     });
     let mut out = format!("{:?}\n{:?}\n", p.draught, p.changes);
     let h: Vec<f64> = (0..240).map(|c| p.field.surface(Column(c))).collect();

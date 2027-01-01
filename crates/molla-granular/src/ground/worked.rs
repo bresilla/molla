@@ -54,11 +54,10 @@ pub struct WorkedConfig {
     /// Whether the walls of the solver's box stand at the sides of the field along x and z and
     /// hold the soil there. A tool may come close to such a side.
     pub walls: [bool; 2],
-    /// Whether a block that wakes takes over the sideways pressure of the grains beside it.
-    pub pressed: bool,
-    /// Sideways pressure of grains against a block at rest, as a share of the soil's own mean
-    /// upright pressure, above which the block wakes.
-    pub push_share: Option<f32>,
+    /// Sideways pressure of grains against a block at rest, over that of soil at rest and as a
+    /// share of the upright pressure, above which the block wakes. Later would be too late: a
+    /// block at rest holds the pressure up as a solid, and wakes without it.
+    pub push_share: f32,
 }
 
 impl WorkedConfig {
@@ -80,8 +79,7 @@ impl WorkedConfig {
             untouched: 0.02,
             seed: 1,
             walls: [false; 2],
-            pressed: false,
-            push_share: Some(0.1),
+            push_share: 1.0,
         }
     }
 }
@@ -393,9 +391,8 @@ impl Worked {
         Ok(out)
     }
 
-    /// Blocks at rest that moving grains push sideways by more than `share` of the upright
-    /// pressure, over the soil's own sideways pressure.
-    fn pushed(&self, host: &impl GrainHost, share: f32) -> Result<Vec<TileKey>> {
+    /// Blocks at rest that moving grains push sideways by more than the limit.
+    fn pushed(&self, host: &impl GrainHost) -> Result<Vec<TileKey>> {
         let material = self.material(host)?;
         let rest = material.poisson / (1.0 - material.poisson);
         let pressures = self.pressures(host)?;
@@ -425,7 +422,7 @@ impl Worked {
                         weight -= s.col(1)[1];
                     }
                 }
-                if push - rest * weight > share * weight {
+                if push - rest * weight > self.config.push_share * weight {
                     out.push(next);
                 }
             }
@@ -435,54 +432,6 @@ impl Worked {
 
     fn layer(&self, y: f32) -> i32 {
         ((y - self.config.floor as f32) / self.config.cell).floor() as i32
-    }
-
-    /// Passes the sideways pressure of moving grains beside a block on to the `grains` that one of
-    /// its columns wakes with: until now the block has held it up as a solid. It fades as in an
-    /// elastic layer that sticks to the floor.
-    fn press_on(
-        &self,
-        key: TileKey,
-        c: Column,
-        grains: &mut [Grain],
-        pressures: &Pressures,
-        material: &GranularMaterial,
-    ) {
-        let steps = self.field.steps(c).map(|n| n as i64);
-        let n = self.config.block as i64;
-        let corner = self.columns(key).first().map(|c| self.field.steps(*c));
-        let Some(corner) = corner.map(|c| c.map(|n| n as i64)) else {
-            return;
-        };
-        let (mu, lambda) = material.lame();
-        let depth = self.field.surface(c) - self.config.floor;
-        let fade = depth.max(1e-3) * f64::from(((lambda + 2.0 * mu) / (3.0 * mu)).sqrt());
-        for axis in 0..2 {
-            let beside = [corner[axis] - 1, corner[axis] + n].map(|at| {
-                let mut of = steps;
-                of[axis] = at;
-                let [Ok(i), Ok(k)] = of.map(usize::try_from) else {
-                    return None;
-                };
-                let way = ((at - steps[axis]).abs() as f64 - 0.5) * self.field.spacing();
-                let share = (-way / fade).exp() as f32;
-                self.field.column(i, k).map(|c| (c, share))
-            });
-            let (a, b) = (2 * axis, 2 - 2 * axis);
-            for g in grains.iter_mut() {
-                let layer = self.layer(g.position.y);
-                let own = g.stress.col(a)[a];
-                let found = beside.iter().flatten();
-                let most = found
-                    .filter_map(|(c, share)| {
-                        let there = pressures.get(&(*c, layer))?.0.col(a)[a];
-                        Some(own + share * (there - own))
-                    })
-                    .fold(own, f32::min);
-                g.stress.col_mut(a)[a] = most;
-                g.stress.col_mut(b)[b] += material.poisson * (most - own);
-            }
-        }
     }
 
     /// Grains that a column at rest would wake with, from the top down to `depth` below its
@@ -562,22 +511,13 @@ impl Worked {
             return Ok(());
         }
         let material = self.material(host)?;
-        let pressures = if self.config.pressed && !self.awake.is_empty() {
-            self.pressures(host)?
-        } else {
-            Pressures::new()
-        };
         let made: Vec<(TileKey, Vec<(Column, Sample)>)> = want
             .into_iter()
             .map(|k| (k, self.columns(k)))
             .collect::<Vec<_>>()
             .into_par_iter()
             .map(|(k, columns)| {
-                let of = |c| {
-                    let mut made = self.grains_of(c, &material);
-                    self.press_on(k, c, &mut made.grains, &pressures, &material);
-                    (c, made)
-                };
+                let of = |c| (c, self.grains_of(c, &material));
                 (k, columns.into_iter().map(of).collect())
             })
             .collect();
@@ -680,10 +620,8 @@ impl Worked {
                 block.gone = 0;
             }
         }
-        if let Some(share) = self.config.push_share
-            && !self.awake.is_empty()
-        {
-            self.pending.extend(self.pushed(host, share)?);
+        if !self.awake.is_empty() {
+            self.pending.extend(self.pushed(host)?);
         }
         self.pending.retain(|k| !self.awake.contains_key(k));
         let mut near = BTreeSet::new();
