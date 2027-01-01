@@ -608,6 +608,9 @@ impl RigidWorld {
         let mut sleeping = self.sleeping.clone();
         let configured = self.solver.substeps;
         let substeps = configured.max(1);
+        if self.devices.immersed.active() {
+            return Err(unsupported("wings and hulls in a medium"));
+        }
         let sub_dt = dt / substeps as Real;
         let devices_backup = self.devices.clone();
         let tracks_backup = self.tracks.clone();
