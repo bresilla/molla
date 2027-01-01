@@ -75,6 +75,9 @@ pub struct Freeze {
     pub speed: f32,
 }
 
+/// How far around moving blocks grains are expected to fly, m.
+const FLIGHT: f64 = 1.5;
+
 /// Share of the grains of a block that may still be fast when it freezes.
 pub const FAST_SHARE: f32 = 0.05;
 
@@ -664,6 +667,7 @@ impl Worked {
             // Others may have moved the columns beside the grains.
             self.stale = true;
         }
+        self.stale |= host.strays() > 0;
         let mut near = BTreeSet::new();
         for d in tools {
             near.extend(self.near(field, d, self.config.margin + self.config.reserve));
@@ -869,6 +873,32 @@ impl Worked {
     }
 
     /// Hands the solver the columns at rest and the frozen grains under the others.
+    /// Part of the ground of `cells` cells from `first` that the solver has to know: as far as
+    /// [`FLIGHT`] around the blocks that are grains, and all of it once one flew farther.
+    fn window(&self, first: [f64; 2], cells: [usize; 2], all: bool) -> ([f64; 2], [usize; 2]) {
+        let cell = f64::from(self.config.cell);
+        let keys = || self.awake.keys().map(|k| [k.x, k.z]);
+        if all || self.awake.is_empty() {
+            return (first, cells);
+        }
+        // Whole blocks, as the solver counts its tiles from the corner of the window.
+        let far = (FLIGHT / self.side()).ceil() as i32;
+        let ends = [0, 1].map(|a| {
+            let (low, high) = keys().fold((i32::MAX, i32::MIN), |(low, high), k| {
+                (low.min(k[a]), high.max(k[a] + 1))
+            });
+            let at = |k: i32| {
+                ((f64::from(k) * self.side() - first[a]) / cell)
+                    .round()
+                    .max(0.0)
+            };
+            let (from, to) = (at(low - far) as usize, at(high + far) as usize);
+            (from.min(cells[a]), to.min(cells[a]))
+        });
+        let corner = [0, 1].map(|a| first[a] + ends[a].0 as f64 * cell);
+        (corner, ends.map(|(from, to)| to - from))
+    }
+
     fn set_border(&mut self, field: &Field, host: &mut impl GrainHost) -> Result<()> {
         self.stale = false;
         if self.awake.is_empty() && host.moving() == 0 {
@@ -889,6 +919,7 @@ impl Worked {
                 .floor()
                 .max(0.0) as usize
         });
+        let (first, cells) = self.window(first, cells, host.strays() > 0);
         let mut solid = HeldGround::new(first.map(|v| v as f32), self.config.cell, cells);
         for (n, top) in solid.tops.iter_mut().enumerate() {
             let x = first[0] + ((n % cells[0]) as f64 + 0.5) * cell;
