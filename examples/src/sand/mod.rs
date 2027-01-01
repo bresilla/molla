@@ -3,6 +3,7 @@
 pub mod field_blade;
 pub mod grain_trailer;
 pub mod hourglass;
+pub mod live_blade;
 pub mod mixing_drum;
 pub mod mud_stuck;
 pub mod sand_avalanche;
@@ -56,4 +57,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&grain_trailer::SPEC),
     Entry::Scene(&field_blade::SPEC),
     Entry::Scene(&wheel_then_blade::SPEC),
+    Entry::Scene(&live_blade::SPEC),
 ];
