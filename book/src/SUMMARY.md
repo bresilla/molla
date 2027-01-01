@@ -2,6 +2,7 @@
 
 [Introduction](./introduction.md)
 
+[Release 0.1.1](./release_0_1_1.md)
 [Release 0.1.0](./release_0_1_0.md)
 
 ---

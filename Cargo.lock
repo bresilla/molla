@@ -1617,7 +1617,7 @@ dependencies = [
 
 [[package]]
 name = "molla"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "criterion",
  "molla-actuators",
@@ -1646,7 +1646,7 @@ dependencies = [
 
 [[package]]
 name = "molla-actuators"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "molla-compute",
  "molla-core",
@@ -1659,7 +1659,7 @@ dependencies = [
 
 [[package]]
 name = "molla-autograd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "criterion",
  "molla-core",
@@ -1672,7 +1672,7 @@ dependencies = [
 
 [[package]]
 name = "molla-combustion"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "molla-math",
@@ -1680,7 +1680,7 @@ dependencies = [
 
 [[package]]
 name = "molla-compute"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "molla-core",
@@ -1690,7 +1690,7 @@ dependencies = [
 
 [[package]]
 name = "molla-compute-primitives"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "molla-compute",
@@ -1701,7 +1701,7 @@ dependencies = [
 
 [[package]]
 name = "molla-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "glam",
  "thiserror 2.0.18",
@@ -1709,7 +1709,7 @@ dependencies = [
 
 [[package]]
 name = "molla-electric"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "molla-core",
  "molla-math",
@@ -1717,7 +1717,7 @@ dependencies = [
 
 [[package]]
 name = "molla-examples"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "eframe",
@@ -1747,7 +1747,7 @@ dependencies = [
 
 [[package]]
 name = "molla-fem"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "molla-compute",
@@ -1764,7 +1764,7 @@ dependencies = [
 
 [[package]]
 name = "molla-fuelcell"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "molla-combustion",
  "molla-math",
@@ -1772,7 +1772,7 @@ dependencies = [
 
 [[package]]
 name = "molla-gas"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "glam",
  "molla-core",
@@ -1783,7 +1783,7 @@ dependencies = [
 
 [[package]]
 name = "molla-geometry"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "criterion",
@@ -1801,7 +1801,7 @@ dependencies = [
 
 [[package]]
 name = "molla-granular"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "glam",
@@ -1818,7 +1818,7 @@ dependencies = [
 
 [[package]]
 name = "molla-kernels"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "criterion",
@@ -1839,7 +1839,7 @@ dependencies = [
 
 [[package]]
 name = "molla-math"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "criterion",
@@ -1849,14 +1849,14 @@ dependencies = [
 
 [[package]]
 name = "molla-optim"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "molla-math",
 ]
 
 [[package]]
 name = "molla-sensors"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arrayvec",
  "bytemuck",
@@ -1877,7 +1877,7 @@ dependencies = [
 
 [[package]]
 name = "molla-sim"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "molla-core",
@@ -1889,7 +1889,7 @@ dependencies = [
 
 [[package]]
 name = "molla-solvers"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ash",
  "blake3",
@@ -1920,7 +1920,7 @@ dependencies = [
 
 [[package]]
 name = "molla-storage"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "glam",
@@ -1932,7 +1932,7 @@ dependencies = [
 
 [[package]]
 name = "molla-terrain"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "molla-core",
  "molla-math",
@@ -1940,7 +1940,7 @@ dependencies = [
 
 [[package]]
 name = "molla-vehicle"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "molla-combustion",
  "molla-electric",
@@ -1950,7 +1950,7 @@ dependencies = [
 
 [[package]]
 name = "molla-wind"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "molla-compute",
