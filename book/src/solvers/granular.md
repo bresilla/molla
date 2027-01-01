@@ -199,6 +199,10 @@ not work either: soil at rest opens by about a millionth all the time, and 78 of
 dropped it in every step, with the limit 0.04. The limit is the relative scatter of the density that grains see,
 `0.15 n^(-5/6)` with `n` grains per cell: 0.027 at 8, 0.054 at 3.4.
 
+A grain reads the density only if at least 1 % of its surroundings, by weight, lies outside bodies. Deep in the edge
+of a tool it may reach nothing but one far node, whose mass is rounded to nothing on the card. It then keeps what it
+remembers.
+
 Soil or dust thrown sideways against a wall or a body packs too densely at its foot, to 1.4 times the density of
 undisturbed ground in cubes of 3 cm and more in single cells, so do not use `loose_density` for that. Grains arrive
 one by one in a cell that is already full, and none of them is pressed: in such a corner the grains came twice as
