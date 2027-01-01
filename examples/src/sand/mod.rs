@@ -25,6 +25,7 @@ pub mod sand_silo_deep;
 pub mod sand_stamp;
 pub mod sand_wheel_braked;
 pub mod sand_wheel_heavy;
+pub mod wheel_then_blade;
 
 use crate::catalog::Entry;
 
@@ -54,4 +55,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&sand_plough::SPEC),
     Entry::Scene(&grain_trailer::SPEC),
     Entry::Scene(&field_blade::SPEC),
+    Entry::Scene(&wheel_then_blade::SPEC),
 ];
