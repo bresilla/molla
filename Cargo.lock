@@ -1682,6 +1682,7 @@ dependencies = [
 name = "molla-compute"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "molla-core",
  "pollster",
  "wgpu 30.0.0",
@@ -1921,6 +1922,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glam",
+ "molla-compute",
  "molla-core",
  "molla-math",
  "wgpu 30.0.0",
