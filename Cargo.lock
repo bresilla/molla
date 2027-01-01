@@ -1637,6 +1637,7 @@ dependencies = [
  "molla-sim",
  "molla-solvers",
  "molla-storage",
+ "molla-terrain",
  "molla-vehicle",
  "molla-wind",
  "pollster",
@@ -1734,6 +1735,7 @@ dependencies = [
  "molla-sensors",
  "molla-sim",
  "molla-solvers",
+ "molla-terrain",
  "molla-vehicle",
  "molla-wind",
  "pollster",
@@ -1903,6 +1905,7 @@ dependencies = [
  "molla-sensors",
  "molla-sim",
  "molla-storage",
+ "molla-terrain",
  "molla-vehicle",
  "molla-wind",
  "naga 30.0.0",
@@ -1924,12 +1927,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "molla-terrain"
+version = "0.1.0"
+dependencies = [
+ "molla-math",
+]
+
+[[package]]
 name = "molla-vehicle"
 version = "0.1.0"
 dependencies = [
  "molla-combustion",
  "molla-electric",
  "molla-math",
+ "molla-terrain",
 ]
 
 [[package]]

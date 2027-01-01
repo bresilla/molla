@@ -1,5 +1,5 @@
 use super::*;
-use crate::terrain::FlatTerrain;
+use molla_terrain::FlatTerrain;
 
 #[path = "mfeval_reference.rs"]
 mod reference;

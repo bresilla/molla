@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use molla_core::{Error, Result};
 use molla_math::{Real, SpatialVector, Transform, Vec3};
 use molla_sim::runtime::{BodyHandle, ColliderGeometry, ColliderHandle, RigidScene};
-use molla_vehicle::soil::{BekkerSoil, SoilColumn};
+use molla_terrain::soil::{BekkerSoil, SoilColumn};
 
 /// Belt of a track: the collider surface moves rearwards at the sprocket
 /// pitch speed and its shear reacts on the sprocket.

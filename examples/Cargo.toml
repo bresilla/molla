@@ -34,5 +34,6 @@ molla-combustion = { path = "../crates/molla-combustion" }
 molla-electric = { path = "../crates/molla-electric" }
 molla-wind = { path = "../crates/molla-wind" }
 molla-fuelcell = { path = "../crates/molla-fuelcell" }
+molla-terrain = { path = "../crates/molla-terrain" }
 molla-vehicle = { path = "../crates/molla-vehicle", features = ["combustion", "electric"] }
 molla-granular = { path = "../crates/molla-granular", features = ["gpu"] }

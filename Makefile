@@ -1589,7 +1589,11 @@ test-radar-sonar-gpu:
 # --- V1 vehicles ---
 PRIMITIVE_CPU_LANES += test-vehicles
 PRIMITIVE_GPU_LANES += test-vehicles-gpu
-.PHONY: test-vehicles test-vehicles-gpu
+PRIMITIVE_CPU_LANES += test-terrain
+.PHONY: test-terrain test-vehicles test-vehicles-gpu
+
+test-terrain:
+	@$(MAKE) test APP_TARGET='-p molla-terrain'
 
 test-vehicles:
 	@$(MAKE) test APP_TARGET='-p molla-vehicle --lib'

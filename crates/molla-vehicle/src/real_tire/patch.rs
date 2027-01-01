@@ -2,7 +2,7 @@
 //! bristle with static and sliding friction, evaluated against a terrain.
 
 use super::{TireBrushState, TreadBristle, TreadBristleParams};
-use crate::terrain::Terrain;
+use molla_terrain::Terrain;
 
 mod coverage;
 mod factors;

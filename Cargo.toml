@@ -20,6 +20,7 @@ members = [
     "crates/molla-combustion",
     "crates/molla-fuelcell",
     "crates/molla-electric",
+    "crates/molla-terrain",
     "crates/molla-vehicle",
     "crates/molla-granular",
     "crates/molla-gas",

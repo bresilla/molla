@@ -3,8 +3,8 @@ use crate::harness::tracked::{self, Tracked, TrackedSpec};
 use molla_sim::runtime::{ColliderDesc, ColliderHandle};
 use molla_solvers::soil::{SoilBelt, SoilFootprint, SoilForces};
 use molla_solvers::tracked::TrackedInput;
+use molla_terrain::soil::BekkerSoil;
 use molla_vehicle::Gear;
-use molla_vehicle::soil::BekkerSoil;
 
 pub const SPEC: Spec = Spec {
     name: "soft_field_ruts",

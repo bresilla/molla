@@ -1,0 +1,14 @@
+[package]
+name = "molla-terrain"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Ground for molla machines: surfaces to drive on and the laws of soft soil."
+
+[lints]
+workspace = true
+
+[dependencies]
+molla-math = { path = "../molla-math" }

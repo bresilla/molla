@@ -160,8 +160,8 @@ mod tests {
 
     #[test]
     fn mixed_slip_moment_is_odd_under_lateral_reversal() {
-        use crate::FlatTerrain;
         use crate::real_tire::{RealTireParams, SurfaceMaterial, contact_at_load};
+        use molla_terrain::FlatTerrain;
 
         let material = SurfaceMaterial {
             rolling_resistance: 0.0,
@@ -195,8 +195,8 @@ mod tests {
 
     #[test]
     fn static_dynamic_friction_gap_controls_moment_reversal_not_footprint() {
-        use crate::FlatTerrain;
         use crate::real_tire::{RealTireParams, SurfaceMaterial, contact_at_load};
+        use molla_terrain::FlatTerrain;
 
         let material = SurfaceMaterial {
             rolling_resistance: 0.0,
@@ -234,8 +234,8 @@ mod tests {
 
     #[test]
     fn matched_load_footprint_obeys_inscribed_polygon_and_circle_bounds() {
-        use crate::FlatTerrain;
         use crate::real_tire::{RealTireParams, SurfaceMaterial, contact_at_load};
+        use molla_terrain::FlatTerrain;
 
         let material = SurfaceMaterial::dry_asphalt();
         let terrain = FlatTerrain::new(0.0, material.mu_static);
