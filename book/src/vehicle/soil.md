@@ -54,6 +54,39 @@ without load for 0.2 s.
 Not modelled: force of the soil on the side of a wheel, sinking through slip, shoulders that
 resist when a wheel crosses them, water.
 
+## Grains where a tool works
+
+`Worked` in `molla_granular::ground` keeps a `Field` and turns only the blocks of columns near a
+tool into grains. A block that comes to rest is counted back into its columns. Wheels keep
+running on the field; a wheel on moving grains is not modelled.
+
+- **Mass.** A grain weighs a whole number of units, and what does not fill a grain stays in the
+  column. Columns and grains together keep every unit.
+- **Height.** A column takes the height its grains have come to. Lower than at the given density
+  is pressed soil, higher is loose soil.
+- **Waking.** Blocks wake near the tool, where moving grains reach them, and where grains push
+  them sideways by more than the soil's own upright pressure. Without the last rule a block holds
+  the pressure up as a solid and wakes without it: the push on a blade then drops by up to a tenth
+  for some hundredths of a second.
+- **Solver.** It is known only by the trait `GrainHost`.
+
+A blade was drawn through a strip 3 m long and 20 cm wide between walls, with cells of 2.5 cm, on
+the processor solver, against the same strip as grains everywhere:
+
+| Blade | Mean push | 20 ms mean at a change, worst | Ground, root mean square | Grains |
+|---|---|---|---|---|
+| 8 cm deep, 0.6 m/s | -0.25 % | 2.5 % | 1.6 mm | 59 % |
+| 5 cm deep, 1.0 m/s | -0.14 % | 3.8 % | 2.6 mm | 53 % |
+
+The limits, 3 %, 10 % and 3.1 mm, were set before. The pressure at which a block wakes was chosen
+from three values on the first case; the second case was not used for that. Other random places of
+the grains alone move the ground by 2.9 mm. None of this is a comparison with measured soil.
+
+Lost at rest: the places of single grains and the sideways stress left by earlier pressing. Ground
+pressed by a plate and left as grains pushes back 10 % harder the second time; after resting as
+columns it pushes back as it did the first time. Pressed soil is no harder as grains than fresh
+soil.
+
 ## Where the numbers come from
 
 - **Share pushed aside: an estimate.** Rut depth and density after one tractor pass on freshly
@@ -75,7 +108,12 @@ pass and then jumps, which the rule does not show. The depth of the first pass i
 measured one, and the limits of the test were set after the numbers were known. So this is a
 comparison and no prediction.
 
-## Example
+## Examples
+
+`field_blade` drives a blade through a field of columns. The moving grains are red; halfway the film
+holds still and the same moment is drawn as soil. The panel compares the push with a second field
+that is grains everywhere. In the drawing as soil, columns at rest show the grains they would wake
+with.
 
 `field_two_passes` drives a tracked tractor of 9 t over tilled soil and then into its own ruts
 again. The panel shows the calculated cut through both ruts. The roughness of the loose soil and
