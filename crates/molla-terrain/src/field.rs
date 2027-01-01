@@ -434,6 +434,11 @@ impl Field {
         self.ledger.changed_kind += self.stack.mix(tile, cell, &[have, (units, layer)]);
     }
 
+    /// Kind of the uppermost given layer.
+    pub fn top_kind(&self) -> u8 {
+        self.stack.layers[0].kind
+    }
+
     /// Lays loose soil from outside the field on a column.
     pub fn add(&mut self, c: Column, units: u32, kind: u8) -> Result<()> {
         self.check(c)?;

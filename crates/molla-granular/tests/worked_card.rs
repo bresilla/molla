@@ -106,4 +106,7 @@ fn a_blade_leaves_a_furrow_in_the_columns() {
     assert!(!w.is_awake(0.55, 0.5));
     let depth = -f.surface(behind);
     assert!(depth > 0.02, "{depth} m, {counts:?}");
+    // Grains that rolled onto ground at rest come back too.
+    w.rest_all(&mut f, &mut world, true).unwrap();
+    assert_eq!((world.moving(), f.total()), (0, total));
 }

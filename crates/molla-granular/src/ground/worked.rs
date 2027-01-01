@@ -698,7 +698,33 @@ impl Worked {
             slack: f32::INFINITY,
             awake: all.clone(),
         };
-        self.put_away(field, host, &owners, &all, anew)
+        self.put_away(field, host, &owners, &all, anew)?;
+        self.pick_up(field, host)
+    }
+
+    /// Lays grains that have come to lie on ground at rest onto their columns as loose soil.
+    fn pick_up(&mut self, field: &mut Field, host: &mut impl GrainHost) -> Result<()> {
+        if self.moving == 0 {
+            return Ok(());
+        }
+        let home = |g: &Grain| self.block_of(f64::from(g.position.x), f64::from(g.position.z));
+        let homes: BTreeSet<TileKey> = host.stresses()?.iter().map(home).collect();
+        let homes = homes.into_iter().filter(|k| !self.columns(*k).is_empty());
+        let owners = Owners {
+            side: self.side(),
+            slack: 0.0,
+            awake: homes.collect(),
+        };
+        let taken = host.take(&owners, &owners.awake)?;
+        for g in taken.iter().flatten() {
+            let [x, z] = [g.position.x, g.position.z].map(f64::from);
+            let c = field
+                .nearest(x, z)
+                .ok_or_else(|| Error::Solver("worked field: a grain lies beside it".into()))?;
+            field.add(c, self.grain_units, field.top_kind())?;
+            self.moving -= 1;
+        }
+        self.set_border(field, host)
     }
 
     fn put_away(

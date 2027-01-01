@@ -482,3 +482,20 @@ fn crumbled_soil_keeps_its_height() {
         assert!(mean < 0.05 && worst < 0.25, "{mean} {worst}");
     }
 }
+
+#[test]
+fn a_grain_that_rolled_onto_ground_at_rest_comes_back() {
+    let (mut w, mut f, mut sim) = worked(field([24, 12]), |_| {});
+    let total = f.total();
+    w.wake(&mut f, &mut sim, &[tool(0.6, 0.3)]).unwrap();
+    let far = f.nearest(0.12, 0.32).unwrap();
+    assert!(!f.is_dug(far));
+    let before = f.units(far);
+    sim.particles[0].x = glam::Vec3::new(0.12, 0.01, 0.32);
+    assert_eq!(w.total(&f), total);
+    w.rest_all(&mut f, &mut sim, false).unwrap();
+    assert!(sim.particles.is_empty());
+    assert_eq!(f.total(), total);
+    assert_eq!(f.units(far), before + u64::from(w.grain_units()));
+    assert_eq!(f.crumbled(far), u64::from(w.grain_units()));
+}
