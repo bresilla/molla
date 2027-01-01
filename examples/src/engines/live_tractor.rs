@@ -25,7 +25,7 @@ use std::time::Instant;
 
 pub const SURFACE: f64 = 0.52;
 fn floor() -> f64 {
-    set("LIVE_FLOOR", 0.24)
+    set("LIVE_FLOOR", 0.28)
 }
 pub const CELL: f32 = 0.04;
 /// A column is two cells and three grains wide.
@@ -45,7 +45,9 @@ fn exchanges() -> f64 {
 fn steps() -> f64 {
     set("LIVE_STEPS", 60.0)
 }
-const COHESION: f32 = 12e3;
+fn cohesion() -> f32 {
+    set("LIVE_COH", 12e3) as f32
+}
 const SOIL: Color32 = Color32::from_rgb(178, 84, 58);
 pub const LIVE: [Color32; 1] = [SOIL];
 
@@ -60,8 +62,8 @@ fn grains() -> GranularMaterial {
     GranularMaterial {
         density: 1700.0,
         youngs: set("LIVE_E", 1.5e6) as f32,
-        cohesion: COHESION,
-        tensile_strength: 0.3 * COHESION,
+        cohesion: cohesion(),
+        tensile_strength: 0.3 * cohesion(),
         tear_strain: Some(0.02 / CELL),
         tear_pressure: Some(0.5 * 96.8e3),
         loose_density: Some(0.78),
@@ -75,7 +77,7 @@ fn firm() -> BekkerSoil {
     BekkerSoil {
         k_c: 0.0,
         k_phi: 4.2e6,
-        cohesion: f64::from(COHESION),
+        cohesion: 12e3,
         ..BekkerSoil::loam()
     }
 }
@@ -218,7 +220,7 @@ impl Live {
         cfg.redo_steps = false;
         cfg.block_capacity = set("LIVE_BLOCKS", 4096.0) as u32;
         cfg.max_substep = 4e-3;
-        cfg.cfl = set("LIVE_CFL", 0.45) as f32;
+        cfg.cfl = set("LIVE_CFL", 0.9) as f32;
         cfg.sort_interval = set("LIVE_SORT", 16.0) as u32;
         let material = grains();
         let mut sand = Sand::new(cfg, material)?;

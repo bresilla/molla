@@ -405,7 +405,11 @@ impl Worked {
                 id: 0,
             });
         }
-        let footing = grains.split_off(count as usize);
+        let mut footing = grains.split_off(count as usize);
+        // Firm soil with cohesion stands on the floor by itself.
+        if crumbled == 0 && material.cohesion > 0.0 {
+            footing.clear();
+        }
         Sample {
             units: (count * g) as u32,
             grains,

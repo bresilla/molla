@@ -32,13 +32,13 @@ const PLOUGH: Vec3 = Vec3::new(-2.35, 0.62, 0.0);
 const HITCH: Vec3 = Vec3::new(-0.85, 0.60, 0.0);
 /// Tips of the shares from the centre of the plough.
 const SHARES: [Vec3; 2] = [Vec3::new(0.80, -0.62, 0.0), Vec3::new(-0.20, -0.62, -0.35)];
-/// Thickness of a board in the calculation, m: more than is drawn, so that few grains go through.
+/// Thickness of a board in the calculation, m.
 fn thick() -> f64 {
-    set("LIVE_PLATE", 0.24)
+    set("LIVE_PLATE", PLATE)
 }
 /// Width of a share, height of its board, how far it runs back for each metre across, thickness of
-/// the board and length of the plate along the uncut soil, m. Four cells thick, so that few grains
-/// go through.
+/// the board and length of the plate along the uncut soil, m. Thicker than
+/// the plough's own, so that the cells see it.
 const WIDTH: f64 = 0.35;
 const HIGH: f64 = 0.42;
 const SWEEP: f64 = 1.4;
@@ -151,7 +151,7 @@ fn build() -> Result<Box<dyn Scene>> {
             GranularLink::new(body, ColliderShape::Grid { sdf })
                 .with_local(Transform::from_translation(*tip))
                 .with_friction(0.4)
-                .with_tight(set("LIVE_TIGHT", 0.0) > 0.0)
+                .with_tight(set("LIVE_TIGHT", 1.0) > 0.0)
         };
         let around = |tip: &Vec3| {
             let low = Vec3::new(-LONG, 0.0, 0.0);
