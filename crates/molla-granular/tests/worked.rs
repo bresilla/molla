@@ -291,3 +291,51 @@ fn a_fast_shallow_blade_feels_no_seam() {
     };
     compare(blade, 3);
 }
+
+/// Presses a plate 10 mm into woken ground and lifts it, twice; in between the ground turns into
+/// columns and back. Returns the depths at which the push reached 600 N.
+fn press_twice() -> [f32; 2] {
+    let (mut w, mut sim) = worked(field([24, 4]), |c| {
+        c.walls = [true; 2];
+        c.margin = 10.0;
+    });
+    let half = [0.1, 0.1, 0.2];
+    let shape = ColliderShape::Box { half_extents: half };
+    let near = [tool(0.6, 0.1)];
+    let (speed, limit) = (0.05, 600.0);
+    let mut out = [0.0; 2];
+    for out in &mut out {
+        w.wake(&mut sim, &near).unwrap();
+        let (mut low, mut before) = (0.0, [0.0; 2]);
+        for (way, until) in [(-1.0, -0.01), (1.0, 0.03)] {
+            while (until - low) * way > 0.0 {
+                let mut plate = Collider::new(shape, [0.6, low + half[1], 0.1]);
+                plate.linear_velocity = [0.0, way * speed, 0.0];
+                sim.colliders = vec![plate];
+                let mut push = 0.0;
+                for k in 0..LOOK {
+                    sim.substep(DT, k as f32 * DT);
+                    push += sim.impulses[0].y;
+                }
+                push /= LOOK as f32 * DT;
+                low += way * speed * LOOK as f32 * DT;
+                if *out == 0.0 && push > limit {
+                    let share = (limit - before[1]) / (push - before[1]);
+                    *out = -(before[0] + share * (low - before[0]));
+                }
+                before = [low, push];
+            }
+        }
+        w.rest_all(&mut sim, true).unwrap();
+    }
+    out
+}
+
+#[test]
+#[ignore = "minutes"]
+fn woken_ground_carries_a_plate_as_given_ground_does() {
+    let [given, woken] = press_twice();
+    let [a, b] = [given, woken].map(|d| 1e3 * d);
+    println!("600 N at {a:.2} mm in given ground, at {b:.2} mm in ground that was packed");
+    assert!((woken / given - 1.0).abs() < 0.05, "{given} {woken}");
+}

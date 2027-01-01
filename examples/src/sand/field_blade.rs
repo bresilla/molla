@@ -13,7 +13,7 @@ pub const SPEC: Spec = Spec {
     about: "A blade goes through a field of soil columns. Only the soil around it is made of grains.",
     look_for: "the square tops are soil columns at rest. Ahead of the blade blocks of columns turn into red grains, behind it the settled grains turn back into columns that keep the furrow and its banks. Halfway the blade stops and the same moment is drawn as plain soil, so that one can look for the border.",
     view: View::Orbit {
-        start: camera([START, TOP, 0.0], 2.3, 3.55, 0.7),
+        start: camera([START, TOP, 0.0], 3.0, 2.45, 0.75),
         rate: 0.0,
     },
     seconds: 7.0,
@@ -239,6 +239,9 @@ impl FieldBlade {
             let inside = p(0.0, 0.0, y - 0.1);
             let top = [(-0.96, -0.96), (0.96, -0.96), (0.96, 0.96), (-0.96, 0.96)];
             canvas.quad(top.map(|(a, b)| p(a, b, y)), inside, colour);
+            let gap = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+            let dark = palette::mix(colour, palette::GRAPHITE, 0.55);
+            canvas.quad(gap.map(|(a, b)| p(a, b, y - 0.012)), inside, dark);
             let side = palette::mix(colour, palette::GRAPHITE, 0.25);
             for (di, dk) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
                 let next = (i as i64 + di, k as i64 + dk);
@@ -345,7 +348,8 @@ impl Scene for FieldBlade {
 
     fn draw(&self, canvas: &mut Canvas) {
         let (centre, _) = drive(self.time);
-        canvas.focus = Some(Vec3::new(centre.x - 0.1, TOP, 0.0));
+        canvas.focus = Some(Vec3::new(centre.x - 0.2, TOP, 0.0));
+        canvas.side = Some(0.38);
         canvas.cuboid(Transform::new(centre, turned()), BLADE, palette::SKY);
         let half = 0.5 * length(1);
         let beam = TOP + 0.36;
