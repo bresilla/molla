@@ -73,6 +73,10 @@ required-features = ["gpu"]
 name = "prepare_primitives_gpu"
 required-features = ["gpu"]
 
+[[example]]
+name = "live_field"
+required-features = ["gpu"]
+
 [[bench]]
 name = "runtime_primitives"
 harness = false
