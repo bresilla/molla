@@ -12,7 +12,7 @@ use molla_terrain::{Column, Field, Ground, Layer, Slope, Surface};
 use molla_vehicle::soil::BekkerSoil;
 
 const WIDE: Real = 0.05;
-const SIZE: [usize; 2] = [84, 12];
+const SIZE: [usize; 2] = [108, 12];
 const CELL: f32 = 0.025;
 const SPACING: f32 = 0.0125;
 /// Time step of the grains, and how many of them a step of the wheel has (s).
@@ -167,7 +167,7 @@ fn wheel_and_blade_share_one_field() {
     // Heights of the columns as the blade got them and as the wheel alone left them.
     let (mut met, mut left, mut ruts) = (0.0, 0.0, 0);
     let mut push = [0.0; 2];
-    for look in 0..440 {
+    for look in 0..680 {
         wheel.step(f64::from(dt)).unwrap();
         alone.step(f64::from(dt)).unwrap();
         assert_eq!(worked.total(wheel.soil.field()), total, "wheel, {look}");
@@ -191,7 +191,7 @@ fn wheel_and_blade_share_one_field() {
         sim.colliders = vec![blade];
         for k in 0..LOOK {
             sim.substep(DT, k as f32 * DT);
-            push[usize::from(look >= 220)] -= f64::from(sim.impulses[0].x);
+            push[usize::from(look >= 340)] -= f64::from(sim.impulses[0].x);
         }
         for a in 0..3 {
             blade.position[a] += blade.linear_velocity[a] * dt;
@@ -203,8 +203,11 @@ fn wheel_and_blade_share_one_field() {
     }
     let counts = worked.counts();
     println!("{counts:?}, blade at {:?}", blade.position);
+    let back = worked.awake().map(|k| f64::from(k.x) * worked.side());
+    let back = f64::from(blade.position[0]) - back.fold(f64::INFINITY, f64::min);
+    println!("grains up to {back:.2} m behind the blade");
     println!("{ruts} rut columns: {met:.5} m with the blade, {left:.5} m without");
-    println!("push {:?} N", push.map(|p| p / 220.0 / f64::from(dt)));
+    println!("push {:?} N", push.map(|p| p / 340.0 / f64::from(dt)));
     worked
         .rest_all(wheel.soil.field_mut(), &mut sim, true)
         .unwrap();
