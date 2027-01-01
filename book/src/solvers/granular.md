@@ -1,3 +1,4 @@
+| `make test-granular-worked` | columns that become grains near a tool and columns again: mass, height, seams, reach, freezing, a grain that flies far, and the pressure summed on the card |
 | `make test-granular-tight` | tight bodies: nothing through beside the edges, a thin layer, momentum, sand at rest, and the card against the processor |
 # Granular media
 

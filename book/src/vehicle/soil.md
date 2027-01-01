@@ -98,6 +98,45 @@ pressed by a plate and left as grains pushes back 10 % harder the second time; a
 columns it pushes back as it did the first time. Pressed soil is no harder as grains than fresh
 soil.
 
+## Only as many grains as real time allows
+
+Four settings of `Worked` and `SoilForces` bound the work, so that a field costs the same however
+far a machine has driven:
+
+- **`WorkedConfig::reach`**: farther than this from the nearest tool grains wake no ground. The
+  ground there holds as if it were rigid.
+- **`WorkedConfig::freeze`**: farther than `distance` from every tool a block becomes columns even
+  while it still moves, once no more than 5 % of its grains are faster than `speed`. Its mass is
+  kept and the rest of its motion is lost. Grains that come to lie out of reach become part of the
+  column below them.
+- **`SoilForces::set_slip_interval`**: slopes slip every so often and not in every substep.
+- **`GranularLink::with_tight`**: for thin tools on coarse cells, see
+  [granular media](../solvers/granular.md).
+
+The solver is given only the ground within 1.5 m of the grains, and all of it while a grain flies
+farther.
+
+Two scenes use this with a whole tractor: a cell of 4 cm, columns of 8 cm, 60 exchanges a second,
+soil awake up to 0.4 m (plough) and 0.2 m (tiller) from the tool and frozen from 0.5 m on. Measured
+on an RTX 4080 without drawing, over the last 5 s of 20 s; the finer film has cells of 1.5 cm
+and moves every grain of its field:
+
+| Scene | Wall time of 1 s | Moving grains | Result | Finer film |
+|---|---|---|---|---|
+| `live_plough`, 19 cm deep | 0.76 s | 66,000 | pull 12.5 kN | 13.0 kN |
+| `live_tiller`, 10.2 cm deep | 0.94 s | 36,000 | 38.6 kW over the shaft | about 42 kW |
+
+- **Two numbers are fitted to the finer plough film:** the cohesion of the grains, 28 kPa, and how
+  firm the soil is under the wheels. The tiller uses the same values.
+- **Second depth.** The pull at 14 cm is 0.63 of the one at 19 cm; one share with cells of 1.5 cm
+  gives 0.62. Other speeds were not compared.
+- **The blades of the tiller are about one cell thick and do not hold the soil.** It piles up before
+  them, reaches about 3 cm into their 7 cm, and 40 % of the usual density is found behind them. Without
+  tight edges the power falls to 29.7 kW. So the power is a rough value.
+- **Floor of the grains.** The tiller's lies 6 cm below its blades, chosen for speed. With 10 cm the
+  power is 41.2 kW and a second takes 1.04 to 1.11 s.
+- None of this is a comparison with measured soil.
+
 ## Where the numbers come from
 
 - **Share pushed aside: an estimate.** Rut depth and density after one tractor pass on freshly
@@ -128,6 +167,11 @@ with.
 
 `wheel_then_blade` rolls a loaded wheel over a field; one metre behind it a blade cuts half of the
 rut. The panel shows one cut across the lane before, after the wheel and after the blade.
+
+`live_plough` and `live_tiller` pull a plough and drive a tiller through a field of columns. The panel
+shows the wall time of each simulated second. A film takes it from a run without pictures: first
+`LIVE_WRITE=times.txt`, then `LIVE_TIMES=times.txt` with `record`. `live_blade` does the same with a
+blade alone.
 
 `field_two_passes` drives a tracked tractor of 9 t over tilled soil and then into its own ruts
 again. The panel shows the calculated cut through both ruts. The roughness of the loose soil and
