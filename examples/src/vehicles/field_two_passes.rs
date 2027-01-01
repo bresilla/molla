@@ -1,5 +1,6 @@
 use super::soft_field_ruts::reference;
-use crate::harness::field::{FieldSkin, Soil, chance};
+use crate::harness::field::{FieldSkin, Soil, chance, steepest};
+use crate::harness::glide::glide;
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
 use crate::harness::tracked::{self, Tracked, TrackedSpec};
@@ -248,32 +249,11 @@ fn course(s: f64) -> Vec3 {
     Vec3::new(x, 0.0, z)
 }
 
-/// Values of [`SHOTS`] at a film time, on monotone cubics (Fritsch and Carlson 1980): the camera
-/// neither stops at a row nor swings past it. The distance changes by its share per second.
+/// Values of [`SHOTS`] at a film time; the distance changes by its share per second.
 fn shot(t: f64) -> [f64; 5] {
-    let last = SHOTS.len() - 1;
-    let t = t.clamp(SHOTS[0][0], SHOTS[last][0]);
-    let n = SHOTS[1..last].iter().filter(|s| s[0] <= t).count();
-    let row = |n: usize| {
-        let [time, yaw, pitch, distance, away] = SHOTS[n];
-        [time, yaw, pitch, distance.ln(), away]
-    };
-    let mut out = std::array::from_fn(|q| {
-        let rise = |n: usize| (row(n + 1)[q] - row(n)[q]) / (SHOTS[n + 1][0] - SHOTS[n][0]);
-        let slope = |n: usize| {
-            if n == 0 || n == last || rise(n - 1) * rise(n) <= 0.0 {
-                0.0
-            } else {
-                2.0 / (1.0 / rise(n - 1) + 1.0 / rise(n))
-            }
-        };
-        let (a, b) = (row(n), row(n + 1));
-        let wide = b[0] - a[0];
-        let u = (t - a[0]) / wide;
-        let (v, w) = (u * u * (3.0 - 2.0 * u), u * (1.0 - u));
-        a[q] + (b[q] - a[q]) * v + wide * w * (slope(n) * (1.0 - u) - slope(n + 1) * u)
-    });
-    out[3] = f64::exp(out[3]);
+    let rows = SHOTS.map(|[t, yaw, pitch, distance, away]| [t, yaw, pitch, distance.ln(), away]);
+    let mut out = glide(&rows, t);
+    out[3] = out[3].exp();
     out
 }
 
@@ -356,37 +336,6 @@ impl Passes {
             })
             .sum();
         sum / count as f64
-    }
-
-    /// Steepest slope of loose soil away from the tractor, degrees.
-    fn steepest(&self) -> f64 {
-        let field = self.soil.field();
-        let at = self.tractor.pose(&self.world).position;
-        let around = (-1..=1).flat_map(|di| (-1..=1).map(move |dk| (di, dk)));
-        let mut worst = 0.0_f64;
-        for tile in field.changed(0).1 {
-            let [is, ks] = field.tile_columns(tile);
-            for (i, k) in ks.flat_map(|k| is.clone().map(move |i| (i, k))) {
-                let Some(c) = field.column(i, k).filter(|&c| field.cover(c) > 0.0) else {
-                    continue;
-                };
-                let [x, z] = field.position(c);
-                if (x - at.x).hypot(z - at.z) < 3.0 {
-                    continue;
-                }
-                let firm = field.surface(c) - field.cover(c);
-                for (di, dk) in around.clone().filter(|&d| d != (0, 0)) {
-                    let (i, k) = (i.checked_add_signed(di), k.checked_add_signed(dk));
-                    let Some(low) = i.zip(k).and_then(|(i, k)| field.column(i, k)) else {
-                        continue;
-                    };
-                    let drop = field.surface(c) - field.surface(low).max(firm);
-                    let away = SPACING * (di as f64).hypot(dk as f64);
-                    worst = worst.max((drop / away).atan().to_degrees());
-                }
-            }
-        }
-        worst
     }
 
     fn camera(&self) -> Camera {
@@ -589,6 +538,7 @@ impl Scene for Passes {
     /// The shoulders are compared with the same rut worked out on its cross-section alone, by a
     /// separate script: 0.67 of the depth for ruts of 90 to 120 mm.
     fn checks(&self) -> Vec<Check> {
+        let at = self.tractor.pose(&self.world).position;
         let depth = |n: usize| self.depths.get(n).copied().unwrap_or(f64::NAN);
         let shoulder = self.shoulder / depth(0);
         let drift = 1e3 * self.drift.unwrap_or(f64::NAN);
@@ -612,7 +562,12 @@ impl Scene for Passes {
                 "",
             ),
             Check::at_most("change of the rut between the passes", drift, 0.1, "mm"),
-            Check::at_most("steepest loose soil", self.steepest(), 30.5, "degrees"),
+            Check::at_most(
+                "steepest loose soil",
+                steepest(self.soil.field(), at),
+                30.5,
+                "degrees",
+            ),
             Check::at_least("second rut / first", depth(1) / depth(0), 1.05, ""),
             Check::at_most("second rut / first (upper)", depth(1) / depth(0), 1.25, ""),
             Check::at_least("shoulder / rut after one pass", shoulder, 0.57, ""),

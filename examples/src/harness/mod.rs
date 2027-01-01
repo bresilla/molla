@@ -22,6 +22,7 @@ pub mod follow;
 pub mod framing;
 pub mod gpu;
 mod holds;
+pub mod glide;
 pub mod ground_work;
 pub mod landing;
 pub mod linkage;
