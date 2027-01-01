@@ -3,14 +3,15 @@
 const TEXT: &str = include_str!("../../shaders/granular.wgsl");
 const TIGHT: &str = include_str!("../../shaders/tight.wgsl");
 
-/// The solver's text behind `prelude`. Lines between `//@tight` and `//@end` count only with tight
-/// bodies.
+/// The solver's text behind `prelude`. Lines between `//@tight` and `//@else` or `//@end` count only
+/// with tight bodies, those between `//@else` and `//@end` only without.
 pub(super) fn source(prelude: &str, tight: bool) -> String {
     let mut out = String::from(prelude);
     let mut taken = true;
     for line in TEXT.split_inclusive('\n') {
         match line.trim() {
             "//@tight" => taken = tight,
+            "//@else" => taken = !tight,
             "//@end" => taken = true,
             _ if taken => out.push_str(line),
             _ => {}

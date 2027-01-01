@@ -1,7 +1,7 @@
 //! Analytic signed-distance colliders acting on the grid.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Quat, Vec3};
+use glam::{Mat3, Quat, Vec3};
 
 use crate::sdf::{SdfGrid, SdfId};
 
@@ -167,27 +167,50 @@ impl Collider {
         };
         (depth > 0.0).then_some(Sunk {
             body: index,
-            normal,
+            normal: if old.is_some() {
+                normal
+            } else {
+                stored(normal)
+            },
             depth,
         })
     }
 
-    /// How deep grains may sink into the body, m, or 0 when it isn't tight: as deep as they do at
-    /// any body whose contact acts on a grid of `cell`, but never past the middle of a flat one.
+    /// How deep grains may sink into the body, m, or 0 when it isn't tight. Never past the middle
+    /// of a flat one.
     pub(crate) fn sink_limit(&self, deepest: &[f32], cell: f32) -> f32 {
         if !self.tight {
             return 0.0;
         }
         let thickness = self.shape.thickness(deepest).unwrap_or(f32::MAX);
-        cell.min(0.5 * thickness)
+        (SINK_CELLS * cell).min(0.5 * thickness)
     }
 
     /// Velocity of a grain at `x` in the body, its speed deeper into it taken down the more the
-    /// nearer it is to `limit`.
-    pub(crate) fn slow(&self, s: &Sunk, limit: f32, x: Vec3, v: Vec3) -> Vec3 {
+    /// nearer it is to `limit`, and what that adds to the velocity gradient `c` around it.
+    pub(crate) fn slow(&self, s: &Sunk, limit: f32, x: Vec3, v: Vec3, c: Mat3) -> (Vec3, Mat3) {
         let n = Quat::from_array(self.rotation).normalize() * s.normal;
-        let deeper = (self.velocity_at(x) - v).dot(n).max(0.0);
-        v + n * deeper * (s.depth / limit).clamp(0.0, 1.0)
+        let deeper = (self.velocity_at(x) - v).dot(n);
+        if deeper <= 0.0 {
+            return (v, Mat3::ZERO);
+        }
+        let share = (s.depth / limit).min(1.0);
+        let along = -share * n.dot(c * n);
+        let gradient = Mat3::from_cols(n * n.x, n * n.y, n * n.z) * along;
+        (v + n * deeper * share, gradient)
+    }
+
+    /// What makes the recorded volume of a grain at `x` in the body follow the space there is: `full`
+    /// is the share of it that the grains around would take by their record. While they are too many
+    /// the grain is pressed together across its face, at the pace at which the body moves by a cell.
+    /// Without it a layer in the body grows without a pressure that keeps more soil out. It sets in
+    /// over the first tenth of `limit`, so that a grain that crosses the face gets no kick.
+    pub(crate) fn settle(&self, s: &Sunk, limit: f32, full: f32, x: Vec3, cell: f32) -> Mat3 {
+        let n = Quat::from_array(self.rotation).normalize() * s.normal;
+        let rate = self.velocity_at(x).length() / cell
+            * full.max(1.0).ln()
+            * (10.0 * s.depth / limit).min(1.0);
+        -rate * Mat3::from_cols(n * n.x, n * n.y, n * n.z)
     }
 
     /// Axis and half thickness of the pair of flat faces that the local point `p` lies furthest
@@ -230,7 +253,7 @@ impl Collider {
                 (Vec3::from(g.origin) + half, half)
             }
         };
-        let turn = glam::Mat3::from_quat(Quat::from_array(self.rotation).normalize());
+        let turn = Mat3::from_quat(Quat::from_array(self.rotation).normalize());
         let reach =
             turn.x_axis.abs() * half.x + turn.y_axis.abs() * half.y + turn.z_axis.abs() * half.z;
         let middle = Vec3::from(self.position) + turn * centre;
@@ -340,6 +363,26 @@ fn local_distance(shape: ColliderShape, p: Vec3) -> (f32, Vec3) {
             }
         }
     }
+}
+
+/// Depth in grid cells that grains may sink into a tight body. Deeper ones would press only on grid
+/// nodes that the body holds, so that nothing could bring them out again.
+const SINK_CELLS: f32 = 0.5;
+
+/// The unit vector `n` as the card keeps it, by its place on the octahedron in 255 steps a side.
+fn stored(n: Vec3) -> Vec3 {
+    let sign = |v: f32| if v >= 0.0 { 1.0 } else { -1.0 };
+    let fold = |x: f32, y: f32| ((1.0 - y.abs()) * sign(x), (1.0 - x.abs()) * sign(y));
+    let n = n / n.abs().element_sum();
+    let (x, y) = if n.z >= 0.0 {
+        (n.x, n.y)
+    } else {
+        fold(n.x, n.y)
+    };
+    let (x, y) = ((x * 127.0).round() / 127.0, (y * 127.0).round() / 127.0);
+    let z = 1.0 - x.abs() - y.abs();
+    let (x, y) = if z >= 0.0 { (x, y) } else { fold(x, y) };
+    Vec3::new(x, y, z).normalize()
 }
 
 /// A grain inside a tight body.
@@ -498,7 +541,7 @@ mod tests {
             .with_velocity([1.0, 0.0, 0.0], [0.0; 3])
             .with_tight(true);
         let limit = c.sink_limit(&[], 0.018);
-        assert_eq!(limit, 0.018);
+        assert_eq!(limit, 0.009);
         assert_eq!(c.sink_limit(&[], 0.05), 0.02);
         assert_eq!(c.with_tight(false).sink_limit(&[], 0.05), 0.0);
         let at = |share: f32, v: Vec3| {
@@ -507,14 +550,55 @@ mod tests {
                 normal: Vec3::X,
                 depth: share * limit,
             };
-            c.slow(&s, limit, Vec3::ZERO, v)
+            c.slow(&s, limit, Vec3::ZERO, v, Mat3::ZERO).0
         };
         let still = Vec3::new(0.0, 0.3, 0.0);
         for (share, along) in [(0.0, 0.0), (0.25, 0.25), (1.0, 1.0), (1.5, 1.0)] {
             assert!((at(share, still) - Vec3::new(along, 0.3, 0.0)).length() < 1e-6);
         }
+        let s = Sunk {
+            body: 0,
+            normal: Vec3::X,
+            depth: 0.5 * limit,
+        };
+        let c0 = Mat3::from_diagonal(Vec3::new(-8.0, 3.0, 0.0));
+        let (_, more) = c.slow(&s, limit, Vec3::ZERO, still, c0);
+        assert_eq!(more, Mat3::from_diagonal(Vec3::new(4.0, 0.0, 0.0)));
         let out = Vec3::new(1.4, 0.3, 0.0);
         assert_eq!(at(1.0, out), out);
+    }
+
+    #[test]
+    fn a_stored_normal_keeps_the_axes_and_turns_by_less_than_a_degree() {
+        for a in [Vec3::X, Vec3::Y, Vec3::Z] {
+            assert!(stored(a) == a && stored(-a) == -a);
+        }
+        for i in 0..200 {
+            let (u, v) = (i as f32 * 0.37, i as f32 * 1.13);
+            let n = Vec3::new(u.sin() * v.cos(), u.sin() * v.sin(), u.cos());
+            assert!(stored(n).dot(n) > 1f32.to_radians().cos(), "{n}");
+        }
+    }
+
+    #[test]
+    fn only_a_crowded_grain_in_a_moving_body_is_pressed_together() {
+        let half_extents = [0.02, 0.1, 0.1];
+        let wall = Collider::new(ColliderShape::Box { half_extents }, [0.0; 3]);
+        let blade = wall.with_velocity([2.0, 0.0, 0.0], [0.0; 3]);
+        let s = Sunk {
+            body: 0,
+            normal: Vec3::X,
+            depth: 0.004,
+        };
+        let full = 1f32.exp();
+        let rate = blade.settle(&s, 0.01, full, Vec3::ZERO, 0.02);
+        assert!((rate.x_axis.x + 100.0).abs() < 1e-3, "{rate}");
+        assert!(rate.y_axis == Vec3::ZERO && rate.z_axis == Vec3::ZERO);
+        let shallow = Sunk { depth: 5e-4, ..s };
+        let rate = blade.settle(&shallow, 0.01, full, Vec3::ZERO, 0.02);
+        assert!((rate.x_axis.x + 50.0).abs() < 1e-3, "{rate}");
+        assert_eq!(blade.settle(&s, 0.01, 0.7, Vec3::ZERO, 0.02).x_axis.x, 0.0);
+        assert_eq!(wall.settle(&s, 0.01, full, Vec3::ZERO, 0.02).x_axis.x, 0.0);
     }
 
     #[test]

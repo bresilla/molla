@@ -1195,7 +1195,14 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     var grain_mass = heavy.elastic.z * P.particle_volume;
     if word >= 256.0 { grain_mass *= natural(heavy, word).z; }
     let was_in = sunk_of(p);
-    vel = slow(was_in, xw.xyz, vel, grain_mass);
+    var pressed = mat3x3<f32>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+    vel = slow(was_in, xw.xyz, vel, grain_mass, cmat, &pressed);
+    if was_in.body != 0u && seen > LEAST_SEEN {
+        let density = around * P.inv_dx * P.inv_dx * P.inv_dx / (seen * room(P.origin + base * P.dx, w));
+        let had = mat3x3<f32>(pf[3u * p].xyz, pf[3u * p + 1u].xyz, pf[3u * p + 2u].xyz);
+        let own = determinant(had) * exp(pv[p].w);
+        pressed += settle(was_in, density * P.particle_volume / grain_mass * own, xw.xyz);
+    }
     //@end
     let f0 = pf[3u * p];
     let f1 = pf[3u * p + 1u];
@@ -1218,7 +1225,11 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
         if x[a] > P.domain_max[a] { x[a] = P.domain_max[a]; vel[a] = min(vel[a], 0.0); carried[a] = 0.0; }
     }
     let ident = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
+    //@tight
+    let f_trial = (ident + P.dt * (cmat + pressed)) * mat3x3<f32>(f0.xyz, f1.xyz, f2.xyz);
+    //@else
     let f_trial = (ident + P.dt * cmat) * mat3x3<f32>(f0.xyz, f1.xyz, f2.xyz);
+    //@end
 
     let material = ps[2u * p + 1u].w;
     let mat = material_of(material);

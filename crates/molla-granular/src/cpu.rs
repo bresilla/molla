@@ -406,15 +406,18 @@ impl CpuGranular {
                 }
             }
             let c = bm * (4.0 * inv_dx * inv_dx);
+            // what the rule for tight bodies adds to the strain of the grain
+            let mut pressed = Mat3::ZERO;
             let mut sunk = p.sunk;
             for (i, body, _) in &tight {
                 let Some(s) = sunk.filter(|s| s.body == *i) else {
                     continue;
                 };
-                let slowed = body.slow(&s, limits[*i], p.x, vel);
+                let (slowed, more) = body.slow(&s, limits[*i], p.x, vel, c);
                 self.impulses[*i] += mass * (vel - slowed);
                 self.turns[*i] += mass * p.x.cross(vel - slowed);
                 vel = slowed;
+                pressed += more;
             }
             let mut way = dt * vel;
             if cfg.exact_places {
@@ -453,7 +456,17 @@ impl CpuGranular {
                     carried[a] = 0.0;
                 }
             }
-            let f_trial = (Mat3::IDENTITY + dt * c) * p.f;
+            if let Some(s) = p.sunk.filter(|_| seen > LEAST_SEEN) {
+                let first = origin + base * dx;
+                let density = around * inv_dx.powi(3) / (seen * room(&cfg, first, w));
+                let own = p.f.determinant() * p.volume_correction.exp();
+                let full = density * volume / mass * own;
+                let body = tight.iter().find(|t| t.0 == s.body);
+                pressed += body.map_or(Mat3::ZERO, |t| {
+                    t.1.settle(&s, limits[s.body], full, p.x, dx)
+                });
+            }
+            let f_trial = (Mat3::IDENTITY + dt * (c + pressed)) * p.f;
             let m = self.materials[p.material as usize].varied(p.variation);
             let (mu, lambda) = m.lame();
             let phi = m

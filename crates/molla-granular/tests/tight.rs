@@ -1,5 +1,6 @@
-//! Tight bodies on the reference solver: a map(|p| p.v.as_dvec3()).sum::<DVec3>ushed blade lets no sand through beside its edges, sand
-//! and body together keep their momentum, and sand at rest presses on them as on any other.
+//! Tight bodies on the reference solver: a pushed blade lets no sand through beside its edges and
+//! takes up no more than a thin layer of it, sand and body together keep their momentum, and sand
+//! at rest presses on them as on any other.
 
 use glam::{DVec3, Quat, Vec3};
 use molla_granular::cpu::{CpuGranular, CpuParticle};
@@ -26,8 +27,9 @@ fn body(s: &mut CpuGranular, half: Vec3, at: Vec3, sampled: bool) -> Collider {
 }
 
 /// Share of the moved sand that goes in at the front of a blade 2.8 cells thick and out at its
-/// back, when it is pushed for 10 cells with its lower edge and one side edge in the sand.
-fn through(tight: bool, sampled: bool) -> f32 {
+/// back, when it is pushed for 10 cells with its lower edge and one side edge in the sand. Then the
+/// sand in the blade, as the thickness in cells of a layer over its face.
+fn through(tight: bool, sampled: bool) -> (f32, f32) {
     let size = Vec3::new(25.0, 11.0, 9.0) * CELL;
     let mut cfg = GranularConfig::new([0.0; 3], size.to_array()).with_mirror(2, 0);
     cfg.cell_size = CELL;
@@ -69,16 +71,23 @@ fn through(tight: bool, sampled: bool) -> f32 {
     let all = (0..home.len()).filter(moved).count();
     let out = (0..home.len()).filter(moved).filter(|i| passed[*i]).count();
     let share = out as f32 / all as f32;
-    println!("THROUGH tight {tight} sampled {sampled}: {out} of {all} = {share:.4}");
-    share
+    let at = Vec3::from(s.colliders[0].position);
+    let inside = |p: &&CpuParticle| (p.x - at).abs().cmplt(half).all();
+    let held = s.particles.iter().filter(inside).count() as f32 * cfg.particle_volume();
+    let layer = held / ((bed - low) * half.z * CELL);
+    println!(
+        "THROUGH tight {tight} sampled {sampled}: {out} of {all} = {share:.4}, layer {layer:.2}"
+    );
+    (share, layer)
 }
 
 #[test]
 fn a_pushed_blade_lets_nothing_through_beside_its_edges() {
     for sampled in [false, true] {
-        assert!(through(false, sampled) > 0.03, "nothing to hold");
-        let share = through(true, sampled);
+        assert!(through(false, sampled).0 > 0.03, "nothing to hold");
+        let (share, layer) = through(true, sampled);
         assert!(share <= 0.001, "{share}");
+        assert!(layer < 1.0, "{layer}");
     }
 }
 

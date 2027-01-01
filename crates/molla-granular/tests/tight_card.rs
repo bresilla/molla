@@ -56,7 +56,8 @@ fn compare(name: &str, mut cpu: CpuGranular) {
     gpu.spawn_particles(&grains).unwrap();
     gpu.set_colliders(&cpu.colliders).unwrap();
     let body = cpu.colliders[1];
-    let (dt, steps) = (2e-4, 250u32);
+    // a grain that comes past an edge one step earlier is off by a step of its change of speed
+    let (dt, steps) = (1e-4, 500u32);
     let (mut impulse, mut turn, mut inside) = (Vec3::ZERO, Vec3::ZERO, 0);
     for k in 0..steps {
         let time = k as f32 * dt;
