@@ -2,29 +2,44 @@ use super::scene::{NAMES, Scene};
 use molla_compute::Engine;
 
 pub fn latency(engine: &Engine) -> molla_core::Result<()> {
-    use super::{branch::{Branch, description}, draw::Camera};
+    use super::{
+        branch::{Branch, description},
+        draw::Camera,
+    };
     use eframe::egui::{Pos2, Rect};
     use molla_math::Vec3;
-    for (rings, strands) in [(1,7), (2,19), (3,37)] {
+    for (rings, strands) in [(1, 7), (2, 19), (3, 37)] {
         let desc = molla_solvers::strands::BundleDesc {
-            rings, strand_radius: 0.025 * (7.0 / strands as f64).sqrt(), ..description()
+            rings,
+            strand_radius: 0.025 * (7.0 / strands as f64).sqrt(),
+            ..description()
         };
-        let mut branch = Branch::with_description(engine,desc)?;
-        branch.advance(engine,4)?;
+        let mut branch = Branch::with_description(engine, desc)?;
+        branch.advance(engine, 4)?;
         for state in ["intact", "cut"] {
             if state == "cut" {
                 let camera = Camera::default();
-                let rect = Rect::from_min_max(Pos2::ZERO,Pos2::new(900.0,700.0));
-                let point = camera.project(Vec3::new(0.3,1.8+(0.3+1.15)/2.3*0.15,0.0),rect).0;
-                branch.click_section(engine,&camera,rect,point,false)?;
+                let rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(900.0, 700.0));
+                let point = camera
+                    .project(Vec3::new(0.3, 1.8 + (0.3 + 1.15) / 2.3 * 0.15, 0.0), rect)
+                    .0;
+                branch.click_section(engine, &camera, rect, point, false)?;
             }
             let mut times = Vec::new();
             for _ in 0..12 {
-                let now = std::time::Instant::now(); branch.advance(engine,2)?;
-                times.push(now.elapsed().as_secs_f64()*1000.0);
+                let now = std::time::Instant::now();
+                branch.advance(engine, 2)?;
+                times.push(now.elapsed().as_secs_f64() * 1000.0);
             }
             times.sort_by(f64::total_cmp);
-            println!("BENCH,{strands},{state},{},{:.3},{:.3},submit={:.3},wait_and_decode={:.3}",branch.model.fibers().len(),times[6],times[11],branch.last_enqueue_ms,branch.last_snapshot_ms);
+            println!(
+                "BENCH,{strands},{state},{},{:.3},{:.3},submit={:.3},wait_and_decode={:.3}",
+                branch.model.fibers().len(),
+                times[6],
+                times[11],
+                branch.last_enqueue_ms,
+                branch.last_snapshot_ms
+            );
         }
     }
     Ok(())
@@ -65,7 +80,8 @@ pub fn branches(engine: &Engine) -> molla_core::Result<()> {
     assert_eq!(soft.damage_counts(), (0, 0));
     assert_eq!(break_preview.damage_counts(), (0, 0));
     eprintln!(
-        "PASS same-branch comparison: {} fibers, identical Cut/Break motion for 96 GPU steps",super::branch::STRANDS
+        "PASS same-branch comparison: {} fibers, identical Cut/Break motion for 96 GPU steps",
+        super::branch::STRANDS
     );
     assert!(
         peaks[0] > peaks[1] * 1.1,
@@ -114,9 +130,9 @@ pub fn branches(engine: &Engine) -> molla_core::Result<()> {
             tensile_strength: 3e5,
             shear_strength: 1.5e5,
             damage_rate: 2.0,
-        young_modulus: 3e7,
-        shear_modulus: 1.2e7,
-        damping: 0.6,
+            young_modulus: 3e7,
+            shear_modulus: 1.2e7,
+            damping: 0.6,
             ..super::branch::description()
         },
     )?;

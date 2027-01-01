@@ -22,13 +22,19 @@ fn matches(ctx: &Context<'_, '_>, m: ContactMatch, c: &ContactSample, side: usiz
         ContactMatch::World => c.bodies[side].is_none(),
         ContactMatch::Shape(s) => c.shapes[side] == Some(s),
         ContactMatch::Body(b) => c.bodies[side] == Some(b),
-        ContactMatch::Subtree(root) => c.bodies[side]
-            .is_some_and(|b| ctx.topo.in_subtree(root.index(), b.index())),
+        ContactMatch::Subtree(root) => {
+            c.bodies[side].is_some_and(|b| ctx.topo.in_subtree(root.index(), b.index()))
+        }
     }
 }
 
 /// Which side of `c` is the first match, if the contact matches at all.
-fn orient(ctx: &Context<'_, '_>, first: ContactMatch, second: ContactMatch, c: &ContactSample) -> Option<usize> {
+fn orient(
+    ctx: &Context<'_, '_>,
+    first: ContactMatch,
+    second: ContactMatch,
+    c: &ContactSample,
+) -> Option<usize> {
     if matches(ctx, first, c, 0) && matches(ctx, second, c, 1) {
         Some(0)
     } else if matches(ctx, first, c, 1) && matches(ctx, second, c, 0) {
@@ -227,7 +233,11 @@ pub(super) fn force_entry(
             weight += f.length();
         }
     }
-    let pos = if weight > 0.0 { weighted / weight } else { Vec3::ZERO };
+    let pos = if weight > 0.0 {
+        weighted / weight
+    } else {
+        Vec3::ZERO
+    };
     out[..3].copy_from_slice(&total.to_array());
     out[3..6].copy_from_slice(&friction.to_array());
     out[6..9].copy_from_slice(&pos.to_array());

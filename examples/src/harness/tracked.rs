@@ -244,7 +244,8 @@ impl Tracked {
         let s = &self.spec;
         let place = Vec3::new(0.5 * s.length + 0.75, -0.3, 0.0);
         canvas.cuboid(
-            self.pose(world).compose(&Transform::from_translation(place)),
+            self.pose(world)
+                .compose(&Transform::from_translation(place)),
             Vec3::new(0.08, 0.4, 0.5 * s.tread + 0.35),
             palette::mix(colour, palette::GRAPHITE, 0.4),
         );

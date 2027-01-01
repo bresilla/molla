@@ -31,7 +31,9 @@ impl Topology {
             }
             let child = child as usize;
             if joint[child].is_some() {
-                return Err(Error::Build("sensor rig: body with two inbound joints".into()));
+                return Err(Error::Build(
+                    "sensor rig: body with two inbound joints".into(),
+                ));
             }
             joint[child] = Some(j);
             parent[child] = (parents[j] >= 0).then_some(parents[j] as usize);
@@ -155,7 +157,9 @@ impl Kinematics {
         let qd = state.body_qd.host()?;
         let jqd = state.joint_qd.host()?;
         if q.len() != n || qd.len() != n {
-            return Err(Error::Solver("sensor rig: state does not match the model".into()));
+            return Err(Error::Solver(
+                "sensor rig: state does not match the model".into(),
+            ));
         }
         if given.is_some_and(|a| a.len() != n) {
             return Err(Error::Solver("sensor rig: body acceleration length".into()));
@@ -183,7 +187,10 @@ impl Kinematics {
                             )
                         })
                         .collect(),
-                    jqd.iter().zip(&h.joint_qd).map(|(v, v0)| (v - v0) * inv).collect(),
+                    jqd.iter()
+                        .zip(&h.joint_qd)
+                        .map(|(v, v0)| (v - v0) * inv)
+                        .collect(),
                 )
             }
             _ => (vec![SpatialVector::ZERO; n], vec![0.0; jqd.len()]),

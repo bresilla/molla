@@ -42,8 +42,14 @@ fn armature_shifts_crba_diagonal_and_satisfies_rnea_aba_identity_cpu() {
     let mut st0 = model_zero.state().unwrap();
     let mut st1 = model_arm.state().unwrap();
     for st in [&mut st0, &mut st1] {
-        st.joint_q.host_mut().unwrap().copy_from_slice(&[0.35, -0.5, 0.7]);
-        st.joint_qd.host_mut().unwrap().copy_from_slice(&[0.2, -0.3, 0.4]);
+        st.joint_q
+            .host_mut()
+            .unwrap()
+            .copy_from_slice(&[0.35, -0.5, 0.7]);
+        st.joint_qd
+            .host_mut()
+            .unwrap()
+            .copy_from_slice(&[0.2, -0.3, 0.4]);
     }
     eval_fk(&model_zero, &mut st0).unwrap();
     eval_fk(&model_arm, &mut st1).unwrap();
@@ -65,7 +71,10 @@ fn armature_shifts_crba_diagonal_and_satisfies_rnea_aba_identity_cpu() {
     // 2) Exact ABA <-> RNEA identity: RNEA(q, qd, qdd_from_ABA) == tau_applied.
     let tau_applied = [3.5, -2.2, 1.8];
     let mut ctrl = model_arm.control();
-    ctrl.joint_force.host_mut().unwrap().copy_from_slice(&tau_applied);
+    ctrl.joint_force
+        .host_mut()
+        .unwrap()
+        .copy_from_slice(&tau_applied);
     let mut st_out = model_arm.state().unwrap();
     let contacts = Contacts::with_capacity(0);
     let dt = 1.0e-5;
@@ -100,7 +109,13 @@ fn armature_stabilizes_lightweight_gripper_finger_under_stiff_pd() {
             inertia: Mat3::from_diagonal(Vec3::splat(1.0e-5)),
         }));
         let j = b
-            .add_joint_revolute(BodyId::NONE, finger, Transform::IDENTITY, Transform::IDENTITY, Vec3::Z)
+            .add_joint_revolute(
+                BodyId::NONE,
+                finger,
+                Transform::IDENTITY,
+                Transform::IDENTITY,
+                Vec3::Z,
+            )
             .unwrap();
         b.set_joint_armature(j, &[armature]).unwrap();
         b.build().unwrap()
@@ -134,7 +149,10 @@ fn armature_stabilizes_lightweight_gripper_finger_under_stiff_pd() {
         !stable_bad || (q_bad - 0.5).abs() > 0.2,
         "baseline should destabilize: q={q_bad}"
     );
-    assert!(stable_good, "armature finger should remain stable: q={q_good}");
+    assert!(
+        stable_good,
+        "armature finger should remain stable: q={q_good}"
+    );
     assert!(
         (q_good - 0.5).abs() < 0.05,
         "armature finger should converge to 0.5 rad, got {q_good}"
@@ -148,19 +166,31 @@ fn armature_matches_cpu_across_gpu_featherstone_crba_and_rnea() {
     use molla_kernels::{
         FeatherstoneExecution, FeatherstoneRounding, MassMatrixKernel, inverse_dynamics_gpu,
     };
-    let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().expect("GPU adapter required"));
+    let engine =
+        std::sync::Arc::new(molla_compute::Engine::new_gpu().expect("GPU adapter required"));
     let device = engine.device().unwrap().clone();
     let queue = engine.queue().unwrap().clone();
     let arm = [0.15, 0.08, 0.22];
     let mut model = build_arm_with_armature(arm);
     let mut st_in = model.state().unwrap();
-    st_in.joint_q.host_mut().unwrap().copy_from_slice(&[0.35, -0.5, 0.7]);
-    st_in.joint_qd.host_mut().unwrap().copy_from_slice(&[0.2, -0.3, 0.4]);
+    st_in
+        .joint_q
+        .host_mut()
+        .unwrap()
+        .copy_from_slice(&[0.35, -0.5, 0.7]);
+    st_in
+        .joint_qd
+        .host_mut()
+        .unwrap()
+        .copy_from_slice(&[0.2, -0.3, 0.4]);
     eval_fk(&model, &mut st_in).unwrap();
 
     let mut ctrl = model.control();
     let tau_applied = [3.5, -2.2, 1.8];
-    ctrl.joint_force.host_mut().unwrap().copy_from_slice(&tau_applied);
+    ctrl.joint_force
+        .host_mut()
+        .unwrap()
+        .copy_from_slice(&tau_applied);
 
     model.upload_to_device(&device, &queue).unwrap();
     st_in.upload_to_device(&device, &queue).unwrap();

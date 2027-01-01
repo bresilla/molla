@@ -1,16 +1,16 @@
 //! Joints and linkages: hinges, sliders, ball joints and closed loops.
 
 pub mod cardan_shafts;
-pub mod cone_variator;
 pub mod cartpole;
 pub mod chain_stairs;
 pub mod chain_whip;
+pub mod cone_variator;
 pub mod differential;
 pub mod double_pendulum;
+pub mod flyball_governor;
 pub mod four_bar;
 pub mod gear_shift;
 pub mod gear_train;
-pub mod flyball_governor;
 pub mod gears;
 pub mod geneva_drive;
 pub mod gyro_tops;

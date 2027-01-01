@@ -15,7 +15,9 @@ fn pool() -> Option<&'static rayon::ThreadPool> {
         let threads = std::env::var("MOLLA_THREADS")
             .ok()
             .and_then(|threads| threads.parse::<usize>().ok())
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| (n.get() / 4).clamp(1, 4)));
+            .unwrap_or_else(|| {
+                std::thread::available_parallelism().map_or(1, |n| (n.get() / 4).clamp(1, 4))
+            });
         (threads > 1)
             .then(|| {
                 rayon::ThreadPoolBuilder::new()
@@ -45,11 +47,20 @@ pub fn map_parts<T: Send, R: Send>(parts: Vec<T>, f: impl Fn(T) -> R + Sync) -> 
 
 /// `f` over consecutive chunks of `items`, each with the index it starts at;
 /// on the pool when there are enough of them. Results keep the chunks' order.
-pub(crate) fn map_chunks<T: Sync, R: Send>(items: &[T], f: impl Fn(usize, &[T]) -> R + Sync) -> Vec<R> {
+pub(crate) fn map_chunks<T: Sync, R: Send>(
+    items: &[T],
+    f: impl Fn(usize, &[T]) -> R + Sync,
+) -> Vec<R> {
     match pool() {
         Some(pool) if items.len() >= MIN_PARALLEL => {
             let size = items.len().div_ceil(pool.current_num_threads() * 4).max(16);
-            pool.install(|| items.par_chunks(size).enumerate().map(|(n, chunk)| f(n * size, chunk)).collect())
+            pool.install(|| {
+                items
+                    .par_chunks(size)
+                    .enumerate()
+                    .map(|(n, chunk)| f(n * size, chunk))
+                    .collect()
+            })
         }
         _ => vec![f(0, items)],
     }

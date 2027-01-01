@@ -12,14 +12,26 @@ pub fn elastic_stencil_neighborhoods(
     for (index, ids) in stencils.iter().enumerate() {
         let index = u32::try_from(index).map_err(|_| invalid())?;
         for &v in ids {
-            incident.get_mut(v as usize).ok_or_else(invalid)?.push(index);
+            incident
+                .get_mut(v as usize)
+                .ok_or_else(invalid)?
+                .push(index);
         }
     }
-    faces.iter().map(|face| {
-        let mut neighbors = BTreeSet::new();
-        for &v in face {
-            neighbors.extend(incident.get(v as usize).ok_or_else(invalid)?.iter().copied());
-        }
-        Ok(neighbors.into_iter().collect())
-    }).collect()
+    faces
+        .iter()
+        .map(|face| {
+            let mut neighbors = BTreeSet::new();
+            for &v in face {
+                neighbors.extend(
+                    incident
+                        .get(v as usize)
+                        .ok_or_else(invalid)?
+                        .iter()
+                        .copied(),
+                );
+            }
+            Ok(neighbors.into_iter().collect())
+        })
+        .collect()
 }

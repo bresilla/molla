@@ -82,7 +82,9 @@ impl ElasticElement {
             return Err(invalid("strain limit on solid element"));
         }
         limit.maximum_stretch()?;
-        if !mass.is_finite() || mass <= 0.0 { return Err(invalid("strain face mass")); }
+        if !mass.is_finite() || mass <= 0.0 {
+            return Err(invalid("strain face mass"));
+        }
         self.strain_limit = Some(limit);
         self.strain_mass = mass;
         Ok(self)
@@ -92,7 +94,9 @@ impl ElasticElement {
         self.strain_limit
     }
 
-    pub fn strain_mass(&self) -> Real { self.strain_mass }
+    pub fn strain_mass(&self) -> Real {
+        self.strain_mass
+    }
 
     /// Rest-area times thickness weights the membrane energy density.
     pub fn membrane(

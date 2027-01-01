@@ -9,11 +9,11 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use molla_math::{Transform, Vec3};
 
-use crate::harness::look::palette;
-use crate::render::draw::{Camera, Surface, Triangle};
 use super::space_sim::{
     CHASER_BULKHEAD_X, RING_FACE_OFFSET_X, STATION_PORT_X, SpaceDockingSim, stewart_anchors,
 };
+use crate::harness::look::palette;
+use crate::render::draw::{Camera, Surface, Triangle};
 
 const STATION_PAINT: Color32 = palette::TEAL;
 const CAPSULE_PAINT: Color32 = palette::CORAL;
@@ -44,14 +44,7 @@ fn tri_mat(a: Vec3, b: Vec3, c: Vec3, color: Color32, material: f32) -> Triangle
     }
 }
 
-fn tri_uv(
-    a: Vec3,
-    b: Vec3,
-    c: Vec3,
-    uv: [[f32; 2]; 3],
-    color: Color32,
-    material: f32,
-) -> Triangle {
+fn tri_uv(a: Vec3, b: Vec3, c: Vec3, uv: [[f32; 2]; 3], color: Color32, material: f32) -> Triangle {
     let normal = (b - a).cross(c - a).normalize_or_zero();
     Triangle {
         p: [a, b, c],

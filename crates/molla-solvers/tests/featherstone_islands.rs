@@ -144,8 +144,7 @@ fn independent_articulation_scaling() {
     for count in [1, 32, 128, 512] {
         let (model, state, control) = fixture(&(0..count).collect::<Vec<_>>());
         let mut next = state.clone_host().unwrap();
-        let mut solver = FeatherstoneSolver::new_cpu()
-            .with_stable_motor_feedback(true);
+        let mut solver = FeatherstoneSolver::new_cpu().with_stable_motor_feedback(true);
         let contacts = Contacts::with_capacity(0);
         let mut samples = Vec::new();
         for sample in 0..100 {

@@ -38,8 +38,20 @@ fn body(world: &mut RigidWorld, position: Vec3, mass: Real, inertia: Vec3) -> Bo
 }
 
 fn cube(world: &mut RigidWorld, position: Vec3, mass: Real, half: Real) -> BodyHandle {
-    let b = body(world, position, mass, Vec3::splat(mass * half * half * 2.0 / 3.0));
-    collider(world, Some(b), ColliderGeometry::Cuboid { half_extents: Vec3::splat(half) }, Vec3::ZERO);
+    let b = body(
+        world,
+        position,
+        mass,
+        Vec3::splat(mass * half * half * 2.0 / 3.0),
+    );
+    collider(
+        world,
+        Some(b),
+        ColliderGeometry::Cuboid {
+            half_extents: Vec3::splat(half),
+        },
+        Vec3::ZERO,
+    );
     b
 }
 
@@ -69,7 +81,9 @@ fn ground(world: &mut RigidWorld) -> BodyHandle {
     collider(
         world,
         Some(slab),
-        ColliderGeometry::Cuboid { half_extents: Vec3::new(20.0, 0.5, 20.0) },
+        ColliderGeometry::Cuboid {
+            half_extents: Vec3::new(20.0, 0.5, 20.0),
+        },
         Vec3::ZERO,
     );
     slab
@@ -175,9 +189,17 @@ fn accelerometer_reads_plus_g_at_rest_and_zero_in_free_fall() {
     let mut world = RigidWorld::new().unwrap();
     ground(&mut world);
     let resting = cube(&mut world, Vec3::new(0.0, 0.1, 0.0), 1.0, 0.1);
-    let falling = body(&mut world, Vec3::new(5.0, 40.0, 0.0), 1.0, Vec3::splat(0.01));
+    let falling = body(
+        &mut world,
+        Vec3::new(5.0, 40.0, 0.0),
+        1.0,
+        Vec3::splat(0.01),
+    );
     let mut b = Bench::new(world, 1);
-    let up = b.add(SensorKind::Accelerometer(Mount::at(b.id(resting), Vec3::ZERO)));
+    let up = b.add(SensorKind::Accelerometer(Mount::at(
+        b.id(resting),
+        Vec3::ZERO,
+    )));
     let turned = b.add(SensorKind::Accelerometer(Mount::new(
         b.id(resting),
         Transform::from_rotation(Quat::from_rotation_z(FRAC_PI_2)),
@@ -189,7 +211,10 @@ fn accelerometer_reads_plus_g_at_rest_and_zero_in_free_fall() {
     b.run(1.0);
     let (a, t, f) = (b.v3(up), b.v3(turned), b.v3(fall));
     assert!(close(a, Vec3::new(0.0, G, 0.0), 0.01 * G), "resting {a}");
-    assert!(close(t, Vec3::new(G, 0.0, 0.0), 0.01 * G), "turned mount {t}");
+    assert!(
+        close(t, Vec3::new(G, 0.0, 0.0), 0.01 * G),
+        "turned mount {t}"
+    );
     assert!(f.length() < 1e-6, "free fall {f}");
 }
 
@@ -197,7 +222,12 @@ fn accelerometer_reads_plus_g_at_rest_and_zero_in_free_fall() {
 fn gyro_and_velocimeter_follow_the_body_in_the_mount_frame() {
     let mut world = RigidWorld::new().unwrap();
     world.scene.set_gravity(Vec3::ZERO).unwrap();
-    let sat = body(&mut world, Vec3::new(0.0, 2.0, 0.0), 3.0, Vec3::new(1.0, 2.0, 3.0));
+    let sat = body(
+        &mut world,
+        Vec3::new(0.0, 2.0, 0.0),
+        3.0,
+        Vec3::new(1.0, 2.0, 3.0),
+    );
     world
         .scene
         .set_body_velocity(
@@ -216,8 +246,8 @@ fn gyro_and_velocimeter_follow_the_body_in_the_mount_frame() {
         let v = b.velocity(sat);
         let com = b.pose(sat).position;
         let w_expected = sensor.rotation.inverse() * v.angular;
-        let v_expected = sensor.rotation.inverse()
-            * (v.linear + v.angular.cross(sensor.position - com));
+        let v_expected =
+            sensor.rotation.inverse() * (v.linear + v.angular.cross(sensor.position - com));
         worst = worst
             .max((b.v3(gyro) - w_expected).length())
             .max((b.v3(vel) - v_expected).length());
@@ -236,7 +266,14 @@ fn force_sensor_reads_the_weight_hanging_below_it() {
     let upper = body(&mut world, top - Vec3::Y * 0.5, 2.0, Vec3::splat(0.02));
     let lower = body(&mut world, top - Vec3::Y * 1.5, 1.0, Vec3::splat(0.01));
     joint(&mut world, None, upper, JointType::Revolute, top, Vec3::Z);
-    joint(&mut world, Some(upper), lower, JointType::Revolute, top - Vec3::Y, Vec3::Z);
+    joint(
+        &mut world,
+        Some(upper),
+        lower,
+        JointType::Revolute,
+        top - Vec3::Y,
+        Vec3::Z,
+    );
     let mut b = Bench::new(world, 1);
     let single = b.add(SensorKind::Force(Mount::at(b.id(bob), Vec3::Y * 0.5)));
     let twisted = b.add(SensorKind::Force(Mount::new(
@@ -248,15 +285,31 @@ fn force_sensor_reads_the_weight_hanging_below_it() {
     let torque = b.add(SensorKind::Torque(Mount::at(b.id(bob), Vec3::Y * 0.5)));
     b.run(1.0);
     let weight = |m: Real| Vec3::new(0.0, m * G, 0.0);
-    assert!(close(b.v3(single), weight(2.0), 1e-3), "single {}", b.v3(single));
+    assert!(
+        close(b.v3(single), weight(2.0), 1e-3),
+        "single {}",
+        b.v3(single)
+    );
     assert!(
         close(b.v3(twisted), Vec3::new(-2.0 * G, 0.0, 0.0), 1e-3),
         "rotated mount {}",
         b.v3(twisted)
     );
-    assert!(close(b.v3(chain_top), weight(3.0), 1e-3), "chain top {}", b.v3(chain_top));
-    assert!(close(b.v3(chain_mid), weight(1.0), 1e-3), "chain mid {}", b.v3(chain_mid));
-    assert!(b.v3(torque).length() < 1e-3, "hanging straight {}", b.v3(torque));
+    assert!(
+        close(b.v3(chain_top), weight(3.0), 1e-3),
+        "chain top {}",
+        b.v3(chain_top)
+    );
+    assert!(
+        close(b.v3(chain_mid), weight(1.0), 1e-3),
+        "chain mid {}",
+        b.v3(chain_mid)
+    );
+    assert!(
+        b.v3(torque).length() < 1e-3,
+        "hanging straight {}",
+        b.v3(torque)
+    );
 }
 
 #[test]
@@ -269,8 +322,16 @@ fn torque_sensor_reads_the_moment_holding_a_cantilever() {
     let torque = b.add(SensorKind::Torque(Mount::at(b.id(arm), -Vec3::X * 0.5)));
     let force = b.add(SensorKind::Force(Mount::at(b.id(arm), -Vec3::X * 0.5)));
     b.run(0.5);
-    assert!(close(b.v3(torque), Vec3::new(0.0, 0.0, 0.5 * G), 1e-3), "torque {}", b.v3(torque));
-    assert!(close(b.v3(force), Vec3::new(0.0, G, 0.0), 1e-3), "force {}", b.v3(force));
+    assert!(
+        close(b.v3(torque), Vec3::new(0.0, 0.0, 0.5 * G), 1e-3),
+        "torque {}",
+        b.v3(torque)
+    );
+    assert!(
+        close(b.v3(force), Vec3::new(0.0, G, 0.0), 1e-3),
+        "force {}",
+        b.v3(force)
+    );
 }
 
 #[test]
@@ -284,12 +345,28 @@ fn touch_under_a_resting_box_reads_its_weight() {
         half_extents: Vec3::new(0.11, 0.02, 0.11),
     };
     let id = b.id(crate_);
-    let whole = b.add(SensorKind::Touch { body: id, zone: None });
-    let bottom = b.add(SensorKind::Touch { body: id, zone: Some(pad(-0.1)) });
-    let top = b.add(SensorKind::Touch { body: id, zone: Some(pad(0.1)) });
-    let floor_touch = b.add(SensorKind::Touch { body: b.id(floor), zone: None });
+    let whole = b.add(SensorKind::Touch {
+        body: id,
+        zone: None,
+    });
+    let bottom = b.add(SensorKind::Touch {
+        body: id,
+        zone: Some(pad(-0.1)),
+    });
+    let top = b.add(SensorKind::Touch {
+        body: id,
+        zone: Some(pad(0.1)),
+    });
+    let floor_touch = b.add(SensorKind::Touch {
+        body: b.id(floor),
+        zone: None,
+    });
     b.run(1.0);
-    for (name, sensor) in [("whole", whole), ("bottom pad", bottom), ("floor", floor_touch)] {
+    for (name, sensor) in [
+        ("whole", whole),
+        ("bottom pad", bottom),
+        ("floor", floor_touch),
+    ] {
         let f = b.s(sensor);
         assert!((f - G).abs() < 0.01 * G, "{name} reads {f}");
     }
@@ -328,18 +405,33 @@ fn contact_sensors_report_matched_forces_and_net_force() {
     assert!(n[0] >= 1.0, "found {}", n[0]);
     let force = Vec3::new(n[1], n[2], n[3]);
     let pos = Vec3::new(n[4], n[5], n[6]);
-    assert!(close(force, Vec3::new(0.0, 2.0 * G, 0.0), 0.02 * G), "net force {force}");
+    assert!(
+        close(force, Vec3::new(0.0, 2.0 * G, 0.0), 0.02 * G),
+        "net force {force}"
+    );
     assert!(close(pos, Vec3::new(1.0, 0.0, 0.0), 0.01), "centroid {pos}");
     let f = b.rig.read(flipped);
     let width = 7;
     assert!(f[0] >= 2.0, "found {}", f[0]);
     let normal = Vec3::new(f[4], f[5], f[6]);
-    assert!(close(normal, -Vec3::Y, 1e-9), "normal runs from crate to floor: {normal}");
-    assert!(f[1] > 0.0 && f[1] >= f[width + 1], "max force first, pressing positive");
+    assert!(
+        close(normal, -Vec3::Y, 1e-9),
+        "normal runs from crate to floor: {normal}"
+    );
+    assert!(
+        f[1] > 0.0 && f[1] >= f[width + 1],
+        "max force first, pressing positive"
+    );
     let entry = b.rig.read(matrix[0][0]);
     let total = Vec3::new(entry[0], entry[1], entry[2]);
-    assert!(close(total, Vec3::new(0.0, 2.0 * G, 0.0), 0.02 * G), "floor on crate {total}");
-    assert!(b.rig.read(matrix[0][1]).iter().all(|&v| v == 0.0), "no world contacts");
+    assert!(
+        close(total, Vec3::new(0.0, 2.0 * G, 0.0), 0.02 * G),
+        "floor on crate {total}"
+    );
+    assert!(
+        b.rig.read(matrix[0][1]).iter().all(|&v| v == 0.0),
+        "no world contacts"
+    );
 }
 
 #[test]
@@ -355,7 +447,11 @@ fn pendulum_energy_is_conserved_within_a_tenth_of_a_percent() {
     let ep = b.add(SensorKind::EPotential);
     b.sense();
     let e0 = b.s(ek) + b.s(ep);
-    assert!((b.s(ep) - 2.0 * G * start.y).abs() < 1e-9, "potential {}", b.s(ep));
+    assert!(
+        (b.s(ep) - 2.0 * G * start.y).abs() < 1e-9,
+        "potential {}",
+        b.s(ep)
+    );
     let mut drift: Real = 0.0;
     let mut peak: Real = 0.0;
     for _ in 0..(10.0 / DT) as usize {
@@ -363,7 +459,10 @@ fn pendulum_energy_is_conserved_within_a_tenth_of_a_percent() {
         drift = drift.max((b.s(ek) + b.s(ep) - e0).abs());
         peak = peak.max(b.s(ek));
     }
-    assert!(peak > 0.25 * 2.0 * G * 1.2 * (1.0 - theta.cos()), "it swings: {peak}");
+    assert!(
+        peak > 0.25 * 2.0 * G * 1.2 * (1.0 - theta.cos()),
+        "it swings: {peak}"
+    );
     assert!(drift < 1e-3 * e0.abs(), "drift {drift} of {e0}");
 }
 
@@ -374,11 +473,28 @@ fn subtree_sensors_match_the_analytic_centre_of_mass() {
     let a = body(&mut world, Vec3::new(0.0, y, 0.0), 1.0, Vec3::splat(0.01));
     let bb = body(&mut world, Vec3::new(0.5, y, 0.0), 2.0, Vec3::splat(0.02));
     let c = body(&mut world, Vec3::new(1.0, y, 0.0), 3.0, Vec3::splat(0.03));
-    joint(&mut world, Some(a), bb, JointType::Revolute, Vec3::new(0.25, y, 0.0), Vec3::Z);
-    joint(&mut world, Some(bb), c, JointType::Revolute, Vec3::new(0.75, y, 0.0), Vec3::Z);
+    joint(
+        &mut world,
+        Some(a),
+        bb,
+        JointType::Revolute,
+        Vec3::new(0.25, y, 0.0),
+        Vec3::Z,
+    );
+    joint(
+        &mut world,
+        Some(bb),
+        c,
+        JointType::Revolute,
+        Vec3::new(0.75, y, 0.0),
+        Vec3::Z,
+    );
     world
         .scene
-        .set_body_velocity(a, SpatialVector::new(Vec3::new(0.3, 1.0, 0.0), Vec3::new(0.0, 0.0, 2.0)))
+        .set_body_velocity(
+            a,
+            SpatialVector::new(Vec3::new(0.3, 1.0, 0.0), Vec3::new(0.0, 0.0, 2.0)),
+        )
         .unwrap();
     let mut b = Bench::new(world, 1);
     let com_all = b.add(SensorKind::SubtreeCom(b.id(a)));
@@ -387,17 +503,37 @@ fn subtree_sensors_match_the_analytic_centre_of_mass() {
     let mom_all = b.add(SensorKind::SubtreeAngMom(b.id(a)));
     b.sense();
     let c0 = Vec3::new((2.0 * 0.5 + 3.0 * 1.0) / 6.0, y, 0.0);
-    assert!(close(b.v3(com_all), c0, 1e-12), "whole chain {}", b.v3(com_all));
-    assert!(close(b.v3(com_tail), Vec3::new(0.8, y, 0.0), 1e-12), "tail {}", b.v3(com_tail));
+    assert!(
+        close(b.v3(com_all), c0, 1e-12),
+        "whole chain {}",
+        b.v3(com_all)
+    );
+    assert!(
+        close(b.v3(com_tail), Vec3::new(0.8, y, 0.0), 1e-12),
+        "tail {}",
+        b.v3(com_tail)
+    );
     b.step();
     let (c1, v1, l1) = (b.v3(com_all), b.v3(vel_all), b.v3(mom_all));
     assert!(l1.z > 0.0, "spinning chain carries angular momentum {l1}");
     let t = 0.5;
     b.run(t);
     let fall = c1 + v1 * t - Vec3::Y * (0.5 * G * t * t);
-    assert!(close(b.v3(com_all), fall, 0.5 * G * t * DT * 1.01), "ballistic {}", b.v3(com_all));
-    assert!(close(b.v3(vel_all), v1 - Vec3::Y * G * t, 1e-6), "velocity {}", b.v3(vel_all));
-    assert!(close(b.v3(mom_all), l1, 0.02 * l1.length()), "momentum {} vs {l1}", b.v3(mom_all));
+    assert!(
+        close(b.v3(com_all), fall, 0.5 * G * t * DT * 1.01),
+        "ballistic {}",
+        b.v3(com_all)
+    );
+    assert!(
+        close(b.v3(vel_all), v1 - Vec3::Y * G * t, 1e-6),
+        "velocity {}",
+        b.v3(vel_all)
+    );
+    assert!(
+        close(b.v3(mom_all), l1, 0.02 * l1.length()),
+        "momentum {} vs {l1}",
+        b.v3(mom_all)
+    );
 }
 
 #[test]
@@ -408,7 +544,10 @@ fn noise_repeats_for_a_seed_and_has_its_deviation() {
         let sat = body(&mut world, Vec3::ZERO, 1.0, Vec3::splat(1.0));
         world
             .scene
-            .set_body_velocity(sat, SpatialVector::new(Vec3::ZERO, Vec3::new(0.0, 0.5, 0.0)))
+            .set_body_velocity(
+                sat,
+                SpatialVector::new(Vec3::ZERO, Vec3::new(0.0, 0.5, 0.0)),
+            )
             .unwrap();
         let mut b = Bench::new(world, seed);
         let gyro = b.add(
@@ -433,7 +572,12 @@ fn noise_repeats_for_a_seed_and_has_its_deviation() {
 #[test]
 fn sampling_period_and_delay_shape_the_delivered_reading() {
     let mut world = RigidWorld::new().unwrap();
-    let ball = body(&mut world, Vec3::new(0.0, 50.0, 0.0), 1.0, Vec3::splat(0.01));
+    let ball = body(
+        &mut world,
+        Vec3::new(0.0, 50.0, 0.0),
+        1.0,
+        Vec3::splat(0.01),
+    );
     let mut b = Bench::new(world, 3);
     let clock = b.add(SensorKind::Clock);
     let delayed = b.add(Sensor::from(SensorKind::Clock).with_timing(Timing {
@@ -462,10 +606,19 @@ fn joint_sensors_read_coordinates_of_each_joint_kind() {
     let mut world = RigidWorld::new().unwrap();
     world.scene.set_gravity(Vec3::new(0.0, -G, 0.0)).unwrap();
     let base = Vec3::new(0.0, 5.0, 0.0);
-    let ball_child = body(&mut world, base - Vec3::Y * 0.6 + Vec3::X * 0.3, 1.0, Vec3::splat(0.01));
+    let ball_child = body(
+        &mut world,
+        base - Vec3::Y * 0.6 + Vec3::X * 0.3,
+        1.0,
+        Vec3::splat(0.01),
+    );
     let ball = joint(&mut world, None, ball_child, JointType::Ball, base, Vec3::Z);
-    let hinge_child =
-        body(&mut world, base - Vec3::Y * 0.6 + Vec3::X * 0.9, 1.0, Vec3::splat(0.01));
+    let hinge_child = body(
+        &mut world,
+        base - Vec3::Y * 0.6 + Vec3::X * 0.9,
+        1.0,
+        Vec3::splat(0.01),
+    );
     let hinge = joint(
         &mut world,
         Some(ball_child),
@@ -476,7 +629,14 @@ fn joint_sensors_read_coordinates_of_each_joint_kind() {
     );
     let rail = Vec3::new(3.0, 5.0, 0.0);
     let slider = body(&mut world, rail, 1.0, Vec3::splat(0.01));
-    let prismatic = joint(&mut world, None, slider, JointType::Prismatic, rail, Vec3::Y);
+    let prismatic = joint(
+        &mut world,
+        None,
+        slider,
+        JointType::Prismatic,
+        rail,
+        Vec3::Y,
+    );
     let mut b = Bench::new(world, 1);
     let (ball, hinge, prismatic) = (b.joint(ball), b.joint(hinge), b.joint(prismatic));
     let quat = b.add(SensorKind::BallQuat(ball));
@@ -490,19 +650,43 @@ fn joint_sensors_read_coordinates_of_each_joint_kind() {
     assert_eq!(b.rig.read(ball_pos), b.rig.read(quat));
     let q = b.rig.read_quat(quat);
     let rotation = b.pose(ball_child).rotation;
-    assert!(q.dot(rotation).abs() > 1.0 - 1e-9, "ball quaternion {q:?} vs body {rotation:?}");
+    assert!(
+        q.dot(rotation).abs() > 1.0 - 1e-9,
+        "ball quaternion {q:?} vs body {rotation:?}"
+    );
     let w = rotation.inverse() * b.velocity(ball_child).angular;
-    assert!(close(b.v3(ball_rate), w, 1e-9), "ball rate {} vs {w}", b.v3(ball_rate));
+    assert!(
+        close(b.v3(ball_rate), w, 1e-9),
+        "ball rate {} vs {w}",
+        b.v3(ball_rate)
+    );
     let relative = rotation.inverse() * b.pose(hinge_child).rotation;
     let (axis, theta) = relative.to_axis_angle();
     let expected = theta * axis.z.signum();
-    assert!((b.s(angle) - expected).abs() < 1e-9, "hinge {} vs {expected}", b.s(angle));
-    let wrel = (rotation * Vec3::Z).dot(b.velocity(hinge_child).angular - b.velocity(ball_child).angular);
-    assert!((b.s(rate) - wrel).abs() < 1e-6, "hinge rate {} vs {wrel}", b.s(rate));
+    assert!(
+        (b.s(angle) - expected).abs() < 1e-9,
+        "hinge {} vs {expected}",
+        b.s(angle)
+    );
+    let wrel =
+        (rotation * Vec3::Z).dot(b.velocity(hinge_child).angular - b.velocity(ball_child).angular);
+    assert!(
+        (b.s(rate) - wrel).abs() < 1e-6,
+        "hinge rate {} vs {wrel}",
+        b.s(rate)
+    );
     let drop = b.pose(slider).position.y - rail.y;
-    assert!((b.s(slide) - drop).abs() < 1e-9 && drop < -0.5, "slide {} vs {drop}", b.s(slide));
+    assert!(
+        (b.s(slide) - drop).abs() < 1e-9 && drop < -0.5,
+        "slide {} vs {drop}",
+        b.s(slide)
+    );
     let vy = b.velocity(slider).linear.y;
-    assert!((b.s(slide_rate) - vy).abs() < 1e-9, "slide rate {} vs {vy}", b.s(slide_rate));
+    assert!(
+        (b.s(slide_rate) - vy).abs() < 1e-9,
+        "slide rate {} vs {vy}",
+        b.s(slide_rate)
+    );
 }
 
 #[test]
@@ -511,10 +695,20 @@ fn limit_and_actuator_sensors_read_the_stop_and_the_drive() {
     let pivot = Vec3::new(0.0, 2.0, 0.0);
     let arm = body(&mut world, pivot + Vec3::X * 0.5, 1.0, Vec3::splat(0.01));
     let held = joint(&mut world, None, arm, JointType::Revolute, pivot, Vec3::Z);
-    world.scene.set_joint_limits(held, JointAxis::AngX, Some([0.0, 1.0])).unwrap();
+    world
+        .scene
+        .set_joint_limits(held, JointAxis::AngX, Some([0.0, 1.0]))
+        .unwrap();
     let other = Vec3::new(3.0, 2.0, 0.0);
     let driven_arm = body(&mut world, other + Vec3::X * 0.5, 1.0, Vec3::splat(0.01));
-    let driven = joint(&mut world, None, driven_arm, JointType::Revolute, other, Vec3::Z);
+    let driven = joint(
+        &mut world,
+        None,
+        driven_arm,
+        JointType::Revolute,
+        other,
+        Vec3::Z,
+    );
     world
         .scene
         .set_joint_motor(
@@ -536,20 +730,35 @@ fn limit_and_actuator_sensors_read_the_stop_and_the_drive() {
     let limit_vel = b.add(SensorKind::JointLimitVel(held));
     let limit_frc = b.add(SensorKind::JointLimitFrc(held));
     let free_limit = b.add(SensorKind::JointLimitFrc(driven));
-    let axis = Actuator { joint: driven, axis: 0 };
+    let axis = Actuator {
+        joint: driven,
+        axis: 0,
+    };
     let pos = b.add(SensorKind::ActuatorPos(axis));
     let frc = b.add(SensorKind::ActuatorFrc(axis));
     let joint_frc = b.add(SensorKind::JointActuatorFrc(driven));
     b.run(3.0);
-    assert!(b.s(limit_pos) <= 0.0 && b.s(limit_pos) > -0.05, "limit pos {}", b.s(limit_pos));
+    assert!(
+        b.s(limit_pos) <= 0.0 && b.s(limit_pos) > -0.05,
+        "limit pos {}",
+        b.s(limit_pos)
+    );
     assert!(b.s(limit_vel).abs() < 1e-3, "limit vel {}", b.s(limit_vel));
     let hold = 0.5 * G;
-    assert!((b.s(limit_frc) - hold).abs() < 0.02 * hold, "limit force {}", b.s(limit_frc));
+    assert!(
+        (b.s(limit_frc) - hold).abs() < 0.02 * hold,
+        "limit force {}",
+        b.s(limit_frc)
+    );
     assert_eq!(b.s(free_limit), 0.0);
     let q = b.s(pos);
     assert!((q - 0.3).abs() < 0.05, "drive angle {q}");
     let gravity_torque = 0.5 * G * q.cos();
-    assert!((b.s(frc) - gravity_torque).abs() < 0.02 * gravity_torque, "drive {}", b.s(frc));
+    assert!(
+        (b.s(frc) - gravity_torque).abs() < 0.02 * gravity_torque,
+        "drive {}",
+        b.s(frc)
+    );
     assert_eq!(b.s(frc), b.s(joint_frc));
 }
 
@@ -561,19 +770,40 @@ fn frame_sensors_resolve_in_a_reference_frame() {
     let c = body(&mut world, Vec3::new(2.0, 1.0, 0.5), 1.0, Vec3::splat(0.1));
     world
         .scene
-        .set_body_velocity(a, SpatialVector::new(Vec3::new(0.1, 0.0, 0.0), Vec3::new(0.0, 0.8, 0.0)))
+        .set_body_velocity(
+            a,
+            SpatialVector::new(Vec3::new(0.1, 0.0, 0.0), Vec3::new(0.0, 0.8, 0.0)),
+        )
         .unwrap();
     world
         .scene
-        .set_body_velocity(c, SpatialVector::new(Vec3::new(0.0, 0.3, 0.0), Vec3::new(0.2, 0.0, 0.0)))
+        .set_body_velocity(
+            c,
+            SpatialVector::new(Vec3::new(0.0, 0.3, 0.0), Vec3::new(0.2, 0.0, 0.0)),
+        )
         .unwrap();
     let mut b = Bench::new(world, 1);
     let (ra, rc) = (FrameRef::XBody(b.id(a)), FrameRef::XBody(b.id(c)));
-    let pos = b.add(SensorKind::FramePos { obj: rc, reference: Some(ra) });
-    let quat = b.add(SensorKind::FrameQuat { obj: rc, reference: Some(ra) });
-    let zaxis = b.add(SensorKind::FrameZAxis { obj: rc, reference: Some(ra) });
-    let linvel = b.add(SensorKind::FrameLinVel { obj: rc, reference: Some(ra) });
-    let angvel = b.add(SensorKind::FrameAngVel { obj: rc, reference: Some(ra) });
+    let pos = b.add(SensorKind::FramePos {
+        obj: rc,
+        reference: Some(ra),
+    });
+    let quat = b.add(SensorKind::FrameQuat {
+        obj: rc,
+        reference: Some(ra),
+    });
+    let zaxis = b.add(SensorKind::FrameZAxis {
+        obj: rc,
+        reference: Some(ra),
+    });
+    let linvel = b.add(SensorKind::FrameLinVel {
+        obj: rc,
+        reference: Some(ra),
+    });
+    let angvel = b.add(SensorKind::FrameAngVel {
+        obj: rc,
+        reference: Some(ra),
+    });
     let acc = b.add(SensorKind::FrameLinAcc(rc));
     b.run(0.7);
     let (pa, pc) = (b.pose(a), b.pose(c));
@@ -594,40 +824,97 @@ fn rangefinder_camera_and_distance_sensors_see_the_geometry() {
     world.scene.set_gravity(Vec3::ZERO).unwrap();
     ground(&mut world);
     let drone = body(&mut world, Vec3::new(0.0, 1.5, 0.0), 1.0, Vec3::splat(0.01));
-    let hull = collider(&mut world, Some(drone), ColliderGeometry::Ball { radius: 0.2 }, Vec3::ZERO);
+    let hull = collider(
+        &mut world,
+        Some(drone),
+        ColliderGeometry::Ball { radius: 0.2 },
+        Vec3::ZERO,
+    );
     let probe = body(&mut world, Vec3::new(1.0, 1.5, 0.0), 1.0, Vec3::splat(0.01));
-    let tip = collider(&mut world, Some(probe), ColliderGeometry::Ball { radius: 0.3 }, Vec3::ZERO);
+    let tip = collider(
+        &mut world,
+        Some(probe),
+        ColliderGeometry::Ball { radius: 0.3 },
+        Vec3::ZERO,
+    );
     let mut b = Bench::new(world, 1);
     let down = Quat::from_rotation_x(FRAC_PI_2);
-    let range = b.add(SensorKind::Rangefinder(Mount::new(b.id(drone), Transform::from_rotation(down))));
+    let range = b.add(SensorKind::Rangefinder(Mount::new(
+        b.id(drone),
+        Transform::from_rotation(down),
+    )));
     let sideways = b.add(SensorKind::Rangefinder(Mount::new(
         b.id(drone),
         Transform::from_rotation(Quat::from_rotation_x(-FRAC_PI_2)),
     )));
     let camera = Camera {
-        mount: Mount::new(b.id(drone), Transform::from_rotation(Quat::from_rotation_y(-FRAC_PI_2))),
+        mount: Mount::new(
+            b.id(drone),
+            Transform::from_rotation(Quat::from_rotation_y(-FRAC_PI_2)),
+        ),
         fovy: PI / 3.0,
         width: 640,
         height: 480,
     };
-    let pixel = b.add(SensorKind::CamProjection { target: FrameRef::XBody(b.id(probe)), camera });
+    let pixel = b.add(SensorKind::CamProjection {
+        target: FrameRef::XBody(b.id(probe)),
+        camera,
+    });
     let (sa, sb) = (GeomSet::Shape(b.shape(hull)), GeomSet::Shape(b.shape(tip)));
-    let dist = b.add(SensorKind::Distance { a: sa, b: sb, cutoff: 5.0 });
-    let normal = b.add(SensorKind::Normal { a: sa, b: sb, cutoff: 5.0 });
-    let fromto = b.add(SensorKind::FromTo { a: sa, b: sb, cutoff: 5.0 });
-    let far = b.add(SensorKind::Distance { a: sa, b: sb, cutoff: 0.1 });
+    let dist = b.add(SensorKind::Distance {
+        a: sa,
+        b: sb,
+        cutoff: 5.0,
+    });
+    let normal = b.add(SensorKind::Normal {
+        a: sa,
+        b: sb,
+        cutoff: 5.0,
+    });
+    let fromto = b.add(SensorKind::FromTo {
+        a: sa,
+        b: sb,
+        cutoff: 5.0,
+    });
+    let far = b.add(SensorKind::Distance {
+        a: sa,
+        b: sb,
+        cutoff: 0.1,
+    });
     let mut caster = CpuRaycaster::default();
-    let mut rays = RigidRays { scene: &b.world.scene, caster: &mut caster };
+    let mut rays = RigidRays {
+        scene: &b.world.scene,
+        caster: &mut caster,
+    };
     let frame = b.readout.frame(&b.world).with_rays(&mut rays);
     b.rig.evaluate(frame).unwrap();
     assert!((b.s(range) - 1.5).abs() < 1e-9, "range {}", b.s(range));
     assert_eq!(b.s(sideways), -1.0, "nothing above");
     let p = b.rig.read(pixel);
-    assert!((p[0] - 320.0).abs() < 1e-9 && (p[1] - 240.0).abs() < 1e-9, "probe centred {p:?}");
+    assert!(
+        (p[0] - 320.0).abs() < 1e-9 && (p[1] - 240.0).abs() < 1e-9,
+        "probe centred {p:?}"
+    );
     assert!((b.s(dist) - 0.5).abs() < 1e-9, "distance {}", b.s(dist));
-    assert!(close(b.v3(normal), Vec3::X, 1e-9), "normal {}", b.v3(normal));
+    assert!(
+        close(b.v3(normal), Vec3::X, 1e-9),
+        "normal {}",
+        b.v3(normal)
+    );
     let ft = b.rig.read(fromto);
-    assert!(close(Vec3::new(ft[0], ft[1], ft[2]), Vec3::new(0.2, 1.5, 0.0), 1e-9));
-    assert!(close(Vec3::new(ft[3], ft[4], ft[5]), Vec3::new(0.7, 1.5, 0.0), 1e-9));
-    assert_eq!(b.s(far), 0.1, "past the cutoff the distance reads the cutoff");
+    assert!(close(
+        Vec3::new(ft[0], ft[1], ft[2]),
+        Vec3::new(0.2, 1.5, 0.0),
+        1e-9
+    ));
+    assert!(close(
+        Vec3::new(ft[3], ft[4], ft[5]),
+        Vec3::new(0.7, 1.5, 0.0),
+        1e-9
+    ));
+    assert_eq!(
+        b.s(far),
+        0.1,
+        "past the cutoff the distance reads the cutoff"
+    );
 }

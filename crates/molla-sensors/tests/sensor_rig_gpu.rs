@@ -50,11 +50,19 @@ fn two_bodies() -> (Model, [BodyId; 2]) {
 /// Smooth prescribed motion of body `k` at time `t`: origin pose and COM velocity.
 fn motion(k: usize, t: Real) -> (Transform, SpatialVector) {
     let s = 1.0 + 0.3 * k as Real;
-    let position = Vec3::new(0.3 * (1.3 * s * t).sin(), 1.0 + 0.2 * (0.9 * t).cos(), 0.1 * t + k as Real);
-    let rotation = Quat::from_rotation_z(0.7 * s * t) * Quat::from_rotation_x(0.4 * (1.1 * t).sin());
+    let position = Vec3::new(
+        0.3 * (1.3 * s * t).sin(),
+        1.0 + 0.2 * (0.9 * t).cos(),
+        0.1 * t + k as Real,
+    );
+    let rotation =
+        Quat::from_rotation_z(0.7 * s * t) * Quat::from_rotation_x(0.4 * (1.1 * t).sin());
     let linear = Vec3::new(0.39 * s * (1.3 * s * t).cos(), -0.18 * (0.9 * t).sin(), 0.1);
     let angular = Vec3::new(0.44 * (1.1 * t).cos(), 0.2 * s * (0.6 * t).sin(), 0.7 * s);
-    (Transform::new(position, rotation), SpatialVector::new(linear, angular))
+    (
+        Transform::new(position, rotation),
+        SpatialVector::new(linear, angular),
+    )
 }
 
 fn pose_state(model: &Model, state: &mut State, t: Real) {
@@ -80,8 +88,14 @@ fn imu_matches_the_cpu_accelerometer_and_gyro() {
     let mut state = model.state().unwrap();
     upload(&engine, &mut model, &mut state);
     let mounts = [
-        ImuMount { body: bodies[0], local_pose: Transform::new(Vec3::new(0.1, 0.05, 0.0), Quat::from_rotation_x(0.3)) },
-        ImuMount { body: bodies[1], local_pose: Transform::new(Vec3::new(-0.2, 0.0, 0.15), Quat::from_rotation_y(-0.8)) },
+        ImuMount {
+            body: bodies[0],
+            local_pose: Transform::new(Vec3::new(0.1, 0.05, 0.0), Quat::from_rotation_x(0.3)),
+        },
+        ImuMount {
+            body: bodies[1],
+            local_pose: Transform::new(Vec3::new(-0.2, 0.0, 0.15), Quat::from_rotation_y(-0.8)),
+        },
     ];
     let mut imu = ImuSensor::new(&engine, &model, &mounts).unwrap();
     let mut rig = SensorRig::new(&model, 0).unwrap();
@@ -107,14 +121,31 @@ fn imu_matches_the_cpu_accelerometer_and_gyro() {
             assert!(gpu.is_empty(), "GPU IMU primes on its first sample");
             continue;
         }
-        accel = Real::max(accel, worst(ids.iter().zip(&gpu).map(|(id, r)| (rig.read_vec3(id.0), r.accelerometer))));
-        gyro = Real::max(gyro, worst(ids.iter().zip(&gpu).map(|(id, r)| (rig.read_vec3(id.1), r.gyroscope))));
+        accel = Real::max(
+            accel,
+            worst(
+                ids.iter()
+                    .zip(&gpu)
+                    .map(|(id, r)| (rig.read_vec3(id.0), r.accelerometer)),
+            ),
+        );
+        gyro = Real::max(
+            gyro,
+            worst(
+                ids.iter()
+                    .zip(&gpu)
+                    .map(|(id, r)| (rig.read_vec3(id.1), r.gyroscope)),
+            ),
+        );
         compared += 1;
     }
     eprintln!("imu parity over {compared} samples: accelerometer {accel:e}, gyro {gyro:e}");
     assert!(accel < TOLERANCE, "accelerometer differs by {accel:e}");
     assert!(gyro < TOLERANCE, "gyro differs by {gyro:e}");
-    assert!(rig.read_vec3(ids[0].0).length() > 5.0, "gravity is in the reading");
+    assert!(
+        rig.read_vec3(ids[0].0).length() > 5.0,
+        "gravity is in the reading"
+    );
 }
 
 #[test]
@@ -124,10 +155,19 @@ fn frame_transforms_match_the_cpu_frame_sensors() {
     let (mut model, bodies) = two_bodies();
     let mut state = model.state().unwrap();
     upload(&engine, &mut model, &mut state);
-    let reference = FrameTarget { body: bodies[1], local_pose: Transform::new(Vec3::new(0.0, 0.1, -0.2), Quat::from_rotation_y(0.5)) };
+    let reference = FrameTarget {
+        body: bodies[1],
+        local_pose: Transform::new(Vec3::new(0.0, 0.1, -0.2), Quat::from_rotation_y(0.5)),
+    };
     let targets = [
-        FrameTarget { body: bodies[0], local_pose: Transform::new(Vec3::new(0.3, 0.0, 0.1), Quat::from_rotation_z(1.1)) },
-        FrameTarget { body: bodies[1], local_pose: Transform::IDENTITY },
+        FrameTarget {
+            body: bodies[0],
+            local_pose: Transform::new(Vec3::new(0.3, 0.0, 0.1), Quat::from_rotation_z(1.1)),
+        },
+        FrameTarget {
+            body: bodies[1],
+            local_pose: Transform::IDENTITY,
+        },
     ];
     let mut sensor = FrameTransformSensor::new(&engine, &model, Some(reference), &targets).unwrap();
     let mut rig = SensorRig::new(&model, 0).unwrap();
@@ -138,10 +178,26 @@ fn frame_transforms_match_the_cpu_frame_sensors() {
         .map(|&t| {
             let obj = frame(t);
             [
-                rig.add(&model, SensorKind::FramePos { obj, reference: None }).unwrap(),
-                rig.add(&model, SensorKind::FrameQuat { obj, reference: None }).unwrap(),
-                rig.add(&model, SensorKind::FramePos { obj, reference: r }).unwrap(),
-                rig.add(&model, SensorKind::FrameQuat { obj, reference: r }).unwrap(),
+                rig.add(
+                    &model,
+                    SensorKind::FramePos {
+                        obj,
+                        reference: None,
+                    },
+                )
+                .unwrap(),
+                rig.add(
+                    &model,
+                    SensorKind::FrameQuat {
+                        obj,
+                        reference: None,
+                    },
+                )
+                .unwrap(),
+                rig.add(&model, SensorKind::FramePos { obj, reference: r })
+                    .unwrap(),
+                rig.add(&model, SensorKind::FrameQuat { obj, reference: r })
+                    .unwrap(),
             ]
         })
         .collect();
@@ -158,7 +214,10 @@ fn frame_transforms_match_the_cpu_frame_sensors() {
             position = position
                 .max((rig.read_vec3(id[0]) - reading.world.position).length())
                 .max((rig.read_vec3(id[2]) - reading.relative.position).length());
-            for (q, gpu_q) in [(id[1], reading.world.rotation), (id[3], reading.relative.rotation)] {
+            for (q, gpu_q) in [
+                (id[1], reading.world.rotation),
+                (id[3], reading.relative.rotation),
+            ] {
                 rotation = rotation.max(1.0 - rig.read_quat(q).dot(gpu_q).abs());
             }
         }
@@ -182,7 +241,9 @@ fn contact_sensor_matches_its_cpu_twin_and_touch() {
             ..Default::default()
         })
         .unwrap();
-    let mut slab = ColliderDesc::new(ColliderGeometry::Cuboid { half_extents: Vec3::new(10.0, 0.5, 10.0) });
+    let mut slab = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(10.0, 0.5, 10.0),
+    });
     slab.parent = Some(floor);
     world.scene.insert_collider(slab).unwrap();
     let mut boxes = Vec::new();
@@ -204,7 +265,9 @@ fn contact_sensor_matches_its_cpu_twin_and_touch() {
                     ..Default::default()
                 })
                 .unwrap();
-            let mut desc = ColliderDesc::new(ColliderGeometry::Cuboid { half_extents: Vec3::splat(half) });
+            let mut desc = ColliderDesc::new(ColliderGeometry::Cuboid {
+                half_extents: Vec3::splat(half),
+            });
             desc.parent = Some(b);
             world.scene.insert_collider(desc).unwrap();
             boxes.push(b);
@@ -224,14 +287,32 @@ fn contact_sensor_matches_its_cpu_twin_and_touch() {
             let b = world.scene.body_index(b).unwrap();
             (
                 b,
-                rig.add(model, SensorKind::Touch { body: b, zone: None }).unwrap(),
-                rig.add(model, SensorKind::ContactForce { sensing: ContactMatch::Body(b), counterpart: ContactMatch::Any }).unwrap(),
+                rig.add(
+                    model,
+                    SensorKind::Touch {
+                        body: b,
+                        zone: None,
+                    },
+                )
+                .unwrap(),
+                rig.add(
+                    model,
+                    SensorKind::ContactForce {
+                        sensing: ContactMatch::Body(b),
+                        counterpart: ContactMatch::Any,
+                    },
+                )
+                .unwrap(),
             )
         })
         .collect();
     rig.evaluate(readout.frame(&world)).unwrap();
     let samples = readout.contacts();
-    assert!(samples.len() >= 4 * boxes.len(), "every box rests on four corners: {}", samples.len());
+    assert!(
+        samples.len() >= 4 * boxes.len(),
+        "every box rests on four corners: {}",
+        samples.len()
+    );
     let (mut contacts, forces) = contacts_from_samples(model.body_count, samples).unwrap();
     let cpu = summarize_contacts(model.body_count, &contacts, Some(&forces)).unwrap();
     let device = engine.device().unwrap().clone();
@@ -266,7 +347,13 @@ fn contact_sensor_matches_its_cpu_twin_and_touch() {
     assert!(weight > 9.0, "the boxes press on something: {weight}");
     sensor.clear_forces();
     let bare = sensor.update(&engine, &contacts).unwrap();
-    assert!(bare.iter().all(|r| r.force == Vec3::ZERO && r.normal_force == 0.0));
+    assert!(
+        bare.iter()
+            .all(|r| r.force == Vec3::ZERO && r.normal_force == 0.0)
+    );
     assert!(sensor.set_forces(&engine, &forces[..1]).is_ok());
-    assert!(sensor.update(&engine, &contacts).is_err(), "force count must match contacts");
+    assert!(
+        sensor.update(&engine, &contacts).is_err(),
+        "force count must match contacts"
+    );
 }

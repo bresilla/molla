@@ -135,8 +135,7 @@ fn floating_carrier_and_fixed_payload_match_cpu_dynamics() {
         errors.push(error);
         if moving {
             let mut cpu_solver = FeatherstoneSolver::new_cpu();
-            let mut gpu_solver = FeatherstoneSolver::new_gpu(&engine, &model)
-                .unwrap();
+            let mut gpu_solver = FeatherstoneSolver::new_gpu(&engine, &model).unwrap();
             let mut cpu_next = model.state().unwrap();
             let mut gpu_next = model.state().unwrap();
             gpu_next.upload_to_device(device, queue).unwrap();

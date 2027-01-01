@@ -25,10 +25,16 @@ fn adapter_cache_key_is_file_name_safe_and_driver_specific() {
         driver: "NVIDIA".into(),
         driver_info: "580.95.05".into(),
     };
-    assert_eq!(info.cache_key(), "Vulkan-10de-NVIDIA_GeForce_RTX_4090-580.95.05");
+    assert_eq!(
+        info.cache_key(),
+        "Vulkan-10de-NVIDIA_GeForce_RTX_4090-580.95.05"
+    );
     let mut other = info.clone();
     other.driver_info = "590.1 /beta".into();
-    assert_eq!(other.cache_key(), "Vulkan-10de-NVIDIA_GeForce_RTX_4090-590.1__beta");
+    assert_eq!(
+        other.cache_key(),
+        "Vulkan-10de-NVIDIA_GeForce_RTX_4090-590.1__beta"
+    );
 }
 
 fn dispatch(engine: &Engine, factor: u32, addend: u32) -> Vec<u32> {

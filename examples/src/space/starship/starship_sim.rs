@@ -396,7 +396,9 @@ impl StarshipSim {
                 WindPreset::Moderate.to_wind(),
             ),
         };
-        world.scene.set_gravity(Vec3::new(0.0, -planet_gravity, 0.0))?;
+        world
+            .scene
+            .set_gravity(Vec3::new(0.0, -planet_gravity, 0.0))?;
         world.devices.rockets.set_flat_ground(Some(0.0), 0.0);
         world.devices.rockets.set_atmosphere(atmosphere);
         world.devices.rockets.set_earth_rotation(planet_omega);
@@ -407,7 +409,8 @@ impl StarshipSim {
         //    at y = CHOPSTICK_CATCH_Y (104 m), pivoting around vertical Y hinges!
         let tower_base = world.scene.insert_body(BodyDesc {
             kind: BodyKind::Fixed,
-            params: BodyParams::new().with_pose(Transform::from_translation(Vec3::new(-14.0, 70.0, 0.0))),
+            params: BodyParams::new()
+                .with_pose(Transform::from_translation(Vec3::new(-14.0, 70.0, 0.0))),
             ..BodyDesc::default()
         })?;
         let arm_mass = 45_000.0;
@@ -431,7 +434,11 @@ impl StarshipSim {
             child: chopstick_left,
             kind: JointType::Revolute,
             axis: Vec3::Y,
-            frame_parent: Transform::from_translation(Vec3::new(2.0, CHOPSTICK_CATCH_Y - 70.0, 4.8)),
+            frame_parent: Transform::from_translation(Vec3::new(
+                2.0,
+                CHOPSTICK_CATCH_Y - 70.0,
+                4.8,
+            )),
             frame_child: Transform::from_translation(Vec3::new(-6.0, 0.0, 0.0)),
         })?;
         let chopstick_right_joint = world.scene.insert_joint(JointDesc {
@@ -439,7 +446,11 @@ impl StarshipSim {
             child: chopstick_right,
             kind: JointType::Revolute,
             axis: Vec3::Y,
-            frame_parent: Transform::from_translation(Vec3::new(2.0, CHOPSTICK_CATCH_Y - 70.0, -4.8)),
+            frame_parent: Transform::from_translation(Vec3::new(
+                2.0,
+                CHOPSTICK_CATCH_Y - 70.0,
+                -4.8,
+            )),
             frame_child: Transform::from_translation(Vec3::new(-6.0, 0.0, 0.0)),
         })?;
         for &j in &[chopstick_left_joint, chopstick_right_joint] {
@@ -550,10 +561,15 @@ impl StarshipSim {
             StarshipScenario::ShipFlipLanding => {
                 // Starship at 2,150 m in 90° horizontal belly-flop (belly heatshield `-X` facing down `-Y`,
                 // dorsal `+X` facing up `+Y`, nose `+Y` facing `+X` toward Pad B at x = 260 m)!
-                let rot_belly = (Quat::from_rotation_y(PI) * Quat::from_rotation_z(FRAC_PI_2)).normalize();
+                let rot_belly =
+                    (Quat::from_rotation_y(PI) * Quat::from_rotation_z(FRAC_PI_2)).normalize();
                 (
                     // Park booster caught in Mechazilla chopsticks!
-                    Transform::from_translation(Vec3::new(0.0, CHOPSTICK_CATCH_Y - BOOSTER_CATCH_PIN_LOCAL_Y, 0.0)),
+                    Transform::from_translation(Vec3::new(
+                        0.0,
+                        CHOPSTICK_CATCH_Y - BOOSTER_CATCH_PIN_LOCAL_Y,
+                        0.0,
+                    )),
                     SpatialVector::ZERO,
                     12_000.0,
                     4_000.0,
@@ -573,7 +589,8 @@ impl StarshipSim {
             StarshipScenario::MarsSrpLanding => {
                 // Loaded Mars Cargo Starship entering thin 699 Pa Martian CO2 at Mach 1.37 supersonic
                 // in 90° belly-flop, requiring high-altitude Supersonic Retropropulsion (SRP) flip-and-burn!
-                let rot_belly = (Quat::from_rotation_y(PI) * Quat::from_rotation_z(FRAC_PI_2)).normalize();
+                let rot_belly =
+                    (Quat::from_rotation_y(PI) * Quat::from_rotation_z(FRAC_PI_2)).normalize();
                 (
                     Transform::from_translation(Vec3::new(-5_000.0, CHOPSTICK_CATCH_Y, 0.0)),
                     SpatialVector::ZERO,
@@ -636,7 +653,13 @@ impl StarshipSim {
                 ..BodyDesc::default()
             })?
         } else {
-            insert_stage_body(&mut world, b_pose, b_vel, booster_dry_mass, booster_dry_inertia)?
+            insert_stage_body(
+                &mut world,
+                b_pose,
+                b_vel,
+                booster_dry_mass,
+                booster_dry_inertia,
+            )?
         };
         world.devices.rockets.register_stage_dry_mass(
             &world.scene,
@@ -681,27 +704,28 @@ impl StarshipSim {
         // 33 Raptor 3 Sea-Level Engines (3 center + 10 inner gimbal ±15°, 20 outer fixed 0°)!
         let up_rot = Quat::from_rotation_z(FRAC_PI_2);
         let mut booster_engines = Vec::with_capacity(33);
-        let mut add_ring = |count: usize, radius: f64, phase0: f64, max_gimbal: f64| -> Result<()> {
-            for k in 0..count {
-                let a = phase0 + (k as f64) * (TAU / count as f64);
-                let frame = Transform::new(
-                    Vec3::new(radius * a.cos(), -BOOSTER_HALF_LEN + 0.8, radius * a.sin()),
-                    up_rot,
-                );
-                let id = world.devices.rockets.insert_engine(
-                    &world.scene,
-                    RocketEngineSpec::raptor3_sea_level(
-                        booster,
-                        frame,
-                        Some(booster_lox),
-                        Some(booster_ch4),
-                        max_gimbal,
-                    ),
-                )?;
-                booster_engines.push(id);
-            }
-            Ok(())
-        };
+        let mut add_ring =
+            |count: usize, radius: f64, phase0: f64, max_gimbal: f64| -> Result<()> {
+                for k in 0..count {
+                    let a = phase0 + (k as f64) * (TAU / count as f64);
+                    let frame = Transform::new(
+                        Vec3::new(radius * a.cos(), -BOOSTER_HALF_LEN + 0.8, radius * a.sin()),
+                        up_rot,
+                    );
+                    let id = world.devices.rockets.insert_engine(
+                        &world.scene,
+                        RocketEngineSpec::raptor3_sea_level(
+                            booster,
+                            frame,
+                            Some(booster_lox),
+                            Some(booster_ch4),
+                            max_gimbal,
+                        ),
+                    )?;
+                    booster_engines.push(id);
+                }
+                Ok(())
+            };
         add_ring(3, 1.05, 0.0, 15.0_f64.to_radians())?; // 0..3: center gimballing
         add_ring(10, 2.45, 0.18, 15.0_f64.to_radians())?; // 3..13: inner gimballing
         add_ring(20, 3.85, 0.0, 0.0)?; // 13..33: outer fixed ring
@@ -866,8 +890,13 @@ impl StarshipSim {
                 Vec3::new(1.10 * a.cos(), -SHIP_HALF_LEN + 0.8, 1.10 * a.sin()),
                 up_rot,
             );
-            let mut spec =
-                RocketEngineSpec::raptor3_sea_level(ship, frame, sl_t1, sl_t2, 15.0_f64.to_radians());
+            let mut spec = RocketEngineSpec::raptor3_sea_level(
+                ship,
+                frame,
+                sl_t1,
+                sl_t2,
+                15.0_f64.to_radians(),
+            );
             spec.startup_tau_s = sl_spool_tau[k];
             ship_engines.push(world.devices.rockets.insert_engine(&world.scene, spec)?);
         }
@@ -880,17 +909,19 @@ impl StarshipSim {
             );
             ship_engines.push(world.devices.rockets.insert_engine(
                 &world.scene,
-                RocketEngineSpec::raptor3_vacuum(ship, frame, Some(ship_main_lox), Some(ship_main_ch4)),
+                RocketEngineSpec::raptor3_vacuum(
+                    ship,
+                    frame,
+                    Some(ship_main_lox),
+                    Some(ship_main_ch4),
+                ),
             )?);
         }
         // 4 Mid-Body HLS Lunar Landing Thrusters (y = +8.0 m, 220 kN vac each, 10:1 deep throttle, ±12° TVC)
         let mut ship_hls_thrusters = Vec::with_capacity(4);
         for k in 0..4 {
             let a = (k as f64) * FRAC_PI_2;
-            let frame = Transform::new(
-                Vec3::new(4.75 * a.cos(), 8.0, 4.75 * a.sin()),
-                up_rot,
-            );
+            let frame = Transform::new(Vec3::new(4.75 * a.cos(), 8.0, 4.75 * a.sin()), up_rot);
             ship_hls_thrusters.push(world.devices.rockets.insert_engine(
                 &world.scene,
                 RocketEngineSpec::hls_lunar_landing_thruster(
@@ -911,18 +942,66 @@ impl StarshipSim {
         let rot_pos_x = Quat::IDENTITY;
         let rot_neg_x = Quat::from_rotation_y(PI);
         let rcs_mounts: [(Transform, f64, f64); 12] = [
-            (Transform::new(Vec3::new(0.0, 20.0, -2.2), rot_pos_z), 55_000.0, 220.0),   // 0: Nose +Z -> +tau_x
-            (Transform::new(Vec3::new(0.0, -20.0, 4.5), rot_neg_z), 55_000.0, 220.0),   // 1: Aft  -Z -> +tau_x
-            (Transform::new(Vec3::new(0.0, 20.0, 2.2), rot_neg_z), 55_000.0, 220.0),    // 2: Nose -Z -> -tau_x
-            (Transform::new(Vec3::new(0.0, -20.0, -4.5), rot_pos_z), 55_000.0, 220.0),  // 3: Aft  +Z -> -tau_x
-            (Transform::new(Vec3::new(4.5, 18.0, 0.0), rot_neg_z), 14_000.0, 70.0),     // 4: +X, -Z -> +tau_y
-            (Transform::new(Vec3::new(-4.5, 18.0, 0.0), rot_pos_z), 14_000.0, 70.0),    // 5: -X, +Z -> +tau_y
-            (Transform::new(Vec3::new(4.5, 18.0, 0.0), rot_pos_z), 14_000.0, 70.0),     // 6: +X, +Z -> -tau_y
-            (Transform::new(Vec3::new(-4.5, 18.0, 0.0), rot_neg_z), 14_000.0, 70.0),    // 7: -X, -Z -> -tau_y
-            (Transform::new(Vec3::new(2.2, 20.0, 0.0), rot_neg_x), 55_000.0, 220.0),    // 8: Nose -X -> +tau_z
-            (Transform::new(Vec3::new(-4.5, -20.0, 0.0), rot_pos_x), 55_000.0, 220.0),  // 9: Aft  +X -> +tau_z
-            (Transform::new(Vec3::new(-2.2, 20.0, 0.0), rot_pos_x), 55_000.0, 220.0),   // 10: Nose +X -> -tau_z
-            (Transform::new(Vec3::new(4.5, -20.0, 0.0), rot_neg_x), 55_000.0, 220.0),   // 11: Aft  -X -> -tau_z
+            (
+                Transform::new(Vec3::new(0.0, 20.0, -2.2), rot_pos_z),
+                55_000.0,
+                220.0,
+            ), // 0: Nose +Z -> +tau_x
+            (
+                Transform::new(Vec3::new(0.0, -20.0, 4.5), rot_neg_z),
+                55_000.0,
+                220.0,
+            ), // 1: Aft  -Z -> +tau_x
+            (
+                Transform::new(Vec3::new(0.0, 20.0, 2.2), rot_neg_z),
+                55_000.0,
+                220.0,
+            ), // 2: Nose -Z -> -tau_x
+            (
+                Transform::new(Vec3::new(0.0, -20.0, -4.5), rot_pos_z),
+                55_000.0,
+                220.0,
+            ), // 3: Aft  +Z -> -tau_x
+            (
+                Transform::new(Vec3::new(4.5, 18.0, 0.0), rot_neg_z),
+                14_000.0,
+                70.0,
+            ), // 4: +X, -Z -> +tau_y
+            (
+                Transform::new(Vec3::new(-4.5, 18.0, 0.0), rot_pos_z),
+                14_000.0,
+                70.0,
+            ), // 5: -X, +Z -> +tau_y
+            (
+                Transform::new(Vec3::new(4.5, 18.0, 0.0), rot_pos_z),
+                14_000.0,
+                70.0,
+            ), // 6: +X, +Z -> -tau_y
+            (
+                Transform::new(Vec3::new(-4.5, 18.0, 0.0), rot_neg_z),
+                14_000.0,
+                70.0,
+            ), // 7: -X, -Z -> -tau_y
+            (
+                Transform::new(Vec3::new(2.2, 20.0, 0.0), rot_neg_x),
+                55_000.0,
+                220.0,
+            ), // 8: Nose -X -> +tau_z
+            (
+                Transform::new(Vec3::new(-4.5, -20.0, 0.0), rot_pos_x),
+                55_000.0,
+                220.0,
+            ), // 9: Aft  +X -> +tau_z
+            (
+                Transform::new(Vec3::new(-2.2, 20.0, 0.0), rot_pos_x),
+                55_000.0,
+                220.0,
+            ), // 10: Nose +X -> -tau_z
+            (
+                Transform::new(Vec3::new(4.5, -20.0, 0.0), rot_neg_x),
+                55_000.0,
+                220.0,
+            ), // 11: Aft  -X -> -tau_z
         ];
         let mut rcs_ids = Vec::with_capacity(12);
         for (frame, max_thrust, isp) in rcs_mounts {
@@ -971,9 +1050,9 @@ impl StarshipSim {
         // Normal `-X` faces belly airflow at `δ = 0`; by right-hand rule, positive `δ ∈ [0, 75°]`
         // about `+Y` on `+Z` flaps (and `-Y` on `-Z` flaps) folds each flap dorsally toward `+X`!
         let flap_specs = [
-            (Vec3::new(0.0, 14.5, 5.2), Vec3::Y, 24.0, 1.3),       // fwd_L (+Z)
-            (Vec3::new(0.0, 14.5, -5.2), Vec3::NEG_Y, 24.0, 1.3),  // fwd_R (-Z)
-            (Vec3::new(0.0, -15.5, 5.9), Vec3::Y, 44.0, 1.9),      // aft_L (+Z)
+            (Vec3::new(0.0, 14.5, 5.2), Vec3::Y, 24.0, 1.3), // fwd_L (+Z)
+            (Vec3::new(0.0, 14.5, -5.2), Vec3::NEG_Y, 24.0, 1.3), // fwd_R (-Z)
+            (Vec3::new(0.0, -15.5, 5.9), Vec3::Y, 44.0, 1.9), // aft_L (+Z)
             (Vec3::new(0.0, -15.5, -5.9), Vec3::NEG_Y, 44.0, 1.9), // aft_R (-Z)
         ];
         let mut flap_vec = Vec::with_capacity(4);
@@ -1039,14 +1118,14 @@ impl StarshipSim {
         } else {
             chopsticks_open_rad
         };
-        world
-            .devices
-            .motors
-            .command(chopstick_left_joint, MotorCommand::Position(chopsticks_cmd_rad))?;
-        world
-            .devices
-            .motors
-            .command(chopstick_right_joint, MotorCommand::Position(-chopsticks_cmd_rad))?;
+        world.devices.motors.command(
+            chopstick_left_joint,
+            MotorCommand::Position(chopsticks_cmd_rad),
+        )?;
+        world.devices.motors.command(
+            chopstick_right_joint,
+            MotorCommand::Position(-chopsticks_cmd_rad),
+        )?;
 
         Ok(Self {
             world,
@@ -1106,7 +1185,10 @@ impl StarshipSim {
             wind_preset,
             failed_engine_count: 0,
             ever_lifted_off: scenario != StarshipScenario::FullStackMission,
-            ever_hot_staged: matches!(scenario, StarshipScenario::BoosterCatch | StarshipScenario::ShipFlipLanding),
+            ever_hot_staged: matches!(
+                scenario,
+                StarshipScenario::BoosterCatch | StarshipScenario::ShipFlipLanding
+            ),
             ever_booster_caught: booster_phase == BoosterPhase::CaughtInChopsticks,
             ever_ship_bellyflop: ship_phase == ShipPhase::BellyFlopSkydiving,
             ever_ship_flipped: false,
@@ -1138,7 +1220,10 @@ impl StarshipSim {
 
     pub fn cycle_wind(&mut self) {
         self.wind_preset = self.wind_preset.next();
-        self.world.devices.rocket_aero.set_wind(self.wind_preset.to_wind());
+        self.world
+            .devices
+            .rocket_aero
+            .set_wind(self.wind_preset.to_wind());
     }
 
     /// Injects a real Raptor/HLS engine-out failure on an ACTUALLY FIRING engine (creates immediate asymmetric torque!).
@@ -1260,21 +1345,30 @@ impl StarshipSim {
             .space_sensors
             .imu_reading(imu)
             .filter(|r| r.angular_velocity.length_squared().is_finite())
-            .map_or_else(|| pose.rotation.conjugate() * vel.angular, |r| {
-                // On step 0 before first `after_step`, `imu_reading` is zero; blend cleanly!
-                if r.angular_velocity.length_squared() < 1e-16 && vel.angular.length_squared() > 1e-6 {
-                    pose.rotation.conjugate() * vel.angular
-                } else {
-                    r.angular_velocity
-                }
-            });
+            .map_or_else(
+                || pose.rotation.conjugate() * vel.angular,
+                |r| {
+                    // On step 0 before first `after_step`, `imu_reading` is zero; blend cleanly!
+                    if r.angular_velocity.length_squared() < 1e-16
+                        && vel.angular.length_squared() > 1e-6
+                    {
+                        pose.rotation.conjugate() * vel.angular
+                    } else {
+                        r.angular_velocity
+                    }
+                },
+            );
         // `SpaceSensors` already injects physical fuselage elastic bending feedthrough
         // (`RocketStructure::imu_bending_rate_body`) directly into `ImuReading::angular_velocity`!
         if let Some(f1) = world.devices.rocket_structure.mode1_hz_for_body(body) {
             notch[0].retune(f1, 2.2, 1.0 / SIM_DT);
             notch[1].retune(f1, 2.2, 1.0 / SIM_DT);
         }
-        let notched = Vec3::new(notch[0].filter(raw_gyro.x), raw_gyro.y, notch[1].filter(raw_gyro.z));
+        let notched = Vec3::new(
+            notch[0].filter(raw_gyro.x),
+            raw_gyro.y,
+            notch[1].filter(raw_gyro.z),
+        );
         // NASA SP-8036 bending roll-off filter (fc ≈ 1.8 Hz) gain-stabilizes mode 2+ under IMU latency:
         let alpha = 1.0 - (-TAU * 1.8 * SIM_DT).exp();
         *lpf_state = *lpf_state + (notched - *lpf_state) * alpha;
@@ -1337,7 +1431,11 @@ impl StarshipSim {
         base_gimbal: [f64; 2],
         roll_bias: f64,
     ) -> Result<()> {
-        let eff_gimbal = if self.tvc_enabled { base_gimbal } else { [0.0, 0.0] };
+        let eff_gimbal = if self.tvc_enabled {
+            base_gimbal
+        } else {
+            [0.0, 0.0]
+        };
         let eff_roll = if self.tvc_enabled { roll_bias } else { 0.0 };
         for (idx, &eid) in self.booster_engines.iter().enumerate() {
             let lit = idx < active_count && throttle > 0.01;
@@ -1386,7 +1484,11 @@ impl StarshipSim {
             .scene
             .body_mass_properties(self.ship)
             .map_or(Vec3::ZERO, |m| m.local_com);
-        let eff_gimbal = if self.tvc_enabled { base_gimbal } else { [0.0, 0.0] };
+        let eff_gimbal = if self.tvc_enabled {
+            base_gimbal
+        } else {
+            [0.0, 0.0]
+        };
         let eff_roll = if self.tvc_enabled { roll_bias } else { 0.0 };
         for (idx, &eid) in self.ship_engines.iter().enumerate() {
             if idx < 3 {
@@ -1413,7 +1515,11 @@ impl StarshipSim {
                     eid,
                     RocketEngineCommand {
                         ignited: lit,
-                        throttle: if lit { sl_throttle.clamp(0.28, 1.0) } else { 0.0 },
+                        throttle: if lit {
+                            sl_throttle.clamp(0.28, 1.0)
+                        } else {
+                            0.0
+                        },
                         gimbal_rad: g,
                     },
                 )?;
@@ -1423,7 +1529,11 @@ impl StarshipSim {
                     eid,
                     RocketEngineCommand {
                         ignited: lit,
-                        throttle: if lit { rvac_throttle.clamp(0.35, 1.0) } else { 0.0 },
+                        throttle: if lit {
+                            rvac_throttle.clamp(0.35, 1.0)
+                        } else {
+                            0.0
+                        },
                         gimbal_rad: [0.0, 0.0],
                     },
                 )?;
@@ -1440,8 +1550,16 @@ impl StarshipSim {
         diff_thr_xz: [f64; 2],
         roll_bias: f64,
     ) -> Result<()> {
-        let eff_gimbal = if self.tvc_enabled { base_gimbal } else { [0.0, 0.0] };
-        let eff_diff = if self.tvc_enabled { diff_thr_xz } else { [0.0, 0.0] };
+        let eff_gimbal = if self.tvc_enabled {
+            base_gimbal
+        } else {
+            [0.0, 0.0]
+        };
+        let eff_diff = if self.tvc_enabled {
+            diff_thr_xz
+        } else {
+            [0.0, 0.0]
+        };
         let eff_roll = if self.tvc_enabled { roll_bias } else { 0.0 };
         for (idx, &eid) in self.ship_hls_thrusters.iter().enumerate() {
             let a = (idx as f64) * FRAC_PI_2;
@@ -1498,7 +1616,11 @@ impl StarshipSim {
         // Guide the COM horizontally to tower centerline so pitching never injects
         // non-minimum-phase +43 m catch-pin lever-arm feedback into the outer loop!
         let com_horiz_err = Vec3::new(com_w.x - catch_target.x, 0.0, com_w.z - catch_target.z);
-        let pin_horiz_err = Vec3::new(pin_pos_w.x - catch_target.x, 0.0, pin_pos_w.z - catch_target.z);
+        let pin_horiz_err = Vec3::new(
+            pin_pos_w.x - catch_target.x,
+            0.0,
+            pin_pos_w.z - catch_target.z,
+        );
         let eng_y = -BOOSTER_HALF_LEN + 0.8;
         let omega_b_filt = Self::filtered_imu_rate_body(
             &self.world,
@@ -1527,7 +1649,12 @@ impl StarshipSim {
                     33
                 };
                 self.command_booster_cluster(n_lit, 0.34, [0.0, 0.0], 0.0)?;
-                let thrust_y = self.world.devices.rockets.body_total_thrust_world(self.booster).y;
+                let thrust_y = self
+                    .world
+                    .devices
+                    .rockets
+                    .body_total_thrust_world(self.booster)
+                    .y;
                 let ship_m = self.world.scene.body_mass_properties(self.ship)?.mass;
                 if elapsed > 1.15 && thrust_y > (mass + ship_m) * GRAVITY * 1.25 {
                     self.hold_down_engaged = false;
@@ -1563,7 +1690,15 @@ impl StarshipSim {
                 };
                 let t_gimbal = 13.0 * 2_480_000.0 * thr;
                 let (g, r_b) = Self::compute_tvc_attitude_gimbal(
-                    bp, omega_b_filt, mp, des_up, t_gimbal, eng_y, 1.05, 1.15, 0.20,
+                    bp,
+                    omega_b_filt,
+                    mp,
+                    des_up,
+                    t_gimbal,
+                    eng_y,
+                    1.05,
+                    1.15,
+                    0.20,
                 );
                 self.command_booster_cluster(n_eng, thr, g, r_b)?;
 
@@ -1577,12 +1712,12 @@ impl StarshipSim {
             }
             BoosterPhase::MecoHotStaging => {
                 // Cut outer 30 engines; hold air-relative zero-AoA climb attitude on 3 center Raptors during Ship ignition!
-                let wind_b = self
-                    .world
-                    .devices
-                    .rocket_aero
-                    .wind()
-                    .wind_at(com_w, alt_base, self.time_s);
+                let wind_b =
+                    self.world
+                        .devices
+                        .rocket_aero
+                        .wind()
+                        .wind_at(com_w, alt_base, self.time_s);
                 let v_rel = bv.linear - wind_b;
                 let des_up = if v_rel.length() > 25.0 {
                     v_rel.normalize()
@@ -1591,7 +1726,15 @@ impl StarshipSim {
                 };
                 let t_gimbal = 3.0 * 2_480_000.0 * 0.55;
                 let (g, r_b) = Self::compute_tvc_attitude_gimbal(
-                    bp, omega_b_filt, mp, des_up, t_gimbal, eng_y, 1.15, 1.25, 0.24,
+                    bp,
+                    omega_b_filt,
+                    mp,
+                    des_up,
+                    t_gimbal,
+                    eng_y,
+                    1.15,
+                    1.25,
+                    0.24,
                 );
                 self.command_booster_cluster(3, 0.55, g, r_b)?;
                 if elapsed > 0.55 {
@@ -1610,12 +1753,12 @@ impl StarshipSim {
                 // 2) Once in thin air, tilt 48° toward the tower (`x = 0`) and fire 6 Raptors horizontally ONLY
                 //    until ballistic trajectory returns cleanly to the tower, keeping apogee ~11-13 km!
                 // 3) Smoothly pitch back upright and null rotation rates before cutoff into GridFinEntry!
-                let wind_b = self
-                    .world
-                    .devices
-                    .rocket_aero
-                    .wind()
-                    .wind_at(com_w, alt_base, self.time_s);
+                let wind_b =
+                    self.world
+                        .devices
+                        .rocket_aero
+                        .wind()
+                        .wind_at(com_w, alt_base, self.time_s);
                 let v_rel = bv.linear - wind_b;
                 let v_rel_dir = if v_rel.length() > 15.0 {
                     v_rel.normalize()
@@ -1658,7 +1801,15 @@ impl StarshipSim {
                         // 3 idle Raptors (net decel ~-6 m/s²) until thin upper air (`q <= 3.4 kPa`)!
                         let t_gimbal = 3.0 * 2_480_000.0 * 0.28;
                         let (g, r_b) = Self::compute_tvc_attitude_gimbal(
-                            bp, omega_b_filt, mp, v_rel_dir, t_gimbal, eng_y, 1.15, 1.32, 0.24,
+                            bp,
+                            omega_b_filt,
+                            mp,
+                            v_rel_dir,
+                            t_gimbal,
+                            eng_y,
+                            1.15,
+                            1.32,
+                            0.24,
                         );
                         self.command_booster_cluster(3, 0.28, g, r_b)?;
                     } else {
@@ -1674,10 +1825,22 @@ impl StarshipSim {
                             raw_up
                         };
                         let align_err = up_w.dot(des_up).clamp(-1.0, 1.0).acos();
-                        let (n_eng, thr) = if align_err < 0.30 { (6, 0.48) } else { (6, 0.34) };
+                        let (n_eng, thr) = if align_err < 0.30 {
+                            (6, 0.48)
+                        } else {
+                            (6, 0.34)
+                        };
                         let t_gimbal = (n_eng as f64) * 2_480_000.0 * thr;
                         let (g, r_b) = Self::compute_tvc_attitude_gimbal(
-                            bp, omega_b_filt, mp, des_up, t_gimbal, eng_y, 1.15, 1.32, 0.24,
+                            bp,
+                            omega_b_filt,
+                            mp,
+                            des_up,
+                            t_gimbal,
+                            eng_y,
+                            1.15,
+                            1.32,
+                            0.24,
                         );
                         self.command_booster_cluster(n_eng, thr, g, r_b)?;
                     }
@@ -1690,7 +1853,15 @@ impl StarshipSim {
                     };
                     let t_gimbal = 3.0 * 2_480_000.0 * 0.34;
                     let (g, r_b) = Self::compute_tvc_attitude_gimbal(
-                        bp, omega_b_filt, mp, settle_up, t_gimbal, eng_y, 1.15, 1.38, 0.24,
+                        bp,
+                        omega_b_filt,
+                        mp,
+                        settle_up,
+                        t_gimbal,
+                        eng_y,
+                        1.15,
+                        1.38,
+                        0.24,
                     );
                     self.command_booster_cluster(3, 0.34, g, r_b)?;
                 } else {
@@ -1741,7 +1912,9 @@ impl StarshipSim {
                 self.chopsticks_cmd_rad = 0.32;
                 let h_err = (pin_pos_w.y - catch_target.y).max(0.0);
                 let v_down = (-bv.linear.y).max(0.0);
-                let v_target = (2.0 * 11.5 * (h_err - 110.0).max(0.0)).sqrt().clamp(16.0, 170.0);
+                let v_target = (2.0 * 11.5 * (h_err - 110.0).max(0.0))
+                    .sqrt()
+                    .clamp(16.0, 170.0);
                 let ay_cmd = GRAVITY + (v_down - v_target) * 1.55;
                 let v_h = Vec3::new(bv.linear.x, 0.0, bv.linear.z);
                 let a_horiz = (-com_horiz_err * 0.085 - v_h * 0.65).clamp_length_max(4.5);
@@ -1751,7 +1924,15 @@ impl StarshipSim {
                 let thr = (f_req / (13.0 * 2_480_000.0)).clamp(0.30, 1.0);
                 let t_gimbal = 13.0 * 2_480_000.0 * thr;
                 let (g, r_b) = Self::compute_tvc_attitude_gimbal(
-                    bp, omega_b_filt, mp, des_up, t_gimbal, eng_y, 1.25, 1.12, 0.24,
+                    bp,
+                    omega_b_filt,
+                    mp,
+                    des_up,
+                    t_gimbal,
+                    eng_y,
+                    1.25,
+                    1.12,
+                    0.24,
                 );
                 self.command_booster_cluster(13, thr, g, r_b)?;
 
@@ -1765,7 +1946,8 @@ impl StarshipSim {
                 // Anti-windup online wind/disturbance observer: only integrates once near hover
                 // so transit approach never winds up the integrator!
                 if com_horiz_err.length() < 7.0 && v_h.length() < 2.8 {
-                    self.booster_wind_int = (self.booster_wind_int - com_horiz_err * (0.014 * SIM_DT))
+                    self.booster_wind_int = (self.booster_wind_int
+                        - com_horiz_err * (0.014 * SIM_DT))
                         .clamp_length_max(0.55);
                 }
                 // Smooth continuous approach corridor: holds slightly above chopstick catch plane while
@@ -1780,14 +1962,26 @@ impl StarshipSim {
                 let ay_cmd = (GRAVITY + (v_des - bv.linear.y) * 2.2).clamp(3.5, 22.0);
                 // Overdamped outer COM translation loop + wind observer inside notch-filtered TVC inner loop!
                 let a_horiz = (-com_horiz_err * 0.090 - v_h * 0.72 + self.booster_wind_int)
-                    .clamp_length_max(if com_horiz_err.length() < 10.0 { 2.0 } else { 3.5 });
+                    .clamp_length_max(if com_horiz_err.length() < 10.0 {
+                        2.0
+                    } else {
+                        3.5
+                    });
                 let a_vec = Vec3::new(a_horiz.x, ay_cmd, a_horiz.z);
                 let des_up = a_vec.normalize();
                 let f_req = a_vec.length() * mass;
                 let thr = (f_req / (3.0 * 2_480_000.0)).clamp(0.28, 1.0);
                 let t_gimbal = 3.0 * 2_480_000.0 * thr;
                 let (g, mut r_b) = Self::compute_tvc_attitude_gimbal(
-                    bp, omega_b_filt, mp, des_up, t_gimbal, eng_y, 1.15, 1.16, 0.24,
+                    bp,
+                    omega_b_filt,
+                    mp,
+                    des_up,
+                    t_gimbal,
+                    eng_y,
+                    1.15,
+                    1.16,
+                    0.24,
                 );
                 // Real SpaceX Flight-5 roll alignment: align Booster ±Z catch pins cleanly with
                 // Mechazilla chopstick arms before touchdown so cradle engagement has zero roll snap!
@@ -1805,7 +1999,11 @@ impl StarshipSim {
                 }
 
                 // Physical Mechazilla catch: catch pins inside chopstick jaws at low speed & upright!
-                if h_pin_err.abs() < 2.8 && pin_horiz_err.length() < 3.0 && bv.linear.length() < 3.8 && tilt_rad < 0.11 {
+                if h_pin_err.abs() < 2.8
+                    && pin_horiz_err.length() < 3.0
+                    && bv.linear.length() < 3.8
+                    && tilt_rad < 0.11
+                {
                     self.booster_caught = true;
                     self.ever_booster_caught = true;
                     self.booster_catch_speed_mps = bv.linear.length();
@@ -1871,7 +2069,11 @@ impl StarshipSim {
         let is_mars = self.atmosphere == PlanetAtmosphere::MarsCospar;
         let is_lunar = self.atmosphere == PlanetAtmosphere::Vacuum;
         let g_local = self.planet_gravity;
-        let raptor_ref_n = if is_mars || is_lunar { 2_740_000.0 } else { 2_480_000.0 };
+        let raptor_ref_n = if is_mars || is_lunar {
+            2_740_000.0
+        } else {
+            2_480_000.0
+        };
 
         match self.ship_phase {
             ShipPhase::StackedOnBooster => {
@@ -1879,12 +2081,12 @@ impl StarshipSim {
             }
             ShipPhase::HotStageIgnition => {
                 // Ignite all 6 Raptors (3 SL + 3 RVac) atop Booster's hot-stage ring holding air-relative zero-AoA!
-                let wind_s = self
-                    .world
-                    .devices
-                    .rocket_aero
-                    .wind()
-                    .wind_at(com_w, alt_base, self.time_s);
+                let wind_s =
+                    self.world
+                        .devices
+                        .rocket_aero
+                        .wind()
+                        .wind_at(com_w, alt_base, self.time_s);
                 let v_rel = sv.linear - wind_s;
                 let des_up = if v_rel.length() > 25.0 {
                     v_rel.normalize()
@@ -1893,7 +2095,15 @@ impl StarshipSim {
                 };
                 let t_gimbal = 3.0 * 2_480_000.0 * 0.44;
                 let (g, r_b) = Self::compute_tvc_attitude_gimbal(
-                    sp, omega_b_filt, mp, des_up, t_gimbal, eng_y, 1.25, 1.25, 0.24,
+                    sp,
+                    omega_b_filt,
+                    mp,
+                    des_up,
+                    t_gimbal,
+                    eng_y,
+                    1.25,
+                    1.25,
+                    0.24,
                 );
                 self.command_ship_cluster(3, 0.44, true, 0.44, g, r_b)?;
                 if !self.interstage_latched && elapsed > 1.4 {
@@ -1903,12 +2113,12 @@ impl StarshipSim {
             }
             ShipPhase::ShipAscent6Engines => {
                 // True air-relative Q-Alpha limited upper-stage push aimed toward Pad B corridor!
-                let wind_s = self
-                    .world
-                    .devices
-                    .rocket_aero
-                    .wind()
-                    .wind_at(com_w, alt_base, self.time_s);
+                let wind_s =
+                    self.world
+                        .devices
+                        .rocket_aero
+                        .wind()
+                        .wind_at(com_w, alt_base, self.time_s);
                 let v_rel = sv.linear - wind_s;
                 let v_rel_dir = if v_rel.length() > 20.0 {
                     v_rel.normalize()
@@ -1936,7 +2146,15 @@ impl StarshipSim {
                 };
                 let t_gimbal = 3.0 * 2_480_000.0 * 0.42;
                 let (g, r_b) = Self::compute_tvc_attitude_gimbal(
-                    sp, omega_b_filt, mp, des_up, t_gimbal, eng_y, 1.25, 1.22, 0.24,
+                    sp,
+                    omega_b_filt,
+                    mp,
+                    des_up,
+                    t_gimbal,
+                    eng_y,
+                    1.25,
+                    1.22,
+                    0.24,
                 );
                 self.command_ship_cluster(3, 0.42, true, 0.42, g, r_b)?;
                 let main_prop = self
@@ -1964,12 +2182,12 @@ impl StarshipSim {
                     .rocket_aero
                     .body_reading(self.ship_aero)
                     .map_or(0.0, |r| r.dynamic_pressure_pa);
-                let wind_s = self
-                    .world
-                    .devices
-                    .rocket_aero
-                    .wind()
-                    .wind_at(com_w, alt_base, self.time_s);
+                let wind_s =
+                    self.world
+                        .devices
+                        .rocket_aero
+                        .wind()
+                        .wind_at(com_w, alt_base, self.time_s);
                 let v_rel = sv.linear - wind_s;
                 let v_rel_dir = if v_rel.length() > 15.0 {
                     v_rel.normalize()
@@ -1988,7 +2206,15 @@ impl StarshipSim {
                         };
                         let t_gimbal = (n_sl as f64) * 2_480_000.0 * thr;
                         let (g, r_b) = Self::compute_tvc_attitude_gimbal(
-                            sp, omega_b_filt, mp, v_rel_dir, t_gimbal, eng_y, 1.20, 1.32, 0.24,
+                            sp,
+                            omega_b_filt,
+                            mp,
+                            v_rel_dir,
+                            t_gimbal,
+                            eng_y,
+                            1.20,
+                            1.32,
+                            0.24,
                         );
                         self.command_ship_cluster(n_sl, thr, false, 0.0, g, r_b)?;
                     } else {
@@ -2009,9 +2235,12 @@ impl StarshipSim {
                     } else {
                         ev * 2.0
                     };
-                    rcs_yaw_cmd_nm = (att_err_b.x * 5.5e6 - omega_b_filt.x * 1.1e7).clamp(-2.2e6, 2.2e6);
-                    rcs_roll_cmd_nm = (att_err_b.y * 6.0e5 - omega_b_filt.y * 1.2e6).clamp(-1.26e5, 1.26e5);
-                    rcs_pitch_cmd_nm = (att_err_b.z * 6.5e6 - omega_b_filt.z * 1.4e7).clamp(-2.2e6, 2.2e6);
+                    rcs_yaw_cmd_nm =
+                        (att_err_b.x * 5.5e6 - omega_b_filt.x * 1.1e7).clamp(-2.2e6, 2.2e6);
+                    rcs_roll_cmd_nm =
+                        (att_err_b.y * 6.0e5 - omega_b_filt.y * 1.2e6).clamp(-1.26e5, 1.26e5);
+                    rcs_pitch_cmd_nm =
+                        (att_err_b.z * 6.5e6 - omega_b_filt.z * 1.4e7).clamp(-2.2e6, 2.2e6);
                     // Keep flaps folded until aligned near belly-flop & falling downward so nose-first crossflow
                     // at apogee cannot weathercock Ship upright!
                     let ang = up_w.dot(belly_up).clamp(-1.0, 1.0).acos();
@@ -2057,7 +2286,7 @@ impl StarshipSim {
                 let target_rot = (Quat::from_rotation_x(roll_bias)
                     * Quat::from_rotation_z(pitch_bias)
                     * rot_belly)
-                .normalize();
+                    .normalize();
 
                 let mut q_err = (sp.rotation.conjugate() * target_rot).normalize();
                 if q_err.w < 0.0 {
@@ -2120,7 +2349,15 @@ impl StarshipSim {
                 };
                 let t_gimbal = 3.0 * raptor_ref_n * thr;
                 let (g, r_b) = Self::compute_tvc_attitude_gimbal(
-                    sp, omega_b_filt, mp, des_up, t_gimbal, eng_y, 1.32, 1.05, 0.26,
+                    sp,
+                    omega_b_filt,
+                    mp,
+                    des_up,
+                    t_gimbal,
+                    eng_y,
+                    1.32,
+                    1.05,
+                    0.26,
                 );
                 self.command_ship_cluster(3, thr, false, 0.0, g, r_b)?;
 
@@ -2183,7 +2420,15 @@ impl StarshipSim {
                 let thr = (f_req / ((n_sl as f64) * raptor_ref_n)).clamp(0.28, 1.0);
                 let t_gimbal = (n_sl as f64) * raptor_ref_n * thr;
                 let (g, r_b) = Self::compute_tvc_attitude_gimbal(
-                    sp, omega_b_filt, mp, des_up, t_gimbal, eng_y, 1.25, 1.14, 0.24,
+                    sp,
+                    omega_b_filt,
+                    mp,
+                    des_up,
+                    t_gimbal,
+                    eng_y,
+                    1.25,
+                    1.14,
+                    0.24,
                 );
                 self.command_ship_cluster(n_sl, thr, false, 0.0, g, r_b)?;
 
@@ -2216,12 +2461,23 @@ impl StarshipSim {
                 };
                 let t_gimbal = (n_sl as f64) * raptor_ref_n * thr;
                 let (g, r_b) = Self::compute_tvc_attitude_gimbal(
-                    sp, omega_b_filt, mp, des_up, t_gimbal, eng_y, 1.15, 1.15, 0.24,
+                    sp,
+                    omega_b_filt,
+                    mp,
+                    des_up,
+                    t_gimbal,
+                    eng_y,
+                    1.15,
+                    1.15,
+                    0.24,
                 );
                 self.command_ship_cluster(n_sl, thr, false, 0.0, g, r_b)?;
 
                 // Cut main Raptors as soon as horizontal orbital speed is killed (or upward bounce begins)!
-                if (v_h.length() < 9.5 && sv.linear.y > -22.0) || sv.linear.y > -2.5 || alt_base < 220.0 {
+                if (v_h.length() < 9.5 && sv.linear.y > -22.0)
+                    || sv.linear.y > -2.5
+                    || alt_base < 220.0
+                {
                     self.ever_ship_flipped = true;
                     self.ship_phase = ShipPhase::LunarHlsFinalLanding;
                     self.ship_phase_start_s = self.time_s;
@@ -2247,15 +2503,18 @@ impl StarshipSim {
                 // crisp differential throttling + TVC attitude authority throughout lunar descent!
                 let ay_cmd = (g_local + (v_des - sv.linear.y) * 1.85).clamp(1.15, 4.4);
                 // Cascade velocity-limited + tilt-angle-capped Lunar HLS horizontal loop (never exceeds 15° tilt!)
-                let v_h_des = (-com_horiz_err * 0.11)
-                    .clamp_length_max(if alt_base < 18.0 { 2.5 } else { 4.8 });
+                let v_h_des = (-com_horiz_err * 0.11).clamp_length_max(if alt_base < 18.0 {
+                    2.5
+                } else {
+                    4.8
+                });
                 let max_tilt = if alt_base < 18.0 {
                     5.5_f64.to_radians()
                 } else {
                     14.0_f64.to_radians()
                 };
-                let a_horiz = ((v_h_des - v_h) * 0.60)
-                    .clamp_length_max((ay_cmd * max_tilt.tan()).min(0.95));
+                let a_horiz =
+                    ((v_h_des - v_h) * 0.60).clamp_length_max((ay_cmd * max_tilt.tan()).min(0.95));
                 let a_vec = Vec3::new(a_horiz.x, ay_cmd, a_horiz.z);
                 let des_up = a_vec.normalize();
                 let f_req = a_vec.length() * mass;
@@ -2265,7 +2524,15 @@ impl StarshipSim {
 
                 // Clean physical 50/50 torque allocation: 50% signed TVC (upper ring lever < 0) + 50% diff throttle!
                 let (g_full, r_b) = Self::compute_tvc_attitude_gimbal(
-                    sp, omega_b_filt, mp, des_up, t_hls, 8.0, 1.25, 1.35, 0.21,
+                    sp,
+                    omega_b_filt,
+                    mp,
+                    des_up,
+                    t_hls,
+                    8.0,
+                    1.25,
+                    1.35,
+                    0.21,
                 );
                 let g = [g_full[0] * 0.5, g_full[1] * 0.5];
                 let des_up_b = (sp.rotation.conjugate() * des_up).normalize_or_zero();
@@ -2313,7 +2580,9 @@ impl StarshipSim {
         let roll_rcs_active = self.tvc_enabled
             && !matches!(
                 self.ship_phase,
-                ShipPhase::StackedOnBooster | ShipPhase::BellyFlopSkydiving | ShipPhase::LandedOnPad
+                ShipPhase::StackedOnBooster
+                    | ShipPhase::BellyFlopSkydiving
+                    | ShipPhase::LandedOnPad
             );
         let u_rcs_y = if !roll_rcs_active {
             0.0
@@ -2336,7 +2605,8 @@ impl StarshipSim {
         let tz_pos = u_rcs_z.max(0.0);
         let tz_neg = (-u_rcs_z).max(0.0);
         let rcs_throttles = [
-            tx_pos, tx_pos, tx_neg, tx_neg, ty_pos, ty_pos, ty_neg, ty_neg, tz_pos, tz_pos, tz_neg, tz_neg,
+            tx_pos, tx_pos, tx_neg, tx_neg, ty_pos, ty_pos, ty_neg, ty_neg, tz_pos, tz_pos, tz_neg,
+            tz_neg,
         ];
         for i in 0..12 {
             self.world
@@ -2392,11 +2662,13 @@ impl StarshipSim {
                 let b_com = bp.transform_point(coms[bi]);
                 let s_com = sp.transform_point(coms[si]);
 
-                let apply_at = |w: &mut [SpatialVector], idx: usize, com: Vec3, pt: Vec3, f: Vec3| {
-                    w[idx].linear += f;
-                    w[idx].angular += (pt - com).cross(f);
-                };
-                let vel_at = |v: SpatialVector, com: Vec3, pt: Vec3| v.linear + v.angular.cross(pt - com);
+                let apply_at =
+                    |w: &mut [SpatialVector], idx: usize, com: Vec3, pt: Vec3, f: Vec3| {
+                        w[idx].linear += f;
+                        w[idx].angular += (pt - com).cross(f);
+                    };
+                let vel_at =
+                    |v: SpatialVector, com: Vec3, pt: Vec3| v.linear + v.angular.cross(pt - com);
 
                 // A. Orbital Launch Mount (OLM) Hold-Down Clamps (anisotropic: stiff axial/bending, Nyquist-safe roll!).
                 if hold_down {
@@ -2422,7 +2694,11 @@ impl StarshipSim {
                     let ax_w = (bp.rotation * Vec3::Y).normalize();
                     for k in 0..4 {
                         let a = k as f64 * FRAC_PI_2;
-                        let b_pt_l = Vec3::new(4.5 * a.cos(), BOOSTER_HALF_LEN + HOTSTAGE_RING_H, 4.5 * a.sin());
+                        let b_pt_l = Vec3::new(
+                            4.5 * a.cos(),
+                            BOOSTER_HALF_LEN + HOTSTAGE_RING_H,
+                            4.5 * a.sin(),
+                        );
                         let s_pt_l = Vec3::new(4.5 * a.cos(), -SHIP_HALF_LEN, 4.5 * a.sin());
                         let b_pt_w = bp.transform_point(b_pt_l);
                         let s_pt_w = sp.transform_point(s_pt_l);
@@ -2432,7 +2708,8 @@ impl StarshipSim {
                         let dp_lat = dp - dp_ax;
                         let dv_ax = ax_w * dv.dot(ax_w);
                         let dv_lat = dv - dv_ax;
-                        let f_on_ship = dp_ax * 8.0e7 + dv_ax * 8.0e6 + dp_lat * 6.0e6 + dv_lat * 8.0e5;
+                        let f_on_ship =
+                            dp_ax * 8.0e7 + dv_ax * 8.0e6 + dp_lat * 6.0e6 + dv_lat * 8.0e5;
                         apply_at(wrenches, si, s_com, s_pt_w, f_on_ship);
                         apply_at(wrenches, bi, b_com, b_pt_w, -f_on_ship);
                     }
@@ -2477,7 +2754,13 @@ impl StarshipSim {
                                 // True Coulomb friction cone: `|f_t| <= mu * fy` (strictly zero when rebounding!).
                                 let v_t = Vec3::new(vp.x, 0.0, vp.z);
                                 let f_fric = (-v_t * (m * 4.0)).clamp_length_max(0.85 * fy);
-                                apply_at(wrenches, idx, com, pt_w, Vec3::new(f_fric.x, fy, f_fric.z));
+                                apply_at(
+                                    wrenches,
+                                    idx,
+                                    com,
+                                    pt_w,
+                                    Vec3::new(f_fric.x, fy, f_fric.z),
+                                );
                             }
                         }
                     }
@@ -2497,7 +2780,11 @@ impl StarshipSim {
                     let f_raw = (n.target_world - p_w) * (m_ref * 0.45) - v_w * (m_ref * 0.35);
                     let f_cap = m_ref * 18.0;
                     let fm = f_raw.length();
-                    let f_app = if fm > f_cap { f_raw * (f_cap / fm) } else { f_raw };
+                    let f_app = if fm > f_cap {
+                        f_raw * (f_cap / fm)
+                    } else {
+                        f_raw
+                    };
                     apply_at(wrenches, ni, n_com, p_w, f_app);
                     nudge_f_accum += f_app.length();
                 }
@@ -2513,7 +2800,12 @@ impl StarshipSim {
         self.time_s += dt;
 
         // Track hardware-validation peaks.
-        if let Some(r) = self.world.devices.rocket_aero.body_reading(self.booster_aero) {
+        if let Some(r) = self
+            .world
+            .devices
+            .rocket_aero
+            .body_reading(self.booster_aero)
+        {
             self.peak_max_q_kpa = self.peak_max_q_kpa.max(r.dynamic_pressure_pa * 1e-3);
         }
         self.peak_interstage_blast_mn = self
@@ -2534,8 +2826,10 @@ impl StarshipSim {
             if self.ship_trail.len() >= 240 {
                 self.ship_trail.pop_front();
             }
-            self.booster_trail.push_back(self.world.scene.body_pose(self.booster)?.position);
-            self.ship_trail.push_back(self.world.scene.body_pose(self.ship)?.position);
+            self.booster_trail
+                .push_back(self.world.scene.body_pose(self.booster)?.position);
+            self.ship_trail
+                .push_back(self.world.scene.body_pose(self.ship)?.position);
         }
         Ok(())
     }
@@ -2548,7 +2842,13 @@ impl StarshipSim {
         let b_lit = self
             .booster_engines
             .iter()
-            .filter(|&&e| self.world.devices.rockets.engine_reading(e).is_some_and(|r| r.ignited))
+            .filter(|&&e| {
+                self.world
+                    .devices
+                    .rockets
+                    .engine_reading(e)
+                    .is_some_and(|r| r.ignited)
+            })
             .count();
         let b_stride = if b_lit > 14 { 3 } else { 1 };
         let b_ids = self.booster_engines.clone();
@@ -2643,7 +2943,11 @@ impl StarshipSim {
             if p.pos.y < 1.5 && p.vel.y < 0.0 {
                 p.pos.y = 1.5;
                 let rad = Vec3::new(p.pos.x, 0.0, p.pos.z).normalize_or_zero();
-                let horiz_dir = if rad.length_squared() > 0.1 { rad } else { Vec3::X };
+                let horiz_dir = if rad.length_squared() > 0.1 {
+                    rad
+                } else {
+                    Vec3::X
+                };
                 p.vel = horiz_dir * (p.vel.length() * 0.55) + Vec3::Y * 4.0;
                 p.growth_rate *= 1.6;
             }
@@ -2683,8 +2987,8 @@ impl StarshipSim {
             if let Some(r) = self.world.devices.rockets.engine_reading(e) {
                 if r.ignited {
                     b_lit += 1;
-                    b_gimbal_deg = b_gimbal_deg
-                        .max(r.gimbal_rad[0].hypot(r.gimbal_rad[1]).to_degrees());
+                    b_gimbal_deg =
+                        b_gimbal_deg.max(r.gimbal_rad[0].hypot(r.gimbal_rad[1]).to_degrees());
                 }
                 b_thrust += r.thrust_n;
                 b_twd = b_twd.max(r.twd_torque_nm);
@@ -2698,8 +3002,8 @@ impl StarshipSim {
             if let Some(r) = self.world.devices.rockets.engine_reading(e) {
                 if r.ignited {
                     s_lit += 1;
-                    s_gimbal_deg = s_gimbal_deg
-                        .max(r.gimbal_rad[0].hypot(r.gimbal_rad[1]).to_degrees());
+                    s_gimbal_deg =
+                        s_gimbal_deg.max(r.gimbal_rad[0].hypot(r.gimbal_rad[1]).to_degrees());
                 }
                 s_thrust += r.thrust_n;
                 if i >= 3 && r.flow_separated {
@@ -2711,8 +3015,8 @@ impl StarshipSim {
             if let Some(r) = self.world.devices.rockets.engine_reading(e) {
                 if r.ignited {
                     s_lit += 1;
-                    s_gimbal_deg = s_gimbal_deg
-                        .max(r.gimbal_rad[0].hypot(r.gimbal_rad[1]).to_degrees());
+                    s_gimbal_deg =
+                        s_gimbal_deg.max(r.gimbal_rad[0].hypot(r.gimbal_rad[1]).to_degrees());
                 }
                 s_thrust += r.thrust_n;
             }
@@ -2749,7 +3053,8 @@ impl StarshipSim {
 
         let b_pin = bp.transform_point(Vec3::new(0.0, BOOSTER_CATCH_PIN_LOCAL_Y, 0.0));
         let b_dist_tower = Vec3::new(b_pin.x, 0.0, b_pin.z).length();
-        let s_dist_pad = Vec3::new(sp.position.x - SHIP_PAD_X, 0.0, sp.position.z - SHIP_PAD_Z).length();
+        let s_dist_pad =
+            Vec3::new(sp.position.x - SHIP_PAD_X, 0.0, sp.position.z - SHIP_PAD_Z).length();
         let b_flex = self
             .world
             .devices
@@ -2773,7 +3078,11 @@ impl StarshipSim {
             booster_speed_mps: bv.linear.length(),
             booster_vy_mps: bv.linear.y,
             booster_dist_tower_m: b_dist_tower,
-            booster_tilt_deg: (bp.rotation * Vec3::Y).y.clamp(-1.0, 1.0).acos().to_degrees(),
+            booster_tilt_deg: (bp.rotation * Vec3::Y)
+                .y
+                .clamp(-1.0, 1.0)
+                .acos()
+                .to_degrees(),
             booster_mach: b_aero.mach,
             booster_q_kpa: b_aero.dynamic_pressure_pa * 1e-3,
             booster_thrust_mn: b_thrust * 1e-6,
@@ -2794,7 +3103,11 @@ impl StarshipSim {
             ship_speed_mps: sv.linear.length(),
             ship_vy_mps: sv.linear.y,
             ship_dist_pad_m: s_dist_pad,
-            ship_tilt_deg: (sp.rotation * Vec3::Y).y.clamp(-1.0, 1.0).acos().to_degrees(),
+            ship_tilt_deg: (sp.rotation * Vec3::Y)
+                .y
+                .clamp(-1.0, 1.0)
+                .acos()
+                .to_degrees(),
             ship_aoa_deg: s_aero.aoa_rad.to_degrees(),
             ship_mach: s_aero.mach,
             ship_q_kpa: s_aero.dynamic_pressure_pa * 1e-3,
