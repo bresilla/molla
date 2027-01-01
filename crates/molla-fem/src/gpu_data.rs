@@ -214,22 +214,7 @@ impl FemGpuData {
         });
         encoder.copy_buffer_to_buffer(&self.csr_values, 0, &staging, 0, bytes);
         queue.submit(std::iter::once(encoder.finish()));
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("fem gpu_data poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("fem gpu_data recv: {e}")))?
-            .map_err(|e| Error::Gpu(format!("fem gpu_data map: {e:?}")))?;
-        let mapped = slice.get_mapped_range().expect("mapped GPU buffer range");
-        let v: Vec<f32> = bytemuck::cast_slice::<u8, f32>(&mapped).to_vec();
-        drop(mapped);
-        staging.unmap();
-        Ok(v)
+        molla_compute::read_mapped(device, &staging, ..)
     }
 
     /// Zero out the CSR `values` buffer in place. Used by

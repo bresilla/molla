@@ -674,21 +674,7 @@ fn read_f32_buf(
     });
     enc.copy_buffer_to_buffer(buf, 0, &staging, 0, bytes);
     queue.submit(std::iter::once(enc.finish()));
-    let slice = staging.slice(..);
-    let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |r| {
-        let _ = tx.send(r);
-    });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| Error::Gpu(format!("stokes_gpu readback poll: {e:?}")))?;
-    rx.recv()
-        .map_err(|e| Error::Gpu(format!("stokes_gpu readback recv: {e}")))?
-        .map_err(|e| Error::Gpu(format!("stokes_gpu readback map: {e:?}")))?;
-    let mapped = slice.get_mapped_range().expect("mapped GPU buffer range");
-    let mut v: Vec<f32> = bytemuck::cast_slice::<u8, f32>(&mapped).to_vec();
-    drop(mapped);
-    staging.unmap();
+    let mut v: Vec<f32> = molla_compute::read_mapped(device, &staging, ..)?;
     v.truncate(n as usize);
     Ok(v)
 }

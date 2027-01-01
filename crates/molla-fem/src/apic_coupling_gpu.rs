@@ -824,21 +824,8 @@ impl ApicGpuState {
             });
         enc.copy_buffer_to_buffer(&self.p_x, 0, &self.stage_pos, 0, bytes);
         self.queue.submit(std::iter::once(enc.finish()));
-        let slice = self.stage_pos.slice(0..bytes);
-        let (tx, rx) = std::sync::mpsc::channel::<Result<()>>();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            tx.send(r.map_err(|e| Error::Gpu(format!("apic pos readback: {e:?}"))))
-                .ok();
-        });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("apic pos poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("apic pos recv: {e:?}")))??;
-        let data = slice.get_mapped_range().expect("mapped GPU buffer range");
-        let raw: Vec<[f32; 4]> = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
-        self.stage_pos.unmap();
+        let raw: Vec<[f32; 4]> =
+            molla_compute::read_mapped(&self.device, &self.stage_pos, 0..bytes)?;
         Ok(raw
             .into_iter()
             .take(self.particle_count as usize)
@@ -859,21 +846,8 @@ impl ApicGpuState {
             });
         enc.copy_buffer_to_buffer(&self.p_v, 0, &self.stage_vel, 0, bytes);
         self.queue.submit(std::iter::once(enc.finish()));
-        let slice = self.stage_vel.slice(0..bytes);
-        let (tx, rx) = std::sync::mpsc::channel::<Result<()>>();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            tx.send(r.map_err(|e| Error::Gpu(format!("apic vel readback: {e:?}"))))
-                .ok();
-        });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("apic vel poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("apic vel recv: {e:?}")))??;
-        let data = slice.get_mapped_range().expect("mapped GPU buffer range");
-        let raw: Vec<[f32; 4]> = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
-        self.stage_vel.unmap();
+        let raw: Vec<[f32; 4]> =
+            molla_compute::read_mapped(&self.device, &self.stage_vel, 0..bytes)?;
         Ok(raw
             .into_iter()
             .take(self.particle_count as usize)
@@ -895,21 +869,7 @@ impl ApicGpuState {
             });
         enc.copy_buffer_to_buffer(&self.p_c, 0, &self.stage_c, 0, bytes);
         self.queue.submit(std::iter::once(enc.finish()));
-        let slice = self.stage_c.slice(0..bytes);
-        let (tx, rx) = std::sync::mpsc::channel::<Result<()>>();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            tx.send(r.map_err(|e| Error::Gpu(format!("apic c readback: {e:?}"))))
-                .ok();
-        });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("apic c poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("apic c recv: {e:?}")))??;
-        let data = slice.get_mapped_range().expect("mapped GPU buffer range");
-        let raw: Vec<[f32; 4]> = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
-        self.stage_c.unmap();
+        let raw: Vec<[f32; 4]> = molla_compute::read_mapped(&self.device, &self.stage_c, 0..bytes)?;
         let mut out = Vec::with_capacity(self.particle_count as usize);
         for i in 0..self.particle_count as usize {
             let r0 = raw[i * 3];
