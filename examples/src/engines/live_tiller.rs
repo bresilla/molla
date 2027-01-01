@@ -135,6 +135,55 @@ fn rotor() -> SdfGrid {
     })
 }
 
+/// Grains in the steel of the blades. A blade moves 10 cm between two readings, so grains that cross
+/// it cannot be followed one by one. Counted instead are the grains deeper than `SKIN` in the
+/// blades, and for comparison those in the same blades turned to other places: one thickness of the
+/// foot ahead, one behind, and far from the real ones.
+#[derive(Default)]
+struct Inside {
+    blades: usize,
+    ahead: usize,
+    behind: usize,
+    far: usize,
+}
+
+const SKIN: f64 = 0.005;
+/// Turn by the thickness of the foot, and turns far from the real blades, rad.
+const BESIDE: f64 = 0.3;
+const FAR: [f64; 4] = [0.6, 0.9, 1.2, 1.5];
+
+impl Inside {
+    fn look(&mut self, grains: &[Particle], rotor: &Transform) {
+        let near: Vec<Vec3> = grains
+            .iter()
+            .map(|g| rotor.inverse_transform_point(Vec3::from_array(g.position.map(f64::from))))
+            .filter(|p| p.x.hypot(p.y) < RADIUS + SKIN && p.z.abs() < 0.5 * WIDTH)
+            .collect();
+        let count = |by: f64| {
+            let moved = blades().map(|(turn, middle, side)| (turn + by, middle, side));
+            let boxes: Vec<_> = moved.flat_map(blade).collect();
+            let within = |p: &&Vec3| {
+                boxes.iter().any(|(pose, half)| {
+                    let q = pose.inverse_transform_point(**p).abs() - *half;
+                    q.max_element() < -SKIN
+                })
+            };
+            near.iter().filter(within).count()
+        };
+        self.blades += count(0.0);
+        // The rotor turns about -z.
+        self.ahead += count(-BESIDE);
+        self.behind += count(BESIDE);
+        self.far += FAR.map(count).iter().sum::<usize>();
+    }
+
+    /// Grains in the blades, ahead of them and behind them for each grain far from them.
+    fn shares(&self) -> [f64; 3] {
+        let far = self.far.max(1) as f64 / FAR.len() as f64;
+        [self.blades, self.ahead, self.behind].map(|n| n as f64 / far)
+    }
+}
+
 fn deep() -> f64 {
     set("TILLER_DEPTH", 0.102)
 }
@@ -156,6 +205,7 @@ struct LiveTiller {
     rotor: BodyHandle,
     /// Time, power over the shaft in kW, depth in cm, speed of the rotor in rpm, push in kN.
     log: Vec<[f64; 5]>,
+    inside: Inside,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -221,6 +271,7 @@ fn build() -> Result<Box<dyn Scene>> {
         live,
         rotor,
         log: Vec::new(),
+        inside: Inside::default(),
     }))
 }
 
@@ -450,6 +501,10 @@ impl Scene for LiveTiller {
         let live = &mut self.live;
         if set("LIVE_BARE", 0.0) == 0.0 {
             live.sand.read_after(dt)?;
+            if live.time > 2.5 && self.log.len().is_multiple_of(4) {
+                let pose = live.world.scene.body_pose(self.rotor)?;
+                self.inside.look(&live.sand.grains, &pose);
+            }
         }
         self.log.push([
             live.time,
@@ -461,11 +516,13 @@ impl Scene for LiveTiller {
         if self.log.len().is_multiple_of(30) && std::env::var_os("LIVE_LOG").is_some() {
             live.tell(0.5);
             eprintln!(
-                "         mean shaft {:.1} kW, {:.1} cm deep, rotor {:.0} rpm, push {:.1} kN",
+                "         mean shaft {:.1} kW, {:.1} cm deep, rotor {:.0} rpm, push {:.1} kN, \
+                 soil in, ahead of and behind the blades {:.2?} of that far away",
                 self.mean(1, 0.5),
                 self.mean(2, 0.5),
                 self.mean(3, 0.5),
-                self.mean(4, 0.5)
+                self.mean(4, 0.5),
+                self.inside.shares()
             );
         }
         Ok(())
