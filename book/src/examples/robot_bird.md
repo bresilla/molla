@@ -31,5 +31,8 @@ are estimates: 11.1 V, at most 20 A, gear 34.
   measured thrust, see [wings in air and water](../solvers/flapping_wings.md). Swimming and leap are
   therefore likely easier than in reality.
 
+The film ends with the leap once more, four times slower: the same flight computed a second time. The
+panel shows how long the computer takes for one second, measured in the same run.
+
 The drops are painted on and do not act on the bird. The cloth is drawn between the strips that carry
 the load.
