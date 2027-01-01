@@ -25,8 +25,8 @@ are estimates: 11.1 V, at most 20 A, gear 34.
 - **The leap costs a lot of power.** The motor nearly stalls in the water and takes its full 20 A, most
   of which becomes heat.
 - **It works from many starts, not from all.** In 14 runs with other starts and finer steps all birds
-  flew on. In an earlier test
-  with other pilot settings, 4 of 12 that started at rest a metre or deeper fell back.
+  flew on. In an earlier test from rest under water, 26 of 30 came out; the failures were at a depth of
+  a metre or more.
 - **Swimming by twisting wings is too fast here.** The law gives pitching wings about twice the
   measured thrust, see [wings in air and water](../solvers/flapping_wings.md). Swimming and leap are
   therefore likely easier than in reality.
