@@ -183,6 +183,8 @@ pub struct Worked {
     counts: WorkedCounts,
     /// Grains that the solver holds for the field.
     moving: usize,
+    /// Whether the solver's border is older than the blocks. It is renewed before the next step.
+    stale: bool,
 }
 
 fn around(key: TileKey) -> impl Iterator<Item = TileKey> {
@@ -236,6 +238,7 @@ impl Worked {
             awake: BTreeMap::new(),
             pending: BTreeSet::new(),
             since: 0.0,
+            stale: false,
             next_id: 0,
             counts: WorkedCounts::default(),
             moving: 0,
@@ -519,7 +522,11 @@ impl Worked {
             }
         }
         if want.is_empty() {
-            return Ok(());
+            return if self.stale {
+                self.set_border(field, host)
+            } else {
+                Ok(())
+            };
         }
         let material = self.material(host)?;
         let columns = &*field;
@@ -655,7 +662,7 @@ impl Worked {
         self.pending.retain(|k| !self.awake.contains_key(k));
         if look.renew && !self.awake.is_empty() {
             // Others may have moved the columns beside the grains.
-            self.set_border(field, host)?;
+            self.stale = true;
         }
         let mut near = BTreeSet::new();
         for d in tools {
@@ -676,6 +683,7 @@ impl Worked {
             |k: &&TileKey| self.config.freeze.is_some() && slow.contains(k) && !close.contains(k);
         let rests = |k: &&TileKey| ready(k) || freezes(k);
         let resting: Vec<TileKey> = self.awake.keys().filter(rests).copied().collect();
+        self.stale |= !resting.is_empty();
         self.put_away(field, host, &owners, &resting, false)
     }
 
@@ -695,6 +703,7 @@ impl Worked {
             awake: all.clone(),
         };
         self.put_away(field, host, &owners, &all, anew)?;
+        self.set_border(field, host)?;
         self.pick_up(field, host)
     }
 
@@ -752,8 +761,7 @@ impl Worked {
             self.stack(*key, &block, &grains, &material, &mut stacks);
             self.counts.packed += 1;
         }
-        self.pack(field, &stacks)?;
-        self.set_border(field, host)
+        self.pack(field, &stacks)
     }
 
     fn is_untouched(&self, block: &Block, grains: &[Grain]) -> bool {
@@ -861,7 +869,8 @@ impl Worked {
     }
 
     /// Hands the solver the columns at rest and the frozen grains under the others.
-    fn set_border(&self, field: &Field, host: &mut impl GrainHost) -> Result<()> {
+    fn set_border(&mut self, field: &Field, host: &mut impl GrainHost) -> Result<()> {
+        self.stale = false;
         if self.awake.is_empty() && host.moving() == 0 {
             return host.set_border(HeldGround::new([0.0; 2], self.config.cell, [0, 0]), &[]);
         }
