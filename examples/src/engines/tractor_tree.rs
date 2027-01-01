@@ -30,8 +30,8 @@ pub const SPEC: Spec = Spec {
     view: View::Fixed(camera([2.0, 6.4, -2.2], 25.98, -1.67, -0.16)),
     seconds: 20.0,
     limits: Limits {
-        budget: 6000.0,
-        build_budget: 1800.0,
+        budget: 9600.0,
+        build_budget: 4200.0,
         ..Limits::DEFAULT
     },
     gpu: true,
