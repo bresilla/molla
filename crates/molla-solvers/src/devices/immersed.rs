@@ -53,7 +53,8 @@ pub struct ImmersedReading {
     /// Force with buoyancy and entry load, without added mass (N), averaged over the step.
     pub force: Vec3,
     pub torque: Vec3,
-    /// Work of the medium on the part over the step, without buoyancy and added mass (J).
+    /// Work of the medium on the part over the step, with buoyancy, without added mass (J). It
+    /// takes the speed at the start of each substep, so an entry load counts too high.
     pub work: Real,
     /// Share of the part below the water at the end of the step, from its velocity at the start.
     pub wet: Real,
@@ -327,11 +328,13 @@ impl Immersed {
             (force * weight, torque * weight)
         };
         for part in self.strips.values_mut() {
+            // No denser than the mass matrix of this step knows: a faster entry waits a step.
+            let held = part.wet.unwrap_or(1.0);
             let spec = &part.spec;
             let Some(m) = motion(scene, state, spec.body, &spec.frame)? else {
                 continue;
             };
-            let wet = strip_wet(spec, &m.place, level);
+            let wet = strip_wet(spec, &m.place, level).min(held);
             let [density, viscosity] = aero.medium(wet);
             let to = m.place.rotation.conjugate();
             let air = aero.wind_at(spec.body, m.place.position) * (1.0 - wet);
@@ -358,15 +361,17 @@ impl Immersed {
             let (force, torque) = push(&m, world, lift, Vec3::ZERO);
             part.reading.force += force;
             part.reading.torque += torque;
-            part.reading.work += power * sub_dt;
+            part.reading.work += (power + lift.dot(m.velocity)) * sub_dt;
         }
         for part in self.hulls.values_mut() {
+            let held = part.wet.unwrap_or(1.0);
             let spec = &part.spec;
             let Some(m) = motion(scene, state, spec.body, &spec.pose)? else {
                 continue;
             };
             let axes = spec.shape.semi_axes;
             let (wet, at) = hull_wet(axes, &m.place, level);
+            let wet = wet.min(held);
             let [density, viscosity] = aero.medium(wet);
             let wind = aero.wind_at(spec.body, m.place.position) * (1.0 - wet);
             let flow = FluidMedium {
@@ -390,7 +395,7 @@ impl Immersed {
             let (force, torque) = push(&m, load, lift, at);
             part.reading.force += force;
             part.reading.torque += torque;
-            part.reading.work += power * sub_dt;
+            part.reading.work += (power + lift.dot(m.velocity + m.spin.cross(at))) * sub_dt;
         }
         Ok(())
     }
