@@ -25,7 +25,7 @@ pub const SPEC: Spec = Spec {
     about: "A rolling ball starts a chain in which each part sets off the next.",
     look_for: "every part is set off by the one before it, nothing by hand: dominoes open a sand box, the sand tips a balance, the balance opens a sluice, the water turns a wheel, the wheel closes a switch and a motor hoists the banner, whose weight a counterweight carries. Half speed.",
     view: View::Fixed(scenery::WIDE),
-    seconds: 26.0,
+    seconds: 28.0,
     limits: Limits {
         budget: 1500.0,
         ..Limits::DEFAULT

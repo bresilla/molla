@@ -2,6 +2,8 @@
 
 [Introduction](./introduction.md)
 
+[Release 0.1.0](./release_0_1_0.md)
+
 ---
 
 # Foundations
@@ -160,6 +162,12 @@
 - [Neural controllers](./actuators/neural.md)
 - [Muscle (Hill-type + SEE)](./actuators/muscle.md)
 - [Rigid-world devices (Webots set)](./actuators/devices.md)
+
+---
+
+# Terrain
+
+- [molla-terrain overview](./terrain/overview.md)
 
 ---
 

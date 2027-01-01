@@ -678,10 +678,7 @@ impl SphSimulation {
         });
         encoder.copy_buffer_to_buffer(&self.d_ctrl, 0, &self.stage_ctrl, 0, bytes);
         queue.submit(std::iter::once(encoder.finish()));
-        let data = map_blocking(&device, &self.stage_ctrl, bytes)?;
-        let w: Vec<u32> = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
-        self.stage_ctrl.unmap();
+        let w: Vec<u32> = molla_compute::read_mapped(&device, &self.stage_ctrl, ..bytes)?;
         for at in [CTRL_DENSITY + 2, CTRL_DIVERGENCE + 2] {
             molla_core::gpu_write_buffer!(queue, &self.d_ctrl, (at * 4) as u64, &[0u8; 4]);
         }
@@ -1500,18 +1497,11 @@ impl SphSimulation {
         encoder.copy_buffer_to_buffer(&self.b_body, 0, &self.stage_body, 0, bytes);
         encoder.copy_buffer_to_buffer(&self.d_ctrl, 0, &self.stage_ctrl, 0, words);
         queue.submit(std::iter::once(encoder.finish()));
-        let [ctrl, body] = map_all(
-            device,
-            [(&self.stage_ctrl, words), (&self.stage_body, bytes)],
-        )?;
-        let words = bytemuck::cast_slice::<u8, u32>(&ctrl);
+        let words: Vec<u32> = molla_compute::read_mapped(device, &self.stage_ctrl, ..words)?;
         let (done, iterations) = (words[CTRL_DONE] != 0, words[CTRL_DENSITY]);
         let error = |at: usize| f32::from_bits(words[at]);
         let rising = rising(error(CTRL_LEAST), error(CTRL_DENSITY + 1));
-        let gpu: Vec<GpuBody> = bytemuck::cast_slice(&body).to_vec();
-        drop((ctrl, body));
-        self.stage_ctrl.unmap();
-        self.stage_body.unmap();
+        let gpu: Vec<GpuBody> = molla_compute::read_mapped(device, &self.stage_body, ..bytes)?;
         Ok((gpu, done, iterations, rising))
     }
 
@@ -1551,10 +1541,7 @@ impl SphSimulation {
             bytes,
         );
         queue.submit(std::iter::once(encoder.finish()));
-        let data = map_blocking(device, &self.stage_pos, bytes)?;
-        let raw: Vec<[f32; 4]> = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
-        self.stage_pos.unmap();
+        let raw: Vec<[f32; 4]> = molla_compute::read_mapped(device, &self.stage_pos, ..bytes)?;
         Ok(raw
             .iter()
             .map(|f| Vec3::new(f[0] as f64, f[1] as f64, f[2] as f64))
@@ -1843,11 +1830,7 @@ impl SphSimulation {
         });
         encoder.copy_buffer_to_buffer(&self.p_density, 0, &self.stage_scalar, 0, bytes);
         queue.submit(std::iter::once(encoder.finish()));
-        let data = map_blocking(device, &self.stage_scalar, bytes)?;
-        let out: Vec<f32> = bytemuck::cast_slice::<u8, f32>(&data).to_vec();
-        drop(data);
-        self.stage_scalar.unmap();
-        Ok(out)
+        molla_compute::read_mapped(device, &self.stage_scalar, ..bytes)
     }
 
     fn engine_handles(
@@ -2194,46 +2177,7 @@ fn read_vec4(
     });
     encoder.copy_buffer_to_buffer(src, 0, stage, 0, bytes);
     queue.submit(std::iter::once(encoder.finish()));
-    let data = map_blocking(device, stage, bytes)?;
-    let raw: Vec<[f32; 4]> = bytemuck::cast_slice(&data).to_vec();
-    drop(data);
-    stage.unmap();
-    Ok(raw[..count as usize].to_vec())
-}
-
-fn map_blocking(
-    device: &wgpu::Device,
-    stage: &wgpu::Buffer,
-    bytes: u64,
-) -> Result<wgpu::BufferView> {
-    let [view] = map_all(device, [(stage, bytes)])?;
-    Ok(view)
-}
-
-/// Map the first `bytes` of every staging buffer for reading, with one wait on the device.
-fn map_all<const N: usize>(
-    device: &wgpu::Device,
-    stages: [(&wgpu::Buffer, u64); N],
-) -> Result<[wgpu::BufferView; N]> {
-    let slices = stages.map(|(stage, bytes)| stage.slice(0..bytes));
-    let (sender, receiver) = std::sync::mpsc::channel::<Result<()>>();
-    for slice in &slices {
-        let sender = sender.clone();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            sender
-                .send(r.map_err(|e| Error::Gpu(format!("sph readback: {e:?}"))))
-                .ok();
-        });
-    }
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| Error::Gpu(format!("sph readback poll: {e:?}")))?;
-    for _ in 0..N {
-        receiver
-            .recv()
-            .map_err(|e| Error::Gpu(format!("sph readback recv: {e:?}")))??;
-    }
-    Ok(slices.map(|slice| molla_core::gpu_readback!(slice)))
+    molla_compute::read_mapped(device, stage, ..bytes)
 }
 
 fn storage_entries(count: u32, read_only: bool) -> Vec<wgpu::BindGroupLayoutEntry> {

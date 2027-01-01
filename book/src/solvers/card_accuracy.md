@@ -12,7 +12,7 @@ the last column says otherwise.
 | Depth removed after an impact | 1e-3 m, up to 512 sweeps | up to 1 mm of overlap stays for the contact spring | the step fails |
 | Joint limits and distance joints, up to 32 degrees of freedom | 2e-5 of the row's speed (`1 + abs(speed)`) | nothing visible | the step fails |
 | The same, more than 32 degrees of freedom | 2e-3 of the row's speed, up to 512 sweeps | limits in long chains are held about 100 times less exactly | the step fails; for limits of joints that turn about three axes the angle itself is not checked |
-| Speed motors in an articulation of more than 32 joints | 64 sweeps | the motors share their load less exactly | the result is used without a message |
+| Speed motors in an articulation of more than 32 joints | 64 sweeps | stiff motors miss their speed: in our chains of 40 and 100 joints by up to 0.10 rad/s, with goals up to 0.6 rad/s; soft motors keep it | the result is used without a message; `RigidWorld::gpu_joint_solves` counts it |
 | Soft loop joints | 2e-7 of the row's speed, or the rounding of its terms | an axis that can hardly move (below 1e-9 of its bound) gets no force | the step fails |
 
 A degree of freedom counts even when it is locked: a D6 joint always counts six, so six D6 joints in
@@ -55,10 +55,20 @@ car braking from 20 m/s, with the tyre forces from the processor:
 With `MOLLA_GPU_WHEEL_CHUNK=1` the distances match those of a world on the processor to a
 millimetre. A standing start and a bend showed no noticeable difference between the two settings.
 
+It costs time: a frame took about 30 % longer in our measurement, for one car (29.6 instead of 22.3 ms)
+and for 64 (47.6 instead of 37.1 ms), middle of three rounds on a busy machine.
+
 `MOLLA_GPU_WHEEL_CHUNK` sets this number of substeps by hand and is read once per program. It does
 nothing while the card works out the tyre forces itself. A larger number is not checked and can make
 a loaded wheel unstable.
 **The variable changes the result**, so name it when you compare runs.
+
+## Does a run repeat?
+
+Two of our card scenes do, bit for bit: 64 driving cars and a hanging chain of 32 links. Each ran five
+times from the same start for 60 frames at 1/60 s, in one program on one card, and every drawn point was
+the same. We have not tested this between programs, cards or driver versions, nor for large piles of
+bodies in contact.
 
 ## Getting finer results
 

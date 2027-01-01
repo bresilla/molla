@@ -268,31 +268,10 @@ mod gpu {
             queue.submit(std::iter::once(encoder.finish()));
 
             // Read back count first.
-            let read = |buf: &wgpu::Buffer, n_bytes: u64| -> Result<Vec<u8>> {
-                let slice = buf.slice(..n_bytes);
-                let (sender, receiver) = std::sync::mpsc::channel::<Result<()>>();
-                slice.map_async(wgpu::MapMode::Read, move |r| {
-                    sender
-                        .send(r.map_err(|e| Error::Gpu(format!("compaction readback: {e:?}"))))
-                        .ok();
-                });
-                device
-                    .poll(wgpu::PollType::wait_indefinitely())
-                    .map_err(|e| Error::Gpu(format!("compaction poll: {e:?}")))?;
-                receiver
-                    .recv()
-                    .map_err(|e| Error::Gpu(format!("compaction recv: {e:?}")))??;
-                let data = molla_core::gpu_readback!(slice);
-                let v = data.to_vec();
-                drop(data);
-                buf.unmap();
-                Ok(v)
-            };
-            let count_bytes = read(&stage_count, bytes_count)?;
-            let count = u32::from_le_bytes(count_bytes[..4].try_into().unwrap()) as usize;
-            let out_bytes = read(&stage_out, bytes_out)?;
-            let out_floats: &[f32] = bytemuck::cast_slice(&out_bytes);
-            Ok(out_floats[..count].to_vec())
+            let count = molla_compute::read_mapped::<u32>(device, &stage_count, ..)?[0] as usize;
+            let mut out: Vec<f32> = molla_compute::read_mapped(device, &stage_out, ..)?;
+            out.truncate(count);
+            Ok(out)
         }
     }
 

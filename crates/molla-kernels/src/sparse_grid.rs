@@ -16,7 +16,7 @@
 //! itself is a handful of loads, well below the µs bar).
 
 use bytemuck::{Pod, Zeroable};
-use molla_core::{Error, Result};
+use molla_core::Result;
 use molla_geometry::SparseGridGpu;
 
 #[repr(C)]
@@ -321,24 +321,7 @@ impl SparseGridKernel {
         encoder.copy_buffer_to_buffer(&buf_results, 0, &stage, 0, result_bytes);
         queue.submit(std::iter::once(encoder.finish()));
 
-        let slice = stage.slice(..);
-        let (sender, receiver) = std::sync::mpsc::channel::<Result<()>>();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            sender
-                .send(r.map_err(|e| Error::Gpu(format!("sparse_grid readback: {e:?}"))))
-                .ok();
-        });
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("sparse_grid readback poll: {e:?}")))?;
-        receiver
-            .recv()
-            .map_err(|e| Error::Gpu(format!("sparse_grid readback recv: {e:?}")))??;
-        let data = molla_core::gpu_readback!(slice);
-        let out: Vec<f32> = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
-        stage.unmap();
-        Ok(out)
+        molla_compute::read_mapped(device, &stage, ..)
     }
 }
 

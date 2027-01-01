@@ -231,6 +231,7 @@ impl Link {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Section {
     /// Push along the grain under which the whole joint is crushed (N).
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
     pub crush: Real,
     /// Strain of a joint that is stretched by a metre (1/m), and the corner radius (m).
     pub scale: Real,

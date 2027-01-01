@@ -124,7 +124,7 @@ fn deep_stall_is_beyond_the_sections() {
 
 #[test]
 fn torque_and_thrust_are_those_of_an_independent_program() {
-    // The same equations in Python, molla-work/electric/rotor/bem.py.
+    // The same equations in Python.
     for (wind, torque, thrust) in [
         (5.0, 269.2, 598.0),
         (7.0, 765.4, 1131.0),

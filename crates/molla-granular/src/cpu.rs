@@ -62,6 +62,8 @@ pub struct CpuGranular {
     pub turns: Vec<Vec3>,
     /// Grains put back on the face of a thin blade in all substeps so far.
     pub returned: u64,
+    /// Times a grain ended a substep with a speed, shape or opening that was no number.
+    pub broken: u64,
     /// Impulse the medium gave the resting ground in the last substep, N s.
     pub held_impulse: Vec3,
     grid: Vec<[f32; 4]>,
@@ -86,6 +88,10 @@ fn friction_project(v: Vec3, n: Vec3, mu: f32) -> Vec3 {
     }
     vt * (1.0 + mu * vn / lt)
 }
+
+/// Least weight of the nodes outside bodies from which a grain tells the density around it; less than
+/// this is a few nodes at the rim.
+const LEAST_SEEN: f32 = 0.01;
 
 /// Share of a node's surroundings that no body fills from which its mass tells a density.
 const LEAST_FREE: f32 = 0.25;
@@ -151,6 +157,7 @@ impl CpuGranular {
             impulses: Vec::new(),
             turns: Vec::new(),
             returned: 0,
+            broken: 0,
             held_impulse: Vec3::ZERO,
             config,
             materials: vec![material],
@@ -422,7 +429,7 @@ impl CpuGranular {
                 .hardening
                 .map_or(m.friction_angle, |h| h.friction_angle(p.plastic));
             let s = svd3(f_trial);
-            let opening = if m.settles(p.plastic) && seen > 0.0 {
+            let opening = if m.settles(p.plastic) && seen > LEAST_SEEN {
                 let first = origin + base * dx;
                 let density = around * inv_dx.powi(3) / (seen * room(&cfg, first, w));
                 let mean = &self.materials[p.material as usize];
@@ -435,6 +442,14 @@ impl CpuGranular {
             let f = returned_gradient(f_trial, &s, e);
             let stress = hencky_kirchhoff(e, mu, lambda);
             let tau = kirchhoff_tensor(s.u, stress);
+            let torn = p.plastic + pr.plastic * m.tearing(stress, phi);
+            if !(vel.is_finite()
+                && f.is_finite()
+                && pr.volume_correction.is_finite()
+                && torn.is_finite())
+            {
+                self.broken += 1;
+            }
             self.particles[idx] = CpuParticle {
                 x,
                 v: vel,
@@ -442,7 +457,7 @@ impl CpuGranular {
                 f,
                 tau,
                 volume_correction: pr.volume_correction,
-                plastic: p.plastic + pr.plastic * m.tearing(stress, phi),
+                plastic: torn,
                 material: p.material,
                 variation: p.variation,
                 sides: p.sides,

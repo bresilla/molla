@@ -1,8 +1,8 @@
 # molla-vehicle overview
 
 `crates/molla-vehicle` holds the models of wheeled and tracked machines: tyres,
-drivelines, track contact laws, soft soil and terrain queries. It depends only
-on `molla-math` and is re-exported through the facade as `molla::vehicle`.
+drivelines and track contact laws. It depends on `molla-math` and, for the ground,
+on [`molla-terrain`](../terrain/overview.md), and is re-exported as `molla::vehicle`.
 `molla-solvers` puts these models on `RigidWorld`.
 
 ## Subsystems
@@ -13,9 +13,6 @@ on `molla-math` and is re-exported through the facade as `molla::vehicle`.
 | `real_tire` | The patch brush: inflation pressure and carcass stiffness set the contact patch, and each tread cell is a bristle with static and sliding friction |
 | `driveline` | Engine torque curve with a governor droop, a `Coupling` that is an automatic clutch, a powershift with two overlapping clutches or a torque converter with lock-up, gearbox, open, locked and limited-slip differentials (`DiffNode`) whose outputs may carry a gear of their own, ABS and Ackermann geometry |
 | `track` | `TrackMaterial` (anisotropic Coulomb friction and the load-based normal support law `support`) and `TrackMotor` (torque and power caps) |
-| `soil` | `BekkerSoil` (Bekker-Wong pressure-sinkage, Janosi-Hanamoto shear, elastic unloading stiffness and damping; `dry_sand()` and `loam()`) and `SoilColumn`, the loading state of one soil column |
-| `terrain` | `FlatTerrain`, `HeightfieldTerrain`, SDF and triangle-mesh terrain queries; granular soil is `molla-granular` |
-| `soil_state` | World-tile coordinates and bounded soil residency metadata |
 
 Turning gears lose a share of the power that passes, in either direction. Below 2 rad/s at their
 input the loss fades, and gears that stand still pass on the full torque. A real gearbox can hold

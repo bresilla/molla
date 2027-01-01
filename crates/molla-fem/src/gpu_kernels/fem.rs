@@ -536,21 +536,7 @@ impl FemGpuKernel {
             });
         encoder.copy_buffer_to_buffer(&y_buf, 0, &staging, 0, bytes);
         self.queue.submit(std::iter::once(encoder.finish()));
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("matvec readback poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("matvec readback recv: {e}")))?
-            .map_err(|e| Error::Gpu(format!("matvec readback map: {e:?}")))?;
-        let mapped = slice.get_mapped_range().expect("mapped GPU buffer range");
-        let mut out: Vec<f32> = bytemuck::cast_slice::<u8, f32>(&mapped).to_vec();
-        drop(mapped);
-        staging.unmap();
+        let mut out: Vec<f32> = molla_compute::read_mapped(&self.device, &staging, ..)?;
         out.truncate(n);
         Ok(out)
     }

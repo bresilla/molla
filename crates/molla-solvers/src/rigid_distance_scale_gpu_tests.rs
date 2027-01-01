@@ -34,12 +34,7 @@ fn read_words(engine: &Engine, source: &wgpu::Buffer, stage: &str) -> Vec<u32> {
     encoder.copy_buffer_to_buffer(source, 0, &buffer, 0, source.size());
     engine.queue().unwrap().submit([encoder.finish()]);
     fence(engine, stage);
-    map_read(device, &buffer).unwrap();
-    let mapped = molla_core::gpu_readback!(buffer.slice(..));
-    let words = bytemuck::cast_slice(&mapped).to_vec();
-    drop(mapped);
-    buffer.unmap();
-    words
+    molla_compute::read_mapped(device, &buffer, ..).unwrap()
 }
 
 fn check_status(engine: &Engine, status: &wgpu::Buffer, stage: &str) {

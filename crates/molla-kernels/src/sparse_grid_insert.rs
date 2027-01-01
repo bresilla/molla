@@ -46,7 +46,7 @@
 //! (`u32`-packed pairs) and document the precision caveat.
 
 use bytemuck::{Pod, Zeroable};
-use molla_core::{Error, Result};
+use molla_core::Result;
 use wgpu::util::DeviceExt;
 
 /// Trait implemented by every value type the sparse grid supports
@@ -611,23 +611,7 @@ impl<V: Value> SparseGridStorage<V> {
         });
         encoder.copy_buffer_to_buffer(&self.counters, 0, &stage, 0, bytes);
         queue.submit(std::iter::once(encoder.finish()));
-        let slice = stage.slice(..);
-        let (sender, receiver) = std::sync::mpsc::channel::<Result<()>>();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            sender
-                .send(r.map_err(|e| Error::Gpu(format!("counters readback: {e:?}"))))
-                .ok();
-        });
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("counters poll: {e:?}")))?;
-        receiver
-            .recv()
-            .map_err(|e| Error::Gpu(format!("counters recv: {e:?}")))??;
-        let data = molla_core::gpu_readback!(slice);
-        let v: Vec<u32> = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
-        stage.unmap();
+        let v: Vec<u32> = molla_compute::read_mapped(device, &stage, ..)?;
         let mut out = [0u32; COUNTER_SLOTS as usize];
         out.copy_from_slice(&v[..(COUNTER_SLOTS as usize)]);
         Ok(out)
@@ -1118,11 +1102,11 @@ pub fn read_storage_to_pairs<V: Value>(
     let leaf_used = counters[1].min(storage.leaf_capacity);
 
     let root_bytes = (storage.root_table_capacity * 4 * 4) as u64;
-    let root = read_buffer::<i32>(device, queue, &storage.root_table, root_bytes)?;
+    let root = molla_compute::read_buffer::<i32>(device, queue, &storage.root_table, root_bytes)?;
 
     let internal_children_bytes = (internal_used * INTERNAL_NODE_VOXELS * 4) as u64;
     let internal_children = if internal_children_bytes > 0 {
-        read_buffer::<u32>(
+        molla_compute::read_buffer::<u32>(
             device,
             queue,
             &storage.internal_children,
@@ -1133,19 +1117,24 @@ pub fn read_storage_to_pairs<V: Value>(
     };
     let internal_masks_bytes = (internal_used * INTERNAL_NODE_MASK_U32S * 4) as u64;
     let internal_masks = if internal_masks_bytes > 0 {
-        read_buffer::<u32>(device, queue, &storage.internal_masks, internal_masks_bytes)?
+        molla_compute::read_buffer::<u32>(
+            device,
+            queue,
+            &storage.internal_masks,
+            internal_masks_bytes,
+        )?
     } else {
         Vec::new()
     };
     let leaf_values_bytes = (leaf_used * LEAF_NODE_VOXELS * V::size_bytes() as u32) as u64;
     let leaf_values = if leaf_values_bytes > 0 {
-        read_buffer::<V>(device, queue, &storage.leaf_values, leaf_values_bytes)?
+        molla_compute::read_buffer::<V>(device, queue, &storage.leaf_values, leaf_values_bytes)?
     } else {
         Vec::new()
     };
     let leaf_masks_bytes = (leaf_used * LEAF_NODE_MASK_U32S * 4) as u64;
     let leaf_masks = if leaf_masks_bytes > 0 {
-        read_buffer::<u32>(device, queue, &storage.leaf_masks, leaf_masks_bytes)?
+        molla_compute::read_buffer::<u32>(device, queue, &storage.leaf_masks, leaf_masks_bytes)?
     } else {
         Vec::new()
     };
@@ -1197,46 +1186,6 @@ pub fn read_storage_to_pairs<V: Value>(
     }
     out.sort_by_key(|(c, _)| (c[0], c[1], c[2]));
     Ok(out)
-}
-
-fn read_buffer<T: Pod>(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    buf: &wgpu::Buffer,
-    bytes: u64,
-) -> Result<Vec<T>> {
-    let stage = molla_core::gpu_create_buffer!(
-        device,
-        &wgpu::BufferDescriptor {
-            label: Some("molla::sparse_grid_storage stage"),
-            size: bytes,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        }
-    );
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("molla::sparse_grid_storage stage encoder"),
-    });
-    encoder.copy_buffer_to_buffer(buf, 0, &stage, 0, bytes);
-    queue.submit(std::iter::once(encoder.finish()));
-    let slice = stage.slice(..);
-    let (sender, receiver) = std::sync::mpsc::channel::<Result<()>>();
-    slice.map_async(wgpu::MapMode::Read, move |r| {
-        sender
-            .send(r.map_err(|e| Error::Gpu(format!("readback: {e:?}"))))
-            .ok();
-    });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| Error::Gpu(format!("readback poll: {e:?}")))?;
-    receiver
-        .recv()
-        .map_err(|e| Error::Gpu(format!("readback recv: {e:?}")))??;
-    let data = molla_core::gpu_readback!(slice);
-    let v: Vec<T> = bytemuck::cast_slice(&data).to_vec();
-    drop(data);
-    stage.unmap();
-    Ok(v)
 }
 
 fn storage_entries(count: u32, read_only: bool) -> Vec<wgpu::BindGroupLayoutEntry> {

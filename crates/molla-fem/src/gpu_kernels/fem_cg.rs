@@ -1503,21 +1503,7 @@ impl FemCgGpuKernel {
             });
         enc.copy_buffer_to_buffer(buf, 0, &staging, 0, bytes);
         self.queue.submit(std::iter::once(enc.finish()));
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("fem_cg readback poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("fem_cg readback recv: {e}")))?
-            .map_err(|e| Error::Gpu(format!("fem_cg readback map: {e:?}")))?;
-        let mapped = slice.get_mapped_range().expect("mapped GPU buffer range");
-        let mut out: Vec<f32> = bytemuck::cast_slice::<u8, f32>(&mapped).to_vec();
-        drop(mapped);
-        staging.unmap();
+        let mut out: Vec<f32> = molla_compute::read_mapped(&self.device, &staging, ..)?;
         out.truncate(n as usize);
         Ok(out)
     }
@@ -1911,25 +1897,11 @@ impl CgWorkspace {
         enc.copy_buffer_to_buffer(&self.partials, 0, &self.staging, 0, self.bytes_partials);
         k.queue.submit(std::iter::once(enc.finish()));
 
-        let slice = self.staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        k.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("fem_cg ws dot poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("fem_cg ws dot recv: {e}")))?
-            .map_err(|e| Error::Gpu(format!("fem_cg ws dot map: {e:?}")))?;
-        let mapped = slice.get_mapped_range().expect("mapped GPU buffer range");
-        let parts: &[f32] = bytemuck::cast_slice(&mapped);
+        let parts: Vec<f32> = molla_compute::read_mapped(&k.device, &self.staging, ..)?;
         let mut sum: f32 = 0.0;
         for v in parts.iter().take(self.n_groups as usize) {
             sum += *v;
         }
-        drop(mapped);
-        self.staging.unmap();
         Ok(sum)
     }
 }
@@ -2511,25 +2483,11 @@ impl LazyCgWorkspace {
         });
         enc.copy_buffer_to_buffer(&self.partials, 0, &stg_setup, 0, self.bytes_partials);
         k.queue.submit(std::iter::once(enc.finish()));
-        let slice = stg_setup.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        k.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("fem_cg lazy setup dot poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("fem_cg lazy setup dot recv: {e}")))?
-            .map_err(|e| Error::Gpu(format!("fem_cg lazy setup dot map: {e:?}")))?;
-        let mapped = slice.get_mapped_range().expect("mapped GPU buffer range");
-        let parts: &[f32] = bytemuck::cast_slice(&mapped);
+        let parts: Vec<f32> = molla_compute::read_mapped(&k.device, &stg_setup, ..)?;
         let mut sum: f32 = 0.0;
         for v in parts.iter().take(self.n_groups as usize) {
             sum += *v;
         }
-        drop(mapped);
-        stg_setup.unmap();
         Ok(sum)
     }
 
@@ -2754,22 +2712,8 @@ impl LazyCgWorkspace {
             });
         enc.copy_buffer_to_buffer(buf, 0, &self.scalar_staging, 0, 16);
         k.queue.submit(std::iter::once(enc.finish()));
-        let slice = self.scalar_staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        k.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("fem_cg lazy scalar poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("fem_cg lazy scalar recv: {e}")))?
-            .map_err(|e| Error::Gpu(format!("fem_cg lazy scalar map: {e:?}")))?;
-        let mapped = slice.get_mapped_range().expect("mapped GPU buffer range");
-        let parts: &[f32] = bytemuck::cast_slice(&mapped);
+        let parts: Vec<f32> = molla_compute::read_mapped(&k.device, &self.scalar_staging, ..)?;
         let v = parts[0];
-        drop(mapped);
-        self.scalar_staging.unmap();
         Ok(v)
     }
 }
@@ -3282,25 +3226,11 @@ impl FusedCgWorkspace {
             self.bytes_partials,
         );
         k.queue.submit(std::iter::once(enc.finish()));
-        let slice = self.setup_staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        k.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("fem_cg fused dot poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("fem_cg fused dot recv: {e}")))?
-            .map_err(|e| Error::Gpu(format!("fem_cg fused dot map: {e:?}")))?;
-        let mapped = slice.get_mapped_range().expect("mapped GPU buffer range");
-        let parts: &[f32] = bytemuck::cast_slice(&mapped);
+        let parts: Vec<f32> = molla_compute::read_mapped(&k.device, &self.setup_staging, ..)?;
         let mut sum: f32 = 0.0;
         for v in parts.iter().take(self.n_groups as usize) {
             sum += *v;
         }
-        drop(mapped);
-        self.setup_staging.unmap();
         Ok(sum)
     }
 
@@ -3344,22 +3274,8 @@ impl FusedCgWorkspace {
             });
         enc.copy_buffer_to_buffer(buf, 0, &self.scalar_staging, 0, 16);
         k.queue.submit(std::iter::once(enc.finish()));
-        let slice = self.scalar_staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        k.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("fem_cg fused scalar poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("fem_cg fused scalar recv: {e}")))?
-            .map_err(|e| Error::Gpu(format!("fem_cg fused scalar map: {e:?}")))?;
-        let mapped = slice.get_mapped_range().expect("mapped GPU buffer range");
-        let parts: &[f32] = bytemuck::cast_slice(&mapped);
+        let parts: Vec<f32> = molla_compute::read_mapped(&k.device, &self.scalar_staging, ..)?;
         let v = parts[0];
-        drop(mapped);
-        self.scalar_staging.unmap();
         Ok(v)
     }
 }
@@ -3801,25 +3717,11 @@ impl PcgWorkspace {
         enc.copy_buffer_to_buffer(&self.partials, 0, &self.staging, 0, self.bytes_partials);
         k.queue.submit(std::iter::once(enc.finish()));
 
-        let slice = self.staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        k.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("fem_cg pcg ws dot poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("fem_cg pcg ws dot recv: {e}")))?
-            .map_err(|e| Error::Gpu(format!("fem_cg pcg ws dot map: {e:?}")))?;
-        let mapped = slice.get_mapped_range().expect("mapped GPU buffer range");
-        let parts: &[f32] = bytemuck::cast_slice(&mapped);
+        let parts: Vec<f32> = molla_compute::read_mapped(&k.device, &self.staging, ..)?;
         let mut sum: f32 = 0.0;
         for v in parts.iter().take(self.n_groups as usize) {
             sum += *v;
         }
-        drop(mapped);
-        self.staging.unmap();
         Ok(sum)
     }
 

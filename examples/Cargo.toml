@@ -1,6 +1,6 @@
 [package]
 name = "molla-examples"
-version = "0.0.1"
+version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -35,5 +35,6 @@ molla-electric = { path = "../crates/molla-electric" }
 molla-terrain = { path = "../crates/molla-terrain" }
 molla-wind = { path = "../crates/molla-wind" }
 molla-fuelcell = { path = "../crates/molla-fuelcell" }
+molla-terrain = { path = "../crates/molla-terrain" }
 molla-vehicle = { path = "../crates/molla-vehicle", features = ["combustion", "electric"] }
 molla-granular = { path = "../crates/molla-granular", features = ["gpu"] }

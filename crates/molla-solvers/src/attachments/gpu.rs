@@ -2,7 +2,7 @@ use super::{Anchor, Attachment, BladeFrame, Config, LeafBody, Particle, invalid,
 use crate::airflow::AirCoupling;
 use crate::wind_samples::WindSamples;
 use molla_compute::Engine;
-use molla_core::{Error, Result};
+use molla_core::Result;
 use molla_math::Vec3;
 use molla_wind::Wind;
 use std::sync::Arc;
@@ -521,24 +521,9 @@ impl GpuAttachments {
             self.count as u64 * 128,
         );
         engine.queue().unwrap().submit([commands.finish()]);
-        let slice = self.staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        self.owner
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(30)),
-            })
-            .map_err(|e| Error::Gpu(e.to_string()))?;
-        rx.recv_timeout(std::time::Duration::from_secs(30))
-            .map_err(|e| Error::Gpu(e.to_string()))?
-            .map_err(|e| Error::Gpu(e.to_string()))?;
-        let result = (|| {
-            let bytes = molla_core::gpu_readback!(slice);
-            finite(&bytes)?;
-            let records: &[State] = bytemuck::cast_slice(&bytes);
+        molla_compute::with_mapped(&self.owner, &self.staging, .., |bytes| {
+            finite(bytes)?;
+            let records: &[State] = bytemuck::cast_slice(bytes);
             let result: Vec<_> = records
                 .iter()
                 .map(|s| Particle {
@@ -577,8 +562,6 @@ impl GpuAttachments {
                 )?;
             }
             Ok(result)
-        })();
-        self.staging.unmap();
-        result
+        })?
     }
 }

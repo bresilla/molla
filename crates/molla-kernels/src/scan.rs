@@ -238,21 +238,7 @@ impl ScanKernel {
         );
         self.queue.submit(std::iter::once(encoder.finish()));
 
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            let _ = tx.send(r);
-        });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("scan::total_sum poll: {e:?}")))?;
-        rx.recv()
-            .map_err(|e| Error::Gpu(format!("scan::total_sum recv: {e}")))?
-            .map_err(|e| Error::Gpu(format!("scan::total_sum map: {e:?}")))?;
-        let mapped = molla_core::gpu_readback!(slice);
-        let last = u32::from_le_bytes([mapped[0], mapped[1], mapped[2], mapped[3]]);
-        drop(mapped);
-        staging.unmap();
+        let last = molla_compute::read_mapped::<u32>(&self.device, &staging, ..)?[0];
         Ok(last as u64)
     }
 

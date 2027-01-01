@@ -22,7 +22,7 @@ use crate::body::{Body, BodyId, GpuBody};
 use crate::collider::{Collider, ColliderShape, GpuCollider, HOLDING_CELLS, ThinCollider, Wrench};
 use crate::config::GranularConfig;
 use crate::emitter::{Emitter, EmitterState, box_lattice, nozzle_layer};
-use crate::grid::{BlockGrid, GridUsage, grown_capacity};
+use crate::grid::{BlockGrid, COUNTERS, GridUsage, grown_capacity};
 use crate::material::{GranularMaterial, YieldSurface};
 use crate::sdf::{GpuSdfHead, SdfGrid, SdfId};
 use crate::{GrainStrain, MAX_TAG, MaterialId, Particle};
@@ -1208,7 +1208,7 @@ impl GranularWorld {
             );
         }
         encoder.clear_buffer(&self.wrench, 0, None);
-        encoder.clear_buffer(&self.grid.counters, 4, Some(8));
+        encoder.clear_buffer(&self.grid.counters, 4, None);
         if !self.bodies.is_empty() {
             let first = (self.colliders.len() * std::mem::size_of::<GpuCollider>()) as u64;
             let poses: Vec<GpuCollider> = self
@@ -1316,17 +1316,31 @@ impl GranularWorld {
             done += chunk;
             self.advance_colliders(chunk as f32 * substep);
         }
-        encoder.copy_buffer_to_buffer(&self.grid.counters, 0, &self.grid.readback, 0, 16);
+        encoder.copy_buffer_to_buffer(&self.grid.counters, 0, &self.grid.readback, 0, COUNTERS * 4);
         self.queue.submit(Some(encoder.finish()));
         self.time += f64::from(total);
         self.wrench_time = total;
         if !self.bodies.is_empty() {
             self.read_bodies(total)?;
         }
-        let [_, peak, overflow, _] = self.read_counters()?;
+        let [_, peak, overflow, broken, grains, x, y, z] = self.read_counters()?;
         self.peak_blocks = peak;
         let capacity = self.grid.capacity;
         let lost = overflow != 0 || peak > capacity;
+        if broken != 0 && !lost {
+            let first = [x, y, z].map(f32::from_bits);
+            let whose = if grains == 0 {
+                "none had one when the step began".into()
+            } else {
+                format!("{grains} lost theirs, the first one at {first:.4?} m")
+            };
+            let why = format!(
+                "granular world stopped in the step from {:.4} s: the state of grains was no number; {whose}; a step too long for the stiffness does this, or a grain added with such a state",
+                saved.time
+            );
+            self.stopped = Some(why.clone());
+            return Err(Error::Solver(why));
+        }
         if lost && !self.config.redo_steps {
             let why = format!(
                 "granular world stopped at {:.4} s: a step needed {} grid slots and had {capacity}, and with redo_steps off there is no copy of the grains to redo it from; their number is unchanged, their places and speeds are not usable; start with a larger block_capacity, take shorter steps or turn redo_steps on",
@@ -1397,7 +1411,7 @@ impl GranularWorld {
     }
 
     /// Active blocks, peak blocks, overflow flag and padding from the last submitted step.
-    fn read_counters(&self) -> Result<[u32; 4]> {
+    fn read_counters(&self) -> Result<[u32; COUNTERS as usize]> {
         let slice = self.grid.readback.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |r| {
@@ -1414,7 +1428,7 @@ impl GranularWorld {
                 .get_mapped_range()
                 .map_err(|e| Error::Gpu(format!("granular block readback: {e}")))?;
             let words: &[u32] = bytemuck::cast_slice(&mapped);
-            [words[0], words[1], words[2], words[3]]
+            std::array::from_fn(|i| words[i])
         };
         self.grid.readback.unmap();
         Ok(counters)
@@ -1442,9 +1456,15 @@ impl GranularWorld {
                 });
             encoder.clear_buffer(&self.grid.counters, 0, None);
             self.encode_blocks(&mut encoder, 0, None);
-            encoder.copy_buffer_to_buffer(&self.grid.counters, 0, &self.grid.readback, 0, 16);
+            encoder.copy_buffer_to_buffer(
+                &self.grid.counters,
+                0,
+                &self.grid.readback,
+                0,
+                COUNTERS * 4,
+            );
             self.queue.submit(Some(encoder.finish()));
-            let [active, _, overflow, _] = self.read_counters()?;
+            let [active, _, overflow, ..] = self.read_counters()?;
             if overflow == 0 && active <= self.grid.capacity / 2 {
                 return Ok(());
             }
@@ -1705,7 +1725,7 @@ impl GranularWorld {
         let v: &[[f32; 4]] = bytemuck::cast_slice(&v);
         let s: &[[f32; 8]] = bytemuck::cast_slice(&s);
         Ok((0..self.count as usize)
-            .filter(|&i| s[i][3] >= 0.0)
+            .filter(|&i| s[i][3] >= 0.0 || s[i][3].is_nan())
             .map(|i| Particle {
                 position: [x[i][0], x[i][1], x[i][2]],
                 velocity: [v[i][0], v[i][1], v[i][2]],

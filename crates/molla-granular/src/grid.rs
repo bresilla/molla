@@ -4,6 +4,9 @@
 
 /// Grid nodes per block.
 pub(crate) const BLOCK_NODES: u64 = 64;
+/// Words of the counters: active blocks, peak blocks, overflow flag, grains without a state counted
+/// in every substep, grains that lost theirs, and the place of the first of them.
+pub(crate) const COUNTERS: u64 = 8;
 
 /// Sparse grid occupancy and memory after the last step.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,7 +77,7 @@ impl BlockGrid {
             table: buffer(device, "granular block table", u64::from(table_len) * 8, rw),
             keys: buffer(device, "granular block keys", u64::from(capacity) * 4, rw),
             links: buffer(device, "granular block links", u64::from(capacity) * 32, rw),
-            counters: buffer(device, "granular block counters", 16, rw),
+            counters: buffer(device, "granular block counters", COUNTERS * 4, rw),
             args: buffer(device, "granular grid args", 16, rw),
             indirect: buffer(
                 device,
@@ -85,7 +88,7 @@ impl BlockGrid {
             readback: buffer(
                 device,
                 "granular block readback",
-                16,
+                COUNTERS * 4,
                 wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             ),
         }

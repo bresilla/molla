@@ -108,7 +108,8 @@ struct SdfHead {
 @group(2) @binding(1) var<storage, read_write> gv: array<vec4<f32>>;
 @group(2) @binding(2) var<storage, read_write> wrench: array<GridAtom>;
 // table: (key + 1, slot) pairs, 0 key = empty; counters: active blocks,
-// peak blocks, overflow flag; args: indirect dispatch of the grid update
+// peak blocks, overflow flag, grains whose state is no number in each substep, grains whose state
+// stopped being one, place of the first of them; args: indirect dispatch of the grid update
 @group(2) @binding(3) var<storage, read_write> table: array<atomic<u32>>;
 @group(2) @binding(4) var<storage, read_write> block_keys: array<u32>;
 @group(2) @binding(5) var<storage, read_write> counters: array<atomic<u32>>;
@@ -290,6 +291,11 @@ fn link_blocks(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workg
     let q = t % 8u;
     let o = vec3<u32>(q & 1u, (q >> 1u) & 1u, q >> 2u);
     links[t] = slot_of(vec3<i32>(b + o));
+}
+
+// whether a part is infinite or no number, told from the bits because comparisons may be left out
+fn broken(v: vec3<f32>) -> bool {
+    return any((bitcast<vec3<u32>>(v) & vec3<u32>(0x7f800000u)) == vec3<u32>(0x7f800000u));
 }
 
 fn bspline(fx: vec3<f32>) -> array<vec3<f32>, 3> {
@@ -1115,6 +1121,9 @@ fn project(strain: vec3<f32>, vc: f32, mu: f32, lambda: f32, cone: Cone) -> Proj
     );
 }
 
+// least weight of the nodes outside bodies from which a grain tells the density around it; less than
+// this is a few nodes at the rim, whose mass is rounded, even to zero
+const LEAST_SEEN: f32 = 0.01;
 // share of a node's surroundings that no body fills from which its mass tells a density
 const LEAST_FREE: f32 = 0.25;
 
@@ -1192,6 +1201,7 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
         x = xw.xyz + moved;
         carried = way - moved;
     }
+    let speed = vel;
     for (var a = 0; a < 3; a++) {
         if x[a] < P.domain_min[a] { x[a] = P.domain_min[a]; vel[a] = max(vel[a], 0.0); carried[a] = 0.0; }
         if x[a] > P.domain_max[a] { x[a] = P.domain_max[a]; vel[a] = min(vel[a], 0.0); carried[a] = 0.0; }
@@ -1219,7 +1229,7 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     let strain = log(max(abs(svd.s), vec3<f32>(1e-4)));
     let left = clamp(1.0 - mat.cohesion.w * s0.w, 0.0, 1.0);
     var open = pv[p].w;
-    if mat.tear.y > 0.0 && mat.cohesion.w > 0.0 && left <= 0.0 && seen > 0.0 {
+    if mat.tear.y > 0.0 && mat.cohesion.w > 0.0 && left <= 0.0 && seen > LEAST_SEEN {
         let density = around * P.inv_dx * P.inv_dx * P.inv_dx / (seen * room(P.origin + base * P.dx, w));
         open = max(min(open, mat.tear.z), log(mat.tear.y / density));
     }
@@ -1238,6 +1248,21 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
         vec3<f32>(0.0, td.y, 0.0),
         vec3<f32>(0.0, 0.0, td.z),
     ) * transpose(svd.u);
+
+    // told before the limits of the domain are all that is left of such a place; the grain stays
+    // where it was and keeps the speed that is no number
+    if broken(speed) || broken(f_new[0]) || broken(f_new[1]) || broken(f_new[2])
+        || broken(vec3<f32>(pr.vc, s0.w + counted, 0.0)) {
+        atomicAdd(&counters[3], 1u);
+        let had = !(broken(f0.xyz) || broken(f1.xyz) || broken(f2.xyz)
+            || broken(vec3<f32>(pv[p].w, s0.w, 0.0)));
+        if had && atomicAdd(&counters[4], 1u) == 0u {
+            for (var a = 0u; a < 3u; a++) { atomicStore(&counters[5u + a], bitcast<u32>(xw[a])); }
+        }
+        x = xw.xyz;
+        vel = speed;
+        carried = vec3<f32>(0.0);
+    }
 
     px[p] = vec4<f32>(x, xw.w);
     pv[p] = vec4<f32>(vel, pr.vc);

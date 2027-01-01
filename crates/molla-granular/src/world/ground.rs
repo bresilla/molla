@@ -322,7 +322,7 @@ impl GranularWorld {
     /// Grains that move, with their stress, in order of their ids.
     pub fn read_grain_states(&self) -> Result<Vec<Grain>> {
         let mut all = self.read_grains(0..self.count)?;
-        all.retain(|g| g.plastic >= 0.0);
+        all.retain(|g| g.plastic >= 0.0 || g.plastic.is_nan());
         all.sort_unstable_by_key(|g| g.id);
         Ok(all)
     }

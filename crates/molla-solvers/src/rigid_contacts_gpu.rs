@@ -970,8 +970,7 @@ impl RuntimeContacts {
             offset += source.size();
         }
         engine.queue().unwrap().submit([encoder.finish()]);
-        super::map_read(device, &readback)?;
-        let mapped = molla_core::gpu_readback!(readback.slice(..));
+        let mapped: Vec<u8> = molla_compute::read_mapped(device, &readback, ..)?;
         let mut records = Vec::new();
         let mut offset = 0;
         for (stage, source) in ["impact", "friction", "position"].into_iter().zip(sources) {
@@ -992,8 +991,6 @@ impl RuntimeContacts {
             }
             offset += source.size() as usize;
         }
-        drop(mapped);
-        readback.unmap();
         Ok(records.join("; "))
     }
 
@@ -1033,12 +1030,11 @@ impl RuntimeContacts {
         substeps: usize,
         dt: Real,
     ) -> Result<Vec<ContactForce>> {
-        super::map_read(engine.device().unwrap(), &self.readback)?;
-        let mapped = molla_core::gpu_readback!(self.readback.slice(..));
-        let result = self.decode(&mapped[..self.readback_bytes(substeps) as usize], dt);
-        drop(mapped);
-        self.readback.unmap();
-        result
+        let bytes = self.readback_bytes(substeps) as usize;
+        let device = engine.device().unwrap();
+        molla_compute::with_mapped(device, &self.readback, .., |mapped| {
+            self.decode(&mapped[..bytes], dt)
+        })?
     }
 
     fn decode(&self, bytes: &[u8], dt: Real) -> Result<Vec<ContactForce>> {
@@ -1228,10 +1224,8 @@ fn read_words<const N: usize>(engine: &Engine, source: &wgpu::Buffer) -> Result<
         .queue()
         .ok_or_else(|| Error::Gpu("missing GPU queue".into()))?
         .submit([encoder.finish()]);
-    super::map_read(device, &readback)?;
-    let mut words = [0; N];
-    bytemuck::cast_slice_mut(&mut words)
-        .copy_from_slice(&molla_core::gpu_readback!(readback.slice(..)));
-    readback.unmap();
-    Ok(words)
+    let words: Vec<u32> = molla_compute::read_mapped(device, &readback, ..)?;
+    words
+        .try_into()
+        .map_err(|_| Error::Gpu("short GPU readback".into()))
 }

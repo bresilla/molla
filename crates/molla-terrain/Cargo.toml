@@ -1,11 +1,11 @@
 [package]
 name = "molla-terrain"
-version = "0.0.1"
+version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Fields of soil columns that keep ruts, shoulders and every gram of soil."
+description = "Ground for molla machines: surfaces to drive on and the laws of soft soil."
 
 [lints]
 workspace = true

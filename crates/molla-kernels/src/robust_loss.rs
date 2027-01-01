@@ -237,23 +237,7 @@ impl RobustLossKernel {
         encoder.copy_buffer_to_buffer(&out_buf, 0, &stage, 0, out_bytes);
         queue.submit(std::iter::once(encoder.finish()));
 
-        let slice = stage.slice(..);
-        let (sender, receiver) = std::sync::mpsc::channel::<Result<()>>();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            sender
-                .send(r.map_err(|e| Error::Gpu(format!("robust_loss readback: {e:?}"))))
-                .ok();
-        });
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(format!("robust_loss readback poll: {e:?}")))?;
-        receiver
-            .recv()
-            .map_err(|e| Error::Gpu(format!("robust_loss readback recv: {e:?}")))??;
-        let data = molla_core::gpu_readback!(slice);
-        let raw: Vec<f32> = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
-        stage.unmap();
+        let raw: Vec<f32> = molla_compute::read_mapped(device, &stage, ..)?;
 
         let mut out = Vec::with_capacity(n);
         for i in 0..n {

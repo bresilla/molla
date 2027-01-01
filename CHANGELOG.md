@@ -1,0 +1,3415 @@
+# Changelog
+
+## [0.1.0] - 2027-01-01
+
+### <!-- 0 -->⛰️  Features
+
+- Vary soil only where a scene asks
+- Keep the mud car clear of the title
+- Slow camera to the dug-in wheel
+- See both dug-in wheels from above
+- Mud from behind with both wheels
+- Varied sand and open differentials
+- Soil that differs from place to place
+- Carry along what places round away
+- Pull a tree over with a tractor
+- Keep pictures and sets of leaves
+- Let a camera zoom with a lens
+- Axle on leaf springs
+- One car with three dampers
+- Four suspensions on one roller
+- Bumpy course on real wishbones
+- Draw suspensions and words in a scene
+- Keep bump rubbers in saved states
+- Bump rubbers
+- Leaf spring axles
+- Account for the energy of a hit
+- Set how densely loose soil lies
+- Show skipped position moves
+- Count joint solves left unfinished
+- Pair search and capacity settings
+- Drive a rover on 36 rollers
+- Climb a twisted slope three ways
+- Turn a rover in six ways
+- Drive a rover over a whole course
+- Keep springs in saved states
+- Sideways creep of rolling treads
+- Set the distance between grains
+- Free the card while a world waits
+- Compare how firmly leaves are held
+- Give the big trees crushing wood
+- Let joints crush before they break
+- Keep the film camera in saved states
+- Go on from saved states
+- Save and restore strands on the GPU
+- Grow a taller tree with moving leaves
+- Add leaves on hinged stems
+- Measure the sway by pull and release
+- Give the crown its leaves' mass
+- Fell the tree with a real notch
+- Measure how far the halves overlap
+- Use measured drag of tree crowns
+- Let the storm come in gusts
+- Make the big trees taller
+- Bring big bundles to rest quickly
+- Add big tree scenes, first draft
+- Saw through chosen bonds
+- Step big fibre bundles explicitly
+- Film a scene in several holds
+- Springy blades and broken peas
+- Stand-in buffer for empty arrays
+- Keep pressed soil firm
+- Soil that crumbles where it is cut
+- Run without a copy of the grains
+- Rest ground block by block
+- Wake ground by the load on it
+- Rest soil that swings in place
+- Add a sail car faster than the wind
+- Add a meadow and drones in a gust
+- Add fluid models to rigid worlds
+- Sample the wind at leaves on the card
+- Let cloth feel the wind field
+- Save and restore the air grid
+- Save and restore the states
+- Compare the propeller law with a test
+- Add solids, heat and smoke
+- Add light particles and hot sparks
+- Add a box of moving air
+- Landing on the Moon blows dust away
+- Dust blown away by a rocket jet
+- Add a flower of free petals
+- Take particle forces on the CPU
+- Add a weightless wave machine
+- Solve wood and bodies together
+- Record what sets off what
+- Let rigid bodies land on cloth
+- Let sand share a step with others
+- Tear strands by a fracture energy
+- Weigh bodies from their parts
+- Save clock state and frame views
+- Add worm, clock and table chain
+- Weigh bodies from their parts
+- Burn hydrogen in a petrol engine
+- Tie ropes to bodies, floor, gravity
+- Add a copter mode that holds height
+- Add measured air loads of vehicles
+- Add measured rotor loads in moving air
+- Let rockets take the wind field
+- Let bodies and rotors feel the wind field
+- Build cars from their suspensions
+- Strut, trailing arm, axle and bar
+- Drive tools through a shaft line
+- Double wishbone from hard points
+- Springs with dampers and stops
+- Rest soil that swings in place
+- Thin blades that part the sand
+- Weigh bodies from their parts
+- Save and restore running scenes
+- Add the chain reaction
+- Check crate pushes in dam break
+- Living ground on the card
+- Add a crane that stops its sway
+- Pull a trailer on hydrogen
+- Drive with a motor on a shared line
+- Set the cells to measurements
+- Show the inside of a fuel cell
+- Add cell, stack, split and tank
+- Open the gas data to other crates
+- Let a windmill lift a weight
+- Turn wind into torque on a rotor
+- Shaft line behind the PTO
+- Gearbox torque and its power check
+- Export the wind field, add its chapter
+- Share a battery between machines
+- Box swinging in a slack hammock
+- Three fast patches against sheets
+- Add one wind field with gusts and eddies
+- Show a motor and an electric car
+- Export motors and batteries
+- Lay the sound and refuse silence
+- Refuse box motion set from outside
+- Swing wider, lighter ribbons
+- Patch flag corners, tighter solve
+- Fly the flags with one whole solve
+- Show the work per ray in the ray storm
+- Count the box tests of scene rays
+- Ground that wakes and rests on CPU
+- Change the medium of a running radar
+- Add finding the way in crop rows
+- Add laser and radar in rain and fog
+- Draw fog around a place of the scene
+- Add rain and fog to laser and radar
+- Total row solves and limit errors
+- Add loaded car stuck in mud
+- Drive with an electric motor
+- Add motor, inverter and drive
+- Add a battery of real cells
+- Add gear change with cones
+- Finer, self-colliding tablecloth
+- Add 200 humanoids that learn to walk
+- Allow narrow panels and larger letters
+- Add a tractor ploughing up a hill
+- Add powershift and geared axles
+- Implicit air drag on cloth
+- Particle forces in the potential
+- Gravity from the model
+- Finish belts that clean peas
+- Let bodies sleep under steady loads
+- Draft pea thresher and belts
+- Refuse unstable cord net steps
+- Add block terrain contacts
+- Let contacts close a gap within a step
+- Add shaft with two cardan joints
+- Hear and count waves in the pipes
+- Let waves run in exhaust pipes
+- Shared backdrop for camera pictures
+- Letter size and near-far colours
+- Add car sliding sideways in sand
+- Carry joint loads on proxies
+- Make exhaust sound from the gas
+- Drive engines live
+- Add a flyball governor
+- Add air drag and wheel marks
+- Even out light between frames
+- Follow the fuel to the wheels
+- Drive a shredder from a diesel
+- Compare six cylinder layouts
+- Show a rotary engine
+- Show a petrol cycle
+- Average moments of a video frame
+- Drive from simulated cylinders
+- Add engines from gas to shaft
+- Warn about walls grains can pass
+- Catch space junk with a net
+- Nets of tension-only cords
+- Add a worm hoist that holds
+- Add three planetary modes
+- Bounce a lander on an asteroid
+- Catch a tumbling satellite
+- Unfold solar wings in free fall
+- Show the grain running over the side
+- Round bright grains in all sand scenes
+- Draw eight grains for one in ten scenes
+- Matte grain that grows smoothly
+- Larger panel titles in one size
+- Add a gearbox that shifts
+- Add a Geneva drive
+- Add a pendulum clock
+- Draw small round grains as instances
+- Add the differential
+- Mark the vehicle heroes
+- Level a trailer with a moving spout
+- Hide grains against opaque boxes
+- Draw round grains and growing cubes
+- Average the wheel force arrows
+- Measure the hero of a scene alone
+- Stop the orchard wind earlier
+- Steady value panel, marked ground
+- Let twelve arms practise alone
+- Count the solver steps of each shot
+- Pair silk with a foil-like sheet
+- Add the gpu car fleet
+- Add fleet of ten thousand arms
+- Add the friction race
+- Add the raycast storm scene
+- Add an orchard in a gust front
+- Word camera comparisons plainly
+- Turn a knob in a dexterous hand
+- Level and regrasp the held knob
+- Start dexterous hand scene
+- Show the sign of errors in checks
+- Check that water keeps its volume
+- Turn the drum slowly, then fast
+- Small tiles under the water jug
+- Add five sand machines
+- Add wave, slosh and pour tanks
+- Slow the locked skid with slowdown
+- Plain titles for off-page scenes
+- Title scenes in plain words
+- Show the braked Agarwal wheel
+- Draw sand_wheel round in a tray
+- Count simulated time in slow motion
+- Show the snap test as real cloth
+- Send the cargo down one by one
+- Add silk beside a stiff sheet
+- Report subject behind text
+- Train the policy on goal chains
+- Balance a robot on noisy sensors
+- Add radar against lidar
+- Add the sensor wall scene
+- Add rover climb and planetary lander
+- Aim the long chain at its swing
+- Frame the long chain closer
+- Follow subjects with one camera
+- Lay vehicle terrain on tiles
+- Restyle flat vehicle scenes
+- Put sand and water in color
+- Lay worn whitish studio tiles
+- Film the lifting gate closer
+- Film the sand mounds closer
+- Add a whipping chain
+- Report stretch caps the solve misses
+- Clear titles in sand and tank
+- Keep movers inside the picture
+- Turn cameras to the action
+- Keep subjects clear of the panels
+- Fill the frame in older scenes
+- Log strain barrier, pairs on demand
+- Wolfe search and rounding floor stop
+- Mollify nearly parallel edge pairs
+- Exact pair hessians and step splits
+- Paint the sand_wheel sky blue
+- Count stalled gpu newton solves
+- Bend cloth shells with model hinges
+- Add a robot leaping over gaps
+- Report subjects crossing the edge
+- Polish gpu friction to the exact split
+- Add the brick wall on the gpu
+- Solve gpu contact normals implicitly
+- Fly three flags in a gusting breeze
+- Add marble run example
+- Add gear train example
+- Add domino run example
+- Add convex pile example
+- Add wrecking ball example
+- Add hydroelastic press example
+- Add ragdoll stairs example
+- Add walking linkage example
+- Add gyroscopic tops example
+- Add newtons cradle example
+- Add touch pad example
+- Add depth to mesh example
+- Add imu dead reckoning example
+- Add shape morph example
+- Add wrist force torque example
+- Add sonar seabed example
+- Add lidar mapping example
+- Draw sand as shaded grains
+- Add water wheel scene
+- Add floating blocks scene
+- Show the mean pull on the net
+- Add twisted rubber bar
+- Label beams that still swing
+- Add soft gripper with two balls
+- Add trampoline with three balls
+- Add soft cube drop scene
+- Add rope net catch scene
+- Add swinging fringe scene
+- Add cantilever beams scene
+- Add 32-link long chain
+- Persist pipeline caches
+- Report failed steps on dispatch
+- Pipeline cache bytes as engine api
+- Frame sand_wheel on the rut
+- Plain captions and closer cameras
+- Run gpu manifolds from EPA results
+- Drape a gpu cotton tablecloth
+- Swing ribbons with energy projection
+- Project velocities onto the energy
+- Report residuals and stop on a tolerance
+- Cap stretch and cables on the gpu
+- Draw cloth Loop-subdivided
+- Derive self-contact rings from rest shape
+- Cotton fold and slack canvas hammock
+- Add in-solve stretch caps and air drag
+- Drive sand_wheel in a 3D bin
+- Add two arm beam carry
+- Add learned reach policy
+- Add gradient trained throw
+- Add drawing delta robot
+- Add wheeled balancers
+- Add tendon driven hand
+- Add hexapod on rough ground
+- Add robot sorting cell
+- Add friction gripper pick
+- Add trotting quadruped
+- Add suspension course and jump
+- Colour swarm by layer, hold longer
+- Draw terrain car as a buggy
+- Add straw bale loader
+- Add tracked obstacle course
+- Add truck and trailer docking
+- Add slung load through gates
+- Add shape-changing swarm
+- Add open-air stage
+- Tune grounds, arm and HUD size
+- Add bright studio look for videos
+- Build brick wall at its static sag
+- Couple drives into contact rows
+- Solve contact normals implicitly
+- Add the sand stamp pit scene
+- Add the sand mound crater scene
+- Add implicit gyroscopic integrator
+- Add Mohr-Coulomb yield surface
+- Evaluate wheel forces on the device
+- Carry cable tension as a multiplier
+- Close in on the cloth fold piles
+- Ramp soft pair stiffness per iteration
+- List every soft crossing
+- Interlink rigid solves with dfsph
+- Run the cargo bridge on the gpu
+- Solve coupled steps under impulses
+- Couple rigid bodies on the gpu
+- Solve symplectic step by quasi-newton
+- Add symplectic euler integrator
+- Budget scene builds apart from steps
+- Add mirror faces to the domain
+- Check sand_wheel against Agarwal
+- Grow gpu soft pair capacity on demand
+- Add cloth fold self-collision demo
+- Self-contact of one cloth outside rings
+- Boxes dropped on a huge incline
+- Add camera exposure scene
+- Add rolling shutter and motion blur
+- Add seeded camera pixel noise
+- Add lidar presets scene
+- Add presets, reflectivity and dropout
+- Add camera annotations scene
+- Add motion, box and id channels
+- Port the 24 m sand field
+- Count scene budgets in cpu time
+- Record with a zoomed-out camera
+- Show snap ghosts and contact glow
+- Let a scene set its frame camera
+- Record leafy showcase strided
+- Per-scene gpu flag and wall budget
+- Port the crate sand demos
+- Slow-motion apple branch snap
+- Ag spray mission app
+- Add hydrostatic transmission
+- Add power take-off
+- Add converter launch and brush skid
+- Add torque converter coupling
+- Draw hammock bars, fix its view
+- Press a patch in the snap scene
+- Log barrier for soft pairs
+- Add cloth snap scene
+- Bound soft travel, pair edges on gpu
+- Bound soft travel, solve edge pairs
+- Refuse soft starts that already cross
+- Seed iterations and solve soft pairs
+- Add camera textures scene
+- Add camera textures
+- Add sensor masks and body exclusion
+- Add planar depth and ortho cameras
+- Add camera lights shadows and hdr
+- Exact rows with second-order targets
+- Drone flight scene with checks
+- Procedural orchard quadcopter
+- Record the starship booster catch
+- Verify and record space docking
+- Headless arm ik and arm swarm
+- Apple tree branches break
+- Add soft field ruts scene
+- Add long rutted field example
+- Redo steps that outgrow the grid
+- Store the grid in sparse blocks
+- Verify and record apps via a scene
+- Port VBD cloth terms to the GPU
+- Add cloth table, flags, jelly stairs
+- Add soil contact model for soft ground
+- Filter echo casts by world
+- Filter distance and light by world
+- Couple rigid bodies inside DFSPH
+- Reject model layers in scene import
+- Import all model shapes into RigidScene
+- Add RK4 to the articulated solver
+- Step RigidWorld as a Solver
+- Import a Model into RigidScene
+- Many worlds, cables and joint equalities
+- Reject inputs a solver cannot consume
+- Add tracked skid-steer scene
+- Add skid-steer tracked vehicle
+- Add radar and sonar scenes
+- Filter ray casts by world
+- Add split friction diff scene
+- Add operational space arm scene
+- Add analysis queries
+- Add point jacobian rates
+- Add body and joint names
+- Add muscle arm scene
+- Add car, abs and tractor scenes
+- Evaluate tyres on the gpu
+- Expose built-in tyre params
+- Batch echo sensors over worlds
+- Add sonar and retire distance sonar
+- Add sensor field deformables scene
+- Trace particle clouds in scene
+- Add DFSPH pressure solver on the GPU
+- Add sensor rover scene
+- Trace deformables in sensor scene
+- Add coupled bridge and dam scenes
+- Add actuator acc0 and length range
+- Fold gpu controllers into a bank
+- Add pid, delay and limits to actuators
+- Drive vehicles on rigid world
+- Add driveline, abs and ackermann
+- Membrane viscosity, substep friction lag
+- Lagged friction and pipeline contacts
+- Add vbd hammock scene
+- Unify cloth materials and rigid coupling
+- Add plate bending hinge stiffness
+- Add vertex blocks, hinges and von mises
+- Replace tyres with mf61 and brush
+- Add camera intrinsics and lenses
+- Merge lidar into one batch
+- Add echo core and fmcw radar
+- Add tendon and suction rig scene
+- Add ilqr cartpole and arm scenes
+- Drag rigid bodies through air
+- Akinci boundaries and rigid coupling
+- Build convex rows on the GPU
+- Add GPU elliptic cones and CG
+- Add GPU island Newton solve
+- Add convex constraint solver
+- Add solref, solimp and contact cone dim
+- Add castle, mound and stamp videos
+- Add gravel and grain presets
+- Add cohesive cone with tension cap
+- Adjoint of the real featherstone step
+- Run ilqr on adjoint jacobians
+- Add semi-implicit rigid adjoint
+- Add differentiable step contract
+- Add image panels beside the view
+- Contact the new collider kinds
+- Couple fibers to rigid bodies
+- Couple rigid bodies with granular sand
+- Add shoe-sole footprint video example
+- Add sand wheel and footprint scenes
+- Add driven wheel video example
+- Add SDF grid colliders
+- Add sand pour, collapse, silo, impact
+- Add forced-slip driven wheel rig
+- Add ball impact video example
+- Add Wong-Reece wheel model
+- Couple rigid bodies two ways
+- Add silo discharge video example
+- Add column collapse video example
+- Add deposit front measurement
+- Add separate floor friction
+- Re-export granular from the facade
+- Add sand pour video example
+- Add particle ids and smooth emission
+- Add gpu mls-mpm sand solver crate
+- Add tendon, passive, actuator forces
+- Export general actuator api
+- Compile ellipsoid fluid added mass
+- Add sites, keyframes, tendons, actuators
+- Add collision pour scene
+- Gate gap contacts, hold static friction
+- Clip contact manifolds jolt style
+- Add cone, ellipsoid, plane, sdf shapes
+- Add shape margin, gap and contact ids
+- Ray cast sdf shapes in sensor scene
+- Add sensor arm scene
+- Aggregate contact forces per body
+- Add cpu twin of the contact sensor
+- Add sensor rig on model and state
+- Add noise bias and delay channel
+- Step scenes on a deadline thread
+- Add vehicle, arm, soft, air scenes
+- Add rigid scenes and run budget
+- Add headless gallery with pendulums
+- Add gallery grid floor material
+- Add step_scene example with sensor test
+- Add GPU IK, RL env, gravcomp, reset
+- Add FlatScratch fast-compile mode, hybrid complex-geometry contacts, and PSD rank-deficient Cholesky fix
+- Support wheels, tracks, and mid-frame breakage on GPU RigidWorld
+- Raise GPU articulation cap to 64 joints with fast flat-scratch wide shader
+- Add exact Lie-algebra derivatives, smooth contact adjoint, GPU analytic Jacobians, and trajopt tests
+- Add L-BFGS, Levenberg-Marquardt, and iLQR trajectory optimizers
+- Support all 8 joint kinds in GPU RNEA inverse dynamics
+- Enable actuator devices, dynamic native-prediction substeps, and full GPU RNEA parity
+- Support automatic joint breakage with devices, wheels, and tracks
+- Add Tri hyperelasticity, GPU APIC BC updates, Stribeck friction, and autograd ops
+- Add orbital, rocket propulsion/aero/structure physics, molla::space facade, and showcases
+- Integrate resident material solver
+- Add safety and material foundations
+- Soil tractor viewer and tyre demos
+- MPM and DEM soil coupled to rigids
+- GPU soil, tyre FEM and paired rates
+- Soil tiles and tyre FEM terms
+- Persistent pipeline cache, parallel sort
+- Motors hold at target and stops
+- Batch collider edits in one rebuild
+- Opt out of transport and impacts
+- Implement runtime physics
+- Copters, wind and drag
+- Multirotor flight controller
+- Webots actuator devices
+- Host ray queries for ray sensors
+- Webots generic sensor models
+- Device-resident sensor pipeline
+- Prototype GPU contact blocks
+- Bound larger GPU contact grids
+- Bond outer rubber tread volumes
+- Split final contact sweep budget
+- Add native GPU coupled patches
+- Merge GPU Newton implementation
+- Precondition native GPU Newton solves
+- Integrate native GPU Newton contact
+- Couple GPU Newton and contact solves
+- Retain material operator bindings
+- Add device-resident GPU GMRES
+- Add GPU contact Jacobian actions
+- Add GPU material Jacobian actions
+- Add native GPU coupled patches
+- Split final contact sweep budget
+- Capture pre-drift solved velocities
+- Add opt-in GPU contact blocks
+- Add GPU trapezoid contacts
+- Interleave final coupled polish
+- Expose coupled rejection diagnostics
+- Add guarded final material polish
+- Capture GPU contact solve inputs
+- Expose active contact diagnostics
+- Profile native contact subphases
+- Configure contact continuation sweeps
+- Profile GPU substep phase timing
+- Expose GPU force samples
+- Reuse material iterates on GPU
+- Guard internal material force balance
+- Couple material and contact on GPU
+- Continue contact impulse iterations
+- Author viscosity per tet mesh
+- Add objective rubber viscosity
+- Stabilize scalar feedback on GPU
+- Trace contact pass completion
+- Trace diagnostic phase completion
+- Bound larger GPU contact grids
+- Bond outer rubber tread volumes
+- Expose contact scene descriptors
+- Compact sampled contacts on GPU
+- Mesh authored paths and paired guides
+- Expose loop descriptors to consumers
+- Solve spherical loop joints on GPU
+- Apply motor force caps on GPU
+- Negotiate shared GPU device limits
+- Add renderer-paced GPU submissions
+- Accept shared renderer GPU devices
+- Couple GPU surface samples
+- Expose direct GPU drive effort
+- Trace GPU momentum by solver stage
+- Monitor substep material volumes
+- Add installed FEM belt geometry
+- Add bonded GPU track cords
+- Couple motor and rubber on GPU
+- Add GPU contact gather and CPU oracle
+- Add volumetric rubber belt bench
+- Add continuous belt forces
+- Sample tyre contact across width
+- Resolve brush contact across width
+- Sample footprint surface friction
+- Add automatic island sleep
+- Implement explicit island sleep
+- Advance selected articulations
+- Add rigid island dependencies
+- Retain live pressure contact shear
+- Add persistent tread bristles
+- Add loaded contact envelope
+- Add atomic articulated pose batches
+- Add articulated pressure response
+- Add compliant loop closures
+- Support slab tyre terrain
+- Add articulated tyre forces
+- Add runtime joint softness
+- Add joint compliance forces
+- Reroot runtime articulation trees
+- Add axis limits and motor controls
+- Add enablement and state quarantine
+- Add body edits and impulse response
+- Add collider mass recomputation
+- Add convex decomposition
+- Add scaled terrain and CPU rays
+- Add collider shapes and queries
+- Add penalty contact stepping
+- Add stable runtime rigid scenes
+- Gpu amr ttkt constrained assembly
+- Gpu signorini uzawa inner solve
+- Gpu eddy-current block-gmres solve
+- Gpu bsr gmres solver
+- Gpu bsr conjugate-gradient solver
+- Gpu vbd ccd pass
+- Gpu rate-and-state friction batch
+- Gpu nedelec curl recovery
+- Gpu level-set curvature and csf force
+- Gpu phase-field damage jacobi solve
+- Gpu adjoint youngs-modulus gradient
+- Gpu ports for cpu-only units
+- Integrate scalar neumann flux
+- Per-kind suspension physics
+- Ppf fail-examples and pdrd chain
+- Ppf example gallery scenes 126-142
+- Gallery enablers chains and box abd
+- On-device pair friction
+- Abd strong coupling cpu oracle
+- Lbvh broad phase for barrier pairs
+- 3d tets for coupled fracture
+- Gpu backend for barrier solver scene
+- Viscous term in stam adjoint
+- Spectral tensile split for phase field
+- Differentiable stam fluid adjoint
+- C3 coupled phase-field fracture solve
+- Barrier rigid two-way coupling
+- Elasticity-inclusive barrier kappa
+- Engine-facing barrier solver + scene 125
+- C0 phase 5c spatial-hash pair pruning
+- C0 phase 5b pair friction
+- C0 phase 5a gpu tets strain friction
+- C0 phase 4b lagged ipc friction
+- C0 phase 4a tets and hard strain limits
+- C0 phase 3b gpu self-collision
+- C0 phase 3 self-collision cpu oracle
+- C0 phase 2 gpu barrier-newton solve
+- C0 phase 1 barrier-newton cpu oracle
+- Mixed elasticity saddle solve on gpu
+- Softbody volume adjoint (soft tets)
+- Fleet heightfield for atlas feedback
+- Gpu cloth adjoint with fd gradcheck
+- Mixed taylor-hood elasticity solve
+- Helical-thread sdf shape
+- Uniform-grid tet lookup (f12 close)
+- Device-side apic pressure projection
+- Sparse-grid internal-node folding
+- Sphere-avoid ik objective, wire 113
+- Apic p0 pressure projection (f12)
+- Fused-atlas bristle stage (f2b)
+- Fully autonomous tire substep loop
+- Resident wheel-spin dof in hub kernel
+- Plane-strain svk for tri elements
+- Live per-particle mpm materials in 103
+- Per-particle mpm materials
+- Multi-dof crba/rnea/jacobian
+- Zero-readback tire contact loop
+- Vbd gpu multi-substep
+- Add scene 124 vehicle sysid
+- Rpm auto-shift transmission
+- Flatten camera_post re-exports
+- Add vehicle facade, drop empty utils
+- Changes
+- Add molla-vehicle crate and terrain, sensors, and tire models
+- Simplify build system and Nix flake
+- Improve constraint normal adjoint and muscle model
+- More codex hardening
+- Stage 41 v6 — fused-kernel pipelined CG (single dispatch per iter)
+- Stage 47 v4 — coupled penalty contact Newton-Raphson
+- Stage 48 v4 — algebraic multigrid (Ruge-Stüben) for AMS
+- Stage 43 v4 — HLL/HLLC/Roe SWE flux GPU port
+- Stage 51 — Signorini active-set update loop
+- Stage 50 — Coulomb friction at Signorini contact
+- Stage 41 v5 — async-dot fusion for Uzawa inner CG
+- Stage 48 v3 — geometric multigrid V-cycle for AMS
+- Stage 49 — Signorini fixed-active-set Lagrange contact
+- Stage 47 v3 — surface-only cross-mesh M_st quadrature
+- Stage 40 v4 — full 125-point Newton Hessian
+- Stage 41 v4 — fused NS-IMEX RHS axpy on GPU
+- AMR coarsening + Krylov restart after re-mesh (stage 45 v4)
+- Stage 48 v1+v2 — eddy-current GMRES + single-level AMS
+- Stage 44 v4 — SH band 3 + diffuse/view split
+- Stage 47 v2 vector projection + penalty
+- Stage 48 — time-harmonic Maxwell / eddy currents
+- Scene #101 Magnetostatics (stage 46)
+- Scene #100 AmrHeat (stage 45 v2)
+- Scene #99 SplatPoseRecovery (stage 44 v2)
+- Scene #98 ImplicitMpmFull27 (stage 40)
+- Scene #97 ShallowWaterDamBreak (stage 43 v2)
+- Scene #96 DgBurgersShock (stage 43)
+- Scene #95 JellyDampingFall (stage 36/41)
+- Scene #94 WarpStableFluid (stage 39C)
+- Stage 43 v3 — HLL/HLLC/Roe SWE flux + characteristic limiter
+- Stage 42 v3 — GPU Hill kernel + cable ABA
+- Stage 47 v1 — NonconformingField L² projection
+- Stage 46 — H(curl)/Nedelec edge elements + magnetostatics
+- AMR P2 hanging + DG-AMR faces + state transfer
+- GPU Bingham + advect, resident p_C (stage 40 v3)
+- Stage 44 v3 — 3DGS spherical-harmonic colour
+- GPU IMEX Navier-Stokes time stepper (stage 41 v3)
+- Expose apply_bingham_and_advect + debug helper
+- GPU P2G + predict + G2P for implicit-MPM (stage 40 v2)
+- Stage 44 v2 — 3DGS reverse adjoint
+- GPU Stokes steady-state assembly + Uzawa-CG (stage 41 v2 sub-2)
+- Muscle v2 — cocontraction, lag, SEE tendon
+- Selectable narrow-phase backend (Gjk/MprCpu/MprGpu)
+- GPU hydroelastic contact + anchor reduction (stage 41 v2)
+- Stage 43 v2 — DG infra expansion
+- AMR hanging-node constraints + 2:1 balance
+- GPU APIC FEM-MPM coupling (stage 41 v2 sub-pipeline 3)
+- DG P2 + numerical-flux library + BJ limiter (Stage 43)
+- GPU port of implicit-MPM colored-GS sweep (Stage 40)
+- Add Hessian stencil enum + convergence test
+- Full 27-point Newton Hessian on CPU (Stage 40)
+- GPU linear elasticity assembly kernel scaffold
+- GPU contact reduction kernel (stage 28.1)
+- GPU MPR portal-loop kernel (stage 28.1)
+- AmrMesh foundation + uniform refinement (Stage 45 v1)
+- Stage 44 v1 forward 3DGS raytrace renderer
+- Hill-type muscle for CABLE joints — Stage 42
+- Scene 93 — implicit MPM Bingham demo
+- Stage 39A — implicit MPM with Bingham rheology (CPU)
+- Full-GPU SpGEMM with bitmap symbolic phase (Stage 39F)
+- DG (Discontinuous Galerkin) P0/P1 basis (Stage 39B)
+- CABLE joint type with 2 DoFs (stretch + bend) — Stage 39E
+- 2D Stam stable fluid solver (Stage 39C)
+- Hydroelastic anchor contact + bucket reduction (Stage 39D)
+- Scenes #84-89 — cloth poker / softbody / cable twist / IK custom / drone MPC / FFT Poisson 2D
+- Scenes #90/91/92 — tile matmul/convolution/MCGP standalone
+- Differentiable FEM Adam loop fits Young's modulus (Stage 38.2)
+- Differentiable MPM with SVD adjoint chain (Stage 38.1)
+- Scene #83 AdamLandscape — Adam on 2D Rosenbrock (Stage 38c demo)
+- Adam + SGD with CPU + GPU fused-update kernels (Stage 38c)
+- Device-wide scan + 64-bit segmented radix sort (Stage 38e)
+- Adjoint SVD3 + polar decomposition (Stage 38b)
+- GPU sparse BSR algebra — matvec/axpy/transpose/spgemm (Stage 38a)
+- Graph coloring utility — greedy + MCS for constraint partitioning
+- Scene #82 WarpTileCompaction — tile_stream_compaction demo
+- Scene #81 WarpTileFilter — tile_convolution + tile_filtering demo
+- Wire Jacobi PCG into CPU solve_steady_state + solve_transient (~30% iter cut)
+- WaveStepperGpu + TransientStepperGpu use PCG (~30% iter cut)
+- Jacobi-PCG resident GPU solver
+- GPU diag extraction + apply_diag_inv kernel
+- Slice H persistent GPU step + assembly perf + russell direct solver
+- GPU steppers support nonzero Dirichlet + wire FemHeat to GPU
+- WarpWave scene can switch CPU/GPU CG via toggle
+- TransientStepperGpu — backward-Euler heat step via resident GPU CG
+- WaveStepperGpu — Newmark wave step via resident GPU CG
+- GPU-resident CG solver — eliminate per-iter host roundtrip
+- GPU P1 tri stiffness + mass kernels for 2D meshes
+- GPU P1 tet mass matrix kernel + parity test
+- SUPG-stabilized NS convection + Newton divergence detection
+- Re-add WarpWave #78 + WarpDiffRay #80
+- Retrofit distortion scenes with Newton
+- Add distortion-energy Newton solver
+- Add distortion-energy element
+- Retrofit conv-diff scene with SUPG
+- Add SUPG convection stabilisation
+- Add P1 convection element matrix
+- Scene #76 uses real FFT-NS solver
+- Fractional-step NS + FFT coupling tests
+- Add FFT pressure-Poisson solver
+- Scene #71 uses real NS time-stepping
+- Wire convection into NS time-stepping
+- Add convection block assembly for NS
+- Wire warp tile scenes to molla primitives
+- Tile_mcgp SPSA gradient estimator
+- Tile_stream_compaction scan+scatter
+- Tile_filtering helpers (box/gauss/lap)
+- Tile_convolution separable 5-tap kernel
+- Tile_block_cholesky single-wg SPD factor
+- Tile_matmul GPU kernel + CPU oracle
+- WarpDiffRay scene #80 (Stage 37.7)
+- Raycast FD adjoint (Stage 37.7)
+- Add WarpWave scene (Stage 37.1)
+- Add Newmark-beta wave transient solver
+- Add compute_element_wave_stiffness
+- WarpApicFluid scene #79
+- APIC FEM-MPM hybrid coupling v1
+- Add 26 Warp-port scenes (52-77)
+- #50 FemStokes lid-driven cavity scene
+- Uzawa-CG Stokes solver matches Ghia ref
+- Scaffold Taylor-Hood Stokes (P2-P1)
+- FemDiffBeam scene (Stage 36.4)
+- Adjoint solver + grad helpers (Stage 36.4)
+- #48 FemBeam scene
+- Elasticity (linear + SVK) — Stage 36.1
+- Scene 49 P2 FEM heat (Stage 36.3)
+- P2 nodal elements (Stage 36.3)
+- Gpu cg via matrix-free closure
+- Rust dispatcher for gpu kernels
+- Wgsl assembly + csr matvec kernels
+- Gpu mirror buffers for mesh + csr
+- Import gmsh meshes via mshio
+- #47 FemHeat scene
+- Steady-state + transient solvers
+- Boundary conditions
+- Global assembly via CSR
+- Element matrices (mass + stiffness)
+- Function space + quadrature
+- Mesh + cell types
+- SoftBrake on GPU VBD via Stage 33.2.1
+- GPU Coulomb friction + restitution port
+- GPU SoftSurface friction/restitution
+- SoftBrake scene + tighten SoftbodyDrop
+- Coulomb friction + restitution at VT contacts
+- Dispatch SoftContact in projection
+- EE narrow-phase + penalty projection
+- SoftBvh::query_segment
+- Extract surface edges per soft surface
+- Drop CPU round-trip for VT contacts
+- GPU LBVH refit per substep
+- GPU buffers for soft surfaces
+- Add FastSoftImpact CCD scene
+- Pre-substep CCD with TOI advance
+- Swept-AABB BVH refit + query
+- VT-CCD root finding
+- Add ClothCollar self-collision scene
+- Self-collision filter in VT gather
+- Self-collision flag + vertex-incident-tri sets
+- SoftbodyDrop now rests on cloth
+- VT penalty in post-substep projection
+- Cross-mesh tri BVH + VT contact gather
+- SoftSurface registry + boundary tri extraction
+- Number scene labels 01-43
+- Add SoftbodyDrop scene
+- Add DiffSpring scene
+- Add DiffBall scene
+- Add FourBar scene
+- Add CartPoleSwarm scene
+- Add CartPole scene
+- Add MpmSnowBall and MpmTwoWay scenes
+- Add CableYJunction scene
+- Add CablePile scene
+- Add ClothTwist scene
+- Add ClothBending scene
+- Add BrickWall scene
+- Add Pyramid scene
+- Add Conveyor scene
+- Add Heightfield scene
+- Add JointSampler scene
+- Add Pendulum scene
+- Drop scene hotkeys, dropdown only
+- Add JointMimic polynomial equality (Stage 32)
+- Stage 30 ellipsoid + gaussian splat stubs
+- Scene::NeuralLstm cart-pole demo (hotkey L)
+- ControllerNeuralLstm + GPU forward pass
+- MPR narrow-phase + contact reduction
+- Multi-schema USD readers (PhysX + MJC)
+- Multi-schema resolvers (Stage 29)
+- Iterative CG/BiCGSTAB/PCG solvers
+- Stage 20.4 jelly toggles + back-stress readout
+- Host-side tet-vs-tet + SDF-grid contact projection
+- Tet-AABB collision broadphase + CPU oracle
+- Kinematic hardening / back-stress for tets
+- GPU delete + leaf reclamation
+- Pure-analytic dh/dq for Featherstone
+- Jelly scene multi-material + plasticity UI
+- Plasticity return mapping + Stage 20.3 tests
+- Scaffold multi-material tets + plasticity
+- Drop more wave-4 work (23.1.2 polish)
+- Mesh-tools value-type + GPU build toggles
+- Joint kind picker for DiffArm6 (23.1.3)
+- Distance + D6 joint adjoints (23.1.3)
+- Drop wave-4 (23.1.2 + 24e.1) from agent worktrees
+- Step_n perf test + viewer substeps slider
+- Persistent buffers + step_n batched dispatcher
+- GPU root hashing via Murmur3 + open-addressing
+- Stage 20.2 Jelly scene on hotkey Y
+- WGSL kernel for tets + cable bending
+- Neo-Hookean tets + cable bending on CPU
+- Tet + cable-bending storage for Stage 20.2
+- Add Scene::Mpm with sand-pour demo (P)
+- Explicit MPM core (P2G, G2P, Drucker-Prager)
+- GPU adjoint toggle + bwd/fwd ratio readout
+- GPU adjoint dispatcher + parity tests
+- Ball + Free joint adjoints via DoF stacking
+- Closed-form per-step Featherstone Jacobian
+- Add sparse SDF toggle to MeshTools pane
+- Add WGSL sparse-grid lookup kernel
+- Add CPU sparse-grid (NanoVDB-equivalent)
+- Stage 23.1 DiffArm6 scene + solver tape hook
+- Featherstone CPU reverse-mode adjoint
+- Hydroelastic toggle in MuJoCo pane
+- SDF pressure-field contacts + Dahl
+- Mesh assets, joint limits, FIXED weld
+- Hull wireframe overlay from face data
+- Rayon-parallel mesh utils + hull faces
+- IRLS-weighted LM with RobustLoss config
+- TapeOp variants for robust losses
+- Robust loss family + WGSL kernel
+- Add Stockham radix-2 GPU FFT kernel
+- Stage 24b — L1/Huber/Tukey/Cauchy + IRLS IK
+- Add Stage 20.1 Cable scene with KeyC hotkey
+- Add Dahl friction WGSL kernel + dispatcher
+- Add VbdMode + hard-mode AVBD dual updates
+- Add Cable polyline storage + builder helpers
+- Add Stage 18.1 neural-policy cart-pole scene
+- Add PID + neural-MLP pipeline stages
+- Quadrotor rigorous-D toggle + plan update
+- D6 angular limits + Distance Lagrange
+- Svd pseudoinverse fallback when chol fails
+- Add wgsl batched dense3 svd/qr/eig
+- Add 3x3 svd/qr/eig/polar decompositions
+- Wire GPU radix sort, drop CPU stop-gap
+- GPU 8-bit-radix sort over (key, val)
+- Tame mesh-tools noise displacement
+- Stage 21 mesh-tools scene + KeyM hotkey
+- Add Stage 21 mesh utilities
+- Stage 23 differentiable arm scene + hotkey G
+- Diff_arm trajectory-opt primitive + demo
+- Tape + manual XPBD distance adjoint
+- Add MuJoCo wrapper scene + KeyJ hotkey
+- Add MuJoCo wrapper (stage 22 v1)
+- Add VBD cloth scene with hotkey V
+- Bake contact penalty into vertex block solve
+- Add VBD cloth solver scaffolding
+- Stage 19 GPU broad-phase scene + KeyB hotkey
+- GPU LBVH broad phase + pipeline toggle
+- Quadrotor demo via Stage 17 Featherstone
+- Consume body_f external wrenches
+- Multi-DOF ABA on WGSL + tests
+- Multi-DOF ABA on CPU
+- Add Stage-18 actuator pipeline scene
+- Composable Delay/Controller/Clamping pipeline
+- Camera pane uses bevy_frost Normal containers + 720p source
+- Camera scene with 5-channel thumbnails
+- GPU tiled camera sensor — 5-channel raytracer
+- Stage 15 GPU narrow-phase demo scene
+- Full GPU narrow phase + EPA tests passing
+- EPA + mesh-BVH raycast WGSL kernels
+- Add Stage 16 GPU IK arm scene
+- Add GPU IK solver with multi-seed batching
+- Port spatial Jacobian kernel to GPU
+- Port inverse-dynamics kernel to GPU
+- Port mass-matrix kernel to GPU
+- Stage 13 shapes demo scene
+- Heightfield + SDF + LBVH WGSL skeleton
+- Heightfield + SDF shape primitives
+- Wire GPU GJK pre-filter into CollisionPipeline
+- GPU GJK boolean overlap kernel
+- Cone + ConvexHull shape primitives
+- Rolling+torsional friction in GPU XPBD kernel
+- Contact warm-start matching + voxel reduction
+- Per-mesh BVH for trimesh narrow phase
+- Rolling + torsional friction for contacts
+- Body Jacobian + LM IK with multi-seed
+- Dense Cholesky + robust loss + BSR sparse + iter solvers
+- RNEA inverse dynamics + CRBA round-trip test
+- CRBA joint-space mass matrix
+- GPU spatial-hash particle self-collision
+- Cloth bending springs (skip-one PBD pattern)
+- Cloth-vs-rigid SDF collision pass on GPU
+- Parallel GPU particle XPBD via colouring
+- Visible PD-driven 6-link arm demo
+- Add Arm scene with PD-driven articulation
+- GPU port particle XPBD step
+- GPU port equality constraint projection
+- Add GPU PD/PID actuator controllers
+- Add GPU frame-transform sensor
+- Add GPU contact sensor and example
+- Add GPU IMU sensor and example
+- Add GPU ray-cast sensor and Lidar example
+- Add XPBD distance constraints and cloth simulation
+- End-to-end UsdPhysics round-trip — stage 8 complete
+- Scaffold UsdPhysics → molla bridge
+- Stage 7 complete — humanoid ball-joint demo via CONNECT
+- Stage 7 — joint types, equality + mimic constraints, jacobian
+- Stage 7a — multi-world per-entity, joint metadata, collision groups
+- Stage 6 — GJK + EPA + BVH + trimesh
+- Stage 6.1 — capsule + cylinder shapes, capsule narrow phase
+- Stage 5 — joint limits, drives, multi-articulation, substeps
+- Stage 4 GPU xpbd, viewer boxes, materials
+- Stage 4 boxes — SAT, SAP, jacobi xpbd
+- Proper Featherstone ABA with bias propagation
+- Stage 3 Featherstone CPU+GPU + URDF importer
+- Stage 3.0 joint data model + FK
+- GPU XPBD + viewer GPU-first + tracy hook
+- Stage 4.0 XPBD + sphere/plane contacts
+- Live CPU/GPU toggle + frost UI + perf
+- Orbit camera, grid, frost HUD
+- Stage 2 GPU semi-implicit Euler
+- Viewer-side floor clamp + WAYLAND fix
+- Bevy 3D viewer for stage 1 scenes
+- Stage 1 semi-implicit Euler on CPU
+- Stage 0 engine scaffold and PLAN
+- AnimPlugin — stage time + xformOp + skel playback
+- Refactor physics into dedicated usd_rapier crate
+- Migrate `usd_schemas::physics` to `openusd::physics`
+- Update tractor USD asset and debug settings
+- Migrate to direct rapier3d-f64 integration
+- Add Rapier physics integration for Bevy USD
+- Add Agilebot image to README and update bevy_glacial dependency
+- Support root-level PhysicsScene with defaultPrim
+- Implement comprehensive physics projection and overlays
+- Isolate variants via path label
+- Upgrade USD asset loading to M1 status
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Read no density from a far node
+- Give tractor_tree more time
+- Run chain_reaction to its last event
+- Give lidar_presets more time
+- Give water_wheel more time
+- Build without a card warning-free
+- Give wind_meadow more time
+- Give marble_run more time
+- Give ragdoll_stairs more time
+- Give planetary_modes more time
+- Give worm_hoist more time
+- Give twist_climb time to finish
+- Accept singular impact matrices
+- Loose soil forgets how far it flew
+- Blades meet each grain's own mass
+- Wheel speeds in the first frame
+- Thrown grains drift apart singly
+- Read marble leaving from its flight
+- Settle turning friction caps
+- Limit xpbd friction by the push
+- Let contact points follow the shape
+- Turn xpbd bodies exactly
+- Apply xpbd forces in every substep
+- Let bodies reach a contact found ahead
+- Hold resting blocks on the card
+- Keep the rounded rest on the card
+- Let belt peas bounce as measured
+- Keep loose soil even at bodies
+- Compute the tree as in its film
+- Hold 512 contacts in the card wall
+- Find round sides at an edge on card
+- Place pairs the search gives up on
+- Read round sides on both surfaces
+- Keep contact points on both shapes
+- Keep both ends of a round side
+- True distances from thin triangles
+- Solve wood on wood with its joints
+- Round both inputs of compensated sums
+- Advance coordinates by the exact product
+- Name settings in pair overflow
+- Refuse saved states of another layout
+- Let parts of one film join
+- Solve loops at their force limit
+- Send live loop edits to the card
+- Make room before restoring a state
+- Keep a response at the iteration cap
+- Average equal winds without rounding
+- Budget every camera channel
+- Report card impacts without springs
+- Start card impacts like the CPU
+- Match leaning segments across the gap
+- Refuse strength where it is unknown
+- Refuse fracture energy when explicit
+- Pass the wood's shaking to the leaves
+- Swell forks so limbs carry their weight
+- Bend and tear bundles like wood
+- Start torn parts without overlap
+- Keep crowded contacts stable
+- Keep ground inside the solver's box
+- Refuse paired rates on held bodies
+- Refuse stale colours in the lidar
+- Trace a scene without shapes
+- Draw an empty world without a scene
+- Sort past 16.7 million keys
+- Rest many tiles in little memory
+- Leave the box open to bodies on top
+- Keep contact points on both shapes
+- Write out the loss of the gears
+- Draw the chain's sand as one bed
+- Name the robot's front wheels
+- Landed grains lie on the ground
+- Drag dust fully in slowed gas
+- Thrown grains drift apart singly
+- Round the measured front speed
+- Refuse lost touches
+- Believe a gap only when it is proven
+- Take the touching point's own triangle
+- Keep the best face of a failed EPA
+- Group contacts with rounded normals
+- Request the mass matrix workgroup memory
+- Keep a lone spring out of the cables
+- Keep account of every grain
+- Count opened sand only once
+- Make rk4 rotations fourth order
+- Release caches of dropped engines
+- End rounds on their judged twists
+- Resume a solve off its judged twists
+- Count crates in the pressure diagonal
+- Keep clipped points on the edge
+- Count all buffers of a stage in limits
+- Derive device limits from the layouts
+- Store serial rates reached at a fault
+- PTO loses nothing at standstill
+- End thin water at the tank walls
+- Sound test knows the solver line
+- Dropped impacts are not converged
+- Take the limit from measured steel
+- Climb before the spray film starts
+- Book tyre slip about the moving hub
+- Start turn and inertia of boxes
+- Repeat friction caps beside joints
+- Scenes know the electric engine
+- Name the robot's front wheels
+- Keep one radar through the rain drive
+- Start the mud film at its first view
+- Let planes fly along with the cloth
+- Place division planes by approach
+- Cut the drum's panel to three lines
+- Roll the mixing drum until it is steady
+- Close the joint at the silo gates
+- Keep cells between empty and full
+- Gears lose power in both directions
+- Count builds in processor time
+- Keep cones in view while filming
+- Weigh break frame readings by segment
+- Leave the break stop to the world
+- Keep impacts that have no room
+- Draw falling water as closed sheets
+- No false crossing at shared corners
+- Accept scenes without free bodies
+- Keep the cloth off the crate edge
+- Match zero-cap check to projection
+- Keep rk4 stages out of impacts
+- Keep every point of touching faces
+- Release held motors when their law returns
+- Hold motors at their limit in impacts
+- Bound depth by edge axes on gpu
+- Bound depth by edge axes on cpu
+- Lift face contacts to exact depth
+- Hold touching contacts in projection
+- Name workgroup memory limits
+- Bound drives in loop corrections
+- No beat from too little sound
+- Move the arm forces to a side panel
+- Keep the ball off the rover camera
+- Draw the sonar fan in its true shape
+- Let the radar panel match its dots
+- Scatter grains that fly apart
+- No beat from too little sound
+- One exhaust pipe on the rotary
+- Keep texts sharp in blended frames
+- No empty chart beside the rotary
+- Plot the balancer lean in a panel
+- Plot oil pressure in a side panel
+- Show press pressure in a side panel
+- Run diesel charts with the film
+- Steady colours at real speed
+- Keep the sand in the digger bucket
+- Scatter grains that fly apart
+- Draw loose grains as single ones
+- Keep small grains on thin layers
+- Give every arm world its own targets
+- Give the first picture its motion
+- Say what the wall error means
+- Plain wording on the wheel scenes
+- Swing the chain with real hinges
+- Drop the chart board behind the arm
+- End branch film after the landing
+- Follow the new grain view
+- Prove tree sway without apples
+- Softer threads for the flags
+- Show no minus sign on a zero
+- Show the plough bounds of the checks
+- Closer mounds with a steady panel
+- Shorter steps and still air on table
+- Call the hst prediction steady
+- Move the arm smoothly to its targets
+- Fade the cable colours of the hand
+- Slow the arm of the sorting cell
+- Play fewer cartpole plans, slower
+- Keep the hand scene off the panel
+- Keep the value panels short
+- Hold waiting ragdolls joint by joint
+- Name the origin of the radar points
+- Report small subjects that leave
+- Keep one panel size in 24 scenes
+- Use the shared title in the orchard
+- Mark sand beds as ground
+- Reserve the longest panel lines
+- Reserve the docking panel's lines
+- Measure cropping by picture area
+- Glide the hand camera ahead
+- Line the ragdolls up at the top
+- Show the whole arm field at the end
+- Round the abs turn angle to 0.0
+- Check what height the castle loses
+- Derive the friction race limits
+- Draw the shots as they are solved
+- Shorter vehicle panels, abs camera
+- Clear gate title, tighten creep
+- Clear the finger of the post
+- Clear hand view at start and end
+- Grip fault that really overgrips
+- Average the mound's flank over 0.1 s
+- Let the mound settle before the end
+- Show the drum's time only once
+- Fit the silo rate until it backs up
+- End the silo film when the flow stops
+- Say what the pressure check counts
+- Fit the mound flank through all slices
+- Load the plough formula with its pile
+- Hold the avalanche layer with a board
+- Slow the castles and ball impacts
+- Finer and narrower wave tank
+- Plain words in the water panels
+- Cut the floating blocks pool open
+- Plain words in the sand panels
+- Reframe sand castle, mound and stamp
+- Keep sand scenes inside the frame
+- Plain words for the skid steer
+- Start the terrain film settled
+- Vehicle scenes after the page review
+- Colour the tracked course, bank it
+- Refuse free bodies on the gpu
+- Bind the disk gap probe's params
+- Keep separating points as contacts
+- Hold separating points in impacts
+- Refine held chains by own motion
+- Align coupled newton uniform stride
+- Split the first frame like the rest
+- Split long step runs into submissions
+- Sign the suspension spring travel
+- Smooth skid marks, reframe vehicles
+- Show the suspension course
+- Build the joined tyre marks
+- Join skid marks, closer vehicle views
+- Keep the lamp size in the shader
+- Say the arm error in plain words
+- Show only the current leap
+- Tie echo speckle to the surface
+- Keep quaternion fk low parts
+- Start impacts per contact point
+- Aim the bale loader camera
+- Say when a ball is in the air
+- Draw loose water as droplets
+- Let contacts follow turning bodies
+- Refine fast articulation substeps
+- Exit 1 on failed recordings
+- Keep the sand_wheel top in frame
+- Stop wild coupled rounds on the gpu
+- Clip the incident support point
+- Drop an import unused without gpu
+- Scale ccd with the step's spread
+- Take friction from the model shapes
+- Let coplanar edges touch at a vertex
+- Scale tolerance by free masses
+- Keep spring stiffness uncapped
+- Reject model terms it cannot solve
+- Reframe cable and suspension
+- Turn sliding gpu pads against slip
+- Settle gpu caps at the rounding floor
+- Polish every interior gpu pad
+- Capture gpu pads past the tolerance
+- Project gpu friction arms on planes
+- Project friction arms on pair planes
+- Keep the witness for segment clips
+- Keep onset speeds in driven impacts
+- Move contacts with rk4 stages
+- Drop rounded stop impulses
+- Couple rk4 end stops
+- Pull back the ragdoll camera
+- Trim the cloth snap HUD to five lines
+- Bring the jelly stairs camera closer
+- Plain caption and colours for swing
+- Clear the press title and caption
+- Open cradle frames, label spin axis
+- Clear clippy and tilt voxel test
+- Restore panel label alignment
+- Solve soft drop theory faster
+- Stabilise long chain with armature
+- Read read-only carries from scratch
+- Mask barrier for compensated sums
+- Compose rate shaders in wiring check
+- Reject mirror faces off the node planes
+- Round loop rows behind the barrier
+- Shove the balancers sooner
+- Steady camera behind the walkers
+- Round impact sums behind the barrier
+- Keep gpu rounding barriers opaque
+- Keep coupled distance rows unsolved
+- Face pass for degenerate EPA
+- Pick one face normal on near ties
+- Fit the cloth captions in the frame
+- Run both Agarwal checks on a failure
+- Keep robots clear of the HUD
+- Show ramp torque on steady climb
+- Own belt contacts in the track law
+- Continue loop rows in the common solve
+- Write impact drive impulses
+- Bound drive and brake sums
+- Move corrected bodies by end momentum
+- Error on unresolvable stop rates
+- Reject non-finite disk cap radii
+- Drop false-depth witness from clips
+- Rescale friction caps to final normals
+- Centre drive rows on predicted rates
+- Solve GPU drives jointly
+- Solve implicit drives jointly
+- Stop newton on its decrement
+- Refuse silent software adapters
+- Share one wgpu instance per process
+- Check stop reaction after guard
+- Error on non-finite stop rows
+- Wait for the stepping thread on halt
+- Keep implicit floating momentum exact
+- Reject overflowed implicit iterates
+- Take whole velocity bias implicitly
+- Sweep impact stalls to a budget
+- Keep tyre force continuous at rest
+- Fall back to rows on stalled impacts
+- Scale only momentum-free rates
+- Keep floating momentum through stops
+- Transport momentum per integrator
+- Close the cable impact strain gap
+- Record cable impact strain as a gap
+- Sample cable stretch every substep
+- Energy-match deferred corrections
+- Keep the start solve when poses agree
+- Keep mixed stops from adding energy
+- Name symplectic euler in rejection
+- Fall back on non-finite symplectic rhs
+- Name integrator in gpu error
+- Restart diverged limit predictions
+- Stop newton on its decrement
+- Copy the soft surface in cloth_fold
+- Measure cable stretch per segment
+- Drop false-depth witness from clips
+- Bound mid-40 cone by f32 precision
+- Draw lidar preset points as cubes
+- Keep ground marks out of shadows
+- Bias the floor under ground marks
+- Bound the studio mesh staging belt
+- Run the pendulum scenes on rk4
+- Report joint limit residuals
+- Lift vehicle decals off the floor
+- Tile the split-mu lane strips
+- Give the flags run 900 s
+- Colour free snap cloth alike
+- Run gpu scene smoke one at a time
+- Keep slip direction past the clamp
+- Pass brakes to the driveline shafts
+- Slide brush along the slip velocity
+- Keep soft pair stiffness without shapes
+- Allow reading back soft load count
+- Drop the tet-tet snap and test rebounds
+- Cap travel only for paired vertices
+- Count the hdr camera channel
+- Pass ray filters in echo queries
+- Validate idle gpu frames
+- Hold soil shear as dahl state
+- Make the spring Hessian PSD
+- Damp track contacts by machine load
+- Solve track sticking implicitly
+- Drop removed d solve option
+- Hold sensor field cloth by friction
+- Coplanar supports are visible in epa
+- Clip resident manifolds like cpu
+- Scale-free supports, convex EPA
+- Close loop rows at the substep end
+- Import Solver in gpu test modules
+- Slide tracks along their slip velocity
+- Solve vehicle clutch on each substep
+- Frame osc arm and draw its stylus
+- Use tet material in sensor field
+- Govern engine with a droop
+- Guard empty particle readbacks
+- Lift stamps clear of the imprints
+- Keep free bodies inside the domain
+- Keep F exact on elastic returns
+- Damp the hammock membrane
+- Keep viscous tet stress on total F
+- Drop xpbd y=0 floor on gpu
+- Collide particles with model shapes
+- Write back strand-corrected poses
+- Hold parked tyres at large steps
+- Try face axes for touching polytopes
+- Hold normal force in pyramid noslip
+- Restore lidar files
+- Reject zero f32 dt in gpu runtime step
+- Drop gpu-metrics dev-dependency
+- Drop gpu-metrics dev-dependency
+- Add disabled gpu metrics scope types
+- Enable gpu metrics for lib tests
+- Enable gpu metrics for lib tests
+- Wrap example vertex layout for wgpu 30
+- Pin naga 30 to match wgpu 30
+- Shift nozzle layers, keep seeds apart
+- Integrate bodies each substep on GPU
+- Join stepping thread after checks
+- Write collider poses after chunk submit
+- Seed boxes anywhere in their cells
+- Emit grains before every chunk
+- Seed emitter grains anywhere in cell
+- Use placed support in mpr bench
+- Gate gpu-only ray import
+- Count contact force outputs
+- Drop duplicate dead_code allow
+- Pull the brick wall camera back
+- Reframe cameras and terrain colours
+- Label contact samples in step_scene
+- Run bash from PATH, not /bin/bash
+- Drives hold their joints in impacts
+- Loop forces solve the unscaled gram
+- Regularized friction, robust impacts
+- Drives hold the load on their joint
+- Revolute angles read from the w >= 0 half
+- Motors push through the loads they carry
+- Tyres read the wheel's own spin
+- Keep reporting released brakes
+- Retain small rigid contact impulses
+- Finish configured contact corrections
+- Verify feasible GPU Newton candidates
+- Finish configured contact corrections
+- Retain small rigid contact impulses
+- Couple scalar stops with contacts
+- Select all contact block active sets
+- Retain increment and stress precision
+- Compensate final material polish
+- Retain geometry edge remainders
+- Retain strict material force precision
+- Preserve gradient rounding corrections
+- Compensate tet gradient products
+- Stabilize sampled box distances
+- Stabilize rotated tet force math
+- Resolve incremental cord extension
+- Compute displacement from local edges
+- Bound contact preparation launch size
+- Couple articulated joint stop impulses
+- Preserve stop arrival momentum
+- Preserve relative Newton increments
+- Solve coupled articulated dynamics
+- Integrate contact-corrected motion
+- Preserve GPU substep momentum
+- Support multi-DOF response matrices
+- Correct hyperelastic stress cofactor
+- Scope readout to machine components
+- Integrate partial contact coverage
+- Reject nonfinite acceptance inputs
+- Preserve readout across prop edits
+- Constrain singular root response
+- Stop rolling force at zero speed
+- Honor body kind wake policy
+- Preserve joint winding on teleport
+- Refresh sleeping tyres on teleport
+- Scope activation for mass edits
+- Scope impulse activation by body
+- Honor nonwaking velocity and force edits
+- Distinguish weak and strong wakes
+- Place box contacts at mid-plane
+- Retain nearest GJK tetra feature
+- Transmit scalar joint stop reactions
+- Keep loaded rubber on terrain
+- Enable core GPU error feature
+- Retain contact on pressure target edit
+- Stabilize straight tyre drive
+- Gate sparse_gpu re-export behind gpu
+- Label analytic fem scenes honestly
+- Fixed-dt stepping for tire demos
+- Tire audit hardening and cleanup
+- Tire dem parity and rounding hardening
+- Post-completion audit sweep
+- Drop no-op max in amr test for ci clippy
+- Drop unnecessary cast in cloth test
+- Reverse sort_by_key for newer clippy
+- Drop no-op max flagged by newer clippy
+- Iterate xpbd velocity pass (b1b)
+- Gpu vbd refuses silent ccd no-op
+- Bound mpm hardening, wall-paint gates
+- Mpm node lattice off by half cell
+- Xpbd gpu substep anchors+friction floor
+- Vector dirichlet bcs on gpu steppers
+- Reject xpbd gpu multi-substep
+- Stop docs target committing worktree
+- Harden physics solvers, scenes and kernels
+- Critic findings — bingham plug flag, tendon stiffness_ratio honored, hydroelastic force sign documented
+- Critic findings — axpy rename, segmented sort bounds, Adam step assert
+- Russell singularity tolerance — relative pivot threshold
+- Critic findings — DirichletVector pin assert, drop dead dot zero-write, sparse coverage
+- 2D matvec dispatch grid + sweep extends to 48³ (19x vs CPU)
+- Scale dead-row threshold + use f_norm_init for tol_outer
+- Cholesky errors on non-SPD + WGSL avoids 1/0 in select
+- Validate add_sphere offsets + adaptive FD step
+- Wide-stencil Poisson symbol for fractional-step NS
+- SVK signed volume + Tri panic + APIC no-slip + Newmark BC zeroing
+- Symmetric Dirichlet reduction in apply_bcs
+- Drain MPM GPU queue per iter
+- Sort tet surface tris for determinism
+- Surface gpu alloc errors at construction
+- Preserve contact velocity through equality
+- Apply PLANE_FRICTION/RESTITUTION to all shapes
+- Gate EE so it does not break VT friction
+- Run EE projection in CPU VBD path
+- Pre-collide for xpbd pile gpu CSR
+- Add set_default_friction/restitution
+- Error on multi-DoF joint kinds
+- Substitute joint effort/vel limits at build
+- Make NaN sentinels loud in solvers
+- Drop unused mut on ResMut<Sim>
+- Remove dead MuJoCo hydroelastic toggle
+- Remove dead Cable friction slider
+- Remove dead Jelly cable-comparison toggle
+- Remove dead MeshTools sparse controls
+- Add Rebuild button to MeshTools pane
+- Add Rebuild button to Jelly pane
+- Add Rebuild button to Arm pane
+- Separate read-write dummies for plasticity buffers
+- Switch LBVH build to bottom-up; add tests
+- Correct delay bind-group RW flags
+- Camera pane uses bevy_egui user textures so thumbnails actually render
+- Wrap math blocks in text fences to fix doctests
+- Make hull demo bodies actual cuboids
+- Correct dispatch order + SDF normal sign + hull radius
+- Drop host-side joint_force zero in arm controller
+- Revert particle XPBD GPU integration, keep kernel + tests
+
+### <!-- 2 -->🚜 Refactor
+
+- Draw plain leaves in the studio
+- One stand-in for empty lists
+- Drop the stop of hard rounds
+- Titles without a fixed length
+- Name the arm target formula
+- Share the gear teeth
+- Slow the snap by the harness
+- Share the camera easing
+- Slow sand scenes by slowdown()
+- Set vehicle cameras directly
+- Drop the space stage
+- Drop the old ground names
+- Move solver counts to checks
+- Split the walker step into moves
+- Check polish cones by residual
+- Rename clashing draw helpers
+- Drop helpers without a user
+- Drop helpers not used yet
+- Share the water surface look
+- Drop unused cloth helpers
+- Rename hair to cord_fringe
+- Rename trace to StagedTrace
+- Drop impact rate scaling
+- Match integrators for momentum
+- Use mass factor in symplectic euler
+- Share rk4 stage helpers
+- Default the scene limits
+- Move Wong-Reece into tests
+- Remove the soft ccd pass
+- Reuse srgb decoder in textures
+- Move all demos into examples
+- Remove deformable bekker terrain
+- Remove unused bekker tire kernel
+- Drop ctor aliases
+- Remove dead featherstone knobs
+- Merge mimic into the equality table
+- Remove tire mpm feedback
+- Remove gpu soil dem
+- Remove cpu dem granular bed
+- Drop shader expm1 series
+- Drop fem and vehicle tyre kernels
+- Drive wheels with relaxed tyres
+- Replace target-list radar
+- Drop unused coupled GPU solver
+- Remove diff_arm shadow model
+- Remove featherstone adjoint shadow
+- Remove cloth_diff shadow adjoint
+- Remove xpbd shadow adjoint
+- Drop finite-difference linearizer
+- Replace touch sensor with rig
+- Drop 2d eulerian duplicates
+- Remove dead soil MPM kernels
+- Remove old MPM and soil stack
+- Drop duplicate modules
+- Gjk epa mpr on one support map
+- Build ray sensors without gpu
+- Read sensors through molla-sensors
+- Flatten facade to crate reexports
+- Resident lbvh update enum
+- Tire_fem docs + dead variant
+- Route particle coloring through geometry::mcs_color (Stage 38d.1)
+- Route spring coloring through geometry::color_constraints (Stage 38d.1)
+- SoftContact enum subsumes VtContact
+- Rename mislabeled GPU/CG paths
+- Update bevy_frost to use 'develop' branch
+
+### <!-- 3 -->📚 Documentation
+
+- Add the 0.1.0 release page
+- Give the pea drum's release values
+- Loaded contacts on the card
+- Give the cost of finer tyre steps
+- Say which card scenes repeat
+- Give the speed error of long chains
+- Say where tyre forces are worked out
+- Silo flow depends on the grid
+- Update the pour's failed starts
+- Lugs against cell size
+- Correct marble and landing numbers
+- Describe the friction cap rounds
+- Describe xpbd contacts and limits
+- Say when a collider's mass counts
+- When contacts can be read
+- Name slow grains only once
+- Cost and last bits of exact places
+- Say when close pairs are left out
+- Loaded contacts on the card
+- Slow grains and rounded places
+- Slabs and bands in a cut slice
+- Loose soil at a thin edge
+- Explain the tractor and the tree
+- Explain rubbers and leaf springs
+- Tell what the card's contacts miss
+- Say how runs repeat
+- Add the talk behind the grass blades
+- Say how peas bounce in the drum
+- What the card accepts by default
+- Name the stop of driven legs
+- Name the loaded contact fault
+- Accuracy by tolerance on the GPU
+- Touching cloth does not repeat
+- Add the energy account of the card
+- Correct the GPU friction limit
+- Note turning contacts on the GPU
+- Clod spacing follows the cells
+- Cloth belongs near the origin
+- Silk over the ball fails its limit
+- Say how exact a break is
+- Explain forks and the trunk's strength
+- Soil past boards and shares
+- Say which propeller form to use
+- Name the saved drives and air
+- Corrected dust of the Moon landing
+- Pick an integrator for free spins
+- Tell how engines settle at idle
+- Name the miss at the hydrogen engine
+- Say what hydrogen changes
+- Thin blades not for long pushes
+- Volume drift ahead of a board
+- Thin blades and soft contact
+- Add limit of the friction rounds
+- State storage buffers of wide solvers
+- Compare with two measured cars
+- Describe cell, scene and sources
+- Name what the energy check covers
+- Box swinging in slack canvas
+- Silk landing on the floor
+- Say the old limit is met too
+- Say stiffness is per contact point
+- Explain motor, battery and scenes
+- Residual that tells a stiff cloth
+- Sweeps a cloth needs, restitution cost
+- Mark standing plane values provisional
+- Sinking depth against cell size
+- Cost of CG on fine cloth
+- Name the gap between sand bodies
+- Name row_stats at world step
+- Describe contacts an impact takes
+- Count the learning starts again
+- Drop brick_wall's ball speed
+- State the stall floor of the passes
+- Describe carried joint loads
+- Advise 240 calls for a car
+- Credit engine simulator references
+- Say joint equalities are one-way
+- Explain the seam of the range image
+- Say the wrist reaches the targets
+- Steps and iterations for swinging cloth
+- Say that the corners still swing
+- Correct the fold's fabric source
+- Note host contacts for hull shapes
+- Describe speculative distance for spin
+- Friction race values repeat exactly
+- Steady panel and marked ground
+- Say when the apples really fall
+- Show why three landing checks stay
+- Derive the friction race limits
+- Say the draught follows the pile
+- Note the step spread of brick_wall
+- Say the tank's waves come out low
+- Explain the excavator's volume check
+- Give the new landing values
+- Measure the pinch energy gain
+- Explain refinement under contact
+- Note thick viscosity and crate pinch
+- State the wheel pull limits
+- Tell material and iterations apart
+- Describe the soft gripper creep
+- Compare residual and energy gain
+- Describe refinement and turning contacts
+- Say when record exits 1
+- Note the wrecking ball failure
+- Trace the twisted bar stiffness
+- Give the second silo run
+- Describe shells and preconditioning
+- Show the velocity kick trap
+- Record the dropped primal warm start
+- Park the dual warm start of rows
+- State the depth of a late contact
+- Describe contacts under rk4
+- Drop a link to a private item
+- Add shape morph checks
+- Mark long scenes and their cost
+- Describe how the long chain ends
+- Note the NVIDIA local array miscompile
+- Report the slot silo against Beverloo
+- Note residue gap on lavapipe
+- Fabric caps, air, rings and limits
+- Qualify the sand_wheel pull result
+- Give the wheel lane's grid error
+- State learned policy seed results
+- Describe kept centre and loose cap rounds
+- Note rk4 centre advance on corrections
+- Describe scaled stops
+- Note the rounds solve_island returns
+- Describe warm-started cap rounds
+- Describe rigid friction cap rounds
+- Quote generic types in doc comments
+- Note the adapter refusal limit
+- Note the struck link Euler failure
+- Resolve gpu doc links by default
+- Update struck link after stall fallback
+- State implicit momentum under transport
+- Add implicit gyroscopic integrator
+- Describe the impact stall budget
+- Move the stalled impact note
+- Add the rigid impacts page
+- Say what set_body_velocity drops
+- Correct symplectic fast chain figures
+- Note symplectic limits on fast chains
+- Add choosing an integrator
+- Add mirror and Agarwal gap to book
+- Fix three rustdoc warnings
+- Fix stale make recipe names
+- Describe the crate as it is now
+- Fix private and ambiguous doc links
+- Unlink gpu-gated apic step
+- Unlink gpu-gated model items
+- Unlink gpu-gated items
+- Refresh articulated solver docs
+- State the ultrasonic preset range
+- Describe analysis queries
+- Describe actuator constants
+- Document the general actuator bank
+- Describe fem cloth and rigid coupling
+- Drop removed featherstone bench
+- Fix rustdoc warnings
+- Fix vbd ccd constructor link
+- Fix cross-crate doc links
+- Fix raycast adjoint param doc
+- Name the gpu dispatch kernels
+- Fix cross-crate doc links
+- Fix rustdoc warnings
+- Fix rustdoc warnings
+- Fix broken intra-doc links
+- Fix unresolved doc links
+- Fix stale mpm doc links
+- Say when to use rods or vbd cables
+- Point MPM docs at molla-granular
+- Drop removed soil feature flags
+- Describe the featherstone adjoint
+- Drop xpbd adjoint mention
+- Document the differentiable contract
+- Fix lbvh bench package name
+- Describe RUN_WITH default
+- Fix hydroelastic shader path
+- Update MuscleConfig doc
+- Describe current crate modules
+- Fix description and edit url path
+- Replace MPM chapters with granular
+- List paddle drag in coupling lane
+- Add gallery page
+- Drop viewer pages and fix stale paths
+- Center solvers overview on RigidWorld
+- Fix stale example and test docs
+- Add source acknowledgements
+- Gather notes in docs, grow vehicle book
+- Record legacy and memory benchmarks
+- Record sampled ground precision
+- Record final contact rejection
+- Record authored friction validation
+- Record native contact workload
+- Record eight-step native validation
+- Record native tet force checks
+- Record native cord precision limits
+- Record contact sweep timing limits
+- Record edge-first native diagnosis
+- Record native reuse refinement limits
+- Record native force convergence failure
+- Record authored hitch GPU acceptance
+- Record convergence and asset gaps
+- Record pivot retention failure
+- Retain selectable physics modes
+- Record validated tyre coverage
+- Record partial tyre coverage candidate
+- Record tyre load and footprint evidence
+- Record tyre lifecycle validation
+- Record rejected ABA storage candidate
+- Record brush factor timing evidence
+- Record terrain dispatch validation
+- Record rejected factor batching
+- Record batched stop validation
+- Record shared factor validation
+- Record shared mass validation
+- Record rejected sparse projection
+- Record terrain culling timing
+- Record singular root force validation
+- Record rejected root optimization
+- Record joint block performance results
+- Record field friction validation
+- Clarify original multibody opt-in
+- Record GPU width parity and validation
+- Record width sampling and CPU comparison
+- Record footprint friction validation
+- Record body kind wake validation
+- Record tyre telemetry validation
+- Record batched alignment validation
+- Record mass activation validation
+- Record impulse activation validation
+- Record nonwaking input validation
+- Record wake and viewer validation
+- Record scene bounds validation
+- Record meadow bounds performance
+- Record fleet response performance
+- Record sleeping loop performance
+- Record articulation scratch validation
+- Record inactive step performance
+- Record automatic sleep validation
+- Record runtime sleep validation
+- Record selected execution validation
+- Record island dependency validation
+- Record batched response validation
+- Record Cholesky timing validation
+- Record rejected closure optimization
+- Record articulation scaling validation
+- Record drive solve validation
+- Record projection timing and regressions
+- Record contact fix and Rapier baseline
+- Record convex support and towing validation
+- Record shared mass performance validation
+- Record scalar limit reaction validation
+- Record trailer support regression
+- Record live driving and track acceptance
+- Record five-controller Kubota validation
+- Record passing Kubota slope hold
+- Record imported slope parking failure
+- Record imported-machine benchmark
+- Record quadratic response live results
+- Record selected driving checkpoint
+- Record tyre performance checkpoint
+- Record tyre compatibility requirements
+- Record responsive tyre roundness check
+- Record pressure persistence and retest
+- Record tyre visibility recheck
+- Record axle controls and remaining gates
+- Record visible pressure tyre checks
+- Track sidebar and tyre visual feedback
+- Record towing fixes and sidebar preference
+- Record isolated pressure integration
+- Record live tyre and towing evidence
+- Record gearbox backend integration
+- Add status map, drop stale logs
+- Double-check touch-ups
+- Barrier-newton chapter, c0 complete
+- C0 barrier-newton contact design entry
+- Seal goal-run ledger
+- Roadmap update + a1 attempt findings
+- Chapters for new apis
+- Gui-split coupling map
+- Log diffsim cloth gpu adjoint
+- Log mixed elasticity kernel
+- Log helical thread sdf
+- F12 fully closed
+- Update apic projection module doc
+- Log f12 gpu projection port
+- Clarify a1-a4 hold per gui split plan
+- Log internal-node folding
+- Mark a1-a4 out of scope per maintainer
+- Close multidof oracle follow-up
+- Log b1b fix and critic audit
+- Log ik avoidance objective
+- Log f14 ccd gate
+- Log f12 pressure projection
+- Drop stale single-rheology claims
+- Close f2 entirely
+- Log f2b fused feedback landing
+- Log doc7 sweep, bank f2b map
+- Fix dead make-target citations repo-wide
+- Log autonomous-loop capstone
+- Log f2a spin residency
+- Log f11 contract closure
+- Sparse-grid reclamation contract+test
+- Log f13 in inspection
+- Close f1 with scene promotion
+- Log f1c gate hardening and fixes
+- Log f1b root cause and fix
+- Log f1 and mpm instability finding
+- Log f6 multi-dof dynamics in inspection
+- Record 1.00x realtime atlas measurement
+- Log f2 resident loop landing
+- Log t1/t1a completion in inspection
+- Log t1a sweep in inspection
+- Log doc4/doc6/f9 in inspection
+- Roadmap open-set banner, f9 label decision
+- Log doc2/doc3 in inspection
+- Rewrite build page, add vehicle chapter
+- Log f7 vbd multi-substep in inspection
+- Log b1 fix and substep impact finding
+- Add inspection audit and execution log
+- Reconcile plan/progress/book drift
+- Softonsoft must error not warn
+- Drop stale newton-python triage note
+- Rename docs/ to book/ to match book.yml workflow
+- Comprehensive mdBook documentation + minimal PLAN.md replacing GAP/PLAN history
+- Addendum — stages 39-46 shipped (2026-05-11 evening)
+- Add stages 40-45 follow-ups from 2026-05-11 gap review
+- Refresh GAP_v2.md — Tier-1 cluster shipped, Stage 38.1 capstone, next priorities
+- Rewrite GAP_v2.md after Stage 36-37 family + 5-agent scan
+- Add Stage 37 — Phase 2 Warp engine work
+- Queue Stage 36.6 (mshio) + 36.7 (russell)
+- Add Stage 36 — FEM framework v1
+- Clarify with_/set_ accessor convention
+- Drop stale stage refs in module headers
+- Add usage examples to ModelBuilder + Engine
+- Refresh stage refs, expand prelude, fill builder docs
+- Refresh module-level summaries
+- Fix unresolved intra-doc links
+- Note GPU async / readback caveats
+- Document mujoco unsafe ptr invariants
+- Fix sensor_raycast_gpu make-target reference
+- Refresh shipped-feature comments + unreachable notes
+- Clarify GPU self-collision deferral
+- Refresh stale stage-deferral comments
+- Add Stage 33.2.1 — GPU friction port
+- Add Stage 33 (soft-soft VT) + 33.1-33.5
+- Drop stale 'stage 0 stubbed' note
+- Stage 31 — ControllerNeuralLstm shipped
+- GAP_v2 — fresh Newton+Warp vs molla parity analysis
+- Record wave-5 deepest-deferral batch shipped
+- Stage 20.4 v1 + Stage 20.5 deferral roadmap
+- Record wave-4 sub-stage batch shipped
+- Stage 20.3 shipped
+- Add Stage 23.1.3 — Distance + D6 joint adjoints
+- Record wave-3 multi-week batch shipped
+- Mark Stage 20.2 SHIPPED, list 20.3 deferrals
+- Stage 24d v1 shipped (explicit MPM)
+- Log Stage 23.1.1 ship + 23.1.2 deferral
+- Mark Stage 24e v1 shipped
+- Record wave-2 deferred-follow-up batch shipped
+- Mark Stage 23.1 complete, add 23.1.1 follow-up
+- Mark Stage 24b shipped
+- Mark Stage 24c GPU FFT shipped
+- Record wave-1 deferred-follow-up batch shipped
+- Mark Stage 20.1 v1 — defer tets to 20.2
+- Mark Stage 18.1 deliverables shipped
+- Mark stage 24a shipped
+- Mark Stage 19.1 GPU radix sort shipped
+- Expand deferred follow-ups + P3 substages
+- Record P2 batch (stages 21-23) shipped
+- Mark Stage 21 mesh utilities shipped
+- Stage 23 v1 status + decision log entry
+- Mark stage 22 partial — MuJoCo wrapper shipped
+- Record P1 batch (stages 17-20) shipped
+- Document V hotkey for VBD cloth scene
+- Mark Stage 20 (VBD) shipped + decision log
+- Mark stage 18 actuator pipeline complete
+- Mark stages 14/15/16 complete from GAP-driven P0 batch
+- Mark Stage 14 — tiled camera sensor — complete
+- Record Stage 16 GPU articulation math complete
+- Stage 10 done
+- Stage 10 started — CRBA done
+- Bending + self-collision done
+- Stage 12 cloth — GPU + rigid collision done
+- Drop MJCF importer — go through usd_molla instead
+- Split stage 7 into pre-USD architecture + post-USD additions
+- Newton+warp gap analysis, stage 5+ reordered
+- Add animated hummingbird example
+- Update README with Kitchen_set image and details
+
+### <!-- 4 -->⚡ Performance
+
+- Skip the empty part of wood's matrix
+- Sort grains with one spare buffer
+- Size the water grid per axis
+- Wake and rest ground on all cores
+- Keep factors between cap rounds
+- Share one mass matrix per substep
+- Mark seen edges instead of searching
+- Stop averaging once nothing is short
+- Look up triangle edges in a table
+- Reuse resistances within a step
+- Skip the repeated crossing check
+- Reuse the search for near pairs
+- Keep the places of the hessian
+- Check a model when it changes
+- Upload panels only when changed
+- Skip unused soft restitution pass
+- Assemble the hessian once per solve
+- Blend film frames on the card
+- Skip rays past a box's sphere
+- Draw lidar points as small dots
+- Predict coupled bodies on the gpu
+- Precondition gpu cg by vertex blocks
+- Cache hinge angles per newton step
+- Precondition affine bodies by block
+- Find self pairs through a bvh
+- Precondition cg by vertex blocks
+- Sharpen disk rows on slow passes
+- Compile out absent joint shapes
+- Create pass pipelines concurrently
+- Compile out quaternion-only code
+- Transient scratch, own root pass
+- Share angular rows and split stops
+- Fence each compensated op once
+- Split featherstone step into passes
+- Runtime bound for stop iterations
+- Closed-form dihedral angle gradient
+- Solve cpu colours in parallel
+- Carry centre and loosen early cap rounds
+- Warm-start friction cap rounds
+- Settle caps against the island scale
+- Cut a readback per coupled substep
+- Warm or skip impact restarts
+- Check impact Grams by pivoted LDLT
+- Factor symplectic mass by cholesky
+- Certify mass factors by their inverse
+- Stop exact rows on stalled residuals
+- Refit bounds only when redetecting
+- Link neighbour blocks once per substep
+- Cache hinge offsets per vertex move
+- Evaluate brush tyres on the pool
+- Keep tread profiles per thread
+- Step articulations across the pool
+- Trim allocations in small solves
+- Build each tread profile once
+- Reuse mass matrices and islands
+- Collide pairs in parallel
+- Ray wheels at grounds below
+- Share islands between steps
+- Trust mesh BVHs per model
+- Index colliders by body
+- Face contacts on meshes skip GJK
+- Share one scene trace per policy
+- Keep static shapes sorted across steps
+- Wheels cast only at their grounds
+- Sweep along the shapes' middle spread
+- Mesh and hull bounds from a cached box
+- Corrections reuse the substep mass
+- Spheres meet a heightfield in one lookup
+- Batch GPU Krylov reduction passes
+- Freeze tangents once per Newton solve
+- Cache frozen GPU material tangents
+- Batch material Jacobian dispatches
+- Parallelize coupled patch Jacobians
+- Unroll ordered contact projections
+- Skip zero contact impulses
+- Cache previous tet gradients
+- Parallelize disjoint static contacts
+- Specialize ordered contact updates
+- Use cooperative contact sweeps
+- Cooperate on GPU contact row loads
+- Measure contact passes on GPU
+- Skip rigid work for fixed contacts
+- Cache immutable GPU bindings
+- Bound outstanding GPU submissions
+- Compact active GPU contact rows
+- Reuse GPU iteration uniforms
+- Reuse exact brush factors
+- Specialize terrain dispatch
+- Batch joint stop responses
+- Reuse full-rank mass factors
+- Reuse substep mass matrices
+- Cull local terrain misses
+- Stack-allocate joint block solves
+- Cache brush cell geometry
+- Cache terrain bounds by scene
+- Reuse terrain bounds per step
+- Compact fleet loop responses
+- Skip sleeping loop rows
+- Reuse articulation-local scratch
+- Skip inactive ABA allocations
+- Batch closure whitening
+- Streamline Cholesky row access
+- Share articulation scratch buffers
+- Skip zero drive solve prefixes
+- Streamline wrench projection
+- Reuse drive mass for joint stops
+- Share substep mass responses
+- Simplify quadratic responses
+- Use Gram loop responses
+- Reuse loop and motor factors
+- Reuse triangle mesh BVHs
+- Reuse singular mass decompositions
+- Warm-start barrier pcg with early exit
+- Fold lazy-CG batch into a single compute pass
+- Cache CG bind groups + uniforms across iters (3.1x speedup)
+- Workgroup-local p2g cuts atomic CAS
+
+### <!-- 5 -->🎨 Styling
+
+- Keep the tests at the end
+- Pass the rigid scene on directly
+- Divide a rope load in place
+- Take the last opened pod from the end
+- Coral wood on the breaking branch
+- Coral wood and clearer wind lines
+- Red near in the noisy distance
+- Plain words for camera labels
+- No brands, red near in the scans
+- Plain words in the shape morph
+- Pale gaps in the depth picture
+- Plain words in dead reckoning
+- Larger words in radar and laser
+- Brighter patterns in the textures
+- Show the lamps without white spots
+- Closer view and plain map words
+- Light the sensor wall like the view
+- Plain pictures in sensor field
+- Drop unused belly height of the car
+- Step the trailer camera back
+- Violet rails on the trailers
+- Show the skew and blur clearly
+- Square echo panels in the barn
+- Name the weight let go
+- Glide the camera through the leap
+- Stop blinking marks and jumps
+- Say when a car is not measured
+- Label ground echoes and posts once
+- Tidy zero force and radar plan
+- Draw all drone rotors as rings
+- Show the gust the drone holds in
+- End the lunar landing at rest
+- Draw flying rotors as rings
+- Ease the docking thruster plumes
+- Hold the camera still for the cube
+- Slow the bar down at its release
+- Swing the ribbons in slow motion
+- Clear the booster and its panel
+- Show the whole tree at the snap
+- Use is_multiple_of in brick wall
+- Colour and frame net and bar
+- End the cube drop after 5 s
+- Shorten and turn the jelly stairs
+- Show the ribbon swing plainly
+- Fly the flags in one row
+- Move closer to the tablecloth
+- Colour the exposure scene
+- Frame radar against laser, pale
+- Use plain words in three scenes
+- Clear the title, pale wrist map
+- End the seabed film with the map
+- Show three plain forces on the arm
+- Show one lidar scan at a time
+- Enlarge the labelled views
+- Enlarge the texture views
+- Enlarge the camera light views
+- Fade the trails of the swarm
+- Show all landers from the start
+- Give the quadrotor its model
+- Keep the flown path in view
+- Calm the docking film
+- Film the booster catch closer
+- Tell the bricks of the wall apart
+- Hang the whip on a post
+- Drop the domino landing line
+- Redraw the wall, chain and linkage
+- Move closer to the marble run
+- Colour the whip and the dies
+- Tile the steps of the stairs
+- Colour the mechanics scenes
+- Clear the learning arm's goals
+- Keep the tracing hand in view
+- Show the push on a small board
+- Film the throw in three views
+- Plain words for planner scenes
+- Put the tendon rig on the tiles
+- Clear the muscle arm's panel
+- Draw charts on a pale ground
+- Colour stairs and banks, reframe
+- Tile steps and banks, plain panels
+- Draw the swarm bolder
+- Size tiles by the subject
+- Lay tiles over the rough ground
+- Give the robots brighter parts
+- Use plain words in sonar and radar
+- Colour the light and lidar scenes
+- Move the space films into the studio
+- Tint the exposure camera scene
+- Lay 1 m tiles under the trees
+- Film drones and trees on tiles
+- Give the scenes the shared look
+- Colour the grey stands and clamps
+- Group floor tiles by four
+- Lay clean white tiles
+- Use a range for disk read-only slots
+- Keep wrist arrow off the title
+- Reframe scenes for the new look
+- Lengthen the wrist force arrow
+- Plain captions and framing
+- Film the soft cubes closer
+- Show the gripped ball from the gap
+- Use is_multiple_of in soft scenes
+- Keep the soft cubes in frame
+- Stagger the soft cubes in two rows
+- Use plain words in rod captions
+- Frame rod and cube scenes closer
+- Keep all four gates in view
+- Shorten six video captions
+- Frame the hanging cable closer
+- Move truck camera closer
+- Format the window camera line
+- Format rigid world gpu
+- Apply rustfmt to rl_arm_env
+- Use is_empty in bending test
+- Drop same-type limit conversions
+- Bracket sand shade hash
+- Fix clippy lints
+- Simplify spec validation guards
+- Use add-assign in mass properties
+- Use add-assign in mass properties
+- Fix clippy lints and dead code
+- Fix clippy lints and warnings
+- Fix clippy lints
+- Move fem math tests to end of file
+- Collapse nested if in program cache
+- Format model layer and fix lints
+- Format gallery sources
+- Format material rejection assertion
+- Lint pass on fail-example refusals
+- Drop unreachable cell arms
+- Clippy fix in gpu barrier test
+- Clear remaining clippy warnings
+- Workspace clippy sweep and lint policy
+
+### <!-- 6 -->🧪 Testing
+
+- Prove the tyre step setting acts
+- Give placed grains a variation
+- Give woken grains a variation
+- Check drawn grains against variation
+- Limits of heaps of patchy sand
+- Varied ground rests and wakes
+- Varied heaps and equal bits
+- Check bounces around the onset speed
+- Check vehicles at rest on the card
+- Bound the rounding of a free fall
+- Hold contacts to the clip margin
+- Predict impact rows without springs
+- Check holding and sliding blocks
+- Cameras count the film's seconds
+- Roll round bodies over an edge
+- Allow rover tilt its measured error
+- Tyre force steps on the card
+- Record what sum protection gives
+- Compare memory after a restore
+- Hold a soft block on a ramp on both
+- Follow a break step by step
+- Shake a leaf and compare by hand
+- Compare the break on card and processor
+- Close the energy sum of a broken stick
+- Count the newer image channels
+- Derive the channel counts
+- Count the motion and body channels
+- Compare both constant winds in one build
+- Compare the restored air
+- Compare the restored states
+- Weigh the jet of a fan
+- Check vortex decay and the lid cavity
+- Split a dry pea as measured
+- Catch faults in heat and losses
+- Drop negative spring stiffness in oracle
+- Use is_multiple_of in tests
+- Hold parked wheels on the GPU
+- Pin motor gaps on the GPU
+- Time the mesh search in cpu time
+- Dropped engines return card memory
+- Load precompiled shaders on wgpu 30
+- Give paired tests their device
+- Record contact replay inputs in the test
+- Check tank, refilling and split
+- Hold the rotor on a full battery
+- Hold a heavily loaded rotor
+- Cover zero caps in series
+- Hold torque over one long step
+- Check joint stop friction on the GPU
+- Check friction beside a joint stop
+- No gear loss in held wheels
+- Give paired tests their device
+- No gear loss in held wheels
+- Hold torque over one long step
+- Check counts at the detection cap
+- Limit the smoke run by CPU time
+- Check mean torque of bent shafts
+- Check pulse places and flux timing
+- Check plain cloth pairs and fold drift
+- Count mesh work, not seconds
+- Check the flow at a valve
+- Mark drive gap in gpu loop solve
+- Show momentum lost at impacts
+- Name the f64 prediction test skip
+- Gate metrics tests on their features
+- Bound radial gaps on software adapters
+- Replay contacts against the CPU oracle
+- Check CRBA up to its joint limit
+- Check that the parked car stands still
+- Measure the cost of the car
+- Say what the trace limits mean
+- Compare a published pressure trace
+- Check the panel growth report
+- Let pour pieces fall off the edge
+- Measure pour overlap from shapes
+- Start box pyramid on static sag
+- Smoke the wall and the pyramid too
+- Pin unloaded and rolling contacts
+- Bound pushed stacks by stall share
+- Print the braking distance error
+- Measure rotor rings by drone size
+- Measure the whole braking distance
+- Check the wreck's echo and shadow
+- Hold the plough ratio flat
+- Ask the pile to explain the draught
+- Check the damp castle for creep
+- Bound the depth of sliding corners
+- Count landings lifted out at once
+- Judge the stop of every landing
+- Limit the depth of loaded corners
+- Check how landing corners stop
+- Bound cap round forces by row floors
+- Bounce spinning round shapes
+- Shrink the learned policy smoke run
+- Validate shaders without a GPU
+- Hold speckle across ray grids
+- Catch mistimed and misplaced scans
+- Separate silo scatter from capacity
+- Check re-anchoring on a clamped answer
+- Allow round-off in the thrown crate rest
+- Check gpu shells against the cpu
+- Hold the four pads for 25 steps
+- Bound the captured slip by rounding
+- Read the suppressed row, not the gather
+- Solve the tilted box to 1e-7
+- Probe the standing gpu brick wall
+- Check gpu strike energy
+- End breakaway refinement at 1.8 s
+- Bound row passes of a draped chain
+- Cut breakaway sweep to asserted run
+- Measure planar arm divergence
+- Drop a check of a removed helper
+- Fix domino spiral tangent bound
+- Mark the zero-cap fault 512 cases
+- Mark the GPU ball limit gap
+- Keep NaN in shape lane differences
+- Check compiled-out shapes on the GPU
+- Explicit layouts for barrier tests
+- Cold 32-link chain compile budget
+- Check slots of 13 cells or more
+- Hold the silo to Beverloo at 3/2
+- Search the silo offset below zero
+- Gpu substeps and residuals
+- Pair a crease by its default rings
+- Hold a capped sheet at one iteration
+- Check skin friction and a dropped box
+- Split Agarwal runs from their checks
+- Run Agarwal lane in a 3D bin
+- Check the cone point is the nearest
+- Bound pyramid residual by its stalls
+- Derive the hold drive rounding
+- Couple loop oracles with loads
+- Assert drive and brake sums
+- Keep resting blocks at rest
+- Accept stalled rows after a stall
+- Fail the struck link by step 82
+- Bound the struck link failure
+- Compare cap rounds by loads and rates
+- Check cap rounds keep prepared rows
+- Bound newton work of cap rounds
+- Bound mean reaction by its samples
+- Assert pyramid rows converge by residual
+- Solve the loop contact oracle jointly
+- Keep a ball strike from gaining energy
+- Couple the stiff servo oracle
+- Drives through the articulation
+- Hold the cpu budget test under load
+- Fail the struck link under Euler
+- Cover implicit momentum and halving
+- Add implicit gyroscopic oracles
+- Pin the sticking fallback at a stall
+- Bound impact solve work on a wall
+- Follow the unlimited swing
+- Check parked car against host law
+- Check the wheel kernel on its own
+- Check cable stretch against statics
+- Settle and slide pairs on the ramp
+- Check held impulse in density questions
+- Check coupled wrench and kinematic step
+- Drive limits under every integrator
+- Assert stop energy, rates and contacts
+- Cover symplectic locked ball axes
+- Cover huge symplectic rates
+- Cover symplectic chain and nan rates
+- Add symplectic euler tests
+- Spin ball and d6 joints into limits
+- Assert only passing Agarwal points
+- Bound Agarwal lane by paper error
+- Fit wheel C to Agarwal sand at 5 mm
+- Bound mean reaction by its samples
+- Pile a ribbon onto itself
+- Reach self-contact filters with two surfaces
+- Keep counted allocations in release
+- Derive appearance bytes from layout
+- Count lidar appearance records
+- Derive split-mu launch balances
+- Start gpu block tests outside the margin
+- Check flag droop against elastica
+- Make the GPU buckling parity strict
+- Classify every visibility pixel
+- Tighten filter, mask, field checks
+- Gpu epa from crafted seeds
+- Build ilqr scenes cheaply in smoke
+- Check the blocks under a lone grain
+- Drive a cart over a 10 m bed
+- Redo a step that moves grains
+- Fold tet GPU tests into one target
+- Gpu epa on axis-aligned boxes
+- Close four-bars at finer substeps
+- Vbd consumes pipeline contacts
+- Ignore rigid four-bars at 7e-6 drift
+- Close four-bars with equality rows
+- Scene and builder share one engine
+- Hold a joint equality on convex rows
+- List B1 shapes in the import fixture
+- Step vbd smoke without rigid contacts
+- Check GPU rejects RK4 and damping
+- Drop stale rigorous feedback check
+- Step connect rows on the gpu world
+- Measure articulated energy drift
+- Check joint rows and solver inputs
+- Check tyre sink against deflection
+- Kill analysis mutation survivors
+- Tighten analysis checks
+- Check analysis against fd and aba
+- Step scenes in a bounded smoke test
+- Widen repose trend gate to 4.5 deg
+- Solve locked chain drives together
+- Add loads to coupled motor oracle
+- Add joint load to motor model oracle
+- Pin actuator constants to closed forms
+- Bind gpu limits and act ranges
+- Cover delay changes at runtime
+- Bound twist response under stretch caps
+- Cover rigid coupling and friction
+- Aim strongest echo test at dark box
+- Hold a box by suction under gravity
+- Check Coulomb ratio, settled pyramid
+- Solve redundant contact patches
+- Cover sliding and spinning cones
+- Check soft loop closure drift
+- Add convex constraint scenarios
+- Add damp sand cut and stamp checks
+- Assert 10k lbvh pairs not timing
+- Bench lbvh against cpu sap at 10k
+- Check lbvh radix sort order
+- Assert 100k lbvh pairs not timing
+- Count one shared trace per scene
+- Match 128 joint gpu runtime cap
+- Match 128 joint articulation cap
+- Drop tests fed by soil captures
+- Drop MPM scene smokes
+- Check drag on a swung paddle
+- Check sand load, tipping and cart
+- Press a shoe-sole stamp into sand
+- Lift grains with a locked body
+- Compare wheel with Wong-Reece
+- Check body integration on GPU
+- Check grid collider against box
+- Check wheel model in closed form
+- Check torque about moving centre
+- Check moving collider carries grains
+- Check body support and impact depth
+- Check slot silo discharge exponent
+- Check column collapse runout
+- Cover floor friction and fall speed
+- Add gpu parity and repose tests
+- Cover model layer forces
+- Tighten site and muscle checks
+- Cover muscle curves and dynamics
+- Cover heightfield border vertices
+- Add pair matrix and pour checks
+- Expect six contact sensor channels
+- Check cpu rig against gpu sensors
+- Check sensor rig against analytics
+- Motors holding a chain at its stops
+- Drop racy readback enqueue check
+- Add coupled patch replay prototype
+- Time native GPU Newton phases
+- Retain body snapshot replay parity
+- Add implicit contact metric oracle
+- Validate objective viscous tet blocks
+- Isolate native-scale contact preparation
+- Capture track convergence settings
+- Assemble differential track vehicle
+- Gate track surface clearance
+- Verify reinforced motor reaction
+- Cover reuse across model changes
+- Expand factorization edge cases
+- Tolerance for dem surface velocity map
+- Widen debug perf budgets for ci
+- Widen debug bvh budget for ci runners
+- D6-vs-revolute multidof oracle
+- Resident gpu-terrain bitwise parity
+- 40-wheel atlas walltime probe
+- Validate per-muscle gpu params
+- Stage 42 v4 — SEE Newton GPU/CPU parity
+- Full P2G+GS+G2P parity + 10k-particle GPU perf gate
+- GPU/CPU parity + 16-cube perf for elasticity
+- GPU parity tests for stage 28.1
+- CG vs PCG scaling sweep — 25-31% iter reduction across 8³-48³
+- GPU CG scaling sweep — 8³ to 32³ wall-time comparison
+- Cover distortion energy + Newton solver
+- Cover convection element + SUPG
+- NS Taylor-Green + zero-step + scalar advect
+- Wave element + Newmark-beta tests
+- Gpu parity vs cpu oracle
+- V1 framework tests
+- Verify xpbd_pile_gpu hits 1M bodies
+- Add smoke coverage for all 46 scenes
+- Tighten gpu bouncing-stack bound + docs
+- Serialise radix_sort engine + poll wait
+- Serialise sensor_raycast Engine creation
+- Tighten EE displacement bound 1e-3 → 1e-2
+- Tighten incident-tri filter; clarify bounce note
+- Serialise friction-modes; relax LBVH 10k bound
+- Add CPU regression tests + Conveyor caveat
+- GPU friction parity + stick/slip
+- Friction stick/slip + restitution
+- Drop unused imports in soft_ee_contact
+- EE contact resolution tests
+- GPU VT contact parity tests
+- VT-CCD + fast-impact tunnel tests
+- Self-collision squeeze + fold tests
+- VT contact penalty + topology tests
+- Tune cable bending bound to measured 3pct
+- Bump MLP latency budget to 10ms
+- Unignore cpu-only v3 perf tests
+- Split cpu polish tests out of gpu file
+- Run perf gate in debug with relaxed budget
+- Demand 50 percent sag drop from bending
+- Document genuine cpu/gpu parity gap
+- Rename svd latency test to match assertion
+- Add MLP forward latency assertion
+- Tighten depth bounds with analytic baselines
+- Tighten settle bound + rename aabb test
+- Panic on missing adapter not silent skip
+- Stage 20.4 tet-tet, kinematic hardening, SDF tests
+- Tighten storage budget per value type
+- Tighten d6 jointkind grad assertions
+- Tets + cable bending GPU + CPU regressions
+- Add CPU + GPU integration tests
+- Log max grad-FD diff per case
+- Mesh, limits, weld round-trip + Makefile lane
+- Stage 21.1 perf + determinism guards
+- CPU + GPU parity + IK outlier
+- Use relative tolerance for f32 parity
+- Add Stage 20.1 cable + dahl + hard-mode GPU tests
+- Cover PID pipeline, position clamp, MLP forward
+- Polish CPU+GPU coverage
+- Xpbd gradient vs finite-difference harness
+- GPU pipeline parity + DC-motor + delay tests
+- Expand featherstone gpu parity + add cpu/gpu bench
+- Port newton+warp oracle tests (8 cases)
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Scene times from the card runs
+- Book on loaded contacts
+- Book on long motor chains
+- Great gears held back
+- Hold great gears back for now
+- Small fixes for scene time limits
+- Rank check of impacts by pivot
+- Cap on remembered opening of soil
+- Tyre steps and their book page
+- Silo flow depends on the grid
+- Pair figures of the pour
+- Natural variation of soil
+- Bring in batch 58
+- Living ground on the card
+- Bring in the sensor fix
+- Bring in the living ground
+- Friction caps on the processor
+- Impact rows without springs
+- Resting blocks that hold
+- Friction caps that settle on the CPU
+- XPBD contacts, forces and turning
+- Vehicles at rest and slow bounces
+- Free fall in the refine check
+- Clip margin of contacts
+- When contacts are out of date
+- Cost of exact places
+- Impact rows without springs
+- Resting blocks that hold
+- Slow grains far from the origin
+- Loose soil that settles
+- Tractor and tree
+- Suspensions with leaf springs
+- Round bodies on edges
+- Round sides on both surfaces
+- Credit for the grass blades
+- How loose soil lies
+- What the card accepts
+- Name skipped position moves
+- Tyre force steps on the card
+- Count unfinished joint solves
+- What sum protection gives
+- Exact coordinate products
+- Pair settings of the barrier
+- Accuracy table of stiff cloth
+- Rovers on courses and rollers
+- Live edits and limits of soft loops
+- Sort grains with less card memory
+- Keep water steps at the round limit
+- Average equal winds exactly
+- Fluid grid fix
+- Camera memory budget
+- Cloth repeatability note
+- Damping note for trees
+- Card impact repairs
+- Clod spacing note
+- Capsule contact order
+- Barrier distance note
+- Cloth scene notes
+- Big trees that break
+- Collected batch 58 into big trees
+- Save lists, contact count and new wood
+- Take the faster picture code
+- Ground stays inside the box
+- Bring in the sensor repairs
+- Sensors draw empty worlds
+- Bring in the soil chapter
+- Bring in the living ground
+- Bring in wind for cloth and leaves
+- Bring in the contact point fix
+- Bring in propeller and motor laws
+- Bring in the gear loss checks
+- Gas with solids, heat and smoke
+- Moon landing with blown dust
+- Flower of free petals
+- Weightless wave machine
+- Tearing law, shared step, recorder
+- Clock, worm and table chain
+- Batch 57 with saved states
+- Hydrogen engine and fuel cell tests
+- Ropes tied to bodies and floor
+- Wind on bodies, rotors and vehicles
+- Friction factors kept between rounds
+- Proven gaps and better EPA faces
+- Fem card fixes
+- Batch 56
+- Volume drift gap in the book
+- Thin blades in sand
+- Chain reaction and saved states
+- Caches of dropped engines
+- Precompiled shaders on wgpu 30
+- Limit of the friction rounds
+- Water pinch fix
+- Clipped contact points
+- Living ground on the card
+- Device limits from the layouts
+- Limits of all buffers of a stage
+- Device limits from the layouts
+- Crane that stops its sway
+- Fuel cell tractor and balance
+- Rotor and full battery tests
+- Cloth energy check name
+- Windmill that lifts a weight
+- Series cap checks on the card
+- Hammock in the barrier chapter
+- Wind export and its chapter
+- Box swinging in a hammock
+- Thin water ends at the walls
+- Fast patches against sheets
+- Box pose and inertia repair
+- One wind for everything
+- Silk landing in the book
+- Honest converged and the clock
+- Batch 55 and the clock's limit
+- Batch 54 into the row totals
+- Orchard spraying and coral wood
+- Take int/batch55
+- Take int/batch55
+- Motor and electric car scenes
+- Box start turn and inertia
+- Wider ribbons
+- Faster barrier solve for cloth
+- Assembled hessian for the flags
+- Barrier loads and air for flags
+- Ray storm
+- Batch 54
+- Ground that wakes and rests
+- Bring in weather for the sensors
+- Bring in the CPU limit of the smoke run
+- Bring in totals of row solves
+- Batch 53 for row totals
+- Bring in the note on standing planes
+- Bring in the electric drive tests
+- Bring in the barrier matrix
+- Bring in planes that fly along
+- Sand scenes and the mixing drum
+- Gear losses and a battery
+- Step checks and card memory
+- Panels sent only when changed
+- Cones in view
+- Joints that break on the card
+- Impacts that have no room
+- Drive gap notes
+- Closed sheets of falling water
+- Mesh work counts
+- Gear change with cones
+- Self-colliding tablecloth
+- Humanoids that learn to walk
+- Tractor ploughing with powershift
+- Faster barrier matrix
+- Pea belts and the sensor field
+- Pea belts and steady sleep
+- Chain whip and round grains
+- Cloth edge in the sensor field
+- Coral wood in tree scenes
+- Take int/batch53
+- Known gpu gaps in test-gpu
+- Zero caps match the projection
+- Rk4 stages out of impacts
+- Face contacts keep every point
+- Block terrain and motor limits
+- Exact depth of face contacts
+- Learning start count
+- Brick wall text
+- Touching contacts in projection
+- Recipe for ignored tests
+- Add a recipe for all ignored tests
+- Radial gaps on software adapters
+- Contact replay on the CPU oracle
+- Workgroup memory limits
+- Stall floor in the book
+- Landed main line
+- Engines, wheels and finer sand
+- Orchard sway fix
+- Shaft with two cardan joints
+- Waves in the exhaust pipes
+- Repaired sensor scenes
+- Car sliding sideways in sand
+- Single grains
+- Engine sound and six engines
+- Rotary exhaust and live engines
+- Flyball governor
+- Fix/press-panel
+- Feat/combustion
+- Single grains
+- Fix/bucket-leak
+- Net for space junk
+- Worm hoist and planetary modes
+- Three space scenes
+- Wider trailer camera
+- Violet trailer rails
+- Grain over the trailer side
+- Take round bright grains
+- Take int/batch52c
+- Take matte grain
+- Take small round grains
+- Arm targets per world
+- Outdoor scene fixes
+- Take int/batch52c
+- Camera shutter and barn panels
+- Round bright sand grains
+- Plain words on the wheels
+- Draw sand as round grains
+- Panel titles in one size
+- Branch film that ends after landing
+- Gear shift scene
+- Clock and geneva drive
+- Orchard sway fix
+- Small round grains
+- Take int/batch52c
+- Differential scene
+- Vehicle hero marks
+- Measure a scene's hero
+- Grain trailer
+- Take round grains
+- Take int/batch52c
+- Gear train on shared gears
+- Take the steady value panel
+- Lidar seam text
+- Arm caption
+- Softer flags and cloth table
+- Look number and panel fixes
+- Touch pad weight label
+- Round grains and plough bounds
+- Take int/batch52b
+- Small cloth steps and still air
+- Average the wheel force arrows
+- Measure a scene's hero
+- Take tighter arm targets
+- Take pour and pyramid scene checks
+- Smoother robots and slower plans
+- Take c1927a77 into robot scenes
+- Batch 52b into the robot scenes
+- Hand panel and calmer camera
+- Shorter value panels
+- Friction race values in the book
+- Ragdolls held joint by joint
+- Batch 52 from develop
+- Tests for unloaded and rolling contacts
+- Radar points and smoother sensors
+- Examples batch 52b
+- Room for the longest panel lines
+- Print both lander values
+- Shorter wind over the orchard
+- Clearer radar and sonar labels
+- Examples batch 52b
+- Steady panels and marked ground
+- Batch 52b base into the look
+- Batch 52b into the shared look
+- Orchard wind caption
+- Whole braking distance check
+- Rotor rings on every new drone
+- Calm plumes and a visible gust
+- Ragdolls lined up at the top
+- Slow motion for fast cloth
+- Twelve arms practising alone
+- Take batch 52
+- Steady abs turn angle
+- Height check for the sand castle
+- Limits of the friction race
+- Derived limits for the friction race
+- Calmer starship camera and panel
+- Wider abs camera, shorter panels
+- Sand texts and the gate's camera
+- Whole tree after the branch snaps
+- Brick wall step dependence
+- Hand camera at the end
+- Cloth and soft scenes reframed
+- Batch 52 cameras and framing
+- Car fleet on the gpu
+- Ten thousand arms on the gpu
+- Take batch 52
+- Take batch 52
+- Friction race on four grounds
+- Sensor scenes with plain charts
+- Batch 52 with pale charts
+- Batch 52 with one tiled look
+- Batch 52 with surface speckle
+- Batch 52 with camera colours
+- Outdoor and camera scenes with trails
+- Touch and slip for the dexterous hand
+- Bring batch 52 into the hand
+- Flow scenes with signed checks
+- Batch 52 with slow motion clock
+- Batch 52 with camera fixes
+- Tiled ground and film scenes
+- Vehicles in the shared look
+- Batch52 into vehicle look
+- Mechanics pictures and landing bound
+- Friction rule into the pictures
+- Batch 52 into the robot scenes
+- Three arm scenes and the leap
+- Chain repair into the robot scenes
+- Pale charts into the robot scenes
+- Row floors for sharpened caps
+- Friction for contacts in impacts
+- Batch 52 into point onsets
+- Refine held chains by own motion
+- Bring in batch 52
+- Titles for the scenes to come
+- Short smoke run and robot scenes
+- Camera limits into the robot scenes
+- Impact fix into the robot scenes
+- Plain titles and pale charts
+- Split long water runs on the card
+- Granular braked wheel into batch52
+- Int/batch52 into granular
+- Slow motion clock for the films
+- Take the vehicle cameras
+- Cargo one by one, cloth snap, colours
+- Tiled studio floor
+- Bolder drone swarm, camera limits
+- Set the camera path limits
+- Smooth marks and a coloured course
+- Batch52 into vehicle look
+- One white tiled look for every scene
+- Take the space scenes in the studio
+- Take the bale camera fix
+- Robot leap, hexapod tiles, new arms
+- Camera fixes into the robot scenes
+- Follow camera and tiles into robots
+- Batch 52 into the robot scenes
+- Final tiles for the robots
+- Tiles and develop for the robots
+- Steady speckle in radar and sonar
+- Sensor wall and radar scenes
+- Batch 52 with tiled ground
+- Keep the low parts in quaternion fk
+- Judge impacts point by point
+- Chain fix into point onsets
+- Space, rover and lander films
+- Aim the long chain camera
+- Lay 1 m tiles under the trees
+- Put drones and trees on tiles
+- Follow subjects with one camera
+- Camera follow into vehicle look
+- Put the vehicles on white tiles
+- Tiled floor into vehicle look
+- Give the sensor scenes the look
+- Put the sand scenes in trays
+- Droplets and clear titles
+- Batch 51
+- Colour the soft body scenes
+- Lay the shared tiled floor
+- Batch 52 barrier steps
+- Describe the soft gripper scene
+- Stop long chains from whipping
+- Report missed stretch caps
+- New cameras, honest exit codes
+- Batch 52 base
+- Batch 51 test fix
+- Batch 51 helper names
+- Batch 51 scenes
+- Exact barrier steps, strain limit
+- Batch 51
+- Second silo run and wheel camera
+- Soft scene notes
+- Stop wild water coupling rounds
+- Int batch50 into coupled fluids
+- Develop into coupled fluids
+- Clip the incident support point
+- Zozo-style barrier solver on the gpu
+- Leaping robot
+- Framing check for examples
+- Outdoor camera takes
+- Velocity kick note
+- Batch 51
+- Gpu implicit contact normals
+- Fix a doc link
+- Take int/batch50 into disk canon
+- Take the dropped warm start note
+- Take the primal warm start note
+- Cap rounds from feat/implicit-normals
+- Take gpu plane projection
+- Take the proximal shrink
+- Sync develop
+- Segment witness fix
+- Driven impact fix
+- Rk4 contact fix
+- Stop impulses fix
+- Fix a doc link
+- Pull the ragdoll camera back
+- Flags in a gusting breeze
+- Take develop c6a7dc72
+- Mechanics examples
+- Integration batch 50
+- Final studio look
+- Bright studio look
+- Sensors examples
+- Batch 50 with the final look
+- Final studio look
+- Bright studio look
+- Flow examples
+- Batch 50
+- Final studio look
+- Bright studio look
+- Soft examples
+- Batch 50
+- Final studio look
+- Bright studio look
+- Outdoors examples
+- Batch 50
+- Split gpu featherstone shaders
+- Merge develop 104332b0
+- Final studio look
+- Merge develop 7fccfacf
+- Merge develop 05fb8b09
+- Merge develop 0127452a
+- Merge develop ee1d0ee9
+- Merge one-rigid-engine 66267b6a
+- Strict silo and mirror checks
+- Develop into granular
+- Final studio look
+- Loop rows behind the barrier
+- Steady robot cameras
+- Plain captions, closer cameras
+- Opaque gpu rounding barriers
+- Cloth, sand and collision fixes
+- Gpu manifolds from epa results
+- Merge develop into fix/narrowphase
+- Merge develop into fix/narrowphase
+- Merge develop into fix/narrowphase
+- Gpu cloth caps, air and energy
+- Take develop 7fccfacf
+- Take develop 0127452a
+- Sand wheel in a 3d bin
+- Final studio look
+- Bright studio look
+- Current develop look
+- Bright studio look
+- Brick wall budget
+- Budget brick wall at 1100 s
+- Implicit contact normals
+- Carry centre across cap rounds
+- Track law owns belt contacts
+- Brake staging
+- Implicit normals into brake staging
+- Develop into brake staging
+- Move corrected bodies by end momentum
+- Error on unresolvable stop rates
+- Brick wall at its static sag
+- Take the struck link bound
+- Develop into implicit normals
+- Merge one rigid engine
+- Merge develop b8458fb8
+- Merge develop 7c07f5de
+- Merge develop e225770d
+- Note the adapter refusal limit
+- Share one wgpu instance
+- Cut a coupled sph readback
+- Cpu budget test under load
+- Error on non-finite stop rows
+- Sand stamp and mound scenes
+- Gpu doc links and staged trace
+- Join stepping thread on halt
+- Implicit gyroscopic integrator
+- Joint limit energy from develop
+- Momentum transport from develop
+- Develop into implicit gyroscopic
+- Impact stall sweep budget
+- Tyre force continuous at rest
+- Sync develop into vehicles
+- Joint limit energy and stall fallback
+- Develop into limit energy rates
+- Faster impact solve
+- Momentum transport per integrator
+- Mohr-coulomb yield option
+- Develop into feat/granular
+- Develop into feat/granular
+- Develop into feat/granular
+- Integrator momentum match
+- Floating momentum per integrator
+- Wheel forces on the device
+- Sync develop into vehicles
+- Sync develop into vehicles
+- Sync develop into vehicles
+- Sync develop into vehicles
+- Cable tension multiplier
+- Take develop ee1d0ee9
+- Take develop 866633f3
+- Take develop 49499224
+- Take develop 3f387dcb
+- Frictional dam and coupled checks
+- Develop into coupled fluids
+- Develop into coupled fluids
+- A2 friction fix into coupled fluids
+- Develop into coupled fluids
+- Develop into coupled fluids
+- Symplectic euler integrator
+- Merge develop 49499224
+- Merge develop 3f387dcb
+- Scene limits and build budgets
+- Take develop 49499224
+- Restart diverged limit predictions
+- Sand mirror faces and agarwal gap
+- Develop into feat/granular
+- Develop into feat/granular
+- Develop into feat/granular
+- Stop newton on its decrement
+- Cloth self-collision
+- Take develop 5334c3ba
+- Drop false-depth witness from clips
+- Camera shutters, noise, labels, lidar
+- Develop into cameras lidar
+- Develop into cameras lidar
+- Develop into cameras lidar
+- Develop into cameras lidar
+- Cpu budgets, floor bias, sand field
+- Take develop 5334c3ba
+- Take develop b8458fb8
+- Report joint limit residuals
+- Sync develop
+- Certify mass factors by inverse
+- Sync develop
+- Lift vehicle decals off the floor
+- Derived split-mu launch checks
+- Sync develop into vehicles
+- Cloth snap film and camera override
+- Take develop 5bdc2b45
+- Take develop d51eca61
+- Stop exact rows on stalls
+- Sync develop
+- Three rustdoc fixes
+- Sand ports and per-scene gpu flag
+- Sync develop
+- Vehicle pto hst and slip clamp
+- Sync develop into vehicles
+- Gpu soft pairs and no soft ccd
+- Take develop 7c07f5de
+- Take develop ca6b8af4
+- Camera texture and lidar fixes
+- Develop into cameras lidar
+- Develop into cameras lidar
+- Develop into cameras lidar
+- Exact friction rows
+- Sync develop
+- Sync develop
+- Idle gpu frame checks and docs
+- Develop ca834628 into health
+- Develop ca6b8af4 into health
+- Apps as checked examples
+- Develop into examples
+- Ilqr smoke builds
+- Develop into coupled fluids
+- Dahl soil shear and ruts scene
+- Sync develop into vehicles
+- Sparse sand grid and sand field
+- Develop into feat/granular
+- Psd spring hessian
+- Implicit tracks and soil contact
+- Sync develop into vehicles
+- Health docs and rustfmt
+- Echo world filter
+- Merge world filter into radar sonar
+- World filter for distance and light
+- Strong dfsph coupling and smoke fix
+- Develop into coupled fluids
+- Develop into coupled fluids
+- Develop into coupled fluids
+- Convex epa and resident manifolds
+- Sync develop
+- Sync develop
+- One rigid engine
+- Merge develop f87c478b
+- Merge develop 4aa4e735
+- Merge develop 4aa4e735
+- Merge develop 655b3418
+- Merge develop 22819856
+- Merge develop
+- Merge develop
+- Merge develop
+- Merge develop into one-rigid-engine
+- Merge develop into one-rigid-engine
+- Tracked skid steer
+- Sync develop into vehicles
+- Radar and sonar scenes
+- Merge develop into radar sonar
+- Filter ray casts by world
+- Develop into cameras lidar
+- Develop into cameras lidar
+- Substep clutch and split mu scene
+- Analysis queries and osc arm
+- Develop into model layer
+- Develop into model layer
+- Gpu tyres and vehicle scenes
+- Sync develop into vehicles
+- Sync develop into vehicles
+- Sonar and batched echo sensors
+- Merge develop into radar sonar
+- Particle clouds and sensor field
+- Bounded smoke test and dfsph
+- One sand engine and rest drift fix
+- Develop into feat/granular
+- Develop into feat/granular
+- Merge develop into feat/granular
+- Physical motor oracles
+- Merge develop into fix/health
+- Deformables in sensor scene
+- Develop into cameras lidar
+- Coupled bridge and dam scenes
+- Actuator bank and compile constants
+- Develop into model layer
+- Driveline and rigid world vehicles
+- Cloth viscosity and lagged friction
+- Take develop 5e1c8029
+- Take develop collision pipeline
+- Strand pose write-back
+- Develop into coupled fluids
+- Mf tyres and kernel cleanup
+- Sync develop into vehicles
+- One lidar and camera lenses
+- Merge develop into cameras-lidar
+- Echo core and fmcw radar
+- Merge develop into radar sonar
+- Tendon rig and suction hold
+- Ilqr gallery scenes
+- Workspace doc links
+- Sph coupling and air drag
+- Merge develop into coupled fluids
+- Convex constraint solver
+- Sync develop
+- Sync develop
+- Granular cohesion and presets
+- Merge develop into feat/granular
+- Lbvh 10k pair check
+- Merge develop into fix/health
+- Autograd featherstone adjoint
+- Develop into feat/differentiable
+- Merge develop into model layer
+- Lbvh radix sort check
+- Autograd contract and adjoint
+- Health lint and test fixes
+- Sensor panels and touch removal
+- Drop 2d eulerian fluids
+- Strands coupled to rigid bodies
+- Merge develop into coupled fluids
+- Workspace health
+- Merge develop into fix/health
+- Delete unreachable clamping files
+- Gpu granular sand
+- Remove soil and MPM recipes
+- Drop MpmSimulation ledger mentions
+- Merge develop into feat/granular
+- Collision pipeline into develop
+- Merge develop into feat/collision
+- Drop unused facade dependencies
+- Cleanup
+- Cleanup
+- Cleanup
+- Cleanup
+- Drop recorded logs
+- Deploy without a generated branch
+- Retain retired experiment history
+- Preserve worktree snapshot
+- Preserve worktree snapshot
+- Preserve worktree snapshot
+- Preserve worktree snapshot
+- Preserve worktree snapshot
+- Preserve worktree snapshot
+- Preserve worktree snapshot
+- Preserve worktree snapshot
+- Preserve worktree snapshot
+- Preserve worktree snapshot
+- Checkpoint all current changes
+- Split response timing spans
+- Cleanup
+- Atlas spin probe findings and harness fix
+- Kill incremental and clean before cpu-only lane
+- Line-tables debuginfo to unbreak runner linker
+- Gate clippy and no-default-features lane
+- Remove dead color_particles
+- Drop unused contacts shim
+- Fix mdbook paths (docs/) + trigger on main
+- Add test-fem-elasticity-gpu Makefile target
+- Stage 36.1 — FEM elasticity + scene #48
+- Tighten xpbd parity bound + honest docs
+- GPU XPBD equality preserves contact velocity
+- Test+CI hardening (GPU lock + assertion tightening)
+- Add failure-bucket triage + --no-fail-fast
+- Drop unused imports + redundant mut
+- Drop dead bounds-check + unused Vec3 import
+- Comprehensive benchmark suite (35 new benches)
+- Explicit + implicit gpu particles
+- Test-soft-vt-gpu lane
+- Stage 33.3 — soft self-collision
+- Drop orphan WGSL scaffolds
+- Test suite honesty + CI workflow
+- Refresh PLAN.md test counts
+- Also run --ignored tests in workflow
+- Reset use_gpu on scene switch
+- Remove usd_molla crate (will use bevy_openusd later)
+- Prune legacy bevy_openusd assets and source
+- Add MIT License
+- Initial commit
+
+### <!-- 9 -->◀️ Revert
+
+- Hold 400 contacts in card wall
+- Exact products wait for proof
+- Rest soil that swings in place
+- Softer threads for the flags
+- Keep the one-step loop closure
+
+### Merge
+
+- Stage 37.2 + 37.4 — convection/SUPG + distortion Newton
+- Stage 37.3 + 37.5 — NS time-stepping + FFT-NS
+- Stage 37.8 — tile primitives bundle
+- Stage 37.7 — raycast adjoint + scene #80
+- Stage 37.1 — wave PDE + scene #78
+- 26 Warp-port scenes (52-77)
+- Stage 36.2 — Stokes (Uzawa-CG) + scene #50
+- Stage 36.4 — adjoint FEM + scene #51
+- Stage 36.3 — P2 elements + scene #49
+- Stage 36.5 — FEM GPU port
+- Stage 36.6 — Gmsh import via mshio
+- Stage 36 — FEM framework v1 + scene #47
+- API+doc consistency (32→0 warnings)
+- Bench perf hunt (MPM drain + GPU async docs)
+- Scene smoke tests for all 46 scenes
+- Memory+unsafe audit (determinism + error propagation)
+- Scene QA — viewer friction fix + correctness tests
+- Engine hardening (EE wiring fix + dead code cleanup)
+- Stage 33.2.1 — GPU friction port
+- Stage 33.5 — soft contact friction + restitution
+- Stage 33.1 — EE soft contact
+- Stage 33.2 — GPU port soft contact
+- Stage 33.4 — soft VT-CCD
+- Stage 33 — soft VT contact v1
+- 18 newton-inspired viewer scenes
+- Engine silent-failure cleanup + autograd correctness
+- Viewer dead-control cleanup + rebuild buttons
+- Stage 32 — joint-mimic equality constraint
+- Stage 30 — Ellipsoid + Gaussian splat primitives
+- Stage 31 — ControllerNeuralLstm
+- Stage 28 — MPR narrow-phase + contact reduction
+
+### Bench
+
+- Paired CPU vs GPU for xpbd vbd_cloth vbd_tets
+- Xpbd pile gpu now goes to 1M
+- Iterative + autograd + sparse grid + fft
+- Ik + raycast + tiled camera
+- Lbvh + narrow-phase + reduction
+- Vt + ee + self + friction
+- Vbd tets + cable drop
+- Xpbd + vbd grids cpu and gpu
+- Chain + tree forward dynamics
+- Xpbd pile + stacking + chain
+
+### Build
+
+- Fail test-gpu when no test ran
+- Run the flat sheet and cg tests
+- Run the barrier model term tests
+- Run the soft snap tests in lanes
+- Add the sand field capture
+- Add rigid engine lanes
+- Add v1 vehicle lanes
+- Add cameras and lidar lanes
+- Drop tmp path from granular help
+- Add autograd test lane
+- Use project nvidia shader cache
+- Use host vulkan icd on nixos
+- Gate soil_settling example on gpu
+- Allow negated float comparisons
+- Remove refs to deleted viewer, scripts
+- Add granular test and capture targets
+- Add model layer lanes
+- Add sensor rig test lanes
+- Add gallery capture and verify
+- Align physics with wgpu 29
+- Makefile lane for autograd-featherstone GPU tests
+- Pin openusd to fe92b73 across crates
+
+### Deploy
+
+- 7ee0313ed23832c9a8b31f14e53054d0d1678c87
+- 0b9ca2c7b1fee28c70c907e53fe86c3aa8dca6cc
+- A5406ddc495b46752a3467a46605a178ad0685d1
+- 694d466715a4acd1d4d5480769acfa660b06bebf
+- A1da8b8b5d91805bfacbd81df51b1736ccdcf6aa
+- 000f316ed1dc73eabd9f44b364b23421542967cd
+- F53c3be3efa7a15a1e57d1e798e72ae7996db679
+- 93d4bcc524a687e424a9d032a51cbd40e61ac7e9
+- 0b5808e3c508ba8bab342d8ec79c6cfd45591af0
+- 0654da2822344d222e798feea75629f016b3f0b4
+- 51f84b55afe56b27f746336f88ab944faff4a081
+- Cd3fb8370514265a76825b1fa565a07f4643584c
+- 2aee11eb51ec1d30625722eec02857a8a7d99c36
+- 703941716ac174d14047a0471379834231c1ae90
+- 6acf62aa24abbc39dc5a12706dd6352e268d1e27
+- 1c57403111d8bdb762a4d2a7b80a7901fca94623
+- 3446999399f8ae1ce12da36eac77d8d9bed06495
+- E60f3c944ced640a92fcb08c935585107c9f2acb
+- Efa6b87f56bdb80dfd27d1f9088fbb72e91c5e10
+- E4a0ef2e497cd1727f6e5b79568ac099faa1f231
+- Bebc2012f9a70a65f4837c6459736a8559f79033
+- F968a237442043c0d6419fae97d1aff4ed193916
+- 7f064cd4d1991ee8b265d896ea38c41d43288d41
+- 73d29ce8eb2e66fd8793e9cad239ebdf06571eb2
+- 4f8a3756a8813206a66d530df3e05333eda98483
+- 242398abae52b539fea9b0faa2af41a8bce86e46
+- C212f740907f44c042fb393469565f1ef0e1d44b
+- 762710bd16bf3531e9702ac6ea73c67d2824f0bd
+- 5b2804e5185ec0207d73282aa0e3817dc5822242
+- 9c487533178c7ca3818ca129a2223811b1897913
+- Ded527be2714169bbcb70cf19067389037d14658
+
+### Merge
+
+- Read contact points where they lie
+- Take the proof of a gap
+
+### Space
+
+- Fix rocket aero CP/damping/co-rotation, rotational slosh, TWD frame, roll TVC, flap hinges, and physical RCS
+- Add Mars CO2 atmosphere, Lunar vacuum HLS thrusters, and multi-planet descent scenarios
+
+<!-- WARP -->

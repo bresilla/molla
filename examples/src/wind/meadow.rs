@@ -13,7 +13,10 @@ pub const SPEC: Spec = Spec {
     look_for: "the golden band of bent blades enters at the left and crosses the meadow at 7 m/s; the three flags hang half down in the calm wind and stretch one after another as the gust passes, as the graph shows. The camera then moves in to the height of the grass for the second gust. The eddies drift more slowly than the gusts, so no two flags feel the same wind. Every simulated blade asks the library's wind field for the air at its own place, every flag for that at its middle. A blade is a flat strip of 0.2 kg/m2, clamped at its foot, that bends over its flat side only and catches the wind by how it faces it; 18 000 blades are computed, each drawn as ten that bend with it.",
     view: View::Fixed(VIEW),
     seconds: 14.0,
-    limits: Limits::DEFAULT,
+    limits: Limits {
+        budget: 600.0,
+        ..Limits::DEFAULT
+    },
     gpu: false,
     build,
 };

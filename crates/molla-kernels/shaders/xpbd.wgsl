@@ -1,4 +1,4 @@
-// XPBD compute kernels — predict, position projection, velocity
+// XPBD compute kernels — predict, held contact points, position projection, velocity
 // recovery, velocity projection. Matches the CPU implementation in
 // `src/solvers/xpbd.rs` and Newton's `solve_body_contact_positions` +
 // `apply_body_deltas`.
@@ -47,7 +47,7 @@ struct Uniforms {
     // TOTAL impulse; iterated sweeps handle restitution/normal only
     // (B1b). Other passes ignore this field.
     friction_pass:      f32,
-    _pad1:              f32,
+    contact_count:      u32,
     _pad2:              f32,
 };
 
@@ -98,13 +98,34 @@ const B_SIDE_BIT:     u32 = 0x80000000u;
 @group(3) @binding(8) var<storage, read> contact_point:    array<vec4<f32>>;
 @group(3) @binding(9) var<storage, read> contact_rolling_friction:   array<f32>;
 @group(3) @binding(10) var<storage, read> contact_torsional_friction: array<f32>;
-// Sum of the normal multipliers each contact took in this substep's
-// position pass, written by the thread of body a, or of b when a is
-// static or kinematic. Cleared by the host before the pass.
-@group(3) @binding(11) var<storage, read_write> contact_lambda: array<f32>;
+// What each contact took in this substep's position pass: the sum of its
+// normal multipliers, written by the thread of body a, or of b when a is
+// static or kinematic, and the largest one, kept apart for either body.
+// Cleared by the host before the pass.
+struct ContactLoad {
+    normal: f32,
+    largest_a: f32,
+    largest_b: f32,
+    _pad: f32,
+};
+@group(3) @binding(11) var<storage, read_write> contact_load: array<ContactLoad>;
 // Per contact, side a then side b: (centre, kind) and (axis, half) of the
 // shape core in the body frame; kind 0 fixed, 1 round, 2 axial.
 @group(3) @binding(12) var<storage, read> contact_core: array<vec4<f32>>;
+// Points of both bodies that a sticking contact holds together: in the
+// body frame, in the world for the world body. `stick` is 1 while friction
+// holds them, written like `ContactLoad::normal`. `hold_before` is the list
+// of the previous substep and `contact_before` the place there of each
+// contact plus one, 0 for a new one.
+struct Hold {
+    a: vec3<f32>,
+    stick: f32,
+    b: vec3<f32>,
+    _pad: f32,
+};
+@group(3) @binding(13) var<storage, read_write> contact_hold: array<Hold>;
+@group(3) @binding(14) var<storage, read> hold_before: array<Hold>;
+@group(3) @binding(15) var<storage, read> contact_before: array<u32>;
 
 // ── Group 4 — Uniforms ───────────────────────────────────────────────
 @group(4) @binding(0) var<uniform> uniforms: Uniforms;
@@ -258,6 +279,49 @@ fn predict(@builtin(global_invocation_id) gid: vec3<u32>) {
     body_q_out[tid]  = t;
 }
 
+// Where `body` carries the contact point `p_w` when the contact is found.
+fn fresh_hold(body: u32, p_w: vec3<f32>) -> vec3<f32> {
+    if (body == STATIC_BODY) { return p_w; }
+    let q = body_q_contact[body];
+    return quat_rotate(quat_conj(q.rotation), p_w - q.position.xyz);
+}
+
+// World place of a held point at the end of the substep; a kinematic body
+// carries it along its own velocity.
+fn hold_at(body: u32, local: vec3<f32>) -> vec3<f32> {
+    if (body == STATIC_BODY) { return local; }
+    if ((body_flags[body] & FLAG_IMMOVABLE) == 0u) {
+        let q = body_q_out[body];
+        return q.position.xyz + quat_rotate(q.rotation, local);
+    }
+    let q = body_q_in[body];
+    let p = q.position.xyz + quat_rotate(q.rotation, local);
+    if ((body_flags[body] & FLAG_FIXED) != 0u) { return p; }
+    let r = p - com_world(q, body_com[body].xyz);
+    let qd = body_qd_in[body];
+    return p + (qd.linear.xyz + cross(qd.angular.xyz, r)) * uniforms.dt;
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// 1b. HOLD — the held points of contacts that stuck in the previous
+//     substep, and fresh ones for the rest.
+@compute @workgroup_size(64)
+fn hold_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let c = gid.x;
+    if (c >= uniforms.contact_count) { return; }
+    var hold: Hold;
+    let before = contact_before[c];
+    if (before != 0u && hold_before[before - 1u].stick != 0.0) {
+        hold = hold_before[before - 1u];
+    } else {
+        let p_w = contact_point[c].xyz;
+        hold.a = fresh_hold(contact_a[c], p_w);
+        hold.b = fresh_hold(contact_b[c], p_w);
+    }
+    hold.stick = 0.0;
+    contact_hold[c] = hold;
+}
+
 // ─────────────────────────────────────────────────────────────────────
 // 2. POSITION PROJECTION — single iteration, Jacobi.
 //    Reads body_q_out (ping), writes body_q_alt (pong). Host swaps.
@@ -361,19 +425,41 @@ fn project_position(@builtin(global_invocation_id) gid: vec3<u32>) {
                   + dot(rb_x_n, i_inv_b * rb_x_n);
         if (denom <= 0.0) { continue; }
 
+        let owner = !is_b || other_kin;
         let current = initial + dot(p_a_now - p_b_now, n_ab);
-        if (current <= 0.0) { continue; }
-
-        let lambda = current / denom;
-        if (!is_b || other_kin) {
-            contact_lambda[c] = contact_lambda[c] + lambda;
+        var largest = select(contact_load[c].largest_a, contact_load[c].largest_b, is_b);
+        if (current > 0.0) {
+            let lambda = current / denom;
+            if (owner) { contact_load[c].normal += lambda; }
+            largest = max(largest, lambda);
+            if (is_b) { contact_load[c].largest_b = largest; } else { contact_load[c].largest_a = largest; }
+            lin_acc = lin_acc + select(-n_ab, n_ab, is_b) * lambda;
+            ang_acc = ang_acc + select(-ra_x_n, rb_x_n, is_b) * lambda;
+            weight = weight + 1.0;
         }
 
-        let lin_imp = select(-n_ab, n_ab, is_b) * lambda;
-        let ang_imp = select(-ra_x_n, rb_x_n, is_b) * lambda;
-        lin_acc = lin_acc + lin_imp;
-        ang_acc = ang_acc + ang_imp;
-        weight = weight + 1.0;
+        // Static friction: pull the held points together tangentially
+        // while the needed multiplier stays inside the cone.
+        if (owner) { contact_hold[c].stick = 0.0; }
+        let mu = contact_friction[c];
+        if (largest <= 0.0 || mu <= 0.0) { continue; }
+        let moved = hold_at(a, contact_hold[c].a) - hold_at(b, contact_hold[c].b);
+        let slip = moved - n_ab * dot(moved, n_ab);
+        let slip_len = length(slip);
+        if (slip_len > 0.0) {
+            let t_hat = slip / slip_len;
+            let ra_x_t = cross(r_a, t_hat);
+            let rb_x_t = cross(r_b, t_hat);
+            let denom_t = inv_m_a + inv_m_b
+                        + dot(ra_x_t, i_inv_a * ra_x_t)
+                        + dot(rb_x_t, i_inv_b * rb_x_t);
+            let lambda_t = slip_len / denom_t;
+            if (denom_t <= 0.0 || lambda_t > mu * largest) { continue; }
+            lin_acc = lin_acc + select(-t_hat, t_hat, is_b) * lambda_t;
+            ang_acc = ang_acc + select(-ra_x_t, rb_x_t, is_b) * lambda_t;
+            weight = weight + select(1.0, 0.0, current > 0.0);
+        }
+        if (owner) { contact_hold[c].stick = 1.0; }
     }
 
     if (weight > 0.0 && inv_m_self > 0.0) {
@@ -489,6 +575,9 @@ fn project_velocity(@builtin(global_invocation_id) gid: vec3<u32>) {
             r_other = p_other_now - (q_other_pos + quat_rotate(q_other_rot, com_other));
             v_other_pre = body_v_pred[other].xyz + cross(body_w_pred[other].xyz, r_other);
             v_other_post = body_v_post[other].xyz + cross(body_w_post[other].xyz, r_other);
+        } else if (other != STATIC_BODY) {
+            v_other_post = body_qd_in[other].linear.xyz;
+            if ((body_flags[other] & FLAG_FIXED) == 0u) { v_other_pre = v_other_post; }
         }
 
         var r_a = r_self;
@@ -514,7 +603,7 @@ fn project_velocity(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Restitution for approaching contacts; friction, on the last
         // sweep, for every contact the position pass pushed.
         let approaching = v_n_pre < 0.0;
-        let lambda_pos = contact_lambda[c];
+        let lambda_pos = contact_load[c].normal;
         // A contact found ahead of time acts only once the bodies touch.
         if (contact_depth[c] < 0.0 && lambda_pos <= 0.0) { continue; }
         let loaded = uniforms.friction_pass > 0.5 && lambda_pos > 0.0;

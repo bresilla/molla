@@ -775,43 +775,17 @@ impl SplatRaytraceKernel {
         queue.submit(std::iter::once(encoder.finish()));
 
         let read_pad4 = |staging: &wgpu::Buffer| -> Result<Vec<Vec3>> {
-            let slice = staging.slice(..);
-            let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::Gpu(format!("device poll: {e:?}")))?;
-            rx.recv()
-                .map_err(|e| Error::Gpu(format!("recv: {e}")))?
-                .map_err(|e| Error::Gpu(format!("map: {e:?}")))?;
-            let mapped = molla_core::gpu_readback!(slice);
-            let f: &[f32] = bytemuck::cast_slice(&mapped);
+            let f: Vec<f32> = molla_compute::read_mapped(device, staging, ..)?;
             let n = splat_count;
             let mut out = Vec::with_capacity(n);
             for i in 0..n {
                 let b = i * 4;
                 out.push(Vec3::new(f[b] as Real, f[b + 1] as Real, f[b + 2] as Real));
             }
-            drop(mapped);
-            staging.unmap();
             Ok(out)
         };
         let read_pad4_quat = |staging: &wgpu::Buffer| -> Result<Vec<Quat>> {
-            let slice = staging.slice(..);
-            let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::Gpu(format!("device poll: {e:?}")))?;
-            rx.recv()
-                .map_err(|e| Error::Gpu(format!("recv: {e}")))?
-                .map_err(|e| Error::Gpu(format!("map: {e:?}")))?;
-            let mapped = molla_core::gpu_readback!(slice);
-            let f: &[f32] = bytemuck::cast_slice(&mapped);
+            let f: Vec<f32> = molla_compute::read_mapped(device, staging, ..)?;
             let n = splat_count;
             let mut out = Vec::with_capacity(n);
             for i in 0..n {
@@ -823,27 +797,11 @@ impl SplatRaytraceKernel {
                     f[b + 3] as Real,
                 ));
             }
-            drop(mapped);
-            staging.unmap();
             Ok(out)
         };
         let read_s = |staging: &wgpu::Buffer| -> Result<Vec<Real>> {
-            let slice = staging.slice(..);
-            let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::Gpu(format!("device poll: {e:?}")))?;
-            rx.recv()
-                .map_err(|e| Error::Gpu(format!("recv: {e}")))?
-                .map_err(|e| Error::Gpu(format!("map: {e:?}")))?;
-            let mapped = molla_core::gpu_readback!(slice);
-            let f: &[f32] = bytemuck::cast_slice(&mapped);
+            let f: Vec<f32> = molla_compute::read_mapped(device, staging, ..)?;
             let out = f.iter().map(|x| *x as Real).collect::<Vec<_>>();
-            drop(mapped);
-            staging.unmap();
             Ok(out)
         };
 
@@ -1261,43 +1219,17 @@ impl SplatRaytraceKernel {
         queue.submit(std::iter::once(encoder.finish()));
 
         let read_pad4 = |staging: &wgpu::Buffer| -> Result<Vec<Vec3>> {
-            let slice = staging.slice(..);
-            let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::Gpu(format!("device poll: {e:?}")))?;
-            rx.recv()
-                .map_err(|e| Error::Gpu(format!("recv: {e}")))?
-                .map_err(|e| Error::Gpu(format!("map: {e:?}")))?;
-            let mapped = molla_core::gpu_readback!(slice);
-            let f: &[f32] = bytemuck::cast_slice(&mapped);
+            let f: Vec<f32> = molla_compute::read_mapped(device, staging, ..)?;
             let n = splat_count;
             let mut out = Vec::with_capacity(n);
             for i in 0..n {
                 let b = i * 4;
                 out.push(Vec3::new(f[b] as Real, f[b + 1] as Real, f[b + 2] as Real));
             }
-            drop(mapped);
-            staging.unmap();
             Ok(out)
         };
         let read_pad4_quat = |staging: &wgpu::Buffer| -> Result<Vec<Quat>> {
-            let slice = staging.slice(..);
-            let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::Gpu(format!("device poll: {e:?}")))?;
-            rx.recv()
-                .map_err(|e| Error::Gpu(format!("recv: {e}")))?
-                .map_err(|e| Error::Gpu(format!("map: {e:?}")))?;
-            let mapped = molla_core::gpu_readback!(slice);
-            let f: &[f32] = bytemuck::cast_slice(&mapped);
+            let f: Vec<f32> = molla_compute::read_mapped(device, staging, ..)?;
             let n = splat_count;
             let mut out = Vec::with_capacity(n);
             for i in 0..n {
@@ -1309,43 +1241,15 @@ impl SplatRaytraceKernel {
                     f[b + 3] as Real,
                 ));
             }
-            drop(mapped);
-            staging.unmap();
             Ok(out)
         };
         let read_s = |staging: &wgpu::Buffer| -> Result<Vec<Real>> {
-            let slice = staging.slice(..);
-            let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::Gpu(format!("device poll: {e:?}")))?;
-            rx.recv()
-                .map_err(|e| Error::Gpu(format!("recv: {e}")))?
-                .map_err(|e| Error::Gpu(format!("map: {e:?}")))?;
-            let mapped = molla_core::gpu_readback!(slice);
-            let f: &[f32] = bytemuck::cast_slice(&mapped);
+            let f: Vec<f32> = molla_compute::read_mapped(device, staging, ..)?;
             let out = f.iter().map(|x| *x as Real).collect::<Vec<_>>();
-            drop(mapped);
-            staging.unmap();
             Ok(out)
         };
         let read_sh = |staging: &wgpu::Buffer| -> Result<Vec<[Vec3; SH_BAND_2_COUNT]>> {
-            let slice = staging.slice(..);
-            let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::Gpu(format!("device poll: {e:?}")))?;
-            rx.recv()
-                .map_err(|e| Error::Gpu(format!("recv: {e}")))?
-                .map_err(|e| Error::Gpu(format!("map: {e:?}")))?;
-            let mapped = molla_core::gpu_readback!(slice);
-            let f: &[f32] = bytemuck::cast_slice(&mapped);
+            let f: Vec<f32> = molla_compute::read_mapped(device, staging, ..)?;
             let n = splat_count;
             let mut out: Vec<[Vec3; SH_BAND_2_COUNT]> = Vec::with_capacity(n);
             for i in 0..n {
@@ -1356,8 +1260,6 @@ impl SplatRaytraceKernel {
                 }
                 out.push(coeffs);
             }
-            drop(mapped);
-            staging.unmap();
             Ok(out)
         };
 
@@ -1914,43 +1816,17 @@ impl SplatRaytraceKernel {
         queue.submit(std::iter::once(encoder.finish()));
 
         let read_pad4 = |staging: &wgpu::Buffer| -> Result<Vec<Vec3>> {
-            let slice = staging.slice(..);
-            let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::Gpu(format!("device poll: {e:?}")))?;
-            rx.recv()
-                .map_err(|e| Error::Gpu(format!("recv: {e}")))?
-                .map_err(|e| Error::Gpu(format!("map: {e:?}")))?;
-            let mapped = molla_core::gpu_readback!(slice);
-            let f: &[f32] = bytemuck::cast_slice(&mapped);
+            let f: Vec<f32> = molla_compute::read_mapped(device, staging, ..)?;
             let n = splat_count;
             let mut out = Vec::with_capacity(n);
             for i in 0..n {
                 let b = i * 4;
                 out.push(Vec3::new(f[b] as Real, f[b + 1] as Real, f[b + 2] as Real));
             }
-            drop(mapped);
-            staging.unmap();
             Ok(out)
         };
         let read_pad4_quat = |staging: &wgpu::Buffer| -> Result<Vec<Quat>> {
-            let slice = staging.slice(..);
-            let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::Gpu(format!("device poll: {e:?}")))?;
-            rx.recv()
-                .map_err(|e| Error::Gpu(format!("recv: {e}")))?
-                .map_err(|e| Error::Gpu(format!("map: {e:?}")))?;
-            let mapped = molla_core::gpu_readback!(slice);
-            let f: &[f32] = bytemuck::cast_slice(&mapped);
+            let f: Vec<f32> = molla_compute::read_mapped(device, staging, ..)?;
             let n = splat_count;
             let mut out = Vec::with_capacity(n);
             for i in 0..n {
@@ -1962,43 +1838,15 @@ impl SplatRaytraceKernel {
                     f[b + 3] as Real,
                 ));
             }
-            drop(mapped);
-            staging.unmap();
             Ok(out)
         };
         let read_s = |staging: &wgpu::Buffer| -> Result<Vec<Real>> {
-            let slice = staging.slice(..);
-            let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::Gpu(format!("device poll: {e:?}")))?;
-            rx.recv()
-                .map_err(|e| Error::Gpu(format!("recv: {e}")))?
-                .map_err(|e| Error::Gpu(format!("map: {e:?}")))?;
-            let mapped = molla_core::gpu_readback!(slice);
-            let f: &[f32] = bytemuck::cast_slice(&mapped);
+            let f: Vec<f32> = molla_compute::read_mapped(device, staging, ..)?;
             let out = f.iter().map(|x| *x as Real).collect::<Vec<_>>();
-            drop(mapped);
-            staging.unmap();
             Ok(out)
         };
         let read_sh = |staging: &wgpu::Buffer| -> Result<Vec<[Vec3; SH_BAND_3_COUNT]>> {
-            let slice = staging.slice(..);
-            let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::Gpu(format!("device poll: {e:?}")))?;
-            rx.recv()
-                .map_err(|e| Error::Gpu(format!("recv: {e}")))?
-                .map_err(|e| Error::Gpu(format!("map: {e:?}")))?;
-            let mapped = molla_core::gpu_readback!(slice);
-            let f: &[f32] = bytemuck::cast_slice(&mapped);
+            let f: Vec<f32> = molla_compute::read_mapped(device, staging, ..)?;
             let n = splat_count;
             let mut out: Vec<[Vec3; SH_BAND_3_COUNT]> = Vec::with_capacity(n);
             for i in 0..n {
@@ -2009,8 +1857,6 @@ impl SplatRaytraceKernel {
                 }
                 out.push(coeffs);
             }
-            drop(mapped);
-            staging.unmap();
             Ok(out)
         };
 

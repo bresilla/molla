@@ -590,7 +590,7 @@ Two loaded blades together hold the beater. How many pods open depends on the st
 assumed seam, so the numbers say nothing about a real machine.
 
 The runs above and the film were made with the earlier friction rule. With the rule that shortens a step when a friction limit swings back
-and forth, the start at 40 deg opens 18 pods and stays within 0.39 mm, but the beater is slowed for 9.3 % of the time, where 5 % is allowed.
+and forth, the start at 40 deg opens 22 pods, but the beater is slowed for 7.7 % of the time, where 5 % is allowed, and a shell sinks in 0.60 mm, where 0.5 mm is allowed.
 The clutch gives 15 N m, which one folded blade already takes up. From stored states 22 and 30 N m ended the slowdowns, but in the worst jam
 a shell sank in 0.51 and 0.96 mm and a pea took 140 mJ, so the clutch stayed as it is.
 
